@@ -54,6 +54,12 @@ PEER_ACCOUNT_PREFIX = "peer."
 #:    ``user_nickname='日向雏田'``。只按 ``bot.`` 前缀判会把 Bot 的回复全当"其它"丢掉。
 HOST_SELF_ACCOUNT = "self"
 
+#: ⚠️ 剥引用时允许作为"被引原文"的最短长度（2026-11-29）。
+#:    ``reply_quote_candidates`` 会把房间最近消息都列为候选，短台词
+#:    （如「我爱你」）会把回复「我爱你。」误剥成「。」⇒ 显示成空壳气泡。
+#:    真正的引用壳（接力前缀、被引长段原文）都远长于此阈值。
+MIN_QUOTE_PREFIX_LEN = 12
+
 
 def classify_message(message: Dict[str, Any]) -> Tuple[str, str, str]:
     """认一条消息 ⇒ (类别, 账号, 昵称)。
@@ -169,7 +175,18 @@ def voice_data_uri(message: Dict[str, Any], instance_root: Optional[Path] = None
     voice_hash = str(voice.get("hash") or "")
     if voice_hash and instance_root:
         try:
-            voice_dir = Path(instance_root) / "data" / "voices"
+            # ⚠️ 调用方可能把**插件数据目录**（<实例根>/data/plugins/<id>）当实例根
+            #    传进来（2026-11-29 真机踩坑 ⇒ 语音只剩文字）。从给定根往上最多
+            #    找 3 层 ``data/voices``；限制层数也避免越过本实例目录读到别人的。
+            root = Path(instance_root)
+            voice_dir: Optional[Path] = None
+            for candidate in (root, *root.parents[:3]):
+                probe = candidate / "data" / "voices"
+                if probe.is_dir():
+                    voice_dir = probe
+                    break
+            if voice_dir is None:
+                return None
             for path in voice_dir.iterdir():
                 if path.is_file() and path.name.startswith(voice_hash):
                     data = path.read_bytes()
@@ -184,6 +201,23 @@ def voice_data_uri(message: Dict[str, Any], instance_root: Optional[Path] = None
         except OSError:
             pass
     return None
+
+
+def voice_component_text(message: Dict[str, Any]) -> str:
+    """取语音组件**自带的文字**（TTS 语音的 data 就是台词本身）。
+
+    语音消息可能没有 ``processed_plain_text`` ⇒ 用组件 data 兜底，
+    不然语音消息会因正文为空被整条跳过。
+    """
+    raw = message.get("raw_message")
+    if not isinstance(raw, list):
+        return ""
+    for component in raw:
+        if isinstance(component, dict) and component.get("type") == "voice":
+            data = component.get("data")
+            if isinstance(data, str) and data.strip():
+                return data.strip()
+    return ""
 
 
 def message_time(message: Dict[str, Any]) -> str:
@@ -296,10 +330,19 @@ class ReplyCollector:
         best = ""
         for quote in quotes or []:
             q = str(quote or "")
+            # ⚠️ 过短候选不能当"被引原文"：短台词常是普通历史消息，
+            #    拿它做前缀会把「我爱你。」误剥成「。」（2026-11-29 实测）。
+            if len(q) < MIN_QUOTE_PREFIX_LEN:
+                continue
             if q and text.startswith(q) and len(q) > len(best):
                 best = q
         if best:
-            return text[len(best):].strip(), best.strip()
+            remainder = text[len(best):].strip()
+            if remainder:
+                return remainder, best.strip()
+            # ⚠️ 正文和被引原文完全相同（或剥完只剩空白）⇒ 不是引用壳，
+            #    是**重复发言**（2026-11-29 实测：同一句测试词隔 20 分钟再发，
+            #    被上一轮的同文消息整条剥空 ⇒ 消息彻底丢失）。原样保留。
         return text, ""
 
     def _member_id_for(self, account: str) -> str:
@@ -421,7 +464,12 @@ class ReplyCollector:
                 self._seen.add(message_id)
                 text = message_text(message)
                 if not text:
+                    text = voice_component_text(message)
+                if not text:
                     continue
+                # ⚠️ 语音组件要在**剥引用之前**取好：剥引用可能把正文吃空
+                #    （见下），那时再取就晚了。
+                voice_uri = voice_data_uri(message, self._instance_root)
                 quoted = ""     # 被引原文（剥壳时填；存进 message.quote 给前端画引用块）
                 # 归属段：这条回复回应的是**哪一段**的投递
                 # ⚠️ 用 find_delivery_for_reply（多返回 turn_id / wave）⇒
@@ -444,8 +492,28 @@ class ReplyCollector:
                         )
                     )
                     text, quoted = self.strip_quoted_prefix(text, quotes)
-                    if not text:
-                        continue        # 剥完只剩引用 ⇒ 没有新正文可收
+                # ⚠️ TTS 语音与同轮文本回复**同文**（宿主 include_text=true）⇒
+                #    优先把音频挂到**最近**的同文回复行上，不新开重复气泡。
+                #    只认 5 分钟内、还没挂过语音的 reply 行 —— 更早的同文是新一轮
+                #    的正常重复（2026-11-29 实测：同样的测试词隔 20 分钟再发，
+                #    语音曾被错挂到老消息上、新的一轮反而消失），照常自成一格。
+                if voice_uri and text:
+                    existing_id = await self._ledger.run(
+                        self._ledger.find_recent_reply_id_for_voice, room_id, text
+                    )
+                    if existing_id:
+                        voice_id = f"voice_{message_id}"
+                        await self._ledger.run(
+                            self._ledger.save_voice, voice_id, voice_uri
+                        )
+                        await self._ledger.run(
+                            self._ledger.attach_voice, existing_id, voice_id
+                        )
+                        self._log.info(
+                            "[聊天室] 语音已挂到同文回复（message=%s）",
+                            existing_id[:24],
+                        )
+                        continue
                 segment_id = str((reply_delivery or {}).get("segment_id") or "")
                 if not segment_id:
                     # 没有对应的投递（可能是历史消息）⇒ 挂到房间的"未归属"段
@@ -478,7 +546,7 @@ class ReplyCollector:
                 # ⚠️ 语音（2026-11-28）：音频本体存 voice_blob 表、消息只挂 voice_id，
                 #    前端点播放时按需取（不进 bootstrap，多大都能听）。
                 #    每次 poll 都尝试 ⇒ 老消息被重新扫到时也能补上语音。
-                voice_uri = voice_data_uri(message, self._instance_root)
+                #    voice_uri 已在剥引用前取好（见上）。
                 if voice_uri:
                     voice_id = f"voice_{message_id}"
                     await self._ledger.run(

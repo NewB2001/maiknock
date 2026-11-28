@@ -3248,8 +3248,11 @@
     } else {
       bubble.textContent = message.content;
     }
-    // ⚠️ 语音（2026-11-28）：消息带 voice_id ⇒ 加一个播放器。
-    //    音频不在页面数据里（会撑爆加载）：点播放时现取（shell_voice API）。
+    // ⚠️ 语音（2026-11-28，2026-11-29 修）：消息带 voice_id ⇒ 加一个播放器。
+    //    音频不在页面数据里（会撑爆加载）：渲染时按需取一次（shell_voice 查询），
+    //    结果缓存在 window 上，翻页/重绘不重复请求。
+    //    ⚠️ 不能等 play 事件再取：<audio> 没有 src 时点播放不会触发 play 事件
+    //       ⇒ 旧版永远 0:00 / 0:00（实测 2026-11-29）。
     var voiceId = String(message.voice_id || "");
     if (voiceId) {
       var player = document.createElement("audio");
@@ -3257,22 +3260,48 @@
       player.controls = true;
       player.preload = "none";
       player.title = "麦麦的语音";
-      var loaded = false;
-      player.addEventListener("play", function () {
-        if (loaded) { return; }
-        loaded = true;
+      var voiceCache = window.__maiknockVoiceCache || (window.__maiknockVoiceCache = {});
+      var voiceLoading = false;
+      var voiceFailed = false;
+      var showVoiceFail = function () {
+        var fail = document.createElement("span");
+        fail.className = "voice-fail";
+        fail.textContent = "（语音加载失败，请看文字）";
+        bubble.appendChild(fail);
+      };
+      var loadVoice = function (autoplay) {
+        var cached = voiceCache[voiceId];
+        if (cached) {
+          if (!player.src) { player.src = cached; }
+          if (autoplay) { player.play().catch(function () {}); }
+          return;
+        }
+        if (voiceLoading || voiceFailed) { return; }
+        voiceLoading = true;
         window.maibot.query("voice", { voice_id: voiceId }).then(function (res) {
+          voiceLoading = false;
           if (res && res.ok && res.data_uri) {
+            voiceCache[voiceId] = res.data_uri;
             player.src = res.data_uri;
-            player.play().catch(function () {});
+            if (autoplay) { player.play().catch(function () {}); }
           } else {
-            var fail = document.createElement("span");
-            fail.textContent = "（语音加载失败，请看文字）";
-            bubble.appendChild(fail);
-            loaded = false;
+            voiceFailed = true;
+            showVoiceFail();
           }
-        }).catch(function () { loaded = false; });
+        }).catch(function () {
+          voiceLoading = false;
+          voiceFailed = true;
+          showVoiceFail();
+        });
+      };
+      // 点击/播放时兜底重试（正常情况下渲染时已取好）
+      player.addEventListener("play", function () {
+        if (!player.src) { loadVoice(true); }
       });
+      player.addEventListener("click", function () {
+        if (!player.src) { loadVoice(true); }
+      });
+      loadVoice(false);
       main.appendChild(player);
     }
     main.appendChild(bubble);

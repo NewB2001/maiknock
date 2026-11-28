@@ -34,6 +34,16 @@
             }
           }
         },
+        "voice": {
+          "api": "shell_voice",
+          "parameters": {
+            "voice_id": {
+              "type": "string",
+              "required": true,
+              "max_length": 128
+            }
+          }
+        },
         "private_threads": {
           "api": "shell_private_threads"
         },

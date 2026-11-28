@@ -1707,6 +1707,31 @@ class ChatroomLedger:
             row = conn.execute(sql, params).fetchone()
         return str(row[0]) if row else ""
 
+    def find_recent_reply_id_for_voice(
+        self, room_id: str, content: str, within_seconds: float = 300.0
+    ) -> Optional[str]:
+        """找房间里**最近几分钟内**还没挂语音的同文回复行（TTS 同文语音挂靠用）。
+
+        TTS 语音消息与同轮文本回复同文（include_text=true）⇒ 语音不必新开
+        重复气泡，挂到刚收的同文回复上即可。只认 ``within_seconds`` 内的行：
+        更早的同文是新一轮的正常重复，不能被挂上旧音频。找不到返回 None。
+        """
+        content = str(content or "").strip()
+        if not room_id or not content:
+            return None
+        cutoff = time.strftime(
+            "%Y-%m-%d %H:%M:%S", time.localtime(time.time() - float(within_seconds))
+        )
+        with self.read() as conn:
+            row = conn.execute(
+                "SELECT message_id FROM message"
+                " WHERE room_id = ? AND content = ? AND kind = 'reply'"
+                " AND (voice_id IS NULL OR voice_id = '') AND created_at >= ?"
+                " ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                (str(room_id), content, cutoff),
+            ).fetchone()
+        return str(row["message_id"]) if row else None
+
     def reply_quote_candidates(self, target_bot_id: str, room_id: str, limit: int = 20) -> List[str]:
         """这个 Bot 在这个房间里**可能被引用**的原文候选（剥回复引用壳用）。
 

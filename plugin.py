@@ -1006,8 +1006,22 @@ class MaiKnockPlugin(_CHATROOM_BASE, MaiBotPlugin):
         if not bool((cfg.get("collect") or {}).get("enabled", True)):
             logger.info("[MaiKnock][聊天室] 回收开关未开，不起回读循环")
             return
-        # ⚠️ instance_root：语音二进制被宿主清空时按 hash 去 data/voices 找原件
-        _instance_root = getattr(getattr(self.ctx, "paths", None), "data_dir", None)
+        # ⚠️ instance_root：语音二进制被宿主清空时按 hash 去 data/voices 找原件。
+        #    ⚠️ ctx.paths.data_dir 是**插件数据目录**（如 <实例根>/data/plugins/<id>），
+        #    **不是实例根** —— 直接当 instance_root 用会去
+        #    <插件数据目录>/data/voices 找文件 ⇒ 永远找不到 ⇒ 聊天室语音只剩文字
+        #    （2026-11-29 真机踩坑）。用 errorscan 同款规则推导真正的实例根。
+        _data_dir = getattr(getattr(self.ctx, "paths", None), "data_dir", None)
+        _instance_root = None
+        if _data_dir is not None:
+            try:
+                _instance_root = mk_chatroom.errorscan.instance_root_from_data_dir(
+                    Path(_data_dir)
+                )
+            except Exception:  # noqa: BLE001
+                _instance_root = None
+            if _instance_root is None:
+                _instance_root = Path(_data_dir)  # 推导失败 ⇒ 退回旧值
         collector = mk_chatroom.collector.ReplyCollector(
             self.ctx, self._chatroom_ledger, self._chatroom_bot_id,
             instance_root=_instance_root,

@@ -388,7 +388,10 @@ def test_ledger() -> None:
               f"实际 {strip(text, [relay])!r}")
         check("候选取最长匹配", strip(text, ["（这期间", relay]) == (body, relay))
         check("匹配不上就不动（不误伤）", strip(body, ["完全无关的原文"]) == (body, ""))
-        check("剥完为空 ⇒ 空串", strip(relay, [relay]) == ("", relay))
+        # 2026-11-29 语义变更：正文与被引原文**完全相同**不再是"纯引用"——
+        # 同文语音/重复发言曾被整条剥空丢消息（实测 03:36 整轮消失），原样保留。
+        check("剥完为空 ⇒ 原样保留（同文=重复发言，不是引用壳）",
+              strip(relay, [relay]) == (relay, ""))
         check("空候选不动", strip(text, []) == (text, ""))
 
         print("== 16. ★ 引用候选：投递正文 + 房间消息 ==")
