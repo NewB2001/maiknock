@@ -744,6 +744,63 @@ class ChatroomLedger:
                 )
         return out
 
+    def delete_private_threads_for_member(self, member_id: str) -> Dict[str, int]:
+        """物理删除某个「我的角色」名下的**全部私聊线程**（2026-11-28 补缺口）。
+
+        ⚠️ 为什么需要：私聊不建 room 行，删房间走不到私聊；以前删角色只清名单 +
+        宿主记忆库，聊天室自己的私聊对话一直堆在账本里（实测 110 条 / 8 线程）。
+        ⚠️ 线程归属判定**双保险**（跟 list_private_rooms 同源）：
+          ① 主：delivery.sender_member_id = member_id 的 room_id；
+          ② 兜底：segment 的 room_id 以 ``_<member_id>`` 结尾（防没有投递行的孤儿线程）。
+          两者取并集 ⇒ 不漏删，也不会误删别的角色（结尾带下划线前缀，精确匹配）。
+        ⚠️ 只删私聊（room_id LIKE 'private_%'），群聊房间数据一律不动。
+        ⚠️ voice_blob 是被 message.voice_id 引用的音频 ⇒ _delete message 前先收集 id，
+        随消息一起删（不留孤儿音频）。
+        """
+        mid = str(member_id or "")
+        if not mid:
+            return {}
+        with self.write() as conn:
+            # ① + ② 归属并集（只限 private_）
+            from_delivery = {
+                str(r[0]) for r in conn.execute(
+                    "SELECT DISTINCT room_id FROM delivery"
+                    " WHERE room_id LIKE 'private_%' AND sender_member_id = ?",
+                    (mid,),
+                ).fetchall()
+            }
+            from_segment = {
+                str(r[0]) for r in conn.execute(
+                    "SELECT DISTINCT room_id FROM segment"
+                    " WHERE room_id LIKE 'private_%' AND room_id LIKE ?",
+                    (f"%_{mid}",),
+                ).fetchall()
+            }
+            rooms = from_delivery | from_segment
+            counts: Dict[str, int] = {"threads": len(rooms), "messages": 0,
+                                      "segments": 0, "deliveries": 0, "voices": 0}
+            if not rooms:
+                return counts
+            # 收集要一起清的语音（删 message 前）
+            voice_ids: set[str] = set()
+            for rid in rooms:
+                for r in conn.execute(
+                    "SELECT voice_id FROM message WHERE room_id = ? AND voice_id != ''",
+                    (rid,),
+                ).fetchall():
+                    voice_ids.add(str(r[0]))
+            for rid in rooms:
+                counts["messages"] += int(conn.execute(
+                    "DELETE FROM message WHERE room_id = ?", (rid,)).rowcount or 0)
+                counts["segments"] += int(conn.execute(
+                    "DELETE FROM segment WHERE room_id = ?", (rid,)).rowcount or 0)
+                counts["deliveries"] += int(conn.execute(
+                    "DELETE FROM delivery WHERE room_id = ?", (rid,)).rowcount or 0)
+            for vid in voice_ids:
+                counts["voices"] += int(conn.execute(
+                    "DELETE FROM voice_blob WHERE voice_id = ?", (vid,)).rowcount or 0)
+            return counts
+
     def get_room(self, room_id: str) -> Optional[Dict[str, Any]]:
         with self.read() as conn:
             row = conn.execute(

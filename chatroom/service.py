@@ -942,6 +942,8 @@ class ChatroomService:
         """删除一个「我的角色」= 从舞台撤走 + 彻底遗忘（2026-11-27 用户拍板）。
 
         ① 聊天室账本：成员表 / 角色顺序 / 所有房间名单（可逆的部分）；
+        ①-b 私聊数据：该角色名下所有私聊线程（segment/message/delivery/voice）
+           **物理删**（2026-11-28 补缺口 —— 以前只清名单，私聊对话一直堆在账本里）；
         ② 宿主库：通讯录 + 聊天流 + 消息 + 长期记忆（**不可逆**：用户口径
            「删角色 = 彻底遗忘，删出孤儿数据还不如不删」）。
 
@@ -955,6 +957,7 @@ class ChatroomService:
             return {"ok": False, "error": "只能删除「我的角色」，Bot 群员不在这里管"}
 
         # ① 账本层：先算出身份再删（删了 member 就拿不到 account 了）
+        ledger = self._ledger()   # ①-b 私聊清理要用（补缺口 2026-11-28）
         account = str(member.get("account") or "")
         platform = str(member.get("platform") or DEFAULT_PLATFORM)
         display_name = str(member.get("display_name") or "")
@@ -963,6 +966,32 @@ class ChatroomService:
         for room in self._rooms:
             if member_id in room.get("member_ids", []):
                 room["member_ids"].remove(member_id)
+
+        # ①-b 私聊数据：物理删该角色名下所有私聊线程（群聊数据不碰）。
+        #     ⚠️ 失败不静默：报错到前端提示栏，但名单已经删了 ⇒ 必须让用户知道数据没清干净。
+        private_purge: Dict[str, Any] = {"ok": True, "skipped": True}
+        if ledger is not None:
+            try:
+                private_purge = {
+                    "ok": True, "skipped": False,
+                    **await ledger.run(ledger.delete_private_threads_for_member, member_id),
+                }
+            except Exception as exc:  # noqa: BLE001
+                private_purge = {"ok": False, "error": str(exc)}
+                err_text = f"删除角色「{display_name}」的私聊记录失败：{exc}"
+                try:
+                    import uuid
+                    await ledger.run(ledger.report_error, {
+                        "report_id": f"purge_{uuid.uuid4().hex[:16]}",
+                        "bot_id": str(getattr(self._plugin, "_chatroom_bot_id", "") or ""),
+                        "kind": "purge_failed",
+                        "task": "清理私聊记录",
+                        "message": err_text,
+                        "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                    })
+                except Exception:  # noqa: BLE001
+                    pass
+                _log.warning("[聊天室] %s", err_text)
 
         # ② 宿主层：彻底遗忘（遍历所有 Bot 实例的两张库）
         forget_report: Dict[str, Any] = {"ok": True, "skipped": True}
@@ -974,6 +1003,7 @@ class ChatroomService:
             "my_roles": self._my_role_list(),
             "rooms": self._rooms,
             "member_pool": [await self._resolve_member(item) for item in self._member_pool()],
+            "private_purge": private_purge,
             "forget": forget_report,
         }
 
