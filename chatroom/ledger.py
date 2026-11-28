@@ -2022,6 +2022,19 @@ class ChatroomLedger:
             "peer_order": lists.get("peers", []),
         }
 
+    def touch_bot_status(self, bot_id: str) -> bool:
+        """心跳打卡：只刷新 ``updated_at``，**不碰状态/头像/风格**。
+
+        页面据此判活：太久没打卡 ⇒ Bot 进程可能崩了（哪怕账本状态还写着 ready、
+        registry 的 desired_state 还是 running）。返回 True 表示确实更新了一行。
+        """
+        with self.write() as conn:
+            cur = conn.execute(
+                "UPDATE bot_status SET updated_at=? WHERE bot_id=?",
+                (_now(), str(bot_id)),
+            )
+        return bool(cur.rowcount)
+
     def get_bot_status(self, bot_id: str) -> Optional[Dict[str, Any]]:
         with self.read() as conn:
             row = conn.execute(

@@ -152,6 +152,27 @@ class MaimConnection:
         # ⚠️ 只在「连通性真的翻转」时触发，ping 成功不会重复写账本。
         self._on_connection_change: Optional[Callable[[bool, str], Any]] = None
         self._reported_connected: Optional[bool] = None
+        # 心跳打卡回调（2026-11-28）：每次 ping 成功触发，让上层刷新账本时间戳，
+        # 用于「进程崩了但没人点停止」的失联检测。与连通性翻转回调分开，
+        # 因为它每次心跳都要触发（翻转只在连/断时一次）。
+        self._on_heartbeat: Optional[Callable[[], Any]] = None
+
+    def set_heartbeat_callback(self, callback: Optional[Callable[[], Any]]) -> None:
+        """注册心跳打卡回调（每次 ping 成功触发，可同步可协程）。"""
+        self._on_heartbeat = callback
+
+    def _notify_heartbeat(self) -> None:
+        """心跳成功 ⇒ 通知上层打卡（不阻塞，异常忽略）。"""
+        callback = self._on_heartbeat
+        if callback is None:
+            return
+        try:
+            result = callback()
+            if asyncio.iscoroutine(result):
+                task = asyncio.create_task(result)
+                task.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)
+        except Exception as exc:  # noqa: BLE001
+            self._log.debug("[聊天室] 心跳打卡回调异常（忽略）：%r", exc)
 
     def set_connection_change_callback(self, callback: Optional[Callable[[bool, str], Any]]) -> None:
         """注册连接状态变化回调 ``callback(connected, last_error)``。
@@ -371,6 +392,7 @@ class MaimConnection:
             # ⚠️ 心跳失败同理：关掉旧连接，交给保活循环重建（否则句柄泄漏）
             await self._drop_ws()
             return False
+        self._notify_heartbeat()   # 心跳成功 ⇒ 打卡，证明进程还活着
         return True
 
 

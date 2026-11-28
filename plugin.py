@@ -898,6 +898,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, MaiBotPlugin):
         conn = pool.connection(self._chatroom_bot_id)
         if conn is not None:
             conn.set_connection_change_callback(self._chatroom_on_connection_change)
+            conn.set_heartbeat_callback(self._chatroom_on_heartbeat)
         conn = await pool.get(self._chatroom_bot_id)
         # ⚠️⚠️ **握手失败也要把「后台活儿」全起起来** ——
         #    插件的 on_load 比宿主的消息服务启动**早**（宿主要先把
@@ -1189,6 +1190,20 @@ class MaiKnockPlugin(_CHATROOM_BASE, MaiBotPlugin):
         except Exception:  # noqa: BLE001
             return None
         return bool(effective.get("enabled", True))
+
+    def _chatroom_on_heartbeat(self) -> None:
+        """网关心跳成功 ⇒ 在账本上打卡（只刷时间戳，不碰状态/头像）。
+
+        页面据此判活：某 Bot 太久没打卡 ⇒ 即使账本还写着 ready、registry 也写着
+        running，也当成「失联/进程崩了」⇒ 回显禁用。这是「中途停止运行」的兜底。
+        """
+        ledger = self._chatroom_ledger
+        if ledger is None or not self._chatroom_bot_id:
+            return
+        try:
+            ledger.touch_bot_status(self._chatroom_bot_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("[MaiKnock][聊天室] 心跳打卡失败（忽略）：%r", exc)
 
     async def _chatroom_on_connection_change(self, connected: bool, error: str) -> None:
         """网关连通性翻转时回调（连上 / 断开各一次）。

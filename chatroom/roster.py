@@ -25,7 +25,13 @@
 """
 from __future__ import annotations
 
+import time
 from typing import Any, Dict, Iterable, List, Optional
+
+#: 心跳失联阈值（秒）：网关每 60s ping 一次并打卡，超过这个时长没打卡
+#: ⇒ 判定 Bot 进程可能已经崩了（哪怕 registry 的 desired_state 还是 running、
+#:   账本状态还写着 ready）。取 150s = 2.5 个心跳周期，留足网络抖动余量。
+HEARTBEAT_STALE_SECONDS = 150.0
 
 # ── 四态词表（与页面 webui/index.html 的 STATUS_TEXT 对齐）────────────
 STATUS_READY = "ready"              # 可接入
@@ -57,6 +63,24 @@ _SEVERITY = {
 def status_label(status: str) -> str:
     """状态 → 中文标签。"""
     return STATUS_LABELS.get(str(status or ""), STATUS_LABELS[STATUS_UNKNOWN])
+
+
+def is_heartbeat_stale(updated_at: str, *, now: Optional[float] = None) -> bool:
+    """账本状态太久没更新 ⇒ 判定失联（进程可能崩了）。
+
+    - ``updated_at`` 形如 ``"2026-11-28 16:05:28"``（本地时间，跟 ledger._now 同格式）；
+    - 空值 / 解析失败 ⇒ 返回 False（**不误伤**：老账本没这列时不该一律判死）。
+    - 只在账本状态声称"可用"时才有意义 —— 调用方自己决定怎么用。
+    """
+    raw = str(updated_at or "").strip()
+    if not raw:
+        return False
+    try:
+        ts = time.mktime(time.strptime(raw[:19], "%Y-%m-%d %H:%M:%S"))
+    except (ValueError, OverflowError):
+        return False
+    current = float(now if now is not None else time.time())
+    return (current - ts) > HEARTBEAT_STALE_SECONDS
 
 
 def is_selectable(status: str) -> bool:
@@ -116,6 +140,18 @@ def build_roster(
         running = str(bot.get("desired_state") or "").strip().lower() == "running"
         handshake_ok = row.get("handshake_ok")
         style_fixed = row.get("style_fixed")
+
+        # ⚠️⚠️ **失联兜底**（2026-11-28）：进程崩了但没人点「停止」时，
+        #    registry 的 desired_state 还是 running、账本也停在最后的 ready ⇒
+        #    单看那两处会误判「可用」。心跳打卡停了 ⇒ updated_at 变旧 ⇒ 判 stopped。
+        #    ⚠️ 只对「账本声称 ready」的 Bot 覆盖 —— 本来就已不可用
+        #    （gateway_off/stopped/unknown）的不需要这道判据，避免误伤刚启动还没打卡的。
+        stale = False
+        if running and handshake_ok is True and style_fixed is not False:
+            stale = is_heartbeat_stale(str(row.get("updated_at") or ""))
+        if stale:
+            running = False  # 走 compute_status 的「registry 里但没在跑」分支 ⇒ stopped
+
         status = compute_status(
             in_registry=True,
             running=running,
@@ -132,7 +168,9 @@ def build_roster(
                 "status_label": status_label(status),
                 "selectable": is_selectable(status),
                 "style_fixed": style_fixed,
-                "detail": str(row.get("detail") or ""),
+                "detail": ("心跳超时，进程可能已停止（约 "
+                           + str(int(HEARTBEAT_STALE_SECONDS)) + "s 未响应）"
+                           if stale else str(row.get("detail") or "")),
                 "reported": bool(row),
             }
         )
