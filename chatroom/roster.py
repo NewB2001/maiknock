@@ -30,10 +30,12 @@ from typing import Any, Dict, Iterable, List, Optional
 
 #: 心跳失联阈值（秒）：网关每 30s ping 一次并打卡，超过这个时长没打卡
 #: ⇒ 判定 Bot 进程可能已经崩了（哪怕 registry 的 desired_state 还是 running、
-#:   账本状态还写着 ready）。用户拍板取 60s = 2 个心跳周期（检测更快）。
-#: ⚠️ 余量只有一次心跳的时长：网络抖动 / 事件循环短暂卡顿时可能误判，
-#:    恢复打卡后会自动解禁（页面 8s 轮询），属于可自愈的短暂误报。
-HEARTBEAT_STALE_SECONDS = 60.0
+#:   账本状态还写着 ready）。用户拍板取 90s = 3 个心跳周期：
+#:    60s（2 周期）容错只剩一次心跳，事件循环卡顿时容易误判；
+#:    90s 能扛住连丢 2 次或一次较长卡顿，检测只慢 30 秒。
+#: ⚠️ 仍可能在长时间卡顿时误判，但恢复打卡后会自动解禁（页面 8s 轮询），
+#:    属于可自愈的短暂误报。
+HEARTBEAT_STALE_SECONDS = 90.0
 
 # ── 四态词表（与页面 webui/index.html 的 STATUS_TEXT 对齐）────────────
 STATUS_READY = "ready"              # 可接入
