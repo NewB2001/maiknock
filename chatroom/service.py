@@ -36,7 +36,7 @@ from .mock_data import (
 from .errorscan import describe_report
 from .hostinfo import bot_working_dir, read_bot_config, read_bots
 from .identity import DEFAULT_PLATFORM, account_of, session_id_for_private, virtual_group_id
-from .roster import build_roster
+from .roster import build_roster, is_selectable
 from . import export as export_mod, formation, forget, narrator
 
 _log = logging.getLogger("plugin.maiknock.webui_companion")
@@ -1700,6 +1700,38 @@ class ChatroomService:
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": str(exc)}
         return {"ok": True, "acked": count}
+
+    async def shell_bot_status(self) -> Dict[str, Any]:
+        """页面轮询用的**轻量 Bot 可用性快照**（只带状态，不碰大 payload）。
+
+        判据直接复用 roster.is_selectable：
+        ``ready`` / ``style_unfixed`` ⇒ available，其余（``stopped`` /
+        ``gateway_off`` / ``unknown``）⇒ 不可用。页面据此给私聊对象行、
+        群员行加禁用样式，并把所属聊天/剧本窗口灰掉。
+
+        - **real 模式**：从 _managed_bot_list（含四态）取，按 peer_member_id 对应；
+        - **mock 模式**：managed_bots 没带状态 ⇒ 从成员池里按 member_id 兜底取
+          （mock 数据里 Bot 成员自带 status）。取不到就当可用，不误伤。
+        """
+        managed = await self._managed_bot_list()
+        pool = self._member_map()
+        items = []
+        for bot in managed:
+            peer_id = str(bot.get("peer_member_id") or "")
+            status = str(bot.get("status") or "")
+            if not status:
+                member = pool.get(peer_id) or {}
+                status = str(member.get("status") or "")
+            items.append(
+                {
+                    "bot_id": str(bot.get("bot_id") or ""),
+                    "peer_member_id": peer_id,
+                    "status": status,
+                    "status_label": str(bot.get("status_label") or STATUS_LABELS.get(status, "")),
+                    "available": is_selectable(status) if status else True,
+                }
+            )
+        return {"ok": True, "bots": items}
 
     # ---- real 模式：排阵 + 建轮 + 投递（台词与旁白共用）-------------------
 

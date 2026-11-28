@@ -423,3 +423,12 @@ class ChatroomApiMixin:
             return {"ok": False, "error": "没有这条语音"}
         return {"ok": True, "data_uri": data_uri}
 
+    @API(
+        "shell_bot_status",
+        description="页面轮询用的轻量 Bot 可用性快照（含四态，用于禁用不可用 Bot 的窗口）",
+        version="1",
+    )
+    async def shell_bot_status(self) -> Dict[str, Any]:
+        """返回每个受管 Bot 的状态 / available（页面 8 秒轮询一次，自动解禁）。"""
+        return await self._svc_call("shell_bot_status")
+

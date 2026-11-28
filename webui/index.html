@@ -304,6 +304,15 @@
   .memberlist li.is-clickable { cursor: pointer; }
   .memberlist li.is-clickable:hover { background: var(--soft); border-radius: 10px; }
 
+  /* Bot 不可用（2026-11-28）：微微红色背景的禁用行，点击不再切走 */
+  .memberlist li.is-unavailable,
+  .memberlist li.is-unavailable:hover {
+    background: rgba(214, 82, 82, .14);
+    border-radius: 10px;
+    cursor: not-allowed;
+  }
+  .memberlist li.is-unavailable .member-name { opacity: .65; }
+
   .avatar {
     width: 28px;
     height: 28px;
@@ -670,6 +679,10 @@
 
   /* 空态禁用（2026-11-26 用户拍板）：无房间/无私聊对象时整个「消息发送+剧本」窗口不可交互 */
   .composer.is-disabled { pointer-events: none; opacity: .55; }
+
+  /* Bot 不可用（2026-11-28）：所属聊天窗口 + 剧本窗口整块禁用（半透明 + 不可交互）。
+     ⚠️ 聊天窗口也禁 —— 用户明确要求「直到恢复正常」才可再用。 */
+  .stage.is-unavailable, .composer.is-unavailable { pointer-events: none; opacity: .45; }
   /* 等待 Bot 回复：只让当前窗口的输入变灰，切换入口照常可点 */
   .script-rows.is-readonly, .script[readonly] { opacity: .5; }
 
@@ -1241,6 +1254,46 @@
     style_unfixed: "风格未固化"
   };
 
+  // ── Bot 可用性（2026-11-28）────────────────────────────────────────────
+  // 判据跟后端 roster.is_selectable 对齐：ready / style_unfixed 可用，
+  // stopped / gateway_off / unknown 不可用。风格未固化只提示不拦。
+  var AVAILABLE_STATUSES = { ready: 1, style_unfixed: 1 };
+  function botAvailable(status) {
+    var s = String(status || "");
+    if (!s) { return true; }               // 没状态信息 ⇒ 不误伤（mock / 老账本）
+    return !!AVAILABLE_STATUSES[s];
+  }
+  // 从受管名单里按 peer_member_id 找这个 Bot 的可用性快照（轮询会更新它）
+  function managedBotById(peerMemberId) {
+    for (var i = 0; i < (state.managedBots || []).length; i += 1) {
+      if (state.managedBots[i].peer_member_id === peerMemberId) { return state.managedBots[i]; }
+    }
+    return null;
+  }
+  function isPeerUnavailable(peerMemberId) {
+    var managed = managedBotById(peerMemberId);
+    if (managed && managed.status) { return !botAvailable(managed.status); }
+    var member = memberById(peerMemberId);
+    if (member && member.status) { return !botAvailable(member.status); }
+    return false;
+  }
+  // 群房间里是否有不可用 Bot（已登记在成员池、kind=bot）
+  function roomHasUnavailableBot() {
+    return botMembers().some(function (m) { return !botAvailable(m.status); });
+  }
+  // 统一刷新两处窗口的禁用态：私聊看当前对方，群聊看当前房间。
+  // 左栏列表不在这里动 —— 列表始终可点，才能切到别的 Bot 逃离禁用态。
+  function updateWindowDisabled() {
+    ["private-view", "composer-private"].forEach(function (id) {
+      var el = $(id);
+      if (el) { el.classList.toggle("is-unavailable", isPeerUnavailable(state.currentPeerId)); }
+    });
+    ["stage-view", "composer"].forEach(function (id) {
+      var el = $(id);
+      if (el) { el.classList.toggle("is-unavailable", roomHasUnavailableBot()); }
+    });
+  }
+
   function memberById(id) {
     for (var i = 0; i < state.memberPool.length; i += 1) {
       if (state.memberPool[i].member_id === id) { return state.memberPool[i]; }
@@ -1585,6 +1638,7 @@
     buildAddRow("member-add-row", "pick", null, function (args) {
       memberAction("add_member", args);
     });
+    updateWindowDisabled();   // 群员变化后同步「聊天 + 剧本」窗口禁用态
   }
 
   // 换头像：选图 → canvas 缩到 128×128 → JPEG → **data URI 直接交给插件**
@@ -1708,6 +1762,14 @@
 
   function memberRow(member, isBot) {
     var li = document.createElement("li");
+
+    // Bot 不可用（2026-11-28）：整行微微红底 + 悬浮提示「当前角色不可用」。
+    // ⚠️ 只标样式，不禁用「替换/删除」按钮 —— 得能把不可用 Bot 移出房间。
+    var unavailable = isBot && !botAvailable(member.status);
+    if (unavailable) {
+      li.classList.add("is-unavailable");
+      li.title = "当前角色不可用";
+    }
 
     // 头像：我方角色可点（**上传图片**）；Bot 的头像来自它自己的配置，只读
     var avatar = document.createElement("button");
@@ -3269,7 +3331,7 @@
         display_name: managed.peer_name || full.display_name || managed.bot_name || "未命名 Bot",
         bot_name: managed.bot_name || "",
         avatar: full.avatar || "🤖",
-        status: full.status || "",
+        status: managed.status || full.status || "",
         last: lastChatTime(managed.peer_member_id)
       };
     });
@@ -3287,9 +3349,10 @@
     var currentPeer = state.currentPeerId;
     bots.forEach(function (peer) {
       var li = document.createElement("li");
-      li.className = "is-clickable";
+      var unavailable = !botAvailable(peer.status);
+      li.className = unavailable ? "is-unavailable" : "is-clickable";
       if (peer.member_id === currentPeer) { li.className += " is-current"; }
-      li.title = "点一下切到这个私聊";
+      li.title = unavailable ? "当前角色不可用" : "点一下切到这个私聊";
 
       var avatar = document.createElement("div");
       avatar.className = "avatar is-bot";
@@ -3309,9 +3372,13 @@
       text.appendChild(sub);
       li.appendChild(text);
 
-      li.onclick = function () { switchPeer(peer.member_id); };
+      // 不可用的 Bot：整行标红、提示改文案、点不动（左栏其他 Bot 照常可切）
+      if (!unavailable) {
+        li.onclick = function () { switchPeer(peer.member_id); };
+      }
       box.appendChild(li);
     });
+    updateWindowDisabled();   // 私聊对象列表变化后同步「聊天 + 消息发送」窗口禁用态
   }
 
   /* ── 提交一幕（群聊）──────────────────────────────────── */
@@ -4206,6 +4273,38 @@
     }
   }
 
+  // 轮询 Bot 可用性（2026-11-28）：恢复后可自动解禁，不用手动刷新。
+  // ⚠️ 只在状态**真的变了**才重绘 —— 避免每隔 8 秒冲掉用户在聊天窗口的滚动位置。
+  async function pollBotStatus() {
+    try {
+      var data = await window.maibot.query("bot_status");
+      var fresh = (data && data.bots) || [];
+      if (!fresh.length) { return; }
+      var changed = false;
+      fresh.forEach(function (b) {
+        var pid = String(b.peer_member_id || "");
+        var managed = managedBotById(pid);
+        if (managed && String(managed.status || "") !== String(b.status || "")) {
+          managed.status = b.status || "";
+          changed = true;
+        }
+        var member = memberById(pid);
+        if (member && String(member.status || "") !== String(b.status || "")) {
+          member.status = b.status || "";
+          changed = true;
+        }
+      });
+      if (changed) {
+        renderPrivatePeers();   // 内部会刷私聊窗口禁用态
+        renderMembers();        // 内部会刷群聊窗口禁用态
+        renderTimeline();
+        renderPrivate();
+      }
+    } catch (error) {
+      /* 轮询失败不打扰用户（可能是插件重载中） */
+    }
+  }
+
   function clearPrivateError() {
     clearNotice($("private-script-error"));
   }
@@ -4420,6 +4519,7 @@
       if (state.errorTimer) { clearInterval(state.errorTimer); }
       state.errorTimer = setInterval(function () {
         pollErrors();
+        pollBotStatus();   // Bot 可用性：恢复后自动解禁（仅状态变化时才重绘）
         // 等待期由 pollRealBeat 每 2s 拉，这里只兜底「收尾后」的空窗；
         // 15s 一次避免跟 worker 的插件→宿主 RPC 抢 IPC 通道（实测重叠会超时）。
         if (!state.turn && state.currentRoomId) { loadRoomTimeline(state.currentRoomId); }
