@@ -148,6 +148,36 @@ class MaimConnection:
         self._last_error: str = ""
         self._keepalive_interval = float(keepalive_interval)
         self._keepalive_task: Optional[asyncio.Task] = None
+        # 连接状态变化回调（2026-11-28）：连上/断开时通知上层重写账本状态。
+        # ⚠️ 只在「连通性真的翻转」时触发，ping 成功不会重复写账本。
+        self._on_connection_change: Optional[Callable[[bool, str], Any]] = None
+        self._reported_connected: Optional[bool] = None
+
+    def set_connection_change_callback(self, callback: Optional[Callable[[bool, str], Any]]) -> None:
+        """注册连接状态变化回调 ``callback(connected, last_error)``。
+
+        回调可以是同步函数或协程；网关只负责调用，不 await（在 connect/ping
+        路径里 await 上层回调会把 IPC 调用卷进 websocket 心跳，容易互相拖死）。
+        """
+        self._on_connection_change = callback
+
+    def _notify_connection_change(self) -> None:
+        """连通性翻转时通知上层（连上 / 断开各一次，中间 ping 不触发）。"""
+        now = bool(self._connected)
+        if self._reported_connected == now:
+            return
+        self._reported_connected = now
+        callback = self._on_connection_change
+        if callback is None:
+            return
+        try:
+            result = callback(now, str(self._last_error or ""))
+            # 协程回调：起独立任务，不阻塞连接路径
+            if asyncio.iscoroutine(result):
+                task = asyncio.create_task(result)
+                task.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)
+        except Exception as exc:  # noqa: BLE001
+            self._log.debug("[聊天室] 连接变化回调异常（忽略）：%r", exc)
 
     # ---- 状态 ----
 
@@ -187,6 +217,7 @@ class MaimConnection:
         """
         ws, self._ws = self._ws, None
         self._connected = False
+        self._notify_connection_change()   # 断开 ⇒ 账本要写「不可用」
         if ws is None:
             return
         try:
@@ -232,6 +263,7 @@ class MaimConnection:
         self._connected = True
         self._last_error = ""
         self._log.info("[聊天室] 已连上 Bot %s 的消息网关（%s）", self.bot_id[:12], self.endpoint())
+        self._notify_connection_change()   # 连上 ⇒ 账本要写「可用」（恢复自动解禁的关键）
         return True
 
     async def close(self) -> None:

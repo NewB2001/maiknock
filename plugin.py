@@ -891,6 +891,13 @@ class MaiKnockPlugin(_CHATROOM_BASE, MaiBotPlugin):
         pool = mk_chatroom.GatewayPool(host="127.0.0.1", port=port)
         pool.set_api_key(self._chatroom_bot_id, api_key)
         self._chatroom_gateway = pool
+        # ⚠️⚠️ **连接状态变化 ⇒ 立刻重写账本**（2026-11-28 恢复机制的根因修复）：
+        #    以前只在初始化报一次状态，保活循环后来重连成功了也没人改账本 ⇒
+        #    二号明明连上了，账本还停在 403 的 gateway_off ⇒ 页面一直禁用。
+        #    现在连上/断开都会回调这里重写状态，前端轮询读到 ready 就会自动解禁。
+        conn = pool.connection(self._chatroom_bot_id)
+        if conn is not None:
+            conn.set_connection_change_callback(self._chatroom_on_connection_change)
         conn = await pool.get(self._chatroom_bot_id)
         # ⚠️⚠️ **握手失败也要把「后台活儿」全起起来** ——
         #    插件的 on_load 比宿主的消息服务启动**早**（宿主要先把
@@ -1182,6 +1189,19 @@ class MaiKnockPlugin(_CHATROOM_BASE, MaiBotPlugin):
         except Exception:  # noqa: BLE001
             return None
         return bool(effective.get("enabled", True))
+
+    async def _chatroom_on_connection_change(self, connected: bool, error: str) -> None:
+        """网关连通性翻转时回调（连上 / 断开各一次）。
+
+        ⚠️ 从回调里重写账本状态：连上 ⇒ ready（页面自动解禁），断开 ⇒ gateway_off。
+        ⚠️ 刻意**不 await** 复杂操作，只调现成的 _chatroom_report_status（它读实时
+        连接状态 + 风格 + 头像，写一个状态行），避免拖慢保活心跳。
+        """
+        logger.info(
+            "[MaiKnock][聊天室] 网关连通性变化（Bot %s）：%s ⇒ 重写接入状态",
+            self._chatroom_bot_id[:12], "已连上" if connected else ("断开：" + (error or "未知")),
+        )
+        await self._chatroom_report_status()
 
     async def _chatroom_report_status(self) -> None:
         """把**本实例**的接入状态写进共享账本（各 Bot 自报，中控汇总）。"""
