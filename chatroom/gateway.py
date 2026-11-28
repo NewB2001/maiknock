@@ -133,7 +133,7 @@ class MaimConnection:
         port: int = 8001,
         platform: str = DEFAULT_PLATFORM,
         log: Optional[logging.Logger] = None,
-        keepalive_interval: float = 60.0,
+        keepalive_interval: float = 30.0,
     ) -> None:
         self.bot_id = str(bot_id)
         self.api_key = str(api_key)

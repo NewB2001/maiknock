@@ -28,10 +28,12 @@ from __future__ import annotations
 import time
 from typing import Any, Dict, Iterable, List, Optional
 
-#: 心跳失联阈值（秒）：网关每 60s ping 一次并打卡，超过这个时长没打卡
+#: 心跳失联阈值（秒）：网关每 30s ping 一次并打卡，超过这个时长没打卡
 #: ⇒ 判定 Bot 进程可能已经崩了（哪怕 registry 的 desired_state 还是 running、
-#:   账本状态还写着 ready）。取 150s = 2.5 个心跳周期，留足网络抖动余量。
-HEARTBEAT_STALE_SECONDS = 150.0
+#:   账本状态还写着 ready）。用户拍板取 60s = 2 个心跳周期（检测更快）。
+#: ⚠️ 余量只有一次心跳的时长：网络抖动 / 事件循环短暂卡顿时可能误判，
+#:    恢复打卡后会自动解禁（页面 8s 轮询），属于可自愈的短暂误报。
+HEARTBEAT_STALE_SECONDS = 60.0
 
 # ── 四态词表（与页面 webui/index.html 的 STATUS_TEXT 对齐）────────────
 STATUS_READY = "ready"              # 可接入

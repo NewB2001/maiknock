@@ -47,8 +47,8 @@ def main() -> int:
     print("== 1. 心跳超时判据 ==")
     now = time.time()
     check("刚打卡不算失联", not is_heartbeat_stale(stamp(5), now=now))
-    check("阈值内不算失联", not is_heartbeat_stale(stamp(60), now=now))
-    check("超阈值算失联", is_heartbeat_stale(stamp(200), now=now))
+    check("阈值内不算失联", not is_heartbeat_stale(stamp(45), now=now))
+    check("超阈值算失联", is_heartbeat_stale(stamp(90), now=now))
     check("空时间不误伤", not is_heartbeat_stale("", now=now))
     check("乱格式不误伤", not is_heartbeat_stale("not-a-time", now=now))
 
