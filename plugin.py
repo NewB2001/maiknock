@@ -1034,9 +1034,8 @@ class MaiKnockPlugin(_CHATROOM_BASE, MaiBotPlugin):
                 if getattr(self, "_chatroom_api_busy", 0) > 0:
                     continue
                 sessions = await self._chatroom_room_sessions_async()
-                if sessions:
-                    collector.set_sessions(sessions)
-                    await collector.poll()
+                collector.set_sessions(sessions)
+                await collector.poll()
                 # ⚠️ **阀门收口**（㉚）：聊天室管的全部会话里，没有在途台词投递的 ⇒ 关阀
                 #    （查看频率回 0，自说自话不再触发）。必须传**全集**——否则插件重载后
                 #    阀门不知道有哪些会话，宿主侧乘数停在默认 1.0，自言自语关不掉。
@@ -1131,9 +1130,17 @@ class MaiKnockPlugin(_CHATROOM_BASE, MaiBotPlugin):
         ledger = self._chatroom_ledger
         if watcher is None or ledger is None:
             return
+        last_prune = 0.0
         while True:
             try:
                 await asyncio.sleep(5.0)
+                now = time.monotonic()
+                if now - last_prune >= 3600.0:
+                    try:
+                        await ledger.run(ledger.prune_error_reports)
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning("[聊天室] 清理过期故障摘要失败：%r", exc)
+                    last_prune = now
                 session_ids = self._chatroom_session_ids()
                 watcher.poll(ledger, session_ids=session_ids or None)
             except asyncio.CancelledError:

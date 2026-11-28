@@ -24,6 +24,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sqlite3
@@ -41,6 +42,12 @@ DELIVERY_DELIVERED = "delivered"
 DELIVERY_COLLECTED = "collected"
 DELIVERY_TIMEOUT = "timeout"
 DELIVERY_CANCELLED = "cancelled"
+
+#: 持久化故障摘要治理：同类错误聚合，30 分钟无复发后退出醒目提示，14 天过期。
+ERROR_NOTICE_QUIET_SECONDS = 30 * 60
+ERROR_NOTICE_RETENTION_SECONDS = 14 * 24 * 60 * 60
+ERROR_NOTICE_MAX_ROWS = 200
+ERROR_NOTICE_OVERFLOW_ID = "__error_notice_overflow__"
 
 #: 旁白成员的固定 member_id（与 `mock_data.NARRATOR` 同一份真源，别抄字面量）
 NARRATOR_MEMBER_ID = str(NARRATOR["member_id"])
@@ -188,28 +195,29 @@ SCHEMA: Tuple[str, ...] = (
     # ── 各 Bot 自报的接入状态（接入校验的握手层 / 风格层）──────────────
     # ⚠️ **每个实例只写自己那一行** —— 别的 Bot 的 api_key 不在本进程里，
     #    也就没法替别人测握手；中控把各行合起来算四态。
-    # ── 错误报告（429 限流等硬错误，**不许默默出错**）──────────────────
-    # ⚠️ 每个 Bot 的插件实例只扫**自己实例**的 llm_error 快照目录，
-    #    扫到就往这张表写一行；中控从账本汇总推给前端 ⇒
-    #    二号出的问题，一号的中控也看得见。
+    # ── 故障摘要（按指纹聚合；不是逐快照日志）──────────────────────────
+    # 每实例扫自己的 llm_error 快照，摘要按指纹写入共享账本；中控汇总展示。
     """
     CREATE TABLE IF NOT EXISTS error_report (
-        report_id    TEXT PRIMARY KEY,      -- 快照文件名（天然唯一，可去重）
-        bot_id       TEXT NOT NULL DEFAULT '',
-        bot_name     TEXT NOT NULL DEFAULT '',
-        kind         TEXT NOT NULL DEFAULT '',   -- rate_limit | upstream_error | empty_reply
-        status_code  INTEGER NOT NULL DEFAULT 0,
-        provider     TEXT NOT NULL DEFAULT '',
-        model        TEXT NOT NULL DEFAULT '',
-        task         TEXT NOT NULL DEFAULT '',
-        room_id      TEXT NOT NULL DEFAULT '',
-        session_id   TEXT NOT NULL DEFAULT '',
-        message      TEXT NOT NULL DEFAULT '',
-        created_at   TEXT NOT NULL DEFAULT '',
-        acked        INTEGER NOT NULL DEFAULT 0   -- 前端读过一次就置 1
+        report_id        TEXT PRIMARY KEY,      -- 稳定故障指纹
+        bot_id           TEXT NOT NULL DEFAULT '',
+        bot_name         TEXT NOT NULL DEFAULT '',
+        kind             TEXT NOT NULL DEFAULT '',
+        status_code      INTEGER NOT NULL DEFAULT 0,
+        provider         TEXT NOT NULL DEFAULT '',
+        model            TEXT NOT NULL DEFAULT '',
+        task             TEXT NOT NULL DEFAULT '',
+        room_id          TEXT NOT NULL DEFAULT '',
+        session_id       TEXT NOT NULL DEFAULT '',
+        message          TEXT NOT NULL DEFAULT '',
+        created_at       TEXT NOT NULL DEFAULT '', -- first_seen
+        acked            INTEGER NOT NULL DEFAULT 0, -- 旧版遗留列；新版本不读写
+        last_seen        TEXT NOT NULL DEFAULT '',
+        occurrence_count INTEGER NOT NULL DEFAULT 1,
+        error_type       TEXT NOT NULL DEFAULT ''
     )
     """,
-    "CREATE INDEX IF NOT EXISTS idx_error_report_ack ON error_report(acked, created_at)",
+    "DROP INDEX IF EXISTS idx_error_report_ack",
     """
     CREATE TABLE IF NOT EXISTS bot_status (
         bot_id       TEXT PRIMARY KEY,
@@ -268,6 +276,11 @@ MIGRATIONS: Dict[str, Dict[str, str]] = {
         "turn_id": "TEXT NOT NULL DEFAULT ''",
         "wave": "INTEGER NOT NULL DEFAULT 0",
     },
+    "error_report": {
+        "last_seen": "TEXT NOT NULL DEFAULT ''",
+        "occurrence_count": "INTEGER NOT NULL DEFAULT 1",
+        "error_type": "TEXT NOT NULL DEFAULT ''",
+    },
 }
 
 
@@ -298,6 +311,39 @@ def _ensure_columns(conn: sqlite3.Connection, table: str, columns: Dict[str, str
 def _now() -> str:
     """本地时刻字符串（排序与显示用；不是 epoch）。"""
     return time.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _normalise_error_time(value: Any) -> str:
+    """把快照时间归一成可按字典序比较的本地秒级时刻。"""
+    raw = str(value or "").strip().replace("T", " ")[:19]
+    try:
+        time.strptime(raw, "%Y-%m-%d %H:%M:%S")
+        return raw
+    except (TypeError, ValueError, OverflowError):
+        return _now()
+
+
+def _error_fingerprint(report: Dict[str, Any]) -> str:
+    """同一 Bot/任务/上游错误合并为一个稳定摘要，不把每个快照变成一行。"""
+    message = " ".join(str(report.get("message") or "").lower().split())
+    signature = [
+        str(report.get("bot_id") or report.get("bot_name") or "").strip().lower(),
+        str(report.get("kind") or "").strip().lower(),
+        str(int(report.get("status_code") or 0)),
+        str(report.get("error_type") or "").strip().lower(),
+        str(report.get("provider") or "").strip().lower(),
+        str(report.get("model") or "").strip().lower(),
+        str(report.get("task") or "").strip().lower(),
+        "" if report.get("error_type") else message[:160],
+    ]
+    raw = json.dumps(signature, ensure_ascii=False, separators=(",", ":"))
+    return "evt_" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:40]
+
+
+def _error_time_minus(seconds: float, now: Any = None) -> str:
+    normalized = _normalise_error_time(now or _now())
+    epoch = time.mktime(time.strptime(normalized, "%Y-%m-%d %H:%M:%S")) - float(seconds)
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(epoch))
 
 
 def _now_minus(seconds: float) -> str:
@@ -458,11 +504,14 @@ class ChatroomLedger:
             added = _ensure_columns(conn, table, columns)
             if added:
                 self._log_migration(table, added)
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_error_report_last_seen ON error_report(last_seen)")
+        conn.execute("UPDATE error_report SET last_seen=created_at WHERE last_seen=''")
         self._conn = conn
         # ⚠️⚠️ **自愈：修掉历史上被写坏的 config_json**（存/取不对称的遗留）。
         #    坏掉的行可能有几百 MB ⇒ 库文件涨到 GB 级 ⇒ 页面读账本直接超时。
         #    这里是**唯一**该做清理的地方：进程启动时跑一次，不在热路径上。
         self._repair_config_json()
+        self.prune_error_reports()
         # ⚠️ **修完行还要把空间还回去**（VACUUM）——
         #    修好的行只占几 KB，但**文件不会自己缩**（释放的页还在 freelist 里）
         #    ⇒ 1.6 GB 的库文件会一直占着磁盘。
@@ -1353,6 +1402,8 @@ class ChatroomLedger:
             rows = conn.execute(
                 "SELECT * FROM delivery WHERE target_bot_id = ? AND state = ?"
                 " AND delivered_at != '' AND delivered_at >= ?"
+                " AND sender_account NOT LIKE 'peer.%'"
+                " AND substr(delivery_id,1,5) != 'peer_'"
                 " ORDER BY seq",
                 (target_bot_id, DELIVERY_TIMEOUT, cutoff),
             ).fetchall()
@@ -1377,6 +1428,16 @@ class ChatroomLedger:
                 "UPDATE delivery SET state = ?, collected_at = ? WHERE delivery_id = ?",
                 (DELIVERY_COLLECTED, _now(), delivery_id),
             )
+
+    def cancel_pending_peer_delivery(self, delivery_id: str, target_bot_id: str) -> bool:
+        """只收口目标 Bot 的旧版 peer 待发单，不动真实台词或其他 Bot。"""
+        with self.write() as conn:
+            cur = conn.execute(
+                "UPDATE delivery SET state = ? WHERE delivery_id = ? AND target_bot_id = ?"
+                " AND state = ? AND (sender_account LIKE 'peer.%' OR substr(delivery_id,1,5) = 'peer_')",
+                (DELIVERY_CANCELLED, delivery_id, target_bot_id, DELIVERY_PENDING),
+            )
+            return bool(cur.rowcount)
 
     def mark_wave_answered(self, turn_id: str, wave: int, target_bot_id: str) -> int:
         """把这个 Bot 在（本轮 × 本波）里**其余还没收口的投递**一起标 collected。
@@ -1480,60 +1541,126 @@ class ChatroomLedger:
                 ),
             )
 
-    # ── 错误报告（429 等硬错误）────────────────────────────────────
+    # ── 故障摘要（按稳定指纹合并，带静默期/保留期/容量上限）──────────
 
     def report_error(self, report: Dict[str, Any]) -> bool:
-        """登记一条错误报告。**按 report_id 去重**（同一个快照不重复报）。
+        """登记一次故障观察；相同指纹只更新一行并累加次数。
 
-        返回 True = 新增；False = 之前报过（已存在）。
+        返回 True = 新故障指纹；False = 已有故障被再次观察到。
         """
-        report_id = str(report.get("report_id") or "")
-        if not report_id:
-            return False
+        report_id = _error_fingerprint(report)
+        bot_id = str(report.get("bot_id") or "")
+        bot_name = str(report.get("bot_name") or "")
+        created_at = _normalise_error_time(report.get("created_at"))
+        error_type = str(report.get("error_type") or "")[:120]
+        message = str(report.get("message") or "")[:240]
+        now = _now()
         with self.write() as conn:
-            cur = conn.execute(
-                "INSERT OR IGNORE INTO error_report(report_id, bot_id, bot_name, kind,"
-                " status_code, provider, model, task, room_id, session_id, message,"
-                " created_at, acked) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0)",
+            is_new = conn.execute(
+                "SELECT 1 FROM error_report WHERE report_id=?", (report_id,)
+            ).fetchone() is None
+            conn.execute(
+                "INSERT INTO error_report(report_id,bot_id,bot_name,kind,status_code,"
+                "provider,model,task,room_id,session_id,message,created_at,acked,"
+                "last_seen,occurrence_count,error_type)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0,?,1,?)"
+                " ON CONFLICT(report_id) DO UPDATE SET"
+                " bot_name=excluded.bot_name, kind=excluded.kind,"
+                " status_code=excluded.status_code, provider=excluded.provider,"
+                " model=excluded.model, task=excluded.task, room_id=excluded.room_id,"
+                " session_id=excluded.session_id, message=excluded.message,"
+                " created_at=MIN(error_report.created_at,excluded.created_at),"
+                " last_seen=MAX(error_report.last_seen,excluded.last_seen),"
+                " occurrence_count=CASE WHEN error_report.last_seen < ? THEN 1"
+                " ELSE error_report.occurrence_count+1 END,"
+                " error_type=excluded.error_type",
                 (
-                    report_id,
-                    str(report.get("bot_id") or ""),
-                    str(report.get("bot_name") or ""),
-                    str(report.get("kind") or ""),
+                    report_id, bot_id, bot_name, str(report.get("kind") or ""),
                     int(report.get("status_code") or 0),
-                    str(report.get("provider") or ""),
-                    str(report.get("model") or ""),
-                    str(report.get("task") or ""),
-                    str(report.get("room_id") or ""),
-                    str(report.get("session_id") or ""),
-                    str(report.get("message") or ""),
-                    str(report.get("created_at") or ""),
+                    str(report.get("provider") or "")[:120],
+                    str(report.get("model") or "")[:120],
+                    str(report.get("task") or "")[:120],
+                    str(report.get("room_id") or "")[:200],
+                    str(report.get("session_id") or "")[:120],
+                    message, created_at, now, error_type,
+                    _error_time_minus(ERROR_NOTICE_QUIET_SECONDS, now),
                 ),
             )
-            return bool(cur.rowcount)
+            self._prune_error_reports_conn(conn, now)
+        return is_new
 
-    def list_errors(self, limit: int = 20, only_unacked: bool = False) -> List[Dict[str, Any]]:
-        """最近的错误报告（新的在前）。"""
-        sql = "SELECT * FROM error_report"
-        if only_unacked:
-            sql += " WHERE acked = 0"
-        sql += " ORDER BY created_at DESC, report_id DESC LIMIT ?"
-        with self.read() as conn:
-            rows = conn.execute(sql, (int(limit),)).fetchall()
-        return [dict(row) for row in rows]
+    @staticmethod
+    def _prune_error_reports_conn(conn: sqlite3.Connection, now: str) -> int:
+        """仅保留 14 天摘要，最多 200 行；超额旧摘要折叠进一条溢出摘要。"""
+        cutoff = _error_time_minus(ERROR_NOTICE_RETENTION_SECONDS, now)
+        removed = int(conn.execute(
+            "DELETE FROM error_report WHERE COALESCE(NULLIF(last_seen,''),created_at) < ?",
+            (cutoff,),
+        ).rowcount or 0)
+        keep_limit = max(1, ERROR_NOTICE_MAX_ROWS - 1)
+        dropped = conn.execute(
+            "SELECT COUNT(*) AS groups_n,COALESCE(SUM(occurrence_count),0) AS events_n,"
+            "MIN(created_at) AS first_at,MAX(last_seen) AS last_at"
+            " FROM error_report WHERE report_id != ? AND report_id NOT IN ("
+            " SELECT report_id FROM error_report WHERE report_id != ?"
+            " ORDER BY last_seen DESC,report_id DESC LIMIT ?) ",
+            (ERROR_NOTICE_OVERFLOW_ID, ERROR_NOTICE_OVERFLOW_ID, keep_limit),
+        ).fetchone()
+        dropped_groups = int(dropped["groups_n"] or 0)
+        if dropped_groups:
+            overflow = conn.execute(
+                "SELECT created_at,last_seen,occurrence_count FROM error_report WHERE report_id=?",
+                (ERROR_NOTICE_OVERFLOW_ID,),
+            ).fetchone()
+            overflow_count = int(dropped["events_n"] or 0) + (
+                int(overflow["occurrence_count"] or 0) if overflow else 0
+            )
+            first_at = str(dropped["first_at"] or now)
+            last_at = str(dropped["last_at"] or now)
+            if overflow:
+                first_at = min(first_at, str(overflow["created_at"] or first_at))
+                last_at = max(last_at, str(overflow["last_seen"] or last_at))
+            conn.execute(
+                "DELETE FROM error_report WHERE report_id != ? AND report_id NOT IN ("
+                " SELECT report_id FROM error_report WHERE report_id != ?"
+                " ORDER BY last_seen DESC,report_id DESC LIMIT ?)",
+                (ERROR_NOTICE_OVERFLOW_ID, ERROR_NOTICE_OVERFLOW_ID, keep_limit),
+            )
+            conn.execute(
+                "INSERT INTO error_report(report_id,bot_id,bot_name,kind,status_code,"
+                "provider,model,task,room_id,session_id,message,created_at,acked,"
+                "last_seen,occurrence_count,error_type)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?)"
+                " ON CONFLICT(report_id) DO UPDATE SET"
+                " created_at=excluded.created_at,last_seen=excluded.last_seen,"
+                " occurrence_count=excluded.occurrence_count,message=excluded.message",
+                (
+                    ERROR_NOTICE_OVERFLOW_ID, "*", "多个 Bot", "overflow", 0, "", "", "", "", "",
+                    f"故障摘要超过 {ERROR_NOTICE_MAX_ROWS} 条容量上限；较旧摘要已合并。累计事件 {overflow_count} 次。",
+                    first_at, last_at, overflow_count, "",
+                ),
+            )
+            removed += dropped_groups
+        return removed
 
-    def ack_errors(self, report_ids: Optional[List[str]] = None) -> int:
-        """把错误标记为「用户已看到」。不给 id 就全标记。"""
+    def prune_error_reports(self, now: Optional[str] = None) -> int:
+        """清理过期故障摘要并执行全局容量上限；可由启动/定时任务调用。"""
+        if self._conn is None:
+            return 0
         with self.write() as conn:
-            if report_ids:
-                marks = ",".join("?" for _ in report_ids)
-                cur = conn.execute(
-                    f"UPDATE error_report SET acked = 1 WHERE report_id IN ({marks})",
-                    [str(item) for item in report_ids],
-                )
-            else:
-                cur = conn.execute("UPDATE error_report SET acked = 1 WHERE acked = 0")
-            return int(cur.rowcount or 0)
+            return self._prune_error_reports_conn(conn, _normalise_error_time(now or _now()))
+
+    def list_errors(self, limit: int = 5, active_within_seconds: float = ERROR_NOTICE_QUIET_SECONDS,
+                    now: Optional[str] = None) -> List[Dict[str, Any]]:
+        """只列最近仍在复现的故障摘要；沉寂超过窗口的不会占据标题提示。"""
+        cutoff = _error_time_minus(active_within_seconds, now or _now())
+        with self.read() as conn:
+            rows = conn.execute(
+                "SELECT * FROM error_report WHERE last_seen >= ?"
+                " ORDER BY last_seen DESC,report_id DESC LIMIT ?",
+                (cutoff, int(limit)),
+            ).fetchall()
+        return [dict(row) for row in rows]
 
     def find_member_by_bot_id(self, bot_id: str) -> str:
         """按 bot_id 找成员 id（回读时认人用）。
@@ -1568,6 +1695,8 @@ class ChatroomLedger:
         sql = (
             "SELECT segment_id FROM delivery"
             " WHERE target_bot_id = ? AND room_id = ?"
+            " AND sender_account NOT LIKE 'peer.%'"
+            " AND substr(delivery_id,1,5) != 'peer_'"
         )
         params: List[Any] = [target_bot_id, room_id]
         if reply_at:
@@ -1618,6 +1747,8 @@ class ChatroomLedger:
         sql = (
             "SELECT * FROM delivery"
             " WHERE target_bot_id = ? AND room_id = ?"
+            " AND sender_account NOT LIKE 'peer.%'"
+            " AND substr(delivery_id,1,5) != 'peer_'"
         )
         params: List[Any] = [target_bot_id, room_id]
         if reply_at:
@@ -1737,6 +1868,8 @@ class ChatroomLedger:
         with self.read() as conn:
             rows = conn.execute(
                 "SELECT * FROM delivery WHERE target_bot_id = ? AND state = ?"
+                " AND sender_account NOT LIKE 'peer.%'"
+                " AND substr(delivery_id,1,5) != 'peer_'"
                 " ORDER BY seq",
                 (target_bot_id, DELIVERY_DELIVERED),
             ).fetchall()

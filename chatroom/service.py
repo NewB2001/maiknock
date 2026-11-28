@@ -414,10 +414,6 @@ class ChatroomService:
             )
         return items
 
-    def _upstream_member_ids(self) -> List[str]:
-        """上游已经有的全部角色（我的角色 + 私聊对象）。"""
-        return [*self._my_role_order, *self._peer_order]
-
     def _room_by_id(self, room_id: str) -> Optional[Dict[str, Any]]:
         return next((room for room in self._rooms if room["room_id"] == room_id), None)
 
@@ -1101,11 +1097,14 @@ class ChatroomService:
             "name": clean,
             "mode": "stage",
             "created_at": time.strftime("%Y-%m-%d %H:%M"),
-            # 新房间默认带上全部候选群员，用户可以再增删替换。
-            "member_ids": [member["member_id"] for member in MEMBER_POOL],
+            # 新房间先保持空成员，由用户从群员窗口手动添加角色。
+            "member_ids": [],
         }
         self._rooms.append(room)
-        return {"ok": True, "rooms": self._rooms, "member_pool": self._member_pool(), "created": room}
+        # ⚠️ 头像/人设跟 bootstrap 同源（2026-11-28 修）：这里必须走 _resolve_member，
+        #    否则返回裸池会把 Bot 的真实头像覆盖成兜底 emoji（群聊建房间后头像消失）。
+        pool = [await self._resolve_member(item) for item in self._member_pool()]
+        return {"ok": True, "rooms": self._rooms, "member_pool": pool, "created": room}
 
     async def shell_rename_room(self, room_id: str, name: str) -> Dict[str, Any]:
         """重命名房间；只存在于内存，插件重载即恢复。"""
@@ -1119,10 +1118,9 @@ class ChatroomService:
         return {"ok": True, "rooms": self._rooms, "renamed": room}
 
     async def shell_add_member(self, room_id: str, member_id: str) -> Dict[str, Any]:
-        """把**上游已有**的一个角色加进房间。
+        """把候选池里选中的角色加进房间。
 
-        上游 = 「我的角色」+「私聊对象」。下游（房间群员）不能出现上游没有的角色 ——
-        必须先在上游添加好，这里才选得到。
+        WebUI 下拉框只从「我的角色」和「私聊对象」列候选，因此不再重复检查上游名单。
         """
         room = self._room_by_id(room_id)
         if room is None:
@@ -1130,15 +1128,11 @@ class ChatroomService:
         member = self._member_map().get(member_id)
         if member is None:
             return {"ok": False, "error": f"角色不存在：{member_id}"}
-        if member_id not in self._upstream_member_ids():
-            return {
-                "ok": False,
-                "error": f"{member['display_name']} 还没添加，先在「我的角色」或「私聊对象」里添加",
-            }
         if member_id in room.setdefault("member_ids", []):
             return {"ok": False, "error": f"{member['display_name']} 已经在房间里了"}
         room["member_ids"].append(member_id)
-        return {"ok": True, "rooms": self._rooms, "member_pool": self._member_pool(), "changed": member}
+        pool = [await self._resolve_member(item) for item in self._member_pool()]
+        return {"ok": True, "rooms": self._rooms, "member_pool": pool, "changed": member}
 
     async def shell_remove_member(self, room_id: str, member_id: str) -> Dict[str, Any]:
         """把一个成员移出房间（时间线上他已有的发言保留）。"""
@@ -1149,7 +1143,8 @@ class ChatroomService:
         if member_id not in member_ids:
             return {"ok": False, "error": "该群员不在这个房间里"}
         member_ids.remove(member_id)
-        return {"ok": True, "rooms": self._rooms, "member_pool": self._member_pool(), "changed_id": member_id}
+        pool = [await self._resolve_member(item) for item in self._member_pool()]
+        return {"ok": True, "rooms": self._rooms, "member_pool": pool, "changed_id": member_id}
 
     async def shell_replace_member(
         self, room_id: str, old_member_id: str, new_member_id: str
@@ -1179,23 +1174,22 @@ class ChatroomService:
         if new_member_id in member_ids:
             member_ids.remove(new_member_id)
         member_ids.insert(position, new_member_id)
+        pool = [await self._resolve_member(item) for item in self._member_pool()]
         return {
             "ok": True,
             "rooms": self._rooms,
-            "member_pool": self._member_pool(),
+            "member_pool": pool,
             "changed_id": new_member_id,
         }
 
     async def shell_delete_room(self, room_id: str) -> Dict[str, Any]:
-        """删掉一个房间 —— **先发遮蔽旁白，后物理删数据**（2026-11-26 用户拍板）。
+        """删掉一个房间；有过剧情内容才发遮蔽旁白，再物理删除数据。
 
-        拍板两点：
-        - 允许删到零（壳阶段「至少留一个」的守卫已撤，空态见前端提示）；
-        - **删除即永远消失**（用户明确不要回收站）：房间的 segment/message/turn
-          一并**物理删**。删除前先给**所有在场 Bot** 发一条遮蔽旁白（剧情翻篇）——
-          实际顺序 = 先入队旁白投递 → 后删房间数据；旁白投递行保留到递出终态
-          （``timeout_stale_deliveries`` 收口），再由回读循环的
-          ``cleanup_orphan_deliveries`` 清走 ⇒ 账本里不留残骸。
+        - 允许删到零；删除即永远消失，房间自己的剧情数据物理删除。
+        - 空房间从未产生聊天内容时不发旁白，避免删除动作本身在 Bot 聊天流里
+          创建一个用户从未开始过的群聊会话。
+        - 有过内容时，仍先给在场 Bot 入队遮蔽旁白，再删除剧情；旁白投递保留到
+          递出终态后由回读循环清走。
         """
         room = self._room_by_id(room_id)
         if room is None:
@@ -1204,9 +1198,23 @@ class ChatroomService:
         narration_sent = 0
         purged: Dict[str, int] = {}
         if await self._data_source() == "real" and ledger is not None:
-            bots = await self._room_bot_members(room)
+            # 只查一行就够：避免把大型聊天记录读进服务层；作废内容也算发生过剧情，
+            # 因为它们仍代表这个房间曾经真实开过聊。
+            def _room_has_chat_history() -> bool:
+                with ledger.read() as conn:
+                    return conn.execute(
+                        "SELECT 1 FROM message WHERE room_id = ? LIMIT 1",
+                        (room_id,),
+                    ).fetchone() is not None
+
+            try:
+                has_chat_history = await ledger.run(_room_has_chat_history)
+            except Exception as exc:  # noqa: BLE001
+                return {"ok": False, "error": f"检查房间聊天记录失败（房间未删）：{exc}"}
+
+            bots = await self._room_bot_members(room) if has_chat_history else []
             if bots:
-                # ── ① 先给所有在场 Bot 入队遮蔽旁白 ──
+                # ── ① 只有房间确实聊过，才给所有在场 Bot 入队遮蔽旁白 ──
                 segment_id = f"seg_del_{int(time.time() * 1000)}"
                 narrator_member = dict(NARRATOR)
                 group_id = virtual_group_id(room_id)
@@ -1243,7 +1251,7 @@ class ChatroomService:
                     narration_sent = await ledger.run(_enqueue_farewell)
                 except Exception as exc:  # noqa: BLE001
                     return {"ok": False, "error": f"发遮蔽旁白失败（房间未删）：{exc}"}
-            # ── ② 后物理删房间数据（旁白投递行保留到递出终态）──
+            # ── ② 后物理删房间数据（空房不会因此向宿主群流发消息）──
             try:
                 purged = await ledger.run(ledger.delete_room_data, room_id)
             except Exception as exc:  # noqa: BLE001
@@ -1693,16 +1701,12 @@ class ChatroomService:
             timeline.setdefault(room_id, segments)
         return timeline
 
-    async def _chatroom_errors(self, limit: int = 5) -> List[Dict[str, Any]]:
-        """取最近的**未确认**错误，写成给用户看的白话。
-
-        ⚠️ **中控（一号）能读到别的 Bot 报的错误** —— 各 Bot 的插件实例
-        扫自己实例的日志、写进共享账本，这里只是汇总。
-        """
+    async def _chatroom_errors(self, limit: int = 200) -> List[Dict[str, Any]]:
+        """取最近 30 分钟仍在复现的聚合故障摘要。"""
         ledger = self._ledger()
         if ledger is None:
             return []
-        rows = await self._alread(ledger.list_errors, limit=limit, only_unacked=True) or []
+        rows = await self._alread(ledger.list_errors, limit=limit) or []
         out: List[Dict[str, Any]] = []
         for row in rows:
             out.append(
@@ -1711,25 +1715,13 @@ class ChatroomService:
                     "kind": str(row.get("kind") or ""),
                     "bot_name": str(row.get("bot_name") or ""),
                     "created_at": str(row.get("created_at") or ""),
+                    "last_seen": str(row.get("last_seen") or row.get("created_at") or ""),
+                    "occurrence_count": int(row.get("occurrence_count") or 1),
+                    "error_type": str(row.get("error_type") or ""),
                     "text": describe_report(row, str(row.get("bot_name") or "")),
                 }
             )
         return out
-
-    async def shell_ack_errors(self, report_ids: Optional[List[str]] = None) -> Dict[str, Any]:
-        """把错误标记为「用户已看到」。
-
-        ⚠️ **只在用户真的看到了才调** —— 标记了就再也不会提示，
-        静默失败会变成"提示也没了 ⇒ 没人知道出过错"。
-        """
-        ledger = self._ledger()
-        if ledger is None:
-            return {"ok": False, "error": "共享账本没开"}
-        try:
-            count = ledger.ack_errors(report_ids)
-        except Exception as exc:  # noqa: BLE001
-            return {"ok": False, "error": str(exc)}
-        return {"ok": True, "acked": count}
 
     async def shell_bot_status(self) -> Dict[str, Any]:
         """页面轮询用的**轻量 Bot 可用性快照**（只带状态，不碰大 payload）。

@@ -92,6 +92,14 @@ class DeliveryWorker:
             return 0
         task: Dict[str, Any] = pendings[0]
         delivery_id = str(task.get("delivery_id") or "")
+        sender_account = str(task.get("sender_account") or "")
+        if sender_account.startswith("peer.") or delivery_id.startswith("peer_"):
+            # 旧版待发的 peer 回灌不再投进群流，避免升级后触发额外回复。
+            try:
+                self._ledger.cancel_pending_peer_delivery(delivery_id, self._bot_id)
+            except Exception as exc:  # noqa: BLE001
+                self._log.warning("[聊天室] 收口旧 peer 投递失败（%s）：%r", delivery_id, exc)
+            return 0
         raw_group_id = str(task.get("group_id") or "")
         is_line = bool(str(task.get("turn_id") or ""))
         # ⚠️ **开阀要在抢占之前**：开阀失败就这轮不领（单还在 pending，下轮再试），

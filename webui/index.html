@@ -165,7 +165,9 @@
   /* 标题行里的系统提示：占据剩余空间、超出省略号、不把标题行撑爆。
      全文放在 title 上，鼠标悬停即可查看（短文本无需 ellipsis，样式自动不生效）。 */
   .panel-head .head-notice {
-    flex: 1 1 auto;
+    flex: 1 1 0%;
+    width: 0;
+    max-width: 100%;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -173,9 +175,27 @@
     font-size: 12px;
     font-weight: 400;
     text-align: right;
+    padding-right: 8px; /* 2026-11-28：右端提示离边框留一点，不紧贴 */
+    box-sizing: border-box;
+    cursor: pointer;
   }
   .panel-head .head-notice.err { color: var(--danger); }
   .panel-head .head-notice.ok { color: #6ee7a8; }
+
+  /* 聊天标题不可被长报错挤窄换行；空间优先由通知栏收缩并在自身省略。 */
+  #stage-view > .panel-head,
+  #private-view > .panel-head { flex-wrap: nowrap; min-width: 0; }
+  #stage-view > .panel-head > #stage-room-name,
+  #private-view > .panel-head > #private-title,
+  #stage-view > .panel-head > #time-machine-btn,
+  #private-view > .panel-head > #time-machine-private-btn { flex: 0 0 auto; }
+  #stage-view > .panel-head > #stage-room-name,
+  #private-view > .panel-head > #private-title { white-space: nowrap; }
+
+  /* 标题行两端的文本往中间靠一点点（2026-11-28 用户拍板）：
+     左端=房间名/私聊标题，右端=head-notice（上面已加 padding-right）。
+     只作用于聊天窗口两套标题行（stage / private），不动侧栏的 panel-head。 */
+  #stage-room-name, #private-title { padding-left: 8px; }
 
   /* ── 房间 ─────────────────────────────────────────────── */
   .room-form { margin-bottom: 8px; }
@@ -1088,6 +1108,7 @@
       <section class="panel" id="panel-my-roles" hidden>
         <div class="panel-head">
           <span>我的角色</span>
+          <span class="muted" id="my-role-count"></span>
         </div>
         <div class="speaker-picker-row">
           <span class="speaker-picker-label">当前操作的角色</span>
@@ -1102,7 +1123,7 @@
       <section class="stage" id="stage-view">
         <div class="panel-head">
           <span id="stage-room-name">—</span>
-          <button class="maibot-button maibot-button-secondary" type="button" id="time-machine-btn"
+          <button class="maibot-button maibot-button-secondary" type="button" id="time-machine-btn" disabled
                   title="前往未来：生成一段剧情（低频功能，不抢主操作的注意力）">时光机</button>
           <span class="head-notice" id="script-error" hidden></span>
           <button class="maibot-button maibot-button-danger" type="button" id="stop-turn" hidden>停止本轮</button>
@@ -1216,6 +1237,7 @@
     peers: [],
     managedBots: [],
     errors: [],
+    errorsDismissedThrough: "",
     errorTimer: null,
     privateSpeaker: "",
     timeline: {},
@@ -1284,6 +1306,7 @@
   // 统一刷新两处窗口的禁用态：私聊看当前对方，群聊看当前房间。
   // 左栏列表不在这里动 —— 列表始终可点，才能切到别的 Bot 逃离禁用态。
   function updateWindowDisabled() {
+    var hasRoom = !!currentRoom();
     ["private-view", "composer-private"].forEach(function (id) {
       var el = $(id);
       if (el) { el.classList.toggle("is-unavailable", isPeerUnavailable(state.currentPeerId)); }
@@ -1292,6 +1315,12 @@
       var el = $(id);
       if (el) { el.classList.toggle("is-unavailable", roomHasUnavailableBot()); }
     });
+    var timeMachineButton = $("time-machine-btn");
+    if (timeMachineButton) { timeMachineButton.disabled = !hasRoom; }
+    if (!hasRoom && state.tmGroup) {
+      state.tmGroup.hidden = true;
+      if (state.tmOpen === "group") { state.tmOpen = null; }
+    }
   }
 
   function memberById(id) {
@@ -1518,11 +1547,67 @@
     } catch (error) { /* 复制失败就留着让用户手动选 */ }
   }
 
+  async function refreshRoomsAfterDeleteMiss(roomId) {
+    var data = await window.maibot.query("bootstrap");
+    if (!data || !Array.isArray(data.rooms)) {
+      throw new Error("房间列表数据格式异常");
+    }
+
+    var previousRoomId = state.currentRoomId;
+    state.rooms = data.rooms;
+    var freshRoomIds = Object.create(null);
+    state.rooms.forEach(function (item) { freshRoomIds[item.room_id] = true; });
+    state.timeline = state.timeline || {};
+    Object.keys(state.timeline).forEach(function (id) {
+      if (!freshRoomIds[id]) { delete state.timeline[id]; }
+    });
+
+    if (!freshRoomIds[state.currentRoomId]) {
+      state.currentRoomId = state.rooms.length ? state.rooms[0].room_id : null;
+    }
+    if (state.currentRoomId && state.currentRoomId !== previousRoomId) {
+      switchRoom(state.currentRoomId);
+    } else {
+      if (!state.currentRoomId) {
+        state.replaceTarget = null;
+        state.editingName = null;
+        $("rename-row").hidden = true;
+      }
+      renderRooms();
+      renderMembers();
+      renderSpeakerChecks();
+      updateTurnHint();
+      renderScriptRows();
+      renderTimeline();
+      updateSubmitButtons();
+    }
+    return !!freshRoomIds[roomId];
+  }
+
+  async function recoverMissingRoomDelete(roomId, failure) {
+    try {
+      var stillExists = await refreshRoomsAfterDeleteMiss(roomId);
+      showInfo(stillExists
+        ? "房间状态已同步，请再次尝试删除。"
+        : "该房间已不存在，房间列表已刷新。");
+    } catch (refreshError) {
+      var detail = refreshError && refreshError.message ? refreshError.message : String(refreshError);
+      showError("删除房间失败：" + failure + "；刷新房间列表失败：" + detail);
+    }
+  }
+
   async function deleteRoom(room) {
     try {
       var result = await window.maibot.action("delete_room", { room_id: room.room_id });
       var failure = businessError(result);
-      if (failure) { showError("删除房间失败：" + failure); return; }
+      if (failure) {
+        if (String(failure).indexOf("房间不存在") >= 0) {
+          await recoverMissingRoomDelete(room.room_id, failure);
+        } else {
+          showError("删除房间失败：" + failure);
+        }
+        return;
+      }
       state.rooms = result.rooms || state.rooms;
       delete state.timeline[room.room_id];
       if (state.currentRoomId === room.room_id) {
@@ -1536,7 +1621,12 @@
       renderScriptRows();
       renderTimeline();
     } catch (error) {
-      showError("删除房间失败：" + error.message);
+      var message = error && error.message ? error.message : String(error);
+      if (message.indexOf("房间不存在") >= 0) {
+        await recoverMissingRoomDelete(room.room_id, message);
+      } else {
+        showError("删除房间失败：" + message);
+      }
     }
   }
 
@@ -1581,7 +1671,14 @@
     event.preventDefault();
     var input = $("room-new-name");
     var name = input.value.trim();
-    if (!name) { input.focus(); return; }
+    // ⚠️ 2026-11-28 用户拍板：空名/重名都在聊天窗口顶部通知栏提示，不再静默失败。
+    //    后端只拦空名、不查重名，所以这两道校验必须在前端做（口径见下）。
+    if (!name) { showError("请先输入房间名"); input.focus(); return; }
+    if ((state.rooms || []).some(function (room) { return room.name === name; })) {
+      showError("已存在此名称的房间，请勿重复。");
+      input.focus();
+      return;
+    }
     try {
       var result = await window.maibot.action("create_room", { name: name });
       var failure = businessError(result);
@@ -1625,7 +1722,7 @@
     var users = members.filter(function (m) { return m.kind === "user_role"; });
     var bots = members.filter(function (m) { return m.kind === "bot"; });
 
-    if (!members.length) {
+    if (!members.length && currentRoom()) {
       var empty = document.createElement("li");
       empty.className = "muted";
       empty.textContent = "这个房间还没有群员，点「＋ 添加」挑人。";
@@ -1769,6 +1866,10 @@
     if (unavailable) {
       li.classList.add("is-unavailable");
       li.title = "当前角色不可用";
+    } else if (isBot) {
+      // ⚠️ 人设简略挂在整行 li（2026-11-28 用户拍板）：停头像/名字/空白任意处都显示。
+      //    不可用 Bot 优先显示「当前角色不可用」，不被人设覆盖。
+      li.title = String(member.persona_label || "") + " · …";
     }
 
     // 头像：我方角色可点（**上传图片**）；Bot 的头像来自它自己的配置，只读
@@ -1786,9 +1887,12 @@
       avatar.title = "可前往 私聊 - 我的角色 设置";
       avatar.classList.add("avatar-readonly");
     } else {
-      // ⚠️ Bot 头像提示删除（2026-11-28 用户拍板）：不显示任何 title
+      // ⚠️ Bot 头像提示删除（2026-11-28 用户拍板）：不显示任何自己的 title
       //    （状态也不再塞这里，避免悬浮弹出一坨）。
+      //    但 disabled 按钮会吞掉父 li 的 tooltip ⇒ 让它不拦鼠标事件，
+      //    这样停头像 / 停名字 / 停整行任意处，显示的都是 li 上的人设提示。
       avatar.disabled = true;
+      avatar.style.pointerEvents = "none";
     }
     li.appendChild(avatar);
 
@@ -1802,10 +1906,9 @@
     name.textContent = member.display_name;
     if (isMine) {
       name.title = "可前往 私聊 - 我的角色 设置";
-    } else {
-      // ⚠️ Bot 名不再暴露（2026-11-28）：原来的「麦麦一号（Bot名）」换成省略号
-      name.title = member.persona_label + " · …";
     }
+    // ⚠️ Bot 名字上不再挂 title（2026-11-28）：人设简略已挪到整行 li，
+    //    名字再挂会抢走 li 的 tooltip，导致只有停名字才显示。
     text.appendChild(name);
 
     if (isBot) {
@@ -1872,6 +1975,8 @@
   function buildAddRow(rowId, mode, kind, onDone) {
     var row = $(rowId);
     if (!row) { return; }
+    var previousKindSelect = mode === "pick" ? row.querySelector("select") : null;
+    var previousKind = previousKindSelect ? previousKindSelect.value : "";
     row.innerHTML = "";
 
     if (mode === "create") {
@@ -1906,6 +2011,9 @@
       option.textContent = pair[1];
       kindSelect.appendChild(option);
     });
+    if (previousKind === "user_role" || previousKind === "bot") {
+      kindSelect.value = previousKind;
+    }
     row.appendChild(kindSelect);
     var memberSelect = document.createElement("select");
     memberSelect.className = "mini-select";
@@ -1920,26 +2028,25 @@
     function fill() {
       var chosen = kindSelect.value;
       var room = currentRoom();
+      var hasRoom = !!room;
       var inRoom = {};
       (room && room.member_ids ? room.member_ids : []).forEach(function (id) { inRoom[id] = true; });
+      kindSelect.disabled = !hasRoom;
+      memberSelect.disabled = !hasRoom;
+      addButton.disabled = !hasRoom;
       memberSelect.innerHTML = "";
       // 上游名单：我的角色 + 私聊对象（与 replace 候选同一套来源）
       var upstream = chosen === "user_role" ? state.myRoles : state.peers;
       var candidates = upstream.filter(function (member) { return member.kind === chosen; });
-      if (!candidates.length) {
-        var none = document.createElement("option");
-        none.value = "";
-        none.textContent = "（上游还没有，先去左边添加）";
-        memberSelect.appendChild(none);
-        return;
-      }
-      // 只列还没进房间的：全部都在房间里时就别再把这些名字摆出来了
+      // 只列还没进房间的；无候选可加时保留一个说明项并禁用添加按钮。
       var free = candidates.filter(function (member) { return !inRoom[member.member_id]; });
       if (!free.length) {
         var done = document.createElement("option");
         done.value = "";
-        done.textContent = "（都已添加）";
+        done.textContent = "都已添加";
         memberSelect.appendChild(done);
+        memberSelect.disabled = true;
+        addButton.disabled = true;
         return;
       }
       free.forEach(function (member) {
@@ -1952,9 +2059,7 @@
     }
     kindSelect.onchange = fill;
     addButton.onclick = function () {
-      var memberId = memberSelect.value;
-      if (!memberId) { showError("上游还没有这个角色，先去左边添加"); return; }
-      onDone({ member_id: memberId });
+      onDone({ member_id: memberSelect.value });
     };
     fill();
   }
@@ -2307,6 +2412,7 @@
     var box = $("my-roles");
     box.innerHTML = "";
     var roles = allMyRoles();
+    $("my-role-count").textContent = roles.length + " 个";
     if (!roles.length) {
       var empty = document.createElement("li");
       empty.className = "muted";
@@ -2746,7 +2852,7 @@
 
     var hint = document.createElement("div");
     hint.className = "tm-hint";
-    hint.textContent = "不指定时间=默认当前时间（发 /mk hi，Bot 自由脑补）；选时间则按当前剧情线推算跳转。剧情可不写，让 Bot 自由发挥。";
+    hint.textContent = "不指定时间=默认使用当前时间；不指定剧情=让麦麦自由发挥；";
     panel.appendChild(hint);
 
     var generate = document.createElement("button");
@@ -2870,7 +2976,7 @@
 
   function toggleTimeMachine(scope) {
     var panel = scope === "private" ? state.tmPrivate : state.tmGroup;
-    if (!panel) { return; }
+    if (!panel || (scope !== "private" && !currentRoom())) { return; }
     if (state.tmOpen === scope) {
       panel.hidden = true;
       state.tmOpen = null;
@@ -4224,17 +4330,17 @@
     setNotice($("private-script-error"), "err", text);
   }
 
-  /* ── 上游错误（429 限流等）─────────────────────────────────────────
-     ⚠️ 宿主的 LLM 报错**界面上本来什么都不显示** ⇒ Bot 就是「沉默」。
-     这里把账本里各 Bot 自报的错误显示在**群聊标题行的提示栏**里，
-     点一下就消失（并告诉后端「用户看到了」，不再重复提示）。
-     ─────────────────────────────────────────────────────────────── */
+  /* ── 上游故障摘要（按类型合并；静默后自动退出提示）────────────── */
 
   function renderErrorNotice() {
-    var errs = state.errors || [];
+    var all = state.errors || [];
+    var cutoff = String(state.errorsDismissedThrough || "");
+    var errs = all.filter(function (item) {
+      var lastSeen = String(item.last_seen || item.created_at || "").replace("T", " ");
+      return !cutoff || lastSeen > cutoff;
+    });
     if (!errs.length) {
-      // ⚠️ 只清「上游错误」自己写的提示；用户操作提示（重名/参数错等）要常驻，
-      //    直到被新消息顶掉或用户点掉——不许被 8s 轮询误清（2026-11-27 修复）。
+      // 只清「上游故障」自己的提示，不动用户操作错误。
       ["script-error", "private-script-error"].forEach(function (id) {
         var box = $(id);
         if (box && box.dataset.noticeSource === "upstream") { clearNotice(box); }
@@ -4242,25 +4348,24 @@
       return;
     }
     var latest = errs[0] || {};
-    var text = latest.text || ("上游出错：" + (latest.kind || "未知错误"));
+    var text = latest.text || ("上游故障：" + (latest.kind || "未知错误"));
     if (errs.length > 1) {
-      text = text + "（另有 " + (errs.length - 1) + " 条同类报错）";
+      text = text + "（另有 " + (errs.length - 1) + " 类近期故障）";
     }
-    setNotice(errorBox(), "err", text, "upstream");
+    var box = errorBox();
+    setNotice(box, "err", text, "upstream");
+    if (box) { box.title = text + "\n点击可暂时隐藏当前摘要；复发会再次提示。本次隐藏只对当前页面有效。"; }
   }
 
-  async function ackErrors() {
+  function dismissErrorsForPage() {
     var errs = state.errors || [];
-    if (!errs.length) { return; }
-    var ids = errs.map(function (e) { return e.report_id; }).filter(Boolean);
-    state.errors = [];
-    try {
-      if (ids.length) {
-        await window.maibot.action("shell_ack_errors", { report_ids: ids });
-      }
-    } catch (error) {
-      /* 标记失败不影响使用：提示已经消失了，下次刷新还会再报一次 */
-    }
+    var latest = "";
+    errs.forEach(function (item) {
+      var lastSeen = String(item.last_seen || item.created_at || "").replace("T", " ");
+      if (lastSeen > latest) { latest = lastSeen; }
+    });
+    if (latest) { state.errorsDismissedThrough = latest; }
+    renderErrorNotice();
   }
 
   async function pollErrors() {
@@ -4417,8 +4522,16 @@
     $("memory-notice-close").onclick = function () { $("memory-notice").hidden = true; };
     $("submit-private").onclick = submitPrivate;
     $("stop-private-turn").onclick = stopPrivateTurn;
-    $("script-error").onclick = function () { clearError(); ackErrors(); };
-    $("private-script-error").onclick = clearPrivateError;
+    $("script-error").onclick = function () {
+      var box = $("script-error");
+      if (box && box.dataset.noticeSource === "upstream") { dismissErrorsForPage(); }
+      else { clearError(); }
+    };
+    $("private-script-error").onclick = function () {
+      var box = $("private-script-error");
+      if (box && box.dataset.noticeSource === "upstream") { dismissErrorsForPage(); }
+      else { clearPrivateError(); }
+    };
   }
 
   function applyContext(context) {

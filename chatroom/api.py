@@ -120,22 +120,9 @@ class ChatroomApiMixin:
             "error": "剧情时间线模块未就绪，暂用现实时间",
         }
 
-    @API("shell_ack_errors", description="确认已看到的上游错误（不再重复提示）", version="1")
-    async def shell_ack_errors(self, report_ids: Optional[List[str]] = None) -> Dict[str, Any]:
-        """把错误标记为「用户已看到」。
-
-        ⚠️ **只在用户真的看到提示时才调** —— 标了就再也不会提示；
-        静默失败会退化成「提示也没了 ⇒ 没人知道出过错」。
-        """
-        return await self._svc_call("shell_ack_errors", report_ids)
-
-    @API("shell_errors", description="读取最近的上游错误（429 限流等）", version="1")
-    async def shell_errors(self, limit: int = 5) -> Dict[str, Any]:
-        """取最近的**未确认**上游错误。
-
-        ⚠️ 页面靠它轮询 ⇒ 宿主报错时**用户马上看得到**，
-        不用等下一次刷新或下一次提交才发现「Bot 刚才没接上话」。
-        """
+    @API("shell_errors", description="读取最近仍在复现的上游故障摘要", version="1")
+    async def shell_errors(self, limit: int = 200) -> Dict[str, Any]:
+        """读取最近 30 分钟有复现的聚合故障；旧摘要由 TTL 自动清理。"""
         return {"errors": await self._svc_call("_chatroom_errors", limit=limit)}
 
     @API("shell_private_threads", description="读取私聊线程列表（懒加载）", version="1")
