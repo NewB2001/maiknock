@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""麦麦聊天室 · WebUI API 层（18 个接口，转发给 ChatroomService）。
+"""麦麦聊天室 · WebUI API 层（30 个接口，转发给 ChatroomService）。
 
 ⚠️ 这层**只做转发**：签名与 @API 装饰器与壳阶段**逐字一致**
    （含默认值与类型标注）⇒ 页面（webui/index.html）一个字节都不用改。
@@ -15,6 +15,8 @@ import asyncio
 from typing import Any, Dict, List, Optional
 
 from maibot_sdk import API
+
+from .mediaref import is_inline, pack_media
 
 
 class ChatroomApiMixin:
@@ -373,6 +375,7 @@ class ChatroomApiMixin:
         peer_member_id: str,
         lines: Optional[List[Dict[str, Any]]] = None,
         script: str = "",
+        images: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         """私聊窗口的「发送」。
 
@@ -385,8 +388,33 @@ class ChatroomApiMixin:
 
         返回的形状和群聊的调度计划一致（顺序 / 等待秒数 / 消息行），
         页面那边用同一套演法。
+
+        ⚠️ ``images``（2026-11-29 用户发图）：``shell_push_media`` 分片上传
+        认领出来的 upload_id 列表（顺序 = 图1..图N）。
         """
-        return await self._svc_call("shell_submit_private", peer_member_id, lines=lines, script=script)
+        return await self._svc_call("shell_submit_private", peer_member_id, lines=lines, script=script, images=images)
+
+    @API(
+        "shell_push_media",
+        description="用户发图的分片上传（按 upload_id 拼装；不回传整串）",
+        version="1",
+    )
+    async def shell_push_media(
+        self,
+        upload_id: str,
+        index: int = 0,
+        total: int = 1,
+        chunk: str = "",
+    ) -> Dict[str, Any]:
+        """用户发图的**分片上传**（2026-11-29）。
+
+        前端把图片 data URI 按 240K 字符切片逐条推过来（单条 JSON 超 512 KiB
+        会被宿主桥丢掉），这里按 ``upload_id`` 拼装进暂存；``submit_private``
+        的 ``images`` 参数认领（消费）。响应只报进度，不回传整串。
+        """
+        return await self._svc_call(
+            "shell_push_media", upload_id=upload_id, index=index, total=total, chunk=chunk
+        )
 
     @API(
         "shell_voice",
@@ -398,6 +426,8 @@ class ChatroomApiMixin:
 
         ⚠️ 音频本体存 voice_blob 表、timeline 只带 voice_id ⇒ 页面点播放时才调这里，
         再大的语音也不会撑爆 bootstrap（512 KiB 上限）。
+        ⚠️ 大语音（2026-11-29）：本响应自身也受 512 KiB 单条 JSON 上限约束 ⇒
+        超阈值只回 ``ref`` + 分片数，前端用 shell_media_chunk 按片取拼回。
         """
         ledger = getattr(self, "_chatroom_ledger", None)
         if ledger is None:
@@ -408,7 +438,25 @@ class ChatroomApiMixin:
             return {"ok": False, "error": str(exc)}
         if not data_uri:
             return {"ok": False, "error": "没有这条语音"}
-        return {"ok": True, "data_uri": data_uri}
+        if is_inline(data_uri):
+            return {"ok": True, "data_uri": data_uri}
+        return {
+            "ok": True,
+            **pack_media(data_uri, f"voice:{voice_id}"),
+        }
+
+    @API(
+        "shell_media_chunk",
+        description="大媒体分片取用（大图/大语音），每片独立落在宿主 512 KiB JSON 预算内",
+        version="1",
+    )
+    async def shell_media_chunk(self, media_id: str, index: int = 0) -> Dict[str, Any]:
+        """按片取一份大媒体（2026-11-29）。
+
+        媒体 ID 见 mediaref.parse_media_id；返回单片 base64 切片（整串 data URI
+        的一个窗口），前端拼回原串。纯读。
+        """
+        return await self._svc_call("shell_media_chunk", media_id, index=index)
 
     @API(
         "shell_bot_status",

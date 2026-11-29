@@ -58,9 +58,10 @@ class TalkValve:
     warning 日志）——阀门若信了它，会以为自己关上了，实际频率还是默认
     1.0 ⇒ 旁白/台词批照常触发，一整轮 16 回合的思考就烧起来了（实测
     一轮 100~292 秒）。⇒ 下发后必须 ``get_adjust`` 回读对账：
-    - 对上了 ⇒ 记账（60 秒内不再重复下发）；
-    - 对不上 ⇒ **不记账**，下一轮 sweep（2 秒后）重试，直到真正生效。
-    顺带把「宿主运行实例重建把乘数重置回 1.0」的漂移也兜住了。
+    - 对上了 ⇒ 记账；
+    - 对不上（宿主没这个聊天流实例）⇒ **休眠**：后台 sweep 完全跳过该会话，
+      不再下发/回读/刷日志；有人递台词（ensure_group）时自动唤醒。
+      宿主运行实例重建把乘数重置回 1.0 的漂移，靠活跃会话的回读兜住。
     """
 
     def __init__(
@@ -79,6 +80,10 @@ class TalkValve:
         # 覆盖宿主的消息防抖（2.5~6s）+ 查看判定窗口（㉝：无 @ 的寻常消息
         # 全靠阀门开着才不会被静默吞掉，不能让 sweep 提前关阀）
         self._lease_until: Dict[str, float] = {}
+        # 休眠会话集合：宿主没这个聊天流实例 ⇒ 关阀永远下发不进去，
+        # 每 2 秒重试只会刷屏。休眠后 sweep 完全跳过，不回读、不下发、不日志；
+        # 有人递台词（ensure_group(open=True)）时自动唤醒。
+        self._dormant: set[str] = set()
 
     # ---- 状态查询（给日志/调试用） ----
 
@@ -152,29 +157,35 @@ class TalkValve:
         if actual is not None and abs(actual - desired) < 1e-9:
             self._states[session_id] = bool(open_)
             self._last_set[session_id] = self._last_set.get(session_id, 0.0)
+            self._dormant.discard(session_id)
             return True
         if not await self.set_session(session_id, open_):
             return False
         self._last_set[session_id] = time.monotonic()
         actual = await self._get_adjust(session_id)
         if actual is not None and abs(actual - desired) > 1e-9:
-            # 下发被宿主空转了（心流实例还没建）⇒ 不记账，等下一轮重试
-            self._log.warning(
-                "[聊天室] 阀门下发未生效（session=%s open=%s，实际 %s）——下轮重试",
-                session_id[:12], open_, actual,
-            )
+            # 下发被宿主空转了（心流实例还没建）⇒ 不记账
             if open_:
-                # 期望开而实例未建 ⇒ 默认就是开 ⇒ 语义上等价就位
+                # 期望开而实例未建 ⇒ 默认就是开 ⇒ 语义上等价就位（无需告警）
                 self._states[session_id] = True
                 return True
+            # 期望关而对不上 ⇒ 休眠：宿主没有聊天流实例，重试无意义。
+            # 只在 debug 留一条（默认不显示，避免刷屏）；有人递台词时唤醒。
+            self._dormant.add(session_id)
+            self._log.debug(
+                "[聊天室] 阀门休眠（session=%s，宿主无聊天流实例）", session_id[:12]
+            )
             self._states.pop(session_id, None)
             return False
         self._states[session_id] = bool(open_)
+        self._dormant.discard(session_id)
         return True
 
     async def ensure_group(self, group_id: str, open_: bool) -> bool:
         """把某个虚拟群的阀门拧到期望位置（worker 递台词前用）。"""
         session = session_id_for_group(group_id)
+        # ⚠️ 有人明确操作这个群（递台词/显式关阀）⇒ 房间活了 ⇒ 唤醒休眠会话。
+        self._dormant.discard(session)
         ok = await self.ensure_session(session, open_)
         if ok and open_:
             # ⚠️ 开阀成功 ⇒ 立租约：这段时间内 sweep 不许关（覆盖宿主防抖判定）。
@@ -202,8 +213,14 @@ class TalkValve:
                     self._states.pop(ghost, None)
                     self._last_set.pop(ghost, None)
                     self._lease_until.pop(ghost, None)
+                    self._dormant.discard(ghost)
         for session in sorted(managed | set(self._states)):
             desired = session in open_sessions
+            # ⚠️ **休眠会话**：宿主没有聊天流实例，关阀下发永远对不上 ⇒
+            #    完全跳过（不回读、不下发、不日志）。有人递台词时 ensure_group
+            #    会唤醒；已删房间由上面的幽灵清理遗忘。
+            if not desired and session in self._dormant:
+                continue
             # ⚠️ **开阀租约**：刚开过阀的会话在租约期内不许关 ——
             #    无 @ 的寻常消息靠阀门开着的窗口被宿主收下，
             #    投递一被 collected 就关阀会把还没做完的防抖判定掐死。

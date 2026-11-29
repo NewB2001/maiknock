@@ -65,6 +65,7 @@ def build_envelope(
     api_key: str = "",
     message_id: Optional[str] = None,
     timestamp: Optional[float] = None,
+    segments: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """构造一条新协议消息的信封（**纯函数**）。
 
@@ -75,6 +76,11 @@ def build_envelope(
     3. ``payload`` 必须带 ``message_info`` + ``message_segment`` —— 否则服务端
        把它**包成纯文本**（丢掉 sender_info ⇒ 麦麦不认这条消息是谁发的，
        :303-319）。
+
+    ⚠️ ``segments``（2026-11-29 用户发图）：非空时 ``message_segment`` 用
+    ``seglist`` 形状（``[{"type": "text"|"image", "data": ...}]``，image 的
+    data 是**纯 base64**（不带 data: 前缀，utils_message.py:97 直接
+    ``b64decode``）；空 = 老的纯 text 段，行为零变化。
     """
     now = float(timestamp if timestamp is not None else time.time())
     msg_id = str(message_id or new_message_id())
@@ -90,6 +96,11 @@ def build_envelope(
         group_info = {"platform": platform, "group_id": str(group_id)}
         if group_name:
             group_info["group_name"] = str(group_name)
+
+    if segments:
+        segment: Dict[str, Any] = {"type": "seglist", "data": list(segments)}
+    else:
+        segment = {"type": "text", "data": str(text)}
 
     return {
         "ver": ENVELOPE_VERSION,
@@ -111,7 +122,7 @@ def build_envelope(
                     "user_info": user_info,
                 },
             },
-            "message_segment": {"type": "text", "data": str(text)},
+            "message_segment": segment,
             "message_dim": {"api_key": str(api_key), "platform": platform},
         },
     }
@@ -378,6 +389,44 @@ class MaimConnection:
         )
         return True
 
+    async def send_segments(
+        self,
+        segments: List[Dict[str, Any]],
+        *,
+        user_id: str,
+        user_nickname: str = "",
+        group_id: Optional[str] = "",
+        group_name: str = "",
+    ) -> bool:
+        """递一条**多段消息**（seglist：text/image 段）进对方的流。
+
+        2026-11-29 用户发图：一条消息 = 文字 + N 张图（每张图前带「[图N]」
+        文本标号，见 mediaref.build_image_delivery_segments）。
+        """
+        if not self._connected or self._ws is None:
+            return False
+        envelope = build_envelope(
+            "",
+            platform=self.platform,
+            user_id=user_id,
+            user_nickname=user_nickname,
+            group_id=group_id,
+            group_name=group_name,
+            api_key=self.api_key,
+            segments=segments,
+        )
+        try:
+            await self._ws.send(json.dumps(envelope, ensure_ascii=False))
+        except Exception as exc:  # noqa: BLE001
+            self._last_error = f"{type(exc).__name__}: {exc}"
+            self._log.warning("[聊天室] 递给 Bot %s 失败：%s", self.bot_id[:12], self._last_error)
+            await self._drop_ws()
+            return False
+        self._log.info(
+            "[聊天室] 已递给 Bot %s：%d 段消息", self.bot_id[:12], len(segments)
+        )
+        return True
+
     # ---- 心跳 ----
 
     async def ping_once(self) -> bool:
@@ -456,6 +505,15 @@ class GatewayPool:
         if conn is None:
             return False
         return await conn.send_text(text, **kwargs)
+
+    async def send_segments(
+        self, bot_id: str, segments: List[Dict[str, Any]], **kwargs: Any
+    ) -> bool:
+        """递一条多段消息（seglist）给某个 Bot。"""
+        conn = await self.get(bot_id)
+        if conn is None:
+            return False
+        return await conn.send_segments(segments, **kwargs)
 
     def status(self) -> List[Dict[str, Any]]:
         """各 Bot 的连接状态（接入校验的握手层用这个）。"""

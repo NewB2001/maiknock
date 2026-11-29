@@ -10,17 +10,29 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import random
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from .mediaref import (
+    build_image_delivery_segments,
+    data_uri_to_b64,
+    is_inline,
+    media_chunk,
+    media_chunk_count,
+    pack_media,
+    parse_media_id,
+)
 from .mock_data import (
     DELAY_MAX_SECONDS,
     DELAY_MIN_SECONDS,
     DELAY_NAMED_SECONDS,
     DELAY_SPONTANEOUS_SECONDS,
+    EMOJI_POOL,
+    IMAGE_POOL,
     MANAGED_BOTS,
     MEMBER_POOL,
     NARRATOR,
@@ -30,8 +42,9 @@ from .mock_data import (
     STATUS_LABELS,
     STATUS_READY,
     STATUS_STOPPED,
-    STICKER_POOL,
+    VOICE_POOL,
     _build_segment,
+    parse_media_triggers,
 )
 from .errorscan import describe_report
 from .hostinfo import bot_working_dir, read_bot_config, read_bots
@@ -43,6 +56,21 @@ _log = logging.getLogger("plugin.maiknock.webui_companion")
 
 # 聊天室子模块自己的版本号（插件总版本见 plugin.py 的 VERSION 常量）
 CHATROOM_VERSION = "0.1.0"
+
+# ── 用户发图限额（2026-11-29）──────────────────────────────────────
+#: 一条消息最多带几张图（一次性发多张的「多张」帽；太多麦麦也数不过来）
+MAX_ATTACH_IMAGES = 9
+#: 单个上传的 data URI 字符数上限（≈9MB 图；base64 是 4/3 膨胀）
+MAX_UPLOAD_CHARS = 12_000_000
+#: 单片字符数上限。⚠️ 宿主桥两层硬限（2026-11-29 实测踩雷）：绑定参数
+#: max_length ≤ 65536（webui_schema.Parameter），且**整个 args JSON ≤ 65536
+#: 字节**（MAX_ARGUMENT_BYTES）⇒ 片长封顶 60000，给 upload_id/index 等
+#: 结构留余量；240K/片的初版会让插件注册直接失败（WebUI 整个下线）。
+MAX_UPLOAD_CHUNK_CHARS = 60_000
+#: 单个上传最多切几片（60K/片 × 220 ≈ 13.2M 字符，与上面的帽互相兜底）
+MAX_UPLOAD_CHUNKS = 220
+#: 同时在暂存里的 upload 个数上限（防内存膨胀）
+MAX_UPLOADS_LIVE = 24
 
 
 class ChatroomService:
@@ -85,6 +113,10 @@ class ChatroomService:
         self._peer_order: List[str] = [
             member["member_id"] for member in MEMBER_POOL if member.get("kind") == "bot"
         ]
+        # 用户发图的**分片上传暂存**（2026-11-29）：前端大图走 push_media 分片推，
+        #    这里按 upload_id 拼装；submit 时取走（消费）转成消息/投递段。
+        #    形状：{upload_id: {"chunks": {index: str}, "total": int, "at": float}}
+        self._uploads: Dict[str, Dict[str, Any]] = {}
 
     def _member_pool(self) -> List[Dict[str, Any]]:
         """全部可选群员 = 固定候选池 + 用户自建的（本实例自己的副本）。"""
@@ -541,17 +573,79 @@ class ChatroomService:
         return parsed
 
     def _compose_reply(
-        self, member: Dict[str, Any], echo: str, rng: random.Random
+        self,
+        member: Dict[str, Any],
+        echo: str,
+        rng: random.Random,
+        trigger_text: str = "",
     ) -> List[Dict[str, str]]:
-        """造出一条 Bot 的假回复（可能含表情包行）。"""
+        """造出一条 Bot 的假回复。
+
+        媒体（2026-11-29）**不随机**：用户台词里带触发词才出——
+        ``发图片`` / ``发图片N`` → 固定出第 1 / N 张图，
+        ``发语音`` / ``发语音N`` → 固定出第 1 / N 段语音，
+        ``发表情包`` / ``发表情包N`` → 真实表情包池（EMOJI_POOL）第 1 / N 张
+        （两句/三句都有就都出）。
+        无触发词 = 纯文本模板，不挂任何真媒体。
+        图片/表情包走 ``emoji_data``（与真数据同款字段——collector 里表情包
+        消息就是 kind reply + emoji_data）、语音走 ``voice_data``
+        （内联音频，前端不查账本）。群聊 / 私聊共用本方法。
+        ⚠️ ``emoji_kind``（2026-11-29）：``"image"``=图片 / ``"emoji"``=表情包，
+        前端按它区分样式——表情包 100px 压缩且不点开放大，图片 160px + 查看器。
+        老数据没这字段时前端按 content 含「表情包」兜底识别。
+        ⚠️ 大媒体（2026-11-29，超 ``MEDIA_INLINE_MAX_CHARS``）不塞整串
+        base64（会顶爆宿主 512 KiB 单条 JSON 上限）⇒ 改带 ``emoji_ref`` /
+        ``voice_ref`` + 分片数，前端按片取（shell_media_chunk）拼回。
+        """
+        img_index, voice_index, emoji_index = parse_media_triggers(trigger_text or echo)
+        if img_index is not None or voice_index is not None or emoji_index is not None:
+            lines: List[Dict[str, str]] = []
+            if img_index is not None and IMAGE_POOL:
+                pick = max(1, min(len(IMAGE_POOL), img_index)) - 1
+                uri = IMAGE_POOL[pick]
+                line: Dict[str, Any] = {
+                    "kind": "reply",
+                    "content": "（发来一张图片）",
+                    "emoji_kind": "image",
+                }
+                if is_inline(uri):
+                    line["emoji_data"] = uri
+                else:
+                    line.update(pack_media(uri, f"mock-img-{pick + 1}", prefix="emoji_"))
+                lines.append(line)
+            if emoji_index is not None and EMOJI_POOL:
+                pick = max(1, min(len(EMOJI_POOL), emoji_index)) - 1
+                uri = EMOJI_POOL[pick]
+                line = {
+                    "kind": "reply",
+                    "content": "（发来一个表情包）",
+                    "emoji_kind": "emoji",
+                }
+                if is_inline(uri):
+                    line["emoji_data"] = uri
+                else:
+                    line.update(pack_media(uri, f"mock-emoji-{pick + 1}", prefix="emoji_"))
+                lines.append(line)
+            if voice_index is not None and VOICE_POOL:
+                pick = max(1, min(len(VOICE_POOL), voice_index)) - 1
+                uri = VOICE_POOL[pick]
+                line = {
+                    "kind": "reply",
+                    "content": "（发来一条语音）",
+                }
+                if is_inline(uri):
+                    line["voice_data"] = uri
+                else:
+                    line.update(pack_media(uri, f"mock-voice-{pick + 1}", prefix="voice_"))
+                lines.append(line)
+            return lines
         member_id = member["member_id"]
         templates = REPLY_TEMPLATES.get(member_id, ["……{echo}"])
         text = rng.choice(templates).replace("{echo}", echo or "……")
-        lines = [{"kind": "reply", "content": text}]
-        stickers = STICKER_POOL.get(member_id, [])
-        if stickers and rng.random() < 0.7:
-            lines.append({"kind": "sticker", "content": f"【表情包·{rng.choice(stickers)}】"})
-        return lines
+        # 2026-11-29 清理：不再随机附赠「【表情包·XX】」文本占位（kind:"sticker"
+        # 灰字框）——那是真表情包管道之前的旧方案，被「发表情包N」（emoji_kind=emoji
+        # 真图）取代后只剩打扰。表情包一律走显式触发；存量账本老数据前端仍可显示。
+        return [{"kind": "reply", "content": text}]
 
     async def shell_bootstrap(self) -> Dict[str, Any]:
         """一次性拉取页面需要的全部初始数据。"""
@@ -590,7 +684,7 @@ class ChatroomService:
         payload = {
             "version": CHATROOM_VERSION,
             "stage": "shell" if source == "mock" else "real",
-            "notice": self._notice(source, await self._chatroom_cfg()),
+            "notice": self._notice(source),
             "member_pool": pool,
             "my_roles": self._my_role_list(),
             "peers": self._peer_list(),
@@ -659,30 +753,17 @@ class ChatroomService:
         return source if source in ("mock", "real") else "mock"
 
     @staticmethod
-    def _notice(source: str, cfg: Optional[Dict[str, Any]] = None) -> str:
-        """页面顶部那句提示 —— **必须跟当前实际状态一致，不能说假话**。
-
-        ⚠️ 正式模式也不是"全都真了"：递送（delivery）与回收（collect）各有各的开关，
-        提示语要照着**实际开着哪些**来说，别一律喊"正式模式"。
-        """
+    def _notice(source: str) -> str:
+        """页面顶部那句提示 —— **必须跟当前实际状态一致，不能说假话**。"""
         if source != "real":
             return (
                 "演示模式：本页所有内容都是假数据（Mock）。"
                 "不连接 maim 网关、不读写任何 Bot 数据、不做任何消息处理。"
             )
-        cfg = cfg or {}
-        delivery = bool((cfg.get("delivery") or {}).get("enabled"))
-        collect = bool((cfg.get("collect") or {}).get("enabled"))
-        parts = ["正式模式：受管 Bot 名单与接入状态是真的"]
-        if delivery and collect:
-            parts.append("台词会真的递进各 Bot 的虚拟群，回复是麦麦真说的")
-        elif delivery:
-            parts.append("台词会真的递进各 Bot 的虚拟群（回复回收还没接上）")
-        elif collect:
-            parts.append("回复回收已接上（台词递送还没接上）")
-        else:
-            parts.append("台词递送与回复回收都还没接上")
-        return "；".join(parts) + "。"
+        return (
+            "正式模式：受管 Bot 名单与接入状态是真的；"
+            "台词会真的递进各 Bot 的虚拟群，回复是麦麦真说的。"
+        )
 
     async def shell_rooms(self) -> Dict[str, Any]:
         """单独刷新房间列表用。"""
@@ -1427,7 +1508,9 @@ class ChatroomService:
         （``角色：台词``），按**房间成员的名字**唯一匹配。
         匹配不上就明确报错，不猜。
 
-        返回 ``[{member_id, display_name, kind, text}]``；
+        返回 ``[{member_id, display_name, kind, text, image_pairs}]``
+        （``image_pairs`` = ``[(upload_id, data_uri)]``，剧本行带图时非空，
+        2026-11-29 用户发图；无图行为 ``[]``）；
         出错时返回一个错误字符串（调用方据此返回 ok=False）。
         """
         raw: List[Dict[str, Any]] = []
@@ -1440,13 +1523,16 @@ class ChatroomService:
                         "member_id": str(item.get("speaker_member_id") or "").strip(),
                         "speaker": str(item.get("speaker") or "").strip(),
                         "text": str(item.get("text") or "").strip(),
+                        "image_pairs": list(item.get("image_pairs") or []),
                     }
                 )
         elif script:
             for item in self._parse_script(script):
                 if item.get("invalid"):
                     return f"台词格式不对，每行都要写成「角色：台词」：{item['line']}"
-                raw.append({"member_id": "", "speaker": item["speaker"], "text": item["line"]})
+                raw.append(
+                    {"member_id": "", "speaker": item["speaker"], "text": item["line"], "image_pairs": []}
+                )
 
         room_members = await self._room_members(room)
         by_id = {member["member_id"]: member for member in room_members}
@@ -1457,7 +1543,8 @@ class ChatroomService:
         resolved: List[Dict[str, Any]] = []
         for index, item in enumerate(raw, start=1):
             text = item["text"]
-            if not text:
+            # 空文本只在**带图**时放行（纯图行：只发图不打字，2026-11-29）
+            if not text and not item.get("image_pairs"):
                 continue
             member = by_id.get(item["member_id"]) if item["member_id"] else None
             if member is None and item["speaker"]:
@@ -1475,6 +1562,7 @@ class ChatroomService:
                     "display_name": member["display_name"],
                     "kind": member["kind"],
                     "text": text,
+                    "image_pairs": item.get("image_pairs") or [],
                 }
             )
         return resolved
@@ -1602,6 +1690,127 @@ class ChatroomService:
                 }
             )
         return {"private_threads": threads}
+
+    async def shell_push_media(
+        self,
+        upload_id: str,
+        index: int = 0,
+        total: int = 1,
+        chunk: str = "",
+    ) -> Dict[str, Any]:
+        """用户发图的**分片上传**（2026-11-29）。
+
+        病根同大媒体下传：宿主 WebUI 桥单条 JSON 上限 512 KiB ⇒ 整图塞进
+        submit 的参数里会炸。前端把 data URI 按 60K 字符切片逐条推过来
+        （⚠️ 上传方向更紧：args JSON 总量 ≤ 65536 字节，片长封顶见
+        ``MAX_UPLOAD_CHUNK_CHARS``），这里拼装进 ``self._uploads``；
+        submit 时按 upload_id 取走（消费）。
+        **不回传整串**（响应也过 512 KiB 桥）——只报拼装进度。
+        """
+        uid = str(upload_id or "").strip()
+        if not uid or len(uid) > 64:
+            return {"ok": False, "error": "upload_id 不合法"}
+        if not isinstance(total, int) or isinstance(total, bool) or not (1 <= total <= MAX_UPLOAD_CHUNKS):
+            return {"ok": False, "error": f"total 必须是 1..{MAX_UPLOAD_CHUNKS} 的整数"}
+        if not isinstance(index, int) or isinstance(index, bool) or not (0 <= index < total):
+            return {"ok": False, "error": "index 越界"}
+        piece = str(chunk or "")
+        if not piece:
+            return {"ok": False, "error": "chunk 不能为空"}
+        if len(piece) > MAX_UPLOAD_CHUNK_CHARS:
+            return {"ok": False, "error": f"单片超长（上限 {MAX_UPLOAD_CHUNK_CHARS} 字符）"}
+
+        self._uploads = getattr(self, "_uploads", {}) or {}
+        # 顺手清过期暂存（30 分钟没人认领就丢）+ 数量帽
+        now = time.time()
+        for key in [k for k, v in self._uploads.items() if now - float(v.get("at") or 0) > 1800]:
+            self._uploads.pop(key, None)
+        entry = self._uploads.get(uid)
+        if entry is None and len(self._uploads) >= MAX_UPLOADS_LIVE:
+            return {"ok": False, "error": "暂存的上传太多，请稍后再试"}
+        if entry is None:
+            entry = {"chunks": {}, "total": total, "at": now}
+            self._uploads[uid] = entry
+        if int(entry.get("total") or 0) != total:
+            return {"ok": False, "error": "total 与首片不一致"}
+        entry["chunks"][index] = piece
+        entry["at"] = now
+        done = len(entry["chunks"]) >= total
+        if done:
+            assembled = "".join(entry["chunks"].get(i, "") for i in range(total))
+            if not assembled.startswith("data:image/") or "," not in assembled:
+                self._uploads.pop(uid, None)
+                return {"ok": False, "error": "拼出来的不是 data:image 上传"}
+            if len(assembled) > MAX_UPLOAD_CHARS:
+                self._uploads.pop(uid, None)
+                return {"ok": False, "error": "图片太大（上限约 9MB）"}
+            entry["data"] = assembled
+        return {"ok": True, "done": done, "received": len(entry["chunks"]), "total": total}
+
+    def _take_uploads(self, upload_ids: Optional[List[str]]) -> List[Tuple[str, str]]:
+        """按顺序**消费**上传暂存 -> ``[(upload_id, data_uri), ...]``。
+
+        认领不到的 id 抛 ValueError（调用方转成业务错误）。
+        消费 = 从暂存弹出（一张图只发一次，不许重复引用）。
+        """
+        ids = [str(u or "").strip() for u in (upload_ids or []) if str(u or "").strip()]
+        if len(ids) > MAX_ATTACH_IMAGES:
+            raise ValueError(f"一条消息最多带 {MAX_ATTACH_IMAGES} 张图")
+        store = getattr(self, "_uploads", {}) or {}
+        out: List[Tuple[str, str]] = []
+        for uid in ids:
+            entry = store.get(uid)
+            if not entry or not entry.get("data"):
+                raise ValueError(f"图片上传没完成或已过期：{uid}")
+            out.append((uid, str(entry["data"])))
+        for uid, _ in out:
+            store.pop(uid, None)
+        return out
+
+    async def shell_media_chunk(self, media_id: str, index: int = 0) -> Dict[str, Any]:
+        """大媒体分片取用（2026-11-29）。
+
+        ⚠️ 宿主给页面搬数据的单条 JSON 上限 **512 KiB** ⇒ 大图/大语音不整段塞
+        （实测报「JSON 超过 512 KiB」），前端按片取（每片 ≤240K 字符）拼回原串。
+        媒体 ID 词法见 mediaref.parse_media_id（mock-img-N / mock-voice-N /
+        mock-emoji-N / msg:<message_id> / voice:<voice_id>）。**纯读**，不写任何数据。
+        """
+        parsed = parse_media_id(str(media_id or ""))
+        if not parsed:
+            return {"ok": False, "error": f"不认识的媒体 id: {media_id!r}"}
+        kind, arg = parsed
+        uri: Optional[str] = None
+        if kind == "mock-img":
+            n = int(arg)
+            if n <= len(IMAGE_POOL):
+                uri = IMAGE_POOL[n - 1]
+        elif kind == "mock-voice":
+            n = int(arg)
+            if n <= len(VOICE_POOL):
+                uri = VOICE_POOL[n - 1]
+        elif kind == "mock-emoji":
+            n = int(arg)
+            if n <= len(EMOJI_POOL):
+                uri = EMOJI_POOL[n - 1]
+        elif kind == "msg":
+            ledger = self._ledger()
+            if ledger is None:
+                return {"ok": False, "error": "账本未开"}
+            msg = await self._alread(ledger.get_message, arg) or {}
+            uri = msg.get("emoji_data") or ""
+        elif kind == "voice":
+            ledger = self._ledger()
+            if ledger is None:
+                return {"ok": False, "error": "账本未开"}
+            uri = await self._alread(ledger.get_voice, arg)
+        if not uri:
+            return {"ok": False, "error": "没有这份媒体"}
+        if not isinstance(index, int) or isinstance(index, bool):
+            return {"ok": False, "error": "index 必须是整数"}
+        chunk = media_chunk(uri, index)
+        if chunk is None:
+            return {"ok": False, "error": f"分片越界: {index}"}
+        return {"ok": True, "data": chunk, "chunks": media_chunk_count(uri)}
 
 
     async def shell_export_room(self, room_id: str, fmt: str = "markdown") -> Dict[str, Any]:
@@ -1815,17 +2024,36 @@ class ChatroomService:
         # ② ③ 写段 + 建轮 + 投递 —— 集中在一个同步函数里由 ledger.run 挪到线程执行。
         #    ⚠️ 同步 SQLite 写直接放在事件循环上会阻塞插件（实测：查询全超时）。
         turn_id = f"turn_{segment_id}"
-        messages = [
-            {
-                "message_id": f"{segment_id}_m{index}",
-                "speaker_member_id": line["member_id"],
-                "speaker_name": line["display_name"],
-                "kind": message_kind,
-                "content": line["text"],
-                "created_at": stamp,
-            }
-            for index, line in enumerate(lines)
-        ]
+        # ⚠️ 用户发图（2026-11-29 剧本行带图）：时间线上一图一行（emoji_data 复用
+        #    表情包/图片管道，_page_message 自动内联/分片）；标号**跨行全局续号**
+        #    （第 2 行的首图是「图3」）——多条消息里标号唯一，「第 3 张图片」才钉得住。
+        messages: List[Dict[str, Any]] = []
+        img_no = 0
+        for index, line in enumerate(lines):
+            if line.get("text"):
+                messages.append(
+                    {
+                        "message_id": f"{segment_id}_m{index}",
+                        "speaker_member_id": line["member_id"],
+                        "speaker_name": line["display_name"],
+                        "kind": message_kind,
+                        "content": line["text"],
+                        "created_at": stamp,
+                    }
+                )
+            for _uid, uri in line.get("image_pairs") or []:
+                img_no += 1
+                messages.append(
+                    {
+                        "message_id": f"{segment_id}_img{img_no}",
+                        "speaker_member_id": line["member_id"],
+                        "speaker_name": line["display_name"],
+                        "kind": message_kind,
+                        "content": f"（图{img_no}）",
+                        "emoji_data": uri,
+                        "created_at": stamp,
+                    }
+                )
         group_id = virtual_group_id(str(room["room_id"]))
 
         def _do() -> int:
@@ -1845,6 +2073,12 @@ class ChatroomService:
             )
             seq = ledger.next_delivery_seq()
             queued = 0
+            # 各行图片的全局起始标号（跨行续号）——[图N] 在多条消息间唯一
+            img_starts: List[int] = []
+            running = 1
+            for line in lines:
+                img_starts.append(running)
+                running += len(line.get("image_pairs") or [])
             for index, line in enumerate(lines):
                 # ⚠️ 时光机：段里展示剧情原文，递给 Bot 的却是拼好的 mk 命令
                 #    （deliver_texts 由调用方给；台词入口不给 ⇒ 沿用 line["text"]）。
@@ -1883,22 +2117,49 @@ class ChatroomService:
                     content = body
                     if use_at and mention_name_of is not None:
                         content = f"@{mention_name_of(bot_member_id)} {content}"
-                    ledger.enqueue_delivery(
-                        delivery_id=f"{segment_id}_d{seq}",
-                        target_bot_id=str(bot.get("bot_id") or ""),
-                        content=content,
-                        room_id=str(room["room_id"]),
-                        segment_id=segment_id,
-                        sender_member_id=str(line["member_id"]),
-                        sender_platform=str(line.get("platform") or DEFAULT_PLATFORM),
-                        sender_account=str(line.get("account") or ""),
-                        sender_nickname=str(line["display_name"]),
-                        group_id=group_id,
-                        group_name=str(room.get("name") or ""),
-                        seq=seq,
-                        turn_id=turn_id,
-                        wave=int(member_wave.get(bot_member_id, 0)),
-                    )
+                    image_pairs = line.get("image_pairs") or []
+                    if image_pairs:
+                        # 带图 ⇒ 合成**一条** seglist 投递（正文 + [图N] + 图，
+                        # 标号接全局续号）——麦麦据此把「第 3 张图片」钉到具体哪张。
+                        segs = build_image_delivery_segments(
+                            content,
+                            [data_uri_to_b64(uri) or "" for _uid, uri in image_pairs],
+                            start=img_starts[index],
+                        )
+                        ledger.enqueue_delivery(
+                            delivery_id=f"{segment_id}_d{seq}",
+                            target_bot_id=str(bot.get("bot_id") or ""),
+                            content=content.strip() or f"[图片×{len(image_pairs)}]",
+                            segments=json.dumps(segs, ensure_ascii=False),
+                            room_id=str(room["room_id"]),
+                            segment_id=segment_id,
+                            sender_member_id=str(line["member_id"]),
+                            sender_platform=str(line.get("platform") or DEFAULT_PLATFORM),
+                            sender_account=str(line.get("account") or ""),
+                            sender_nickname=str(line["display_name"]),
+                            group_id=group_id,
+                            group_name=str(room.get("name") or ""),
+                            seq=seq,
+                            turn_id=turn_id,
+                            wave=int(member_wave.get(bot_member_id, 0)),
+                        )
+                    else:
+                        ledger.enqueue_delivery(
+                            delivery_id=f"{segment_id}_d{seq}",
+                            target_bot_id=str(bot.get("bot_id") or ""),
+                            content=content,
+                            room_id=str(room["room_id"]),
+                            segment_id=segment_id,
+                            sender_member_id=str(line["member_id"]),
+                            sender_platform=str(line.get("platform") or DEFAULT_PLATFORM),
+                            sender_account=str(line.get("account") or ""),
+                            sender_nickname=str(line["display_name"]),
+                            group_id=group_id,
+                            group_name=str(room.get("name") or ""),
+                            seq=seq,
+                            turn_id=turn_id,
+                            wave=int(member_wave.get(bot_member_id, 0)),
+                        )
                     seq += 1
                     queued += 1
             return queued
@@ -1988,6 +2249,8 @@ class ChatroomService:
                     "text": line["text"],
                     "platform": sender.get("platform") or DEFAULT_PLATFORM,
                     "account": sender.get("account") or "",
+                    # 剧本行带图（2026-11-29）：[(upload_id, data_uri)]，随行进投递合成
+                    "image_pairs": line.get("image_pairs") or [],
                 }
             )
         try:
@@ -2013,7 +2276,8 @@ class ChatroomService:
         self._last_used_role = str(resolved[0]["member_id"])
         ledger.set_meta("last_used_role", self._last_used_role)
         result["bots"] = [str(bot.get("display_name") or "") for bot in bots]
-        result["lines"] = resolved
+        # ⚠️ 同 mock：回显剥掉 data URI，只带 upload_id（响应 512 KiB 上限）
+        result["lines"] = [self._echo_line(item) for item in resolved]
         return result
 
     async def _real_submit_narrator_private(
@@ -2253,7 +2517,24 @@ class ChatroomService:
         **mock 模式**下这里只是把「未来会发生什么」提前算好交给页面按节奏演出来；
         **real 模式**下会**真的**把台词写进共享账本、排成投递任务，
         由各 Bot 自己的插件实例领单递进虚拟群（S5）。
+
+        ⚠️ ``lines[].images``（2026-11-29 剧本行带图）：每行是该行的 upload_id
+        列表（分片上传 shell_push_media 认领），顺序 = 该行的图1..图N。真模式
+        按行合成 seglist 投递（图前「[图N]」标号**跨行全局续号**）；mock 只回显
+        upload_id（前端拿本地数据画时间线，data URI 不回传——响应 512 KiB 上限）。
         """
+        # 认领各行动图（消费式；认领不到 = 业务错误，两种模式同一门槛）
+        prepared: List[Dict[str, Any]] = []
+        try:
+            for item in lines or []:
+                if not isinstance(item, dict):
+                    continue
+                new_item = dict(item)
+                new_item["image_pairs"] = self._take_uploads(item.get("images"))
+                prepared.append(new_item)
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        lines = prepared
         if await self._data_source() == "real":
             return await self._real_submit_beat(room_id, lines, script, speakers)
         room = self._room_by_id(room_id)
@@ -2287,21 +2568,27 @@ class ChatroomService:
             ordered = list(bots)
             rng.shuffle(ordered)
 
-        echo = resolved[-1]["text"]
+        # echo 给 mock 回复合成用：纯图行没有文本 ⇒ 退回最后一个非空台词
+        echo = ""
+        for item in reversed(resolved):
+            if item.get("text"):
+                echo = item["text"]
+                break
+        trigger_src = " ".join(item.get("text") or "" for item in resolved)
         plan: List[Dict[str, Any]] = []
         silenced: List[str] = []
         for member in ordered:
             named = strategy == "explicit"
             base = DELAY_NAMED_SECONDS if named else DELAY_SPONTANEOUS_SECONDS
-            spread = 4 if named else 6
-            delay = int(round(base + rng.uniform(-spread, 0)))
+            spread = 0.1 if named else 0.2
+            delay = round(base + rng.uniform(-spread, 0), 2)
             delay = max(DELAY_MIN_SECONDS, min(DELAY_MAX_SECONDS, delay))
             # 显式点名的必须开口（ADR-2 导演制）；随机轮次允许拟真沉默，
             # 沉默只记后台状态，不在时间线上留下任何发言（FR-09）。
             is_silent = (not named) and rng.random() < 0.12
             reply_lines: List[Dict[str, str]] = []
             if not is_silent:
-                reply_lines = self._compose_reply(member, echo, rng)
+                reply_lines = self._compose_reply(member, echo, rng, trigger_src)
             else:
                 silenced.append(member["display_name"])
             plan.append(
@@ -2325,10 +2612,24 @@ class ChatroomService:
             "strategy_label": "显式点名（按勾选顺序固定）" if strategy == "explicit" else "默认随机",
             "speakers": picked,
             "auto_reply": bool(auto_reply),
-            "lines": resolved,
+            # ⚠️ 回显剥掉 data URI（响应 512 KiB 上限）：只带 upload_id，
+            #    前端 playBeat 拿本地 localUploads 画「（图N）」图行。
+            "lines": [self._echo_line(item) for item in resolved],
             "plan": plan,
             "silenced": silenced,
             "echo": echo,
+        }
+
+    @staticmethod
+    def _echo_line(item: Dict[str, Any]) -> Dict[str, Any]:
+        """台词行的**回显形状**：data URI 不回传（响应 512 KiB 上限），
+        图片只回 ``images=[{upload_id}]``（2026-11-29 剧本行带图）。"""
+        return {
+            "member_id": item.get("member_id"),
+            "display_name": item.get("display_name"),
+            "kind": item.get("kind"),
+            "text": item.get("text"),
+            "images": [{"upload_id": uid} for uid, _uri in item.get("image_pairs") or []],
         }
 
     @staticmethod
@@ -2357,14 +2658,12 @@ class ChatroomService:
                 ("鸣人", "line", "任务报告交了没？今天练得累死了。", -5400),
                 ("鸣人", "line", "那就好！我要去拉面店了，雏田要不要一起？", -5390),
                 ("雏田", "reply", "交了……队长已经看过了，写得很详细呢。", -5370),
-                ("雏田", "sticker", "【表情包·点头】", -5369),
                 ("雏田", "reply", "嗯……我在图书馆这边。你别又跑那么快啦。", -5320),
             ]),
             build_segment(2, "normal", [
                 ("佐助", "line", "……训练场怎么一个人都没有。", -5100),
                 ("佐助", "line", "算了，我去任务大厅。", -5095),
                 ("小樱", "reply", "喂！难得来一次训练场，别又板着脸啊。", -5070),
-                ("小樱", "sticker", "【表情包·叉腰】", -5069),
                 ("小樱", "reply", "……喂，别总绷着脸啊。同伴是要互相照应的。", -5040),
             ]),
             build_segment(3, "plot", [
@@ -2380,7 +2679,6 @@ class ChatroomService:
             build_segment(5, "normal", [
                 ("佐助", "line", "……", -4500),
                 ("小樱", "reply", "喂，你到底去不去啊。", -4470),
-                ("小樱", "sticker", "【表情包·生气】", -4469),
                 ("雏田", "reply", "别催他。佐助在想事情，催了反而更慢。", -4440),
             ]),
             build_segment(6, "normal", [
@@ -2416,7 +2714,6 @@ class ChatroomService:
             build_segment(1, "normal", [
                 ("鸣人", "line", "今天的任务是什么来着？", -2400),
                 ("小樱", "reply", "翻墙。十分钟。就你话多。", -2380),
-                ("小樱", "sticker", "【表情包·叹气】", -2379),
             ]),
             build_segment(2, "plot", [
                 ("剧情旁白", "narrator", "十分钟后，他们站在墙根下，看着足有二十米的高度。", -2300),
@@ -2590,6 +2887,7 @@ class ChatroomService:
         self,
         peer_member_id: str,
         lines: Optional[List[Dict[str, Any]]] = None,
+        image_pairs: Optional[List[Tuple[str, str]]] = None,
     ) -> Dict[str, Any]:
         """真模式私聊：把台词递进「对方那个 Bot」的**专属私聊流**（S11）。
 
@@ -2598,6 +2896,10 @@ class ChatroomService:
         发言人账号是**我方角色**的账号（如 ``user.role_naruto``），
         **不是**用户自己的 WebUI 私聊（那是 ``internal_account:self_owner``）⇒ 天然不混流。
         ⚠️ 私聊只说给**对方那一个 Bot**（FR-15 可见性硬要求）；群聊才全员可见。
+        ⚠️ 用户发图（2026-11-29）：``image_pairs`` = ``[(upload_id, data_uri)]``
+        （顺序 = 图1..图N）。时间线上一图一行（emoji_data 复用表情包管道）；
+        投递合成**一条 seglist 消息**（正文 + 每张图前「[图N]」标号），
+        麦麦据此把「图2 / 第 3 张」钉到具体哪张图。
         """
         ledger = self._ledger()
         if ledger is None:
@@ -2620,7 +2922,8 @@ class ChatroomService:
             member = pool.get(mid)
             if member is None or member.get("kind") != "user_role":
                 return {"ok": False, "error": f"发言人不是你的角色：{mid or '（空）'}"}
-            if not text:
+            # 空文本只在**带图**时放行（纯图消息：只发图不打字）
+            if not text and not image_pairs:
                 continue
             resolved.append(
                 {
@@ -2632,8 +2935,10 @@ class ChatroomService:
                     "account": str(member.get("account") or ""),
                 }
             )
-        if not resolved:
+        if not resolved and not image_pairs:
             return {"ok": False, "error": "还没有台词"}
+        if not resolved and image_pairs:
+            return {"ok": False, "error": "纯图消息也要先选一个发言角色"}
 
         speaker = resolved[0]
         speaker_account = str(speaker.get("account") or "")
@@ -2653,7 +2958,38 @@ class ChatroomService:
                 "created_at": stamp,
             }
             for index, line in enumerate(resolved)
+            if line["text"]
         ]
+        # 用户图一图一行（顺序 = 图N）；emoji_data 走表情包/图片同款字段，
+        # 页面 _page_message 自动做内联/分片（msg:<id>）。
+        for i, (_uid, uri) in enumerate(image_pairs or [], start=1):
+            messages.append(
+                {
+                    "message_id": f"{segment_id}_img{i}",
+                    "speaker_member_id": speaker["member_id"],
+                    "speaker_name": speaker["display_name"],
+                    "kind": "line",
+                    "content": f"（图{i}）",
+                    "emoji_data": uri,
+                    "created_at": stamp,
+                }
+            )
+
+        texts = [line["text"] for line in resolved if line["text"]]
+        joined = " ".join(texts)
+        if image_pairs:
+            # 带图 ⇒ 合成**一条** seglist 投递（正文 + [图N] + 图）。
+            segs = build_image_delivery_segments(
+                joined, [data_uri_to_b64(uri) or "" for _uid, uri in image_pairs]
+            )
+            delivery_rows = [
+                {
+                    "content": joined or f"[图片×{len(image_pairs)}]",
+                    "segments": json.dumps(segs, ensure_ascii=False),
+                }
+            ]
+        else:
+            delivery_rows = [{"content": text, "segments": ""} for text in texts]
 
         def _do() -> int:
             ledger.append_segment(thread_id, segment_id, "normal", messages)
@@ -2662,17 +2998,18 @@ class ChatroomService:
             ledger.set_meta("last_used_role", self._last_used_role)
             seq = ledger.next_delivery_seq()
             queued = 0
-            for line in resolved:
+            for row in delivery_rows:
                 ledger.enqueue_delivery(
                     delivery_id=f"{segment_id}_d{seq}",
                     target_bot_id=str(peer.get("bot_id") or ""),
-                    content=line["text"],
+                    content=row["content"],
+                    segments=row["segments"],
                     room_id=thread_id,
                     segment_id=segment_id,
-                    sender_member_id=line["member_id"],
-                    sender_platform=line["platform"],
-                    sender_account=line["account"],
-                    sender_nickname=line["display_name"],
+                    sender_member_id=speaker["member_id"],
+                    sender_platform=speaker["platform"],
+                    sender_account=speaker["account"],
+                    sender_nickname=speaker["display_name"],
                     # ⚠️ **group_id 留空 ⇒ 私聊**（worker 会传 None 让信封不带 group_info）
                     group_id="",
                     group_name="",
@@ -2699,6 +3036,9 @@ class ChatroomService:
             "my_name": speaker["display_name"],
             "queued": queued,
             "lines": [{k: v for k, v in item.items() if k != "account" and k != "platform"} for item in resolved],
+            # 用户发图回显（2026-11-29）：顺序 = 图N。真模式时间线从账本来，
+            # 这个字段只是让响应形状与 mock 一致（前端一般用不到）。
+            "images": [{"upload_id": uid} for uid, _uri in (image_pairs or [])],
         }
 
     async def shell_submit_private(
@@ -2706,6 +3046,7 @@ class ChatroomService:
         peer_member_id: str,
         lines: Optional[List[Dict[str, Any]]] = None,
         script: str = "",
+        images: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         """私聊窗口的「发送」。
 
@@ -2718,10 +3059,19 @@ class ChatroomService:
 
         返回的形状和群聊的调度计划一致（顺序 / 等待秒数 / 消息行），
         页面那边用同一套演法。
+
+        ⚠️ ``images``（2026-11-29 用户发图）：分片上传（shell_push_media）认领
+        出来的 upload_id 列表，顺序 = 图1..图N。真模式合成 seglist 投递给麦麦
+        （图前带「[图N]」标号定序）；mock 只回显（前端拿本地数据画时间线）。
         """
+        # 认领上传（消费式；认领不到 = 业务错误，两种模式同一门槛）
+        try:
+            image_pairs = self._take_uploads(images)
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
         # ⚠️ **真模式**：私聊要真的递给对方那一个 Bot（专属私聊流），不是本地演。
         if await self._data_source() == "real":
-            return await self._real_submit_private(peer_member_id, lines)
+            return await self._real_submit_private(peer_member_id, lines, image_pairs)
         pool = self._member_map()
         peer = pool.get(peer_member_id)
         if peer is None or peer.get("kind") != "bot":
@@ -2752,7 +3102,8 @@ class ChatroomService:
 
         resolved: List[Dict[str, Any]] = []
         for index, item in enumerate(raw, start=1):
-            if not item["text"]:
+            # 空文本只在**带图**时放行（纯图消息：只发图不打字）
+            if not item["text"] and not image_pairs:
                 continue
             member = by_id.get(item["member_id"]) if item["member_id"] else None
             if member is None and item["speaker"]:
@@ -2770,8 +3121,10 @@ class ChatroomService:
                     "text": item["text"],
                 }
             )
-        if not resolved:
+        if not resolved and not image_pairs:
             return {"ok": False, "error": "还没有台词"}
+        if not resolved and image_pairs:
+            return {"ok": False, "error": "纯图消息也要先选一个发言角色"}
 
         # 线程 = (对方, 发言人)；找不到就用同对方的预置线程当模板
         speaker_id = resolved[0]["member_id"]
@@ -2807,22 +3160,32 @@ class ChatroomService:
         rng = random.Random(seed)
         delay = max(
             DELAY_MIN_SECONDS,
-            min(DELAY_MAX_SECONDS, int(round(DELAY_NAMED_SECONDS + rng.uniform(-4, 0)))),
+            min(DELAY_MAX_SECONDS, round(DELAY_NAMED_SECONDS + rng.uniform(-0.1, 0), 2)),
         )
+        # 回显的文本行：空文本不回（纯图消息只有 images 行，前端画图行）
+        echoed = [item for item in resolved if item.get("text")]
+        last_text = (resolved[-1]["text"] if resolved else "") or ""
         return {
             "ok": True,
             "thread_id": thread["thread_id"],
             "peer_member_id": peer["member_id"],
             "peer_name": peer["display_name"],
             "seed": seed,
-            "lines": resolved,
+            "lines": echoed,
+            # 用户发图回显（2026-11-29）：顺序 = 图N；前端用本地数据画时间线
+            "images": [{"upload_id": uid} for uid, _uri in image_pairs],
             "plan": [
                 {
                     "member_id": peer["member_id"],
                     "display_name": peer["display_name"],
                     "kind": peer["kind"],
                     "delay_seconds": delay,
-                    "lines": self._compose_reply(peer, resolved[-1]["text"], rng),
+                    "lines": self._compose_reply(
+                        peer,
+                        last_text,
+                        rng,
+                        " ".join(item.get("text") or "" for item in resolved),
+                    ),
                     "silenced": False,
                     "named": True,
                 }

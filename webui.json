@@ -44,6 +44,20 @@
             }
           }
         },
+        "media_chunk": {
+          "api": "shell_media_chunk",
+          "parameters": {
+            "media_id": {
+              "type": "string",
+              "required": true,
+              "max_length": 192
+            },
+            "index": {
+              "type": "integer",
+              "required": false
+            }
+          }
+        },
         "private_threads": {
           "api": "shell_private_threads"
         },
@@ -135,6 +149,15 @@
                     "type": "string",
                     "required": true,
                     "max_length": 4000
+                  },
+                  "images": {
+                    "type": "array",
+                    "required": false,
+                    "max_items": 9,
+                    "items": {
+                      "type": "string",
+                      "max_length": 64
+                    }
                   }
                 }
               }
@@ -330,6 +353,38 @@
               "type": "string",
               "required": false,
               "max_length": 8000
+            },
+            "images": {
+              "type": "array",
+              "required": false,
+              "max_items": 9,
+              "items": {
+                "type": "string",
+                "max_length": 64
+              }
+            }
+          }
+        },
+        "push_media": {
+          "api": "shell_push_media",
+          "parameters": {
+            "upload_id": {
+              "type": "string",
+              "required": true,
+              "max_length": 64
+            },
+            "index": {
+              "type": "integer",
+              "required": false
+            },
+            "total": {
+              "type": "integer",
+              "required": false
+            },
+            "chunk": {
+              "type": "string",
+              "required": true,
+              "max_length": 60000
             }
           }
         },

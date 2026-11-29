@@ -21,6 +21,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from typing import Any, Dict, Optional
 
@@ -121,15 +122,35 @@ class DeliveryWorker:
         # ⚠️ **group_id 为空 ⇒ 私聊**（宿主按 group_info 是否为 None 分私聊/群聊）。
         #    群聊任务一定带 group_id；只有私聊任务留空 ⇒ 传 None 让信封不带 group_info。
         send_group_id = raw_group_id if raw_group_id else None
+        # ⚠️ 消息段（2026-11-29 用户发图）：segments 非空 ⇒ 递 seglist
+        #    （text/image 段，图前带「[图N]」标号）；空 = 纯文本老路。
+        segments_raw = str(task.get("segments") or "")
+        segments = None
+        if segments_raw:
+            try:
+                segments = json.loads(segments_raw)
+            except Exception:  # noqa: BLE001
+                self._log.warning("[聊天室] 投递 %s 的消息段不是合法 JSON，按纯文本递", delivery_id)
+                segments = None
         try:
-            ok = await self._gateway.send_text(
-                self._bot_id,
-                content,
-                user_id=str(task.get("sender_account") or ""),
-                user_nickname=str(task.get("sender_nickname") or ""),
-                group_id=send_group_id,
-                group_name=str(task.get("group_name") or ""),
-            )
+            if segments:
+                ok = await self._gateway.send_segments(
+                    self._bot_id,
+                    segments,
+                    user_id=str(task.get("sender_account") or ""),
+                    user_nickname=str(task.get("sender_nickname") or ""),
+                    group_id=send_group_id,
+                    group_name=str(task.get("group_name") or ""),
+                )
+            else:
+                ok = await self._gateway.send_text(
+                    self._bot_id,
+                    content,
+                    user_id=str(task.get("sender_account") or ""),
+                    user_nickname=str(task.get("sender_nickname") or ""),
+                    group_id=send_group_id,
+                    group_name=str(task.get("group_name") or ""),
+                )
         except Exception as exc:  # noqa: BLE001
             ok = False
             self._log.warning(

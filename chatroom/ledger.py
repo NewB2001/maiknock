@@ -34,6 +34,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from .mediaref import is_inline, pack_media
 from .mock_data import NARRATOR
 
 #: 投递任务的状态机
@@ -188,7 +189,9 @@ SCHEMA: Tuple[str, ...] = (
         attempts         INTEGER NOT NULL DEFAULT 0,
         seq              INTEGER NOT NULL DEFAULT 0,
         turn_id          TEXT NOT NULL DEFAULT '',      -- 属于哪一轮（调度用）
-        wave             INTEGER NOT NULL DEFAULT 0     -- 第几波（0 = 第一波）
+        wave             INTEGER NOT NULL DEFAULT 0,   -- 第几波（0 = 第一波）
+        segments         TEXT NOT NULL DEFAULT ''      -- 消息段 JSON（2026-11-29 用户发图：
+                                                       --   seglist 含 image 段，空 = 纯文本老路）
     )
     """,
     "CREATE INDEX IF NOT EXISTS idx_delivery_target ON delivery(target_bot_id, state)",
@@ -275,6 +278,9 @@ MIGRATIONS: Dict[str, Dict[str, str]] = {
         "seq": "INTEGER NOT NULL DEFAULT 0",
         "turn_id": "TEXT NOT NULL DEFAULT ''",
         "wave": "INTEGER NOT NULL DEFAULT 0",
+        # ⚠️ 消息段 JSON（2026-11-29 用户发图）：seglist（text/image 段），
+        #    空串 = 纯文本（走 content 老路）。
+        "segments": "TEXT NOT NULL DEFAULT ''",
     },
     "error_report": {
         "last_seen": "TEXT NOT NULL DEFAULT ''",
@@ -1147,10 +1153,13 @@ class ChatroomLedger:
                 (segment_id, room_id, seq, kind, created),
             )
             for msg in rows:
+                # ⚠️ quote / emoji_data / voice_id 与 append_message 同列（2026-11-29
+                #    用户发图补漏：此前这里漏了 emoji_data ⇒ 段内插的用户图会被丢掉）。
                 conn.execute(
                     "INSERT INTO message(message_id, segment_id, room_id, speaker_member_id,"
-                    " speaker_name, kind, content, created_at, voided)"
-                    " VALUES (?,?,?,?,?,?,?,?,0)",
+                    " speaker_name, kind, content, quote, emoji_data, voice_id,"
+                    " created_at, voided)"
+                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,0)",
                     (
                         str(msg.get("message_id") or ""),
                         segment_id,
@@ -1159,6 +1168,9 @@ class ChatroomLedger:
                         str(msg.get("speaker_name") or ""),
                         str(msg.get("kind") or "line"),
                         str(msg.get("content") or ""),
+                        str(msg.get("quote") or ""),
+                        str(msg.get("emoji_data") or ""),
+                        str(msg.get("voice_id") or ""),
                         str(msg.get("created_at") or created),
                     ),
                 )
@@ -1244,6 +1256,7 @@ class ChatroomLedger:
         seq: int = 0,
         turn_id: str = "",
         wave: int = 0,
+        segments: str = "",
     ) -> Dict[str, Any]:
         """登记一条投递任务（跨 Bot 的工作单）。
 
@@ -1252,6 +1265,8 @@ class ChatroomLedger:
         身份随任务走才不会认错人（02 文档「平台身份固定」铁则）。
         ⚠️ ``seq`` 是**中控分配的单调序号**——``created_at`` 只有秒级精度，
         同一秒建的多条任务排序不确定 ⇒ 台词会乱序递。
+        ⚠️ ``segments``（2026-11-29 用户发图）：消息段 JSON（text/image 段的
+        seglist）；非空时 worker 递 seglist（图前带「[图N]」标号），空 = 纯文本。
         """
         created = _now()
         columns = (
@@ -1260,7 +1275,7 @@ class ChatroomLedger:
             "delivered_at", "collected_at", "baseline_ts",
             "group_id", "group_name", "sender_platform", "sender_account",
             "sender_nickname", "attempts", "seq",
-            "turn_id", "wave",
+            "turn_id", "wave", "segments",
         )
         values = (
             delivery_id, segment_id, room_id, target_bot_id,
@@ -1269,7 +1284,7 @@ class ChatroomLedger:
             float(baseline_ts if baseline_ts is not None else time.time()),
             group_id, group_name, sender_platform, sender_account,
             sender_nickname, 0, int(seq),
-            str(turn_id or ""), int(wave),
+            str(turn_id or ""), int(wave), str(segments or ""),
         )
         placeholders = ",".join("?" for _ in columns)
         with self.write() as conn:
@@ -2019,6 +2034,16 @@ class ChatroomLedger:
             ).fetchone()
         return str(row["data_uri"]) if row else None
 
+    def get_message(self, message_id: str) -> Optional[Dict[str, Any]]:
+        """按 message_id 取一条消息（大图分片取用时反查 emoji_data）。"""
+        if not message_id:
+            return None
+        with self.read() as conn:
+            row = conn.execute(
+                "SELECT * FROM message WHERE message_id = ?", (str(message_id),)
+            ).fetchone()
+        return dict(row) if row else None
+
     def attach_voice(self, message_id: str, voice_id: str) -> None:
         """把语音 id 挂到一条消息上（声音本体在 voice_blob 表）。"""
         if not message_id or not voice_id:
@@ -2076,6 +2101,32 @@ class ChatroomLedger:
             )
             return False
 
+    @staticmethod
+    def _page_message(m: Dict[str, Any]) -> Dict[str, Any]:
+        """一条消息的**页面形状**（字段白名单）。
+
+        ⚠️ 大图（2026-11-29）：emoji_data 整串 base64 塞进时间线 JSON 会顶爆
+        宿主 512 KiB 单条上限 ⇒ 超阈值只带 ``emoji_ref``/``emoji_chunks``，
+        前端按片取（shell_media_chunk）拼回。小图照旧内联，行为零变化。
+        """
+        mid = m.get("message_id")
+        emoji = m.get("emoji_data") or ""
+        row: Dict[str, Any] = {
+            "message_id": mid,
+            "speaker_member_id": m.get("speaker_member_id") or "",
+            "speaker_name": m.get("speaker_name") or "",
+            "kind": m.get("kind") or "line",
+            "content": m.get("content") or "",
+            "quote": m.get("quote") or "",
+            # ⚠️ 表情包图片（2026-11-28）：前端据此渲染图片而非情感标签
+            "emoji_data": emoji if is_inline(emoji) else "",
+            "voice_id": m.get("voice_id") or "",
+            "time": str(m.get("created_at") or "")[-8:-3],
+        }
+        if emoji and not is_inline(emoji):
+            row.update(pack_media(emoji, f"msg:{mid}", prefix="emoji_"))
+        return row
+
     def list_timeline(self, room_id: str, include_voided: bool = True) -> List[Dict[str, Any]]:
         """一个房间的时间线（页面要的形状）。
 
@@ -2100,19 +2151,7 @@ class ChatroomLedger:
                     "voided": bool(segment.get("voided")),
                     "created_at": segment.get("created_at") or "",
                     "messages": [
-                        {
-                            "message_id": m.get("message_id"),
-                            "speaker_member_id": m.get("speaker_member_id") or "",
-                            "speaker_name": m.get("speaker_name") or "",
-                            "kind": m.get("kind") or "line",
-                            "content": m.get("content") or "",
-                            "quote": m.get("quote") or "",
-                            # ⚠️ 表情包图片（2026-11-28）：前端据此渲染图片而非情感标签
-                            "emoji_data": m.get("emoji_data") or "",
-                            "voice_id": m.get("voice_id") or "",
-                            "time": str(m.get("created_at") or "")[-8:-3],
-                        }
-                        for m in grouped.get(segment_id, [])
+                        self._page_message(m) for m in grouped.get(segment_id, [])
                     ],
                 }
             )

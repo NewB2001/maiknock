@@ -634,7 +634,222 @@
     border-radius: 8px;
     cursor: zoom-in;
   }
-  .voice-player { display: block; width: 240px; max-width: 100%; height: 34px; margin: 4px 0; }
+  /* 表情包图（2026-11-29）：比图片更小（100px 封顶），且**不点开放大**——
+     不进查看器、不翻页、无 zoom 光标。图片（.sticker-img）保持 160px + 查看器。 */
+  .emoji-img {
+    display: block;
+    max-width: 100px;
+    max-height: 100px;
+    object-fit: contain;
+    border-radius: 8px;
+  }
+  /* 图片查看器（2026-11-29）：对齐宿主私聊的点图放大（dashboard 的
+     Dialog：bg-black/95 遮罩 + 「保存图片」左上 + × 右上 + 大图 object-contain
+     居中，滚轮缩放/拖动平移/双击还原，ESC 或点遮罩关闭）。缩略图仍限 160px
+     压缩尺寸，只在点击后进查看器看原图。颜色随主题（保存键走 --soft 系）。 */
+  .img-viewer {
+    position: fixed;
+    inset: 0;
+    z-index: 1000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(0, 0, 0, 0.95);
+  }
+  .img-viewer[hidden] { display: none; }
+  .img-viewer-stage {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    height: calc(100vh - 4rem);
+    overflow: hidden;
+  }
+  .img-viewer-img {
+    max-width: 100%;
+    max-height: 100%;
+    object-fit: contain;
+    border-radius: 6px;
+    transform-origin: center center;
+    user-select: none;
+    -webkit-user-drag: none;
+  }
+  .img-viewer-img.is-grabbable { cursor: grab; }
+  .img-viewer-img.is-grabbing { cursor: grabbing; }
+  .img-viewer-save {
+    position: absolute;
+    top: 12px;
+    left: 12px;
+    z-index: 10;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 12px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--soft);
+    color: var(--fg);
+    font-size: 13px;
+    cursor: pointer;
+  }
+  .img-viewer-save:hover { border-color: var(--primary); }
+  .img-viewer-close {
+    position: absolute;
+    top: 8px;
+    right: 14px;
+    z-index: 10;
+    width: 32px;
+    height: 32px;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: #fff;
+    font-size: 22px;
+    line-height: 1;
+    cursor: pointer;
+    opacity: 0.75;
+  }
+  .img-viewer-close:hover { opacity: 1; background: rgba(255, 255, 255, 0.12); }
+  /* 翻页钮（2026-11-29）：对齐官方 prev/next——垂直居中的圆形按钮，
+     黑 30% 底、白箭头（内联 SVG 折线，不挂汉字），默认半透明、悬停显形。
+     没有上一张/下一张时整颗隐藏（同官方「有才显示」）。 */
+  .img-viewer-nav {
+    position: absolute;
+    top: 50%;
+    z-index: 10;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 44px;
+    border: none;
+    border-radius: 50%;
+    background: rgba(0, 0, 0, 0.3);
+    color: #fff;
+    opacity: 0.3;
+    cursor: pointer;
+    transform: translateY(-50%);
+    transition: opacity 0.15s;
+  }
+  .img-viewer-nav:hover { opacity: 1; }
+  .img-viewer-nav-prev { left: 12px; }
+  .img-viewer-nav-next { right: 12px; }
+  /* 语音播放条（2026-11-29）：对齐宿主官方自建播放条（MaiBot 1.4.8 起 dashboard
+     用 <audio data-chat-voice> + 自建滑条替代原生 <audio controls>，见归档
+     「播放条」issue #2481）。同款结构：播放键 + 可拖滑条 + 时间 + ⋯菜单
+     （下载/倍速），无音量键。平轨 + 方滑块 + 直角几何随宿主观感，
+     颜色走 currentColor，深浅主题自适应。 */
+  .voice-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    box-sizing: border-box;
+    width: 320px;
+    max-width: 100%;
+    height: 36px;
+    margin: 4px 0;
+    padding: 0 8px;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: rgba(128, 128, 128, 0.08);
+    color: var(--fg);
+  }
+  .voice-btn {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+    opacity: 0.9;
+  }
+  .voice-btn:hover { opacity: 1; }
+  .voice-btn svg { display: block; pointer-events: none; }
+  /* 进度条：flex-1 填满剩余宽度（官方同款），点按/拖动 seek，方滑块直角平轨 */
+  .voice-track {
+    position: relative;
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    cursor: pointer;
+    touch-action: none;
+  }
+  .voice-track-bar {
+    position: relative;
+    width: 100%;
+    height: 8px;
+    border: 1px solid color-mix(in srgb, currentColor 38%, transparent);
+    background: color-mix(in srgb, currentColor 8%, transparent);
+    border-radius: 0;
+  }
+  .voice-track-fill {
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: 0;
+    background: currentColor;
+    opacity: 0.9;
+    border-radius: 0;
+  }
+  .voice-track-thumb {
+    position: absolute;
+    top: 50%;
+    left: 0;
+    width: 12px;
+    height: 12px;
+    margin-left: -6px;
+    transform: translateY(-50%);
+    background: currentColor;
+    border-radius: 0;
+  }
+  .voice-time {
+    flex: 0 0 auto;
+    font-size: 11px;
+    color: var(--muted);
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.02em;
+  }
+  /* ⋯ 菜单：position:fixed 挂 body，避免被滚动容器/气泡裁掉（同旧补丁策略） */
+  .voice-menu {
+    position: fixed;
+    z-index: 60;
+    min-width: 120px;
+    padding: 4px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--soft, #2a2a2a);
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+    color: var(--fg);
+    font-size: 12px;
+  }
+  .voice-menu-item {
+    display: block;
+    width: 100%;
+    padding: 5px 10px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: inherit;
+    text-align: left;
+    text-decoration: none;
+    cursor: pointer;
+  }
+  .voice-menu-item:hover { background: rgba(128, 128, 128, 0.18); }
+  .voice-menu-item.is-active { color: var(--accent, #6d5bb5); font-weight: 600; }
+  .voice-menu-label {
+    padding: 4px 10px 2px;
+    color: var(--muted);
+    font-size: 11px;
+  }
 
   /* 引用块（2026-11-27）：Bot 回复了哪句，一眼可见；仿宿主聊天的引用观感 */
   .msg-quote {
@@ -917,14 +1132,28 @@
 
   .script-row {
     display: grid;
-    grid-template-columns: 92px minmax(0, 1fr) 20px 20px 20px;
+    /* 六列：角色 / 台词 / 插入图片 / ↑ / ↓ / ✕（2026-11-29 行带图，行挤只放图标）；
+       角色列 2026-11-30 收窄 30%（92→64px）：只露三个汉字，长名省略号 + 悬浮 title 全名 */
+    grid-template-columns: 64px minmax(0, 1fr) 20px 20px 20px 20px;
     gap: 4px;
     align-items: center;
   }
 
   .script-row .icon-btn { padding: 3px 2px; font-size: 11px; line-height: 1; }
+  .script-row .icon-btn svg { display: block; margin: 0 auto; }
+
+  /* 行带图：略缩图条挂在这一行下面，跨整行换行显示（图N 角标跨行全局续号） */
+  .script-row .attach-strip { grid-column: 1 / -1; }
 
   .script-row.is-unassigned .script-speaker { border-color: var(--danger); color: var(--danger); }
+
+  /* 角色名可能很长：列窄后超出出省略号（Chromium 对 select 支持 text-overflow），
+     全名靠 title 悬浮提示。字号降到 12px：64px 里稳放三个汉字，再长才出省略号。 */
+  .script-row .script-speaker {
+    text-overflow: ellipsis;
+    font-size: 12px;
+    padding: 6px 2px 6px 4px;
+  }
 
   .script-speaker, .script-text {
     font: inherit;
@@ -1012,6 +1241,90 @@
     align-items: center;
     gap: 12px;
     flex: 0 0 auto;
+  }
+
+  .composer-foot .spacer { flex: 1; }
+
+  /* ── 用户发图（2026-11-29）────────────────────────────────
+     按钮贴「消息发送」窗口右下（composer-foot 右端）；图标=lucide
+     image-plus（照搬宿主私聊输入栏同款素材，download 旁边那颗）。
+     选中的图按「图1、图2…」编号平铺成一条附件带，点 × 移除。 */
+  #attach-images {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  #attach-images svg { display: block; flex: none; }
+  .attach-strip {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 4px 0 2px;
+    flex: 0 0 auto;
+  }
+  .attach-strip[hidden] { display: none; }
+  .attach-item {
+    position: relative;
+    width: 72px;
+    height: 72px;
+  }
+  .attach-item img {
+    width: 72px;
+    height: 72px;
+    object-fit: cover;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    display: block;
+  }
+  .attach-item .attach-no {
+    position: absolute;
+    left: 2px;
+    bottom: 2px;
+    background: rgba(0, 0, 0, 0.55);
+    color: #fff;
+    font-size: 11px;
+    line-height: 1.5;
+    padding: 0 5px;
+    border-radius: 4px;
+    pointer-events: none;
+  }
+  .attach-item .attach-x {
+    position: absolute;
+    right: -5px;
+    top: -5px;
+    width: 18px;
+    height: 18px;
+    padding: 0;
+    border: none;
+    border-radius: 50%;
+    background: rgba(0, 0, 0, 0.6);
+    color: #fff;
+    font-size: 12px;
+    line-height: 1;
+    cursor: pointer;
+  }
+  .attach-item .attach-x:hover { background: var(--danger); }
+
+  /* 略缩图拖拽换位（2026-11-30 三版·Pointer 自实现，私聊 + 剧本行共用）：
+     压到哪张图=落到那张图的位置（替换特效亮在那张图上）；缝隙=插入中间；
+     拖出条外=取消；原地=不动 */
+  .attach-item { cursor: grab; touch-action: none; }
+  .attach-item img { -webkit-user-drag: none; user-select: none; }
+  .attach-item.is-dragging { opacity: 0.45; cursor: grabbing; }
+  .attach-item.is-drop-before {
+    border-radius: 6px;
+    box-shadow: -3px 0 0 2px var(--primary);
+  }
+  .attach-item.is-drop-after {
+    border-radius: 6px;
+    box-shadow: 3px 0 0 2px var(--primary);
+  }
+  /* 拖到某张图身上 = 替换特效亮在**那张图**上（2026-11-30 三版：
+     二版插入缝语义把提示画到下一图左缘——拖图1想跟图2换，特效却贴在图3 上）。
+     别用 transform 缩放当特效——会改 getBoundingClientRect，命中区跟着抖 */
+  .attach-item.is-drop-on {
+    border-radius: 6px;
+    box-shadow: 0 0 0 2px var(--primary);
   }
 
   .err { color: var(--danger); font-size: 12px; flex: 1; }
@@ -1160,6 +1473,8 @@
 
         <div class="stage-bar" id="stage-bar" hidden></div>
         <div class="script-rows" id="script-rows"></div>
+        <!-- 剧行「插入图片」用的隐藏选图框（一次可多选，按选择顺序编图N） -->
+        <input type="file" id="script-attach-input" accept="image/*" multiple hidden>
 
         <div class="composer-grid">
           <div>
@@ -1183,10 +1498,26 @@
 
         <div class="stage-bar" id="stage-bar-private" hidden></div>
         <textarea class="script script-big" id="private-text" spellcheck="false"
-          placeholder="要说的话…"></textarea>
+          placeholder="要说的话…（回车发送，Shift+回车换行）"></textarea>
+        <!-- 待发送的图（顺序 = 图N）；纯图消息可以不写文字 -->
+        <div class="attach-strip" id="attach-strip" hidden></div>
 
         <div class="composer-foot">
           <button class="maibot-button maibot-button-primary" type="button" id="submit-private">发送消息</button>
+          <span class="spacer"></span>
+          <button class="maibot-button maibot-button-secondary" type="button" id="attach-images"
+                  title="选好图后随消息一起发；图1、图2… 按选择顺序编号">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor"
+                 stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M16 5h6"></path>
+              <path d="M19 2v6"></path>
+              <path d="M21 11.5V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7.5"></path>
+              <path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"></path>
+              <circle cx="9" cy="9" r="2"></circle>
+            </svg>
+            <span>发送图片</span>
+          </button>
+          <input type="file" id="attach-input" accept="image/*" multiple hidden>
         </div>
       </section>
     </main>
@@ -1247,7 +1578,8 @@
     currentView: "stage",
     speakerOrder: [],
     // 界面上不再有「等待节奏」和「写完自动接话」的开关：
-    // 等待一律走真实节奏（@点名 ≈23s / 自发 ≈50s），接话一律自动。
+    // 等待一律走真实节奏（@点名 ≈0.3s / 自发 ≈0.6s，2026-11-29 起 mock 按测 UI 提速），
+    // 接话一律自动。
     autoReply: true,
     speed: 1,
     turn: null,
@@ -1263,6 +1595,12 @@
     privateTurnLock: null,   // { peer_member_id, my_member_id, kind, note }
     turnToken: 0,
     privateTurnToken: 0,
+    // 用户发图（2026-11-29）：待发送的图（顺序 = 图N）+ upload_id → 本地 data URI
+    //（大图走 push_media 分片上传，本地留一份画时间线/缩略图，不依赖响应回传）
+    privateAttach: [],       // [{ upload_id, dataUri, name }]
+    localUploads: {},        // { upload_id: dataUri }
+    // 剧行发图（2026-11-29）：点「插入图片」的当前行（隐藏选图框的目标）
+    scriptAttachTarget: null,
     elapsedTimer: null,
     elapsedNode: null,
     privateElapsedTimer: null,
@@ -2252,7 +2590,7 @@
         return member ? member.display_name : id;
       });
       $("turn-hint").textContent =
-        names.join(" → ") + "（约 " + (timing.named_seconds || 23) + "s 一人）";
+        names.join(" → ") + "（约 " + (timing.named_seconds || 0.3) + "s 一人）";
     } else {
       $("turn-hint").textContent = "";
     }
@@ -2289,6 +2627,144 @@
     }
   }
 
+  // 略缩图条拖拽换位（私聊 + 剧本行共用，2026-11-30 三版·Pointer 自实现）：
+  //   一版 HTML5 DnD：图间 8px 缝收不到 drop ⇒ 落到条兜底=图莫名挪尾（「顺序乱」）。
+  //   二版 pointer capture + 插入缝语义：缝隙=插入点，但「拖图1想跟图2换」时提示条
+  //   画在图2/图3 之间的缝上（视觉贴着图3），且压图2 左半是无提示死角——用户报障
+  //   「特效显示在图3、要挪到图3 松手才和图2 换」。
+  //   三版：压图=插到目标位置+顺移——「图1↔末张」得到 [末,图1,中]（图1 被挤到
+  //   第 2 位），用户报障「图1 应该直接和最后一张图交换位置」。
+  //   四版语义：**压到哪张图 = 与它直接对调位置**（替换特效亮在那张图身上，中间
+  //   的图不动）；两图之间缝隙 = 插入中间（边线提示）；拖出条外 = 取消；原地 = 不动。
+  // getItems() → 图片数组的**当前**引用（不许缓存：privateAttach 发送后会换新数组）；
+  // onReordered() → 换位完成后的重渲染（角标按位重排，图N 跟位置走）。
+  function bindAttachStripDrag(strip, getItems, onReordered) {
+    var dragState = null;   // { pointerId, from, mode, to, moved, startX, startY }
+    function dragCells() {
+      return Array.prototype.slice.call(strip.querySelectorAll(".attach-item"));
+    }
+    function clearDropMarks() {
+      strip.querySelectorAll(".is-drop-before,.is-drop-after,.is-drop-on").forEach(function (n) {
+        n.classList.remove("is-drop-before", "is-drop-after", "is-drop-on");
+      });
+    }
+    // 光标压中的格子（严格矩形内=「落到这张图上」）；没压中返回 -1
+    function cellFromPoint(x, y) {
+      var list = dragCells();
+      for (var j = 0; j < list.length; j += 1) {
+        var r = list[j].getBoundingClientRect();
+        if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) { return j; }
+      }
+      return -1;
+    }
+    // 缝隙插入缝：0=最前，n=最后（支持换行排布：先按行定位再按 x 中线分缝）
+    function slotFromPoint(x, y) {
+      var list = dragCells();
+      var to = 0;
+      for (var j = 0; j < list.length; j += 1) {
+        var r = list[j].getBoundingClientRect();
+        if (y > r.bottom) { to = j + 1; continue; }   // 指针在这格所在行之下 → 排它后面
+        if (y < r.top) { break; }                     // 指针在它所在行之上 → 到此为止
+        if (x > r.left + r.width / 2) { to = j + 1; }
+      }
+      return to;
+    }
+    function markTarget(mode, to, from) {
+      clearDropMarks();
+      if (to === null) { return; }
+      var list = dragCells();
+      if (mode === "cell") {
+        if (to !== from && list[to]) { list[to].classList.add("is-drop-on"); }   // 替换特效亮在目标图
+        return;
+      }
+      if (to === from || to === from + 1) { return; }   // 原地缝=无提示
+      if (to < list.length) {
+        list[to].classList.add("is-drop-before");
+      } else {
+        list[list.length - 1].classList.add("is-drop-after");
+      }
+    }
+    function finishDrag(apply) {
+      var d = dragState;
+      dragState = null;
+      if (!d) { return; }
+      clearDropMarks();
+      var list = dragCells();
+      if (d.from < list.length) { list[d.from].classList.remove("is-dragging"); }
+      if (!apply || !d.moved || d.to === null) {
+        return;   // 条外松手 / 没拖动 ⇒ 顺序不动
+      }
+      var items = getItems();
+      if (!items || d.from >= items.length) { return; }
+      var to = d.to;
+      if (d.mode === "cell") {
+        // 压图：与目标图**直接对调位置**（四版语义）——中间的图不动。
+        // 三版「插到目标位置+顺移」让「图1↔末张」变成 [末,图1,中]（图1 被挤到
+        // 第 2 位）；用户口径：图1 应该直接和最后一张交换位置。
+        if (to === d.from) { return; }   // 原地
+        var swapped = items[d.from];
+        items[d.from] = items[to];
+        items[to] = swapped;
+      } else {
+        // 缝隙：插入到两张图之间（原地缝=不动）
+        if (to === d.from || to === d.from + 1) { return; }
+        if (to > d.from) { to -= 1; }   // 先摘掉，插入缝左移一位
+        var movedSlot = items.splice(d.from, 1)[0];
+        items.splice(to, 0, movedSlot);
+      }
+      onReordered();
+    }
+
+    strip.addEventListener("pointerdown", function (ev) {
+      if (ev.button !== 0) { return; }
+      var cell = ev.target.closest ? ev.target.closest(".attach-item") : null;
+      if (!cell || !strip.contains(cell)) { return; }
+      if (ev.target.closest && ev.target.closest(".attach-x")) { return; }   // × 留给 click
+      var list = dragCells();
+      var idx = list.indexOf(cell);
+      if (idx < 0) { return; }
+      dragState = {
+        pointerId: ev.pointerId, from: idx, to: idx, moved: false,
+        startX: ev.clientX, startY: ev.clientY
+      };
+      try { cell.setPointerCapture(ev.pointerId); } catch (ignore) { /* 无捕获也能跑 */ }
+    });
+    strip.addEventListener("pointermove", function (ev) {
+      if (!dragState || ev.pointerId !== dragState.pointerId) { return; }
+      if (!dragState.moved) {
+        // 5px 阈值：区分「点击」和「拖拽」
+        if (Math.abs(ev.clientX - dragState.startX) + Math.abs(ev.clientY - dragState.startY) < 5) {
+          return;
+        }
+        dragState.moved = true;
+        var list = dragCells();
+        if (dragState.from < list.length) { list[dragState.from].classList.add("is-dragging"); }
+      }
+      ev.preventDefault();
+      // 先看压没压中某张图（=替换）；没压中再算缝隙（=插入）；条外=取消
+      var cell = cellFromPoint(ev.clientX, ev.clientY);
+      if (cell >= 0) {
+        dragState.mode = "cell";
+        dragState.to = cell;
+      } else {
+        var sr = strip.getBoundingClientRect();
+        if (ev.clientY < sr.top - 12 || ev.clientY > sr.bottom + 12) {
+          dragState.mode = "none";
+          dragState.to = null;
+        } else {
+          dragState.mode = "slot";
+          dragState.to = slotFromPoint(ev.clientX, ev.clientY);
+        }
+      }
+      markTarget(dragState.mode, dragState.to, dragState.from);
+    });
+    strip.addEventListener("pointerup", function (ev) {
+      if (!dragState || ev.pointerId !== dragState.pointerId) { return; }
+      finishDrag(true);
+    });
+    strip.addEventListener("pointercancel", function () { finishDrag(false); });
+  }
+
   function renderRowsInto(box, rows, roles) {
     box.innerHTML = "";
     if (!rows.length) {
@@ -2298,12 +2774,16 @@
       box.appendChild(hint);
       return;
     }
+    // 图N 角标**跨行全局续号**（第 1 行 2 张 = 图1/图2，第 2 行首图 = 图3）——
+    // 与真模式投递「[图N]」、时间线「（图N）」同一套数字，「第 3 张图片」才钉得住。
+    var imgBase = 0;
     rows.forEach(function (row, index) {
-      box.appendChild(scriptRowEl(row, index, roles, rows));
+      box.appendChild(scriptRowEl(row, index, roles, rows, imgBase));
+      imgBase += (row.images || []).length;
     });
   }
 
-  function scriptRowEl(row, index, roles, list) {
+  function scriptRowEl(row, index, roles, list, imgBase) {
     var el = document.createElement("div");
     el.className = "script-row" + (row.member_id ? "" : " is-unassigned");
 
@@ -2311,7 +2791,8 @@
     select.className = "script-speaker";
     var placeholder = document.createElement("option");
     placeholder.value = "";
-    placeholder.textContent = row.member_id ? "— 选角色 —" : "— 未指派 —";
+    // 列窄（64px 只露三个汉字）⇒ 占位文案从「— 选角色 —」收成短词，别自己先省略了
+    placeholder.textContent = row.member_id ? "选角色" : "未指派";
     select.appendChild(placeholder);
     roles.forEach(function (member) {
       var option = document.createElement("option");
@@ -2320,6 +2801,8 @@
       if (member.member_id === row.member_id) { option.selected = true; }
       select.appendChild(option);
     });
+    // 长名被省略号吃掉的部分，鼠标悬浮 title 看全名
+    select.title = row.speaker || "选择角色";
     select.onchange = function () {
       row.member_id = select.value;
       var member = memberById(select.value);
@@ -2335,6 +2818,26 @@
     input.placeholder = "台词…";
     input.oninput = function () { row.text = input.value; updateSubmitButtons(); };
     el.appendChild(input);
+
+    // 「插入图片」：行很挤只放图标（lucide image-plus，与私聊「发送图片」同款素材）。
+    // 选中的图以略缩图条挂在这一行下方，× 可移除。
+    var imgBtn = document.createElement("button");
+    imgBtn.type = "button";
+    imgBtn.className = "icon-btn row-img-btn";
+    imgBtn.title = "插入图片（随这一行发出；图N 按剧本全局顺序编号）";
+    imgBtn.innerHTML = '<svg viewBox="0 0 24 24" width="12" height="12" fill="none"'
+      + ' stroke="currentColor" stroke-width="2" stroke-linecap="round"'
+      + ' stroke-linejoin="round" aria-hidden="true">'
+      + '<path d="M16 5h6"></path><path d="M19 2v6"></path>'
+      + '<path d="M21 11.5V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7.5"></path>'
+      + '<path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"></path>'
+      + '<circle cx="9" cy="9" r="2"></circle></svg>';
+    imgBtn.onclick = function () {
+      state.scriptAttachTarget = row;
+      var picker = $("script-attach-input");
+      if (picker) { picker.click(); }
+    };
+    el.appendChild(imgBtn);
 
     // ↑↓ 调整这一行在剧本里的位置 —— 顺序很重要：
     // 它决定 Bot 读到台词的先后，等同于真实群聊里群友发言的先后。
@@ -2363,6 +2866,43 @@
     del.title = "删掉这一行";
     del.onclick = function () { removeRow(row); };
     el.appendChild(del);
+
+    // 行下略缩图条：选了图才出现，图N 角标接着前面行的张数往下编。
+    // 拖拽换位（行内，2026-11-30 三版·Pointer 自实现，实现在 bindAttachStripDrag）：
+    //   压到哪张图=落到那张图的位置（替换特效亮在那张图上）；缝隙=插入中间。
+    if ((row.images || []).length) {
+      var strip = document.createElement("div");
+      strip.className = "attach-strip";
+      bindAttachStripDrag(strip, function () { return row.images; }, renderScriptRows);
+
+      row.images.forEach(function (item, i) {
+        var cell = document.createElement("div");
+        cell.className = "attach-item";
+        var img = document.createElement("img");
+        img.src = item.dataUri;
+        img.alt = "图" + (imgBase + i + 1);
+        img.draggable = false;   // 拖拽由 pointer 流程接管，别让浏览器自己拖图片
+        var no = document.createElement("span");
+        no.className = "attach-no";
+        no.textContent = "图" + (imgBase + i + 1);
+        var x = document.createElement("button");
+        x.type = "button";
+        x.className = "attach-x";
+        x.textContent = "×";
+        x.title = "移除这张";
+        x.addEventListener("click", function () {
+          state.localUploads[item.upload_id] = "";   // 清引用（发送前撤回不算已发）
+          row.images.splice(i, 1);
+          renderScriptRows();
+          updateSubmitButtons();
+        });
+        cell.appendChild(img);
+        cell.appendChild(no);
+        cell.appendChild(x);
+        strip.appendChild(cell);
+      });
+      el.appendChild(strip);
+    }
     return el;
   }
 
@@ -2398,7 +2938,8 @@
     list.push({
       member_id: pick,
       speaker: member ? member.display_name : "",
-      text: ""
+      text: "",
+      images: []   // 用户发图（2026-11-29）：这一行带的图 [{upload_id, dataUri, name}]
     });
     renderScriptRows();
     updateSubmitButtons();
@@ -3152,6 +3693,275 @@
   // 而且整段代码没有任何地方调用（真正在用的是 segmentDivider）——
   // 属于死代码，已删，免得以后有人误调它直接炸 ReferenceError。
 
+  // ⚠️ 大负载查询**串行队列**（2026-11-29 二修/三修）：宿主 WebUI 桥对同一插件
+  //    只放行 2 个并发请求（桥 pending>=2 抛「Two requests are already
+  //    running」、网关 _inflight>=2 回 429）⇒ 全量重绘（切窗口/8s 轮询）
+  //    时 N 个查询并发挤兑，只有 2 个挤进去，其余全挂。
+  //    ⇒ 语音取用与大媒体分片取用排**同一条队**串行发，永远只占 1 个并发名额。
+  function enqueueQuery(name, args) {
+    var queue = window.__maiknockVoiceQueue || (window.__maiknockVoiceQueue = Promise.resolve());
+    var task = queue.then(function () {
+      return window.maibot.query(name, args);
+    });
+    // 队列不能因一次失败断掉：吞掉错误让后续任务照常跑（调用方自己处理失败）。
+    window.__maiknockVoiceQueue = task.then(function () {}, function () {});
+    return task;
+  }
+
+  function enqueueVoiceFetch(voiceId) {
+    return enqueueQuery("voice", { voice_id: voiceId });
+  }
+
+  // ⚠️ 大媒体分片拼装（2026-11-29）：emoji_ref / voice_ref 指向的媒体按片取回
+  //    整串 data URI（每片独立落在宿主 512 KiB JSON 预算内，整段塞会报
+  //    「JSON 超过 512 KiB」）。结果缓存，翻页/重绘不重复取。
+  function resolveMedia(ref, chunks) {
+    var cache = window.__maiknockMediaCache || (window.__maiknockMediaCache = {});
+    if (cache[ref]) { return Promise.resolve(cache[ref]); }
+    var pending = window.__maiknockMediaPending || (window.__maiknockMediaPending = {});
+    if (pending[ref]) { return pending[ref]; }
+    var total = Math.max(1, chunks | 0);
+    var parts = [];
+    var chain = Promise.resolve();
+    for (var i = 0; i < total; i += 1) {
+      (function (idx) {
+        chain = chain.then(function () {
+          return enqueueQuery("media_chunk", { media_id: ref, index: idx }).then(function (res) {
+            if (!res || !res.ok || typeof res.data !== "string") {
+              throw new Error("媒体分片取回失败: " + ref + "#" + idx);
+            }
+            parts[idx] = res.data;
+          });
+        });
+      })(i);
+    }
+    var task = chain.then(function () {
+      var uri = parts.join("");
+      cache[ref] = uri;
+      delete pending[ref];
+      return uri;
+    }, function (err) {
+      delete pending[ref];
+      throw err;
+    });
+    pending[ref] = task;
+    return task;
+  }
+
+  // ⚠️ 图片查看器（2026-11-29）：对齐宿主私聊的点图放大。单例 DOM，首次
+  //    打开才建；关闭不销毁，翻页/重绘复用。
+  //    官方能力一一对应：「保存图片」（下载 data URI，图标=宿主 lucide download
+  //    素材）、× / ESC / 点遮罩关闭、滚轮缩放（锚定光标，光标下内容不动）、
+  //    拖动平移、双击还原、翻上一张/下一张（←/→ 键或两侧大箭头钮，
+  //    翻的范围=当前聊天窗口内的图片消息——群聊/私聊互不串台，用户发的图走同一渲染器一并可翻）。
+  //    缩略图 URI 挂在 img.__fullUri（分片拼回后才有整串），切换用它取原图。
+  var __imgViewer = null;
+  function openImageViewer(pic) {
+    if (!pic || String(pic.__fullUri || "").indexOf("data:image/") !== 0) { return; }
+    var v = __imgViewer;
+    if (!v) {
+      v = document.createElement("div");
+      v.className = "img-viewer";
+      v.hidden = true;
+
+      var saveBtn = document.createElement("button");
+      saveBtn.type = "button";
+      saveBtn.className = "img-viewer-save";
+      // 图标直接搬宿主 dashboard 的 lucide download 素材（download-DgKjYMGz.js
+      // 三条 path 原样照抄，尺寸对齐宿主 h-4 w-4）——原来用文字「↓」跟汉字
+      // 基线对不齐（用户 2026-11-29 反馈「都不在一行」），描边图标走 flex gap
+      // 自然对齐。纯装饰，下载逻辑不变。
+      saveBtn.innerHTML =
+        '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor"' +
+        ' stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+        '<path d="M12 15V3"></path>' +
+        '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>' +
+        '<path d="m7 10 5 5 5-5"></path>' +
+        "</svg><span>保存图片</span>";
+
+      var closeBtn = document.createElement("button");
+      closeBtn.type = "button";
+      closeBtn.className = "img-viewer-close";
+      closeBtn.title = "关闭";
+      closeBtn.setAttribute("aria-label", "关闭");
+      closeBtn.textContent = "×";
+
+      var stage = document.createElement("div");
+      stage.className = "img-viewer-stage";
+      var big = document.createElement("img");
+      big.className = "img-viewer-img";
+      big.alt = "图片预览";
+      stage.appendChild(big);
+
+      // 翻页钮（2026-11-29）：左右大箭头（内联 SVG 折线，不挂汉字）。
+      // 显隐由 syncNav 按「有没有上一张/下一张」控制，与 ←/→ 键同走 gotoRel。
+      var mkNavBtn = function (isPrev) {
+        var b = document.createElement("button");
+        b.type = "button";
+        b.className = "img-viewer-nav " + (isPrev ? "img-viewer-nav-prev" : "img-viewer-nav-next");
+        b.title = isPrev ? "上一张" : "下一张";
+        b.setAttribute("aria-label", b.title);
+        b.innerHTML =
+          '<svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor"' +
+          ' stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">' +
+          (isPrev
+            ? '<polyline points="15 18 9 12 15 6"></polyline>'
+            : '<polyline points="9 18 15 12 9 6"></polyline>') +
+          "</svg>";
+        return b;
+      };
+      var prevBtn = mkNavBtn(true);
+      var nextBtn = mkNavBtn(false);
+
+      v.appendChild(saveBtn);
+      v.appendChild(closeBtn);
+      v.appendChild(prevBtn);
+      v.appendChild(nextBtn);
+      v.appendChild(stage);
+      document.body.appendChild(v);
+
+      // 变换状态（缩放/平移），全部落在 big 的 transform 上
+      var view = { scale: 1, x: 0, y: 0, drag: false, lastX: 0, lastY: 0 };
+      var applyView = function () {
+        big.style.transform = "translate(" + view.x + "px, " + view.y + "px) scale(" + view.scale + ")";
+        big.classList.toggle("is-grabbable", view.scale > 1);
+      };
+      var resetView = function () {
+        view.scale = 1; view.x = 0; view.y = 0;
+        applyView();
+      };
+      var closeViewer = function () {
+        v.hidden = true;
+        resetView();
+      };
+
+      // 滚轮缩放（锚定光标：光标下那点图像内容钉在原地，钳 0.2×–8×）；
+      // preventDefault 防页面跟着滚
+      stage.addEventListener("wheel", function (ev) {
+        if (v.hidden) { return; }
+        ev.preventDefault();
+        var factor = ev.deltaY < 0 ? 1.15 : 1 / 1.15;
+        var next = Math.min(8, Math.max(0.2, view.scale * factor));
+        // 指针锚定：t' = a - (a - t)·(s'/s)，a = 指针相对**版面中心**的偏移。
+        // ⚠️ getBoundingClientRect 是「变换后」的盒子，中心 = 版面中心 + 平移量
+        //    ⇒ 必须扣掉 view.x/y 才还原版面中心（2026-11-29 修：漏扣时首次
+        //    缩放正常，但 t≠0 后每次误差 t·(s'/s-1)，越滚越往中心漂——用户
+        //    反馈「只有一处地方放大」就是它）。
+        var rect = big.getBoundingClientRect();
+        var anchorX = ev.clientX - (rect.left + rect.width / 2 - view.x);
+        var anchorY = ev.clientY - (rect.top + rect.height / 2 - view.y);
+        view.x = anchorX - (anchorX - view.x) * (next / view.scale);
+        view.y = anchorY - (anchorY - view.y) * (next / view.scale);
+        view.scale = next;
+        applyView();
+      }, { passive: false });
+
+      // 拖动平移（缩放到 >1 才给抓手光标；按住即拖，跟手不丢）
+      big.addEventListener("pointerdown", function (ev) {
+        if (v.hidden) { return; }
+        view.drag = true;
+        view.lastX = ev.clientX;
+        view.lastY = ev.clientY;
+        big.classList.add("is-grabbing");
+        big.setPointerCapture(ev.pointerId);
+      });
+      big.addEventListener("pointermove", function (ev) {
+        if (!view.drag) { return; }
+        view.x += ev.clientX - view.lastX;
+        view.y += ev.clientY - view.lastY;
+        view.lastX = ev.clientX;
+        view.lastY = ev.clientY;
+        applyView();
+      });
+      var endDrag = function (ev) {
+        if (!view.drag) { return; }
+        view.drag = false;
+        big.classList.remove("is-grabbing");
+        try { big.releasePointerCapture(ev.pointerId); } catch (e) { /* 指针已抬走 */ }
+      };
+      big.addEventListener("pointerup", endDrag);
+      big.addEventListener("pointercancel", endDrag);
+
+      // 双击还原（官方：双击还原）
+      big.addEventListener("dblclick", function (ev) {
+        ev.preventDefault();
+        resetView();
+      });
+
+      // 保存：data URI 直接挂 <a download> 点一下（同官方 maimai-image-时间戳 命名）
+      saveBtn.addEventListener("click", function () {
+        var uri = String(big.src || "");
+        if (uri.indexOf("data:image/") !== 0) { return; }
+        var ext = {
+          "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif",
+          "image/webp": "webp", "image/avif": "avif", "image/svg+xml": "svg",
+          "image/bmp": "bmp"
+        }[uri.slice(5, uri.indexOf(";"))] || "png";
+        var a = document.createElement("a");
+        a.href = uri;
+        a.download = "maimai-image-" + Date.now() + "." + ext;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      });
+
+      // 同屏可翻的图（2026-11-29，同日修范围）：只收**当前聊天窗口**内的图——
+      // 群聊 #stage-view / 私聊 #private-view 各是各的翻页范围，互不串台。
+      // ⚠️ 两个窗口的图都在 DOM 里（靠 hidden 切换显隐），全收会从群聊翻进私聊的图。
+      // 范围跟着当前图走：closest 找它所在的窗口面板；兜底按可见面板/整页（正常不触发）。
+      // 渲染同源 ⇒ 谁发的都进列表——用户发图功能上线后自动纳入，无需再改这里。
+      var viewablePics = function () {
+        var scope = (v.__currentPic && v.__currentPic.closest("#stage-view, #private-view"))
+          || document.querySelector("#stage-view:not([hidden]), #private-view:not([hidden])")
+          || document;
+        return Array.prototype.slice.call(scope.querySelectorAll("img.sticker-img"))
+          .filter(function (p) { return String(p.__fullUri || "").indexOf("data:image/") === 0; });
+      };
+      // 跳到相对当前的第 step 张（-1 上一张 / +1 下一张），跳完同步箭头显隐
+      var gotoRel = function (step) {
+        var pics = viewablePics();
+        var target = pics[pics.indexOf(v.__currentPic) + step];
+        if (!target) { return; }
+        v.__currentPic = target;
+        big.src = target.__fullUri;
+        resetView();
+        syncNav();
+      };
+      // 箭头显隐（对齐官方「有上一张/下一张才显示」）
+      var syncNav = function () {
+        var pics = viewablePics();
+        var cur = pics.indexOf(v.__currentPic);
+        prevBtn.style.display = cur > 0 ? "" : "none";
+        nextBtn.style.display = cur >= 0 && cur < pics.length - 1 ? "" : "none";
+      };
+      prevBtn.addEventListener("click", function () { gotoRel(-1); });
+      nextBtn.addEventListener("click", function () { gotoRel(1); });
+
+      closeBtn.addEventListener("click", closeViewer);
+      // 点遮罩关闭：目标是查看器本体/舞台（点图不算）
+      v.addEventListener("click", function (ev) {
+        if (ev.target === v || ev.target === stage) { closeViewer(); }
+      });
+      document.addEventListener("keydown", function (ev) {
+        if (v.hidden) { return; }
+        if (ev.key === "Escape") { closeViewer(); return; }
+        // ←/→ 翻图（与两侧箭头按钮同一套 gotoRel）
+        if (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight") { return; }
+        gotoRel(ev.key === "ArrowLeft" ? -1 : 1);
+      });
+
+      v.__big = big;
+      v.__stage = stage;
+      v.__close = closeViewer;
+      v.__syncNav = syncNav;
+      __imgViewer = v;   // ⚠️ 必须写回单例，否则每点一次图就多建一个查看器
+    }
+    v.__currentPic = pic;
+    v.__big.src = pic.__fullUri;
+    v.hidden = false;
+    v.__syncNav();   // 按当前这张在列表里的位置决定左右箭头显隐
+  }
+
   // 气泡行。merged = true 表示「同一个角色连着发的又一条」——
   // 这时不再重复画头像和名字/时间，只留一个空头像位保持左右对齐。
   function messageRow(message, merged) {
@@ -3227,84 +4037,382 @@
     bubble.className = "bubble";
     // ⚠️ 表情包（2026-11-28）：Bot 回表情包时，宿主正文只有「[表情包: 标签]」
     //    这种给 LLM 看的情感标签；真图片在 message.emoji_data（data URI）。
-    //    有图就画 <img>，加载失败回落文本；点图在新窗口放大看。
+    //    有图就画 <img>，加载失败回落文本。
+    //    ⚠️ 表情包 vs 图片（2026-11-29）：emoji_kind 显式标记（"emoji"/"image"，
+    //    mock 出图带）；老数据没标记 ⇒ 按 content 兜底（真表情包「[表情包: …]」/
+    //    mock「（发来一个表情包）」都含「表情包」，图片文案不含）。
+    //    表情包 = .emoji-img（100px、**不点开放大**）；图片 = .sticker-img
+    //    （160px 压缩 + 点图打开查看器放大，2026-11-29 对齐宿主私聊）。
+    //    ⚠️ 大图（2026-11-29）：emoji_data 整串塞 JSON 会顶爆宿主 512 KiB
+    //    单条上限 ⇒ 超阈值只带 emoji_ref + 分片数，resolveMedia 拼回后填充。
     var sticker = String(message.emoji_data || "");
-    if (sticker.indexOf("data:image/") === 0) {
+    var stickerRef = String(message.emoji_ref || "");
+    if (sticker.indexOf("data:image/") === 0 || stickerRef) {
+      var isEmojiPic = String(message.emoji_kind || "") === "emoji"
+        || (!message.emoji_kind && String(message.content || "").indexOf("表情包") >= 0);
       bubble.classList.add("is-sticker");
       var pic = document.createElement("img");
-      pic.className = "sticker-img";
-      pic.alt = "表情包";
-      pic.title = "点一下放大";
-      pic.src = sticker;
+      pic.className = isEmojiPic ? "emoji-img" : "sticker-img";
+      pic.alt = isEmojiPic ? "表情包" : "图片";
+      if (!isEmojiPic) { pic.title = "点一下放大"; }
+      if (sticker.indexOf("data:image/") === 0) {
+        pic.src = sticker;
+        pic.__fullUri = sticker;
+      } else {
+        // 大图分片取用：先占位，拼回后填充（失败回落文本，同 error 路径）
+        resolveMedia(stickerRef, message.emoji_chunks).then(function (uri) {
+          if (!pic.isConnected) { return; }
+          pic.__fullUri = uri;
+          pic.src = uri;
+        }, function () {
+          if (!pic.isConnected) { return; }
+          bubble.innerHTML = "";
+          bubble.classList.remove("is-sticker");
+          bubble.textContent = message.content;
+        });
+      }
       pic.addEventListener("error", function () {
         bubble.innerHTML = "";
         bubble.classList.remove("is-sticker");
         bubble.textContent = message.content;
       });
-      pic.addEventListener("click", function () {
-        window.open(sticker, "_blank");
-      });
+      // 只有图片进查看器；表情包不点开放大（2026-11-29）
+      if (!isEmojiPic) {
+        pic.addEventListener("click", function () {
+          openImageViewer(pic);
+        });
+      }
       bubble.appendChild(pic);
     } else {
       bubble.textContent = message.content;
     }
-    // ⚠️ 语音（2026-11-28，2026-11-29 修）：消息带 voice_id ⇒ 加一个播放器。
+    // ⚠️ 语音（2026-11-28，2026-11-29 重做播放条）：消息带 voice_id ⇒ 挂一条语音。
     //    音频不在页面数据里（会撑爆加载）：渲染时按需取一次（shell_voice 查询），
     //    结果缓存在 window 上，翻页/重绘不重复请求。
     //    ⚠️ 不能等 play 事件再取：<audio> 没有 src 时点播放不会触发 play 事件
     //       ⇒ 旧版永远 0:00 / 0:00（实测 2026-11-29）。
+    //    播放条对齐宿主官方自建款（MaiBot 1.4.8，issue #2481 落地）：播放键 +
+    //    可拖滑条 + 时间 + ⋯菜单（下载/倍速），无音量键；<audio> 只负责出声。
     var voiceId = String(message.voice_id || "");
-    if (voiceId) {
-      var player = document.createElement("audio");
-      player.className = "voice-player";
-      player.controls = true;
-      player.preload = "none";
-      player.title = "麦麦的语音";
+    // mock 内联语音（2026-11-29）：假数据直接带音频 data URI，不查账本
+    var voiceInline = String(message.voice_data || "");
+    // 大语音引用（2026-11-29）：mock 大语音 / shell_voice 超阈值都走分片拼回
+    // （整段塞 JSON 会顶爆宿主 512 KiB 单条上限）
+    var voiceRef = String(message.voice_ref || "");
+    // 版式同宿主私聊（2026-11-29 对齐）：文字气泡在上、播放条在下
+    main.appendChild(bubble);
+    if (voiceId || voiceRef || voiceInline.indexOf("data:audio/") === 0) {
+      var audio = document.createElement("audio");
+      audio.setAttribute("data-mk-voice", "1");
+      audio.preload = "metadata";        // 同宿主官方：src 就绪后只取头部拿总长，不预载整段
+      audio.style.display = "none";      // 无 controls，不出原生条
+      audio.title = "麦麦的语音";
+      if (voiceInline.indexOf("data:audio/") === 0) {
+        audio.src = voiceInline;
+      }
+
+      var bar = document.createElement("div");
+      bar.className = "voice-bar";
+
+      // —— 播放/暂停键（描边三角/双竖线，18px，同宿主图标体量）——
+      var ICON_PLAY = '<svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M5 3.5v11l9-5.5z"/></svg>';
+      var ICON_PAUSE = '<svg width="18" height="18" viewBox="0 0 18 18" fill="currentColor"><rect x="4" y="3.5" width="3" height="11"/><rect x="11" y="3.5" width="3" height="11"/></svg>';
+      var playBtn = document.createElement("button");
+      playBtn.type = "button";
+      playBtn.className = "voice-btn";
+      playBtn.title = "播放 / 暂停";
+      playBtn.innerHTML = ICON_PLAY;
+
+      // —— 进度条（点按/拖动 seek，方滑块平轨，flex-1 填满剩余宽度）——
+      var track = document.createElement("div");
+      track.className = "voice-track";
+      track.setAttribute("role", "slider");
+      track.setAttribute("aria-label", "语音进度");
+      track.tabIndex = 0;
+      var trackBar = document.createElement("div");
+      trackBar.className = "voice-track-bar";
+      var trackFill = document.createElement("div");
+      trackFill.className = "voice-track-fill";
+      var trackThumb = document.createElement("div");
+      trackThumb.className = "voice-track-thumb";
+      trackBar.appendChild(trackFill);
+      trackBar.appendChild(trackThumb);
+      track.appendChild(trackBar);
+
+      // —— 时间（等宽数字，「当前 / 总长」同宿主）——
+      var timeEl = document.createElement("span");
+      timeEl.className = "voice-time";
+      timeEl.textContent = "0:00 / 0:00";
+
+      // —— ⋯ 菜单（下载 + 倍速，无音量）——
+      var menuBtn = document.createElement("button");
+      menuBtn.type = "button";
+      menuBtn.className = "voice-btn";
+      menuBtn.title = "更多";
+      menuBtn.innerHTML = '<svg width="18" height="18" viewBox="0 0 18 18" fill="currentColor"><circle cx="4" cy="9" r="1.4"/><circle cx="9" cy="9" r="1.4"/><circle cx="14" cy="9" r="1.4"/></svg>';
+
+      bar.appendChild(playBtn);
+      bar.appendChild(track);
+      bar.appendChild(timeEl);
+      bar.appendChild(menuBtn);
+      bar.appendChild(audio);   // 藏在条里：播放用，播一条暂停其他语音时扫得到
+
       var voiceCache = window.__maiknockVoiceCache || (window.__maiknockVoiceCache = {});
       var voiceLoading = false;
-      var voiceFailed = false;
+      var voiceRetryTimer = null;
       var showVoiceFail = function () {
+        if (bubble.querySelector(".voice-fail")) { return; }
         var fail = document.createElement("span");
         fail.className = "voice-fail";
-        fail.textContent = "（语音加载失败，请看文字）";
+        fail.textContent = "（语音加载失败，点播放可重试）";
         bubble.appendChild(fail);
       };
+      var clearVoiceFail = function () {
+        var old = bubble.querySelector(".voice-fail");
+        if (old) { old.remove(); }
+      };
       var loadVoice = function (autoplay) {
-        var cached = voiceCache[voiceId];
+        var cacheKey = voiceId || voiceRef;
+        var cached = voiceCache[cacheKey];
         if (cached) {
-          if (!player.src) { player.src = cached; }
-          if (autoplay) { player.play().catch(function () {}); }
+          if (!audio.src) { audio.src = cached; }
+          if (autoplay) { audio.play().catch(function () {}); }
           return;
         }
-        if (voiceLoading || voiceFailed) { return; }
+        if (voiceLoading) { return; }
         voiceLoading = true;
-        window.maibot.query("voice", { voice_id: voiceId }).then(function (res) {
+        // ⚠️ 走串行队列（enqueueQuery）：宿主只放行 2 个并发查询，
+        //    全量重绘时 N 条语音同时挤兑会互相把对方挤掉。
+        //    两条懒取路径（voice_ref 分片 / voice_id 查账本）在这里合一，
+        //    取回的都是整串 data URI，失败重试语义完全一致。
+        var fetchTask = voiceRef
+          ? resolveMedia(voiceRef, message.voice_chunks)
+          : enqueueVoiceFetch(voiceId).then(function (res) {
+              if (res && res.ok && res.data_uri) { return res.data_uri; }
+              // 大语音：shell_voice 只回引用 ⇒ 分片拼回
+              if (res && res.ok && res.ref) {
+                return resolveMedia(res.ref, res.chunks);
+              }
+              return null;
+            });
+        fetchTask.then(function (uri) {
           voiceLoading = false;
-          if (res && res.ok && res.data_uri) {
-            voiceCache[voiceId] = res.data_uri;
-            player.src = res.data_uri;
-            if (autoplay) { player.play().catch(function () {}); }
+          if (uri) {
+            clearVoiceFail();
+            audio.__voiceRetries = 0;
+            voiceCache[cacheKey] = uri;
+            audio.src = uri;
+            if (autoplay) { audio.play().catch(function () {}); }
           } else {
-            voiceFailed = true;
-            showVoiceFail();
+            scheduleVoiceRetry();
           }
         }).catch(function () {
           voiceLoading = false;
-          voiceFailed = true;
-          showVoiceFail();
+          scheduleVoiceRetry();
         });
       };
-      // 点击/播放时兜底重试（正常情况下渲染时已取好）
-      player.addEventListener("play", function () {
-        if (!player.src) { loadVoice(true); }
+      // 失败不一次定生死（旧版 voiceFailed 一次拒就永久放弃）：
+      // 退避自动重试 2 次（挤兑/超时多半是暂态），仍失败才显示提示；
+      // 点击/播放还能手动再试。
+      var scheduleVoiceRetry = function () {
+        if (audio.__voiceRetries === undefined) { audio.__voiceRetries = 0; }
+        if (audio.__voiceRetries < 2) {
+          audio.__voiceRetries += 1;
+          if (voiceRetryTimer) { clearTimeout(voiceRetryTimer); }
+          voiceRetryTimer = setTimeout(function () {
+            voiceRetryTimer = null;
+            // 重绘把这行冲掉后就别再取了（播放器已脱离 DOM，取回来也没人用）
+            if (!audio.isConnected) { return; }
+            loadVoice(false);
+          }, 800 * audio.__voiceRetries);
+          return;
+        }
+        showVoiceFail();
+      };
+
+      // —— 播放条 UI 行为（对齐宿主官方组件）——
+      var fmtTime = function (sec) {
+        if (!isFinite(sec) || sec < 0) { sec = 0; }
+        var mm = Math.floor(sec / 60);
+        var ss = Math.floor(sec % 60);
+        return mm + ":" + (ss < 10 ? "0" : "") + ss;
+      };
+      var totalDur = 0;
+      var renderTime = function () {
+        var cur = audio.currentTime || 0;
+        timeEl.textContent = fmtTime(cur) + " / " + fmtTime(totalDur);
+        var ratio = totalDur > 0 ? Math.max(0, Math.min(1, cur / totalDur)) : 0;
+        trackFill.style.width = (ratio * 100) + "%";
+        trackThumb.style.left = (ratio * 100) + "%";
+        track.setAttribute("aria-valuetext", fmtTime(cur) + " / " + fmtTime(totalDur));
+      };
+      var onMeta = function () {
+        totalDur = isFinite(audio.duration) ? audio.duration : 0;
+        renderTime();
+      };
+      audio.addEventListener("loadedmetadata", onMeta);
+      audio.addEventListener("durationchange", onMeta);
+      audio.addEventListener("timeupdate", renderTime);
+      audio.addEventListener("play", function () {
+        // 播一条自动暂停其他语音（同宿主官方行为）
+        var all = document.querySelectorAll("audio[data-mk-voice]");
+        for (var ai = 0; ai < all.length; ai += 1) {
+          if (all[ai] !== audio && !all[ai].paused) { all[ai].pause(); }
+        }
+        playBtn.innerHTML = ICON_PAUSE;
+        playBtn.title = "暂停";
+        if (!audio.src) {
+          // 兜底重试（正常情况下渲染时已取好）
+          audio.__voiceRetries = 0;
+          clearVoiceFail();
+          loadVoice(true);
+        }
       });
-      player.addEventListener("click", function () {
-        if (!player.src) { loadVoice(true); }
+      var resetPlayIcon = function () {
+        playBtn.innerHTML = ICON_PLAY;
+        playBtn.title = "播放 / 暂停";
+      };
+      audio.addEventListener("pause", resetPlayIcon);
+      audio.addEventListener("ended", resetPlayIcon);
+      audio.addEventListener("error", function () {
+        resetPlayIcon();
+        showVoiceFail();
       });
-      loadVoice(false);
-      main.appendChild(player);
+      var togglePlay = function () {
+        if (!audio.src) {
+          // 点播放时兜底重试（正常情况下渲染时已取好）
+          audio.__voiceRetries = 0;
+          clearVoiceFail();
+          loadVoice(true);
+          return;
+        }
+        if (!audio.paused) { audio.pause(); return; }
+        audio.play().catch(function () {});
+      };
+      playBtn.addEventListener("click", togglePlay);
+
+      // 点按/拖动 seek（pointer 事件，触屏可用）
+      var seekTo = function (clientX) {
+        if (!audio.src || totalDur <= 0) { return; }
+        var rect = trackBar.getBoundingClientRect();
+        if (rect.width <= 0) { return; }
+        var ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+        audio.currentTime = ratio * totalDur;
+        renderTime();
+      };
+      var dragging = false;
+      track.addEventListener("pointerdown", function (e) {
+        if (!audio.src) { togglePlay(); return; }   // 没音频时点进度条=重试取用
+        dragging = true;
+        track.setPointerCapture(e.pointerId);
+        seekTo(e.clientX);
+        e.preventDefault();
+      });
+      track.addEventListener("pointermove", function (e) {
+        if (dragging) { seekTo(e.clientX); }
+      });
+      var endDrag = function (e) {
+        if (!dragging) { return; }
+        dragging = false;
+        try { track.releasePointerCapture(e.pointerId); } catch (err) { /* 已释放 */ }
+      };
+      track.addEventListener("pointerup", endDrag);
+      track.addEventListener("pointercancel", endDrag);
+      track.addEventListener("keydown", function (e) {
+        if (!audio.src || totalDur <= 0) { return; }
+        if (e.key === "ArrowRight") {
+          audio.currentTime = Math.min(totalDur, audio.currentTime + 5);
+        } else if (e.key === "ArrowLeft") {
+          audio.currentTime = Math.max(0, audio.currentTime - 5);
+        } else if (e.key === " " || e.key === "Enter") {
+          togglePlay();
+          e.preventDefault();
+          return;
+        } else {
+          return;
+        }
+        renderTime();
+        e.preventDefault();
+      });
+
+      // ⋯ 菜单：下载 + 倍速（无音量键）。fixed 挂 body 防气泡裁切（同旧补丁策略），
+      // 点外部 / Esc 关闭。
+      var voiceExt = function (src) {
+        var m = /^data:audio\/([a-z0-9.+-]+)/i.exec(src || "");
+        var mime = m ? m[1].toLowerCase() : "";
+        if (mime === "mpeg" || mime === "mp3") { return ".mp3"; }
+        if (mime === "wav" || mime === "x-wav" || mime === "wave") { return ".wav"; }
+        if (mime === "ogg" || mime === "vorbis") { return ".ogg"; }
+        return ".audio";
+      };
+      var openMenu = null;
+      var closeMenu = function () {
+        if (openMenu) {
+          openMenu.menu.remove();
+          document.removeEventListener("click", openMenu.onDocClick);
+          document.removeEventListener("keydown", openMenu.onEsc);
+          openMenu = null;
+        }
+      };
+      menuBtn.addEventListener("click", function (e) {
+        e.stopPropagation();
+        if (openMenu) { closeMenu(); return; }
+        var menu = document.createElement("div");
+        menu.className = "voice-menu";
+        var dl = document.createElement("a");
+        dl.className = "voice-menu-item";
+        dl.textContent = "下载";
+        if (audio.src) {
+          dl.href = audio.src;
+          dl.download = "maimai-voice" + voiceExt(audio.src);
+        } else {
+          dl.style.opacity = "0.5";
+          dl.addEventListener("click", function (ev) { ev.preventDefault(); });
+        }
+        menu.appendChild(dl);
+        var label = document.createElement("div");
+        label.className = "voice-menu-label";
+        label.textContent = "播放速度";
+        menu.appendChild(label);
+        var rates = [0.5, 0.75, 1, 1.25, 1.5, 2];
+        for (var ri = 0; ri < rates.length; ri += 1) {
+          (function (rate) {
+            var item = document.createElement("button");
+            item.type = "button";
+            item.className = "voice-menu-item" + (Math.abs(audio.playbackRate - rate) < 0.01 ? " is-active" : "");
+            item.textContent = rate + "×";
+            item.addEventListener("click", function () {
+              audio.playbackRate = rate;
+              audio.defaultPlaybackRate = rate;   // 重新取用后保持倍速（同旧补丁行为）
+              closeMenu();
+            });
+            menu.appendChild(item);
+          })(rates[ri]);
+        }
+        document.body.appendChild(menu);
+        // 贴按钮定位，夹紧视口；下方不够翻上方
+        var rect = menuBtn.getBoundingClientRect();
+        var left = Math.max(4, Math.min(rect.right - menu.offsetWidth, window.innerWidth - menu.offsetWidth - 4));
+        var top = rect.bottom + 4;
+        if (top + menu.offsetHeight > window.innerHeight - 4) {
+          top = Math.max(4, rect.top - menu.offsetHeight - 4);
+        }
+        menu.style.left = left + "px";
+        menu.style.top = top + "px";
+        var onDocClick = function () { closeMenu(); };
+        var onEsc = function (ev) { if (ev.key === "Escape") { closeMenu(); } };
+        openMenu = { menu: menu, onDocClick: onDocClick, onEsc: onEsc };
+        // 延一拍再挂文档监听：本次 click 冒泡到 body 不会立刻把菜单关掉
+        setTimeout(function () {
+          if (!openMenu) { return; }
+          document.addEventListener("click", onDocClick);
+          document.addEventListener("keydown", onEsc);
+        }, 0);
+      });
+
+      if (!audio.src) { loadVoice(false); }
+      main.appendChild(bar);
     }
-    main.appendChild(bubble);
 
     row.appendChild(main);
     return row;
@@ -3556,7 +4664,10 @@
   // 当前归属正在等回复时也禁用（防手滑再发一条把 Bot 弄乱）。
   function updateSubmitButtons() {
     updateComposerDisabled();   // 窗口整体禁用态跟按钮状态一起算（同一判据）
-    var hasScript = state.scriptRows.some(function (row) { return (row.text || "").trim(); });
+    var hasScript = state.scriptRows.some(function (row) {
+      // 有字**或**有图都能开演（纯图行不打字，2026-11-29）
+      return (row.text || "").trim() || (row.images || []).length;
+    });
     var beatButton = $("submit-beat");
     var roomBusy = !!busyRoom();
     if (beatButton) {
@@ -3583,19 +4694,25 @@
       text.title = privateBusy ? "这一对正在等对方回复，换个角色或换个对象可以继续发。" : "";
     }
     if (sendButton) {
-      sendButton.disabled = !text || !text.value.trim() || privateBusy;
+      // 有字**或**有待发图都能发（纯图消息不打字，2026-11-29）
+      sendButton.disabled = ((!text || !text.value.trim()) && !state.privateAttach.length) || privateBusy;
       sendButton.title = privateBusy ? "这一对正在等对方回复，换个角色或换个对象可以继续发。" : "";
     }
   }
 
   function collectLines(rows) {
     return rows
-      .filter(function (row) { return (row.text || "").trim(); })
+      .filter(function (row) {
+        // 纺图行（只有图没字）也放行（2026-11-29）
+        return (row.text || "").trim() || (row.images || []).length;
+      })
       .map(function (row) {
         return {
           speaker_member_id: row.member_id,
           speaker: row.speaker,
-          text: row.text.trim()
+          text: (row.text || "").trim(),
+          // 顺序 = 该行的图1..图N（真模式图前「[图N]」标号由后端跨行全局续号）
+          images: (row.images || []).map(function (it) { return it.upload_id; })
         };
       });
   }
@@ -3609,7 +4726,7 @@
     if (!room) { showError("先选一个房间。"); return; }
 
     var lines = collectLines(state.scriptRows);
-    if (!lines.length) { showError("这一幕还没有台词。"); return; }
+    if (!lines.length) { showError("这一幕还没有台词或图片。"); return; }
     var unassigned = lines.filter(function (line) { return !line.speaker_member_id; });
     if (unassigned.length) {
       showError("有 " + unassigned.length + " 行还没指定角色，请在每行左边的下拉框里选一个。");
@@ -3667,18 +4784,42 @@
     var wraps = $("timeline").querySelectorAll(".segment");
     var wrap = wraps[index] || null;
 
+    // 用户发图（2026-11-29）：行带图 ⇒ 台词后一图一行；「（图N）」跨行全局续号，
+    // 与投递「[图N]」、略缩图角标同一套数字。数据用本地暂存（localUploads）——
+    // 大图不回传，避免顶爆 512 KiB 响应（echo 只回 upload_id）。
+    var imgNo = 0;
     (plan.lines || []).forEach(function (line) {
-      var message = {
-        message_id: "live_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7),
-        speaker_member_id: line.member_id,
-        speaker_name: line.display_name,
-        speaker_kind: line.kind,
-        kind: "line",
-        content: line.text,
-        time: nowClock()
-      };
-      segment.messages.push(message);
-      if (wrap && wrap.isConnected) { appendMessageRow(wrap, message); }
+      if (line.text) {
+        var message = {
+          message_id: "live_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7),
+          speaker_member_id: line.member_id,
+          speaker_name: line.display_name,
+          speaker_kind: line.kind,
+          kind: "line",
+          content: line.text,
+          time: nowClock()
+        };
+        segment.messages.push(message);
+        if (wrap && wrap.isConnected) { appendMessageRow(wrap, message); }
+      }
+      (line.images || []).forEach(function (im) {
+        imgNo += 1;
+        var local = state.localUploads[im.upload_id] || "";
+        if (!local) { return; }
+        var pic = {
+          message_id: "live_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7),
+          speaker_member_id: line.member_id,
+          speaker_name: line.display_name,
+          speaker_kind: line.kind,
+          kind: "line",
+          content: "（图" + imgNo + "）",
+          emoji_data: local,
+          emoji_kind: "image",   // 160px + 点图放大（表情包才 100px 不放大）
+          time: nowClock()
+        };
+        segment.messages.push(pic);
+        if (wrap && wrap.isConnected) { appendMessageRow(wrap, pic); }
+      });
     });
     scrollToBottom(box);
 
@@ -3728,6 +4869,14 @@
             speaker_kind: item.kind,
             kind: line.kind,
             content: line.content,
+            // mock 假媒体（2026-11-29）：图片/语音透传给气泡渲染
+            emoji_data: line.emoji_data || "",
+            emoji_kind: line.emoji_kind || "",   // "emoji"=表情包 / "image"=图片
+            voice_data: line.voice_data || "",
+            emoji_ref: line.emoji_ref || "",
+            emoji_chunks: line.emoji_chunks || 0,
+            voice_ref: line.voice_ref || "",
+            voice_chunks: line.voice_chunks || 0,
             time: nowClock()
           };
           segment.messages.push(message);
@@ -3902,6 +5051,164 @@
     }
   }
 
+  // ── 用户发图（2026-11-29）──────────────────────────────────────
+  // 「消息发送」窗口右下「发送图片」：多选图片 → 按选择顺序编「图1、图2…」
+  // → 随消息一起发给麦麦（真模式图前带「[图N]」标号，她能分辨第几张）。
+  // ⚠️ 大图**不压缩**（用户拍板）：整图塞 action 参数会顶爆宿主 512 KiB
+  //    单条 JSON ⇒ 走 push_media 分片上传。⚠️ 上传方向两层硬限（2026-11-29
+  //    实测踩雷）：args JSON 总量 ≤ 65536 字节（webui_schema.MAX_ARGUMENT_BYTES）
+  //    ⇒ 片长封顶 60K 字符（服务端 MAX_UPLOAD_CHUNK_CHARS 同步）；初版 240K/片
+  //    会让插件注册失败、WebUI 整个下线。
+  //    本地留一份（localUploads）画时间线，不依赖响应回传。
+  var MAX_ATTACH = 9;
+
+  function renderAttachStrip() {
+    var strip = $("attach-strip");
+    if (!strip) { return; }
+    strip.innerHTML = "";
+    strip.hidden = state.privateAttach.length === 0;
+    // 拖拽换位（2026-11-30）：监听绑在常驻 strip 上，只绑一次；
+    // 数组用 getter 现取——发送后 state.privateAttach 会整体换新数组，捕获旧引用会失灵
+    if (!strip.dataset.dragBound) {
+      strip.dataset.dragBound = "1";
+      bindAttachStripDrag(strip, function () { return state.privateAttach; }, renderAttachStrip);
+    }
+    state.privateAttach.forEach(function (item, i) {
+      var cell = document.createElement("div");
+      cell.className = "attach-item";
+      var img = document.createElement("img");
+      img.src = item.dataUri;
+      img.alt = "图" + (i + 1);
+      img.draggable = false;   // 拖拽由 pointer 流程接管，别让浏览器自己拖图片
+      var no = document.createElement("span");
+      no.className = "attach-no";
+      no.textContent = "图" + (i + 1);
+      var x = document.createElement("button");
+      x.type = "button";
+      x.className = "attach-x";
+      x.textContent = "×";
+      x.title = "移除这张";
+      x.addEventListener("click", function () {
+        state.localUploads[item.upload_id] = "";   // 清引用（发送前撤回不算已发）
+        state.privateAttach.splice(i, 1);
+        renderAttachStrip();
+        updateSubmitButtons();
+      });
+      cell.appendChild(img);
+      cell.appendChild(no);
+      cell.appendChild(x);
+      strip.appendChild(cell);
+    });
+  }
+
+  async function pushUpload(uid, dataUri) {
+    var CHUNK = 60000;   // ⚠️ 宿主 args JSON ≤ 65536 字节（见上），片长不许放大
+    var total = Math.max(1, Math.ceil(dataUri.length / CHUNK));
+    for (var i = 0; i < total; i += 1) {
+      var res = await window.maibot.action("push_media", {
+        upload_id: uid,
+        index: i,
+        total: total,
+        chunk: dataUri.slice(i * CHUNK, (i + 1) * CHUNK)
+      });
+      var fail = businessError(res);
+      if (fail) { throw new Error(fail); }
+    }
+  }
+
+  function bindAttachPicker() {
+    var btn = $("attach-images");
+    var input = $("attach-input");
+    if (!btn || !input) { return; }
+    btn.addEventListener("click", function () { input.click(); });
+    input.addEventListener("change", async function () {
+      var files = Array.prototype.slice.call(input.files || []);
+      input.value = "";
+      for (var f = 0; f < files.length; f += 1) {
+        var file = files[f];
+        if (state.privateAttach.length >= MAX_ATTACH) {
+          showPrivateError("一条消息最多带 " + MAX_ATTACH + " 张图。");
+          break;
+        }
+        if (!/^image\//.test(file.type)) { showPrivateError("只能选图片文件。"); continue; }
+        try {
+          // eslint-disable-next-line no-await-in-loop（上传完一张再下一张，保序）
+          var dataUri = await new Promise(function (resolve, reject) {
+            var reader = new FileReader();
+            reader.onload = function () { resolve(String(reader.result || "")); };
+            reader.onerror = function () { reject(new Error("读文件失败")); };
+            reader.readAsDataURL(file);
+          });
+          var uid = "up_" + Date.now() + "_" + Math.random().toString(36).slice(2, 8);
+          // eslint-disable-next-line no-await-in-loop
+          await pushUpload(uid, dataUri);
+          state.localUploads[uid] = dataUri;
+          state.privateAttach.push({ upload_id: uid, dataUri: dataUri, name: file.name });
+        } catch (error) {
+          showPrivateError("图片上传失败：" + error.message);
+        }
+      }
+      trimLocalUploads();
+      renderAttachStrip();
+      updateSubmitButtons();
+    });
+  }
+
+  // 本地暂存留最近 40 份就够（发送后时间线已用上，旧的可弃）；
+  // 待发送的（privateAttach / 各剧本行 images 引用的）绝不删
+  function trimLocalUploads() {
+    var pendingIds = {};
+    state.privateAttach.forEach(function (it) { pendingIds[it.upload_id] = 1; });
+    state.scriptRows.forEach(function (row) {
+      (row.images || []).forEach(function (it) { pendingIds[it.upload_id] = 1; });
+    });
+    var kept = Object.keys(state.localUploads).filter(function (k) { return !pendingIds[k]; });
+    if (kept.length > 40) {
+      kept.slice(0, kept.length - 40).forEach(function (k) { delete state.localUploads[k]; });
+    }
+  }
+
+  // 剧行「插入图片」（2026-11-29）：目标行点按钮时记在 scriptAttachTarget，
+  // 选中的图上传后挂到该行 images，略缩图条显示在这一行下方。
+  function bindScriptAttachPicker() {
+    var input = $("script-attach-input");
+    if (!input) { return; }
+    input.addEventListener("change", async function () {
+      var row = state.scriptAttachTarget;
+      var files = Array.prototype.slice.call(input.files || []);
+      input.value = "";
+      if (!row) { return; }
+      row.images = row.images || [];
+      for (var f = 0; f < files.length; f += 1) {
+        var file = files[f];
+        if (row.images.length >= MAX_ATTACH) {
+          showError("一行最多带 " + MAX_ATTACH + " 张图。");
+          break;
+        }
+        if (!/^image\//.test(file.type)) { showError("只能选图片文件。"); continue; }
+        try {
+          // eslint-disable-next-line no-await-in-loop（上传完一张再下一张，保序）
+          var dataUri = await new Promise(function (resolve, reject) {
+            var reader = new FileReader();
+            reader.onload = function () { resolve(String(reader.result || "")); };
+            reader.onerror = function () { reject(new Error("读文件失败")); };
+            reader.readAsDataURL(file);
+          });
+          var uid = "up_" + Date.now() + "_" + Math.random().toString(36).slice(2, 8);
+          // eslint-disable-next-line no-await-in-loop
+          await pushUpload(uid, dataUri);
+          state.localUploads[uid] = dataUri;
+          row.images.push({ upload_id: uid, dataUri: dataUri, name: file.name });
+        } catch (error) {
+          showError("图片上传失败：" + error.message);
+        }
+      }
+      trimLocalUploads();
+      renderScriptRows();
+      updateSubmitButtons();
+    });
+  }
+
   async function submitPrivate() {
     if (busyPrivate()) {
       showPrivateError("这一对正在等对方回复，换个角色或换个对象可以继续发。");
@@ -3923,7 +5230,8 @@
     };
 
     var text = ($("private-text").value || "").trim();
-    if (!text) { showPrivateError("还没写要说什么。"); return; }
+    var attach = state.privateAttach.slice();
+    if (!text && !attach.length) { showPrivateError("还没写要说什么。"); return; }
     var speakerId = $("private-speaker").value;
     if (!speakerId) { showPrivateError("先在左边「我的角色」里加一个角色。"); return; }
     var speaker = memberById(speakerId);
@@ -3937,12 +5245,16 @@
           speaker_member_id: speakerId,
           speaker: speaker ? speaker.display_name : "",
           text: text
-        }]
+        }],
+        // 用户发图（2026-11-29）：顺序 = 图N（图前「[图N]」标号由后端打给麦麦）
+        images: attach.map(function (it) { return it.upload_id; })
       });
       var failure = businessError(result);
       if (failure) { showPrivateError(failure); return; }
       clearPrivateError();
       $("private-text").value = "";
+      state.privateAttach = [];
+      renderAttachStrip();
       updateSubmitButtons();
       // ⚠️ 真模式：私聊已真的递进对方 Bot 的专属私聊流 ⇒ 轮询账本线程等回复。
       if (result && result.stage === "real") {
@@ -3990,6 +5302,27 @@
       segment.messages.push(message);
       if (wrap && wrap.isConnected) { appendMessageRow(wrap, message); }
     });
+    // 用户发图（2026-11-29）：按「图1、图2…」顺序一图一行（emoji_kind=image
+    // ⇒ 160px 压缩 + 点图放大，与图片气泡同款；表情包才 100px 不放大）。
+    // 数据用本地暂存（localUploads）——大图不回传，避免顶爆 512 KiB 响应。
+    (plan.images || []).forEach(function (im, i) {
+      var local = state.localUploads[im.upload_id] || "";
+      if (!local) { return; }
+      var who = memberById(state.privateSpeaker) || {};
+      var message = {
+        message_id: "pv_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7),
+        speaker_member_id: who.member_id || "",
+        speaker_name: who.display_name || "",
+        speaker_kind: who.kind || "user_role",
+        kind: "line",
+        content: "（图" + (i + 1) + "）",
+        emoji_data: local,
+        emoji_kind: "image",
+        time: nowClock()
+      };
+      segment.messages.push(message);
+      if (wrap && wrap.isConnected) { appendMessageRow(wrap, message); }
+    });
     scrollToBottom(box);
 
     var turn = {
@@ -4024,6 +5357,14 @@
           speaker_kind: item.kind,
           kind: line.kind,
           content: line.content,
+          // mock 假媒体（2026-11-29）：图片/语音透传给气泡渲染
+          emoji_data: line.emoji_data || "",
+          emoji_kind: line.emoji_kind || "",   // "emoji"=表情包 / "image"=图片
+          voice_data: line.voice_data || "",
+          emoji_ref: line.emoji_ref || "",
+          emoji_chunks: line.emoji_chunks || 0,
+          voice_ref: line.voice_ref || "",
+          voice_chunks: line.voice_chunks || 0,
           time: nowClock()
         };
         segment.messages.push(message);
@@ -4537,6 +5878,20 @@
     $("add-line").onclick = function () { addRowTo(state.scriptRows); };
     $("refresh-peers-btn").onclick = refreshPrivatePeers;
     $("private-text").oninput = function () { updateSubmitButtons(); };
+    // 私聊文本框按键（2026-11-29）：**回车=发送，Shift+回车=换行**。
+    //   ·拦掉非 Shift 的 Enter（textarea 默认插换行）⇒ 触发 submitPrivate()，
+    //     校验/防重入与点「发送消息」按钮同一路径，行为完全一致；
+    //   · Shift+Enter 不拦 ⇒ textarea 默认插换行；
+    //   · 输入法选词的回车（isComposing / keyCode 229）绝不发送——否则中文
+    //     打字按回车选词就把没打完的话发出去了；
+    //   · 对方回复中（readOnly）时回车无动作，免得连按弹「正在等对方回复」。
+    $("private-text").onkeydown = function (event) {
+      if (event.key !== "Enter" || event.shiftKey) { return; }
+      if (event.isComposing || event.keyCode === 229) { return; }
+      if (this.readOnly) { return; }
+      event.preventDefault();
+      submitPrivate();
+    };
     $("private-speaker").onchange = function (event) {
       state.privateSpeaker = event.target.value;
       renderPrivatePeers(); // 按新角色重新排「最近聊过」的顺序
@@ -4545,6 +5900,8 @@
       updateSubmitButtons(); // 换角色 ⇒ 换了一对，禁用跟着重算
     };
     $("submit-beat").onclick = submitBeat;
+    bindAttachPicker();   // 用户发图（2026-11-29）：「发送图片」按钮 + 多选文件
+    bindScriptAttachPicker();   // 剧行发图（2026-11-29）：行「插入图片」图标按钮
     $("stop-turn").onclick = stopTurn;
     $("time-machine-btn").onclick = function () { toggleTimeMachine("group"); };
     $("time-machine-private-btn").onclick = function () { toggleTimeMachine("private"); };

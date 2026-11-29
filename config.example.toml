@@ -32,17 +32,10 @@ enabled = true        # 小说体格式：【】内心 →（动作/环境）→
 [chatroom]
 enabled = false               # 聊天室的开关
 data_source = "mock"          # mock=演示假数据（出厂）；real=真递话真回复。出问题切回 mock 就是总后门
-ledger_path = ""              # 共享账本(SQLite)的绝对路径。★所有参与的 Bot 必须配成同一个★
-api_key = ""                  # 本 Bot 自己的消息服务 Key（bot_config.toml 的 [maim_message] 那一条）。每个 Bot 填自己的
 
-[chatroom.splitter]
-enabled = false               # 聊天室的回复整条一个气泡（只影响聊天室，不动 QQ/微信真群聊的分段）
-
-[chatroom.delivery]
-enabled = false               # 把台词递进虚拟群（关掉=界面照常但麦麦不接话）
-
-[chatroom.collect]
-enabled = true                # 把 Bot 的回复收回来显示到时间线
-
-# 说明：扫描间隔、回读参数、重生上限等内部机制项不出现在 WebUI 配置页，
+# 说明：账本路径与消息服务 Key 自动推导，不暴露配置——
+#   账本 = <工作区>/maichat/chatroom.db（所有 Bot 按工作区根算，天然一致）；
+#   Key  = 本 Bot 的 bot_config.toml 里 [maim_message].api_server_allowed_api_keys 第一条。
+# 递话、收话、单气泡是聊天室天生就有的行为，恒开、不暴露开关。
+# 扫描间隔、回读参数、重生上限等内部机制项同样不出现在 WebUI 配置页，
 # 代码内置同值默认；旧 config.toml 里残留的键会被忽略、不报错。

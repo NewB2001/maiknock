@@ -403,7 +403,7 @@ except Exception as _cmd_exc:  # noqa: BLE001
 
 
 # ---------------------------------------------------------------------------
-# 麦麦聊天室子包（chatroom/）：中控 + 18 个 WebUI 接口面
+# 麦麦聊天室子包（chatroom/）：中控 + 30 个 WebUI 接口面
 #
 # ⚠️ 加载方式：**按目录**加载成一个包（`_load_package`），而不是按文件。
 #    因为包内要用**相对 import**（`from .mock_data import ...`），
@@ -412,7 +412,7 @@ except Exception as _cmd_exc:  # noqa: BLE001
 # ⚠️ **先注册进 sys.modules 再 exec** —— 否则包内相对 import 找不到自己。
 # ⚠️ R6-29 纪律：加载失败必须可见（独立 error 日志），不许静默降级。
 # ⚠️ 失败时的降级策略：**换成桩基类**，插件照常加载、敲门功能不受影响；
-#    只是聊天室的 18 个接口不存在（页面上会报「插件无组件: shell_xxx」，
+#    只是聊天室的 30 个接口不存在（页面上会报「插件无组件: shell_xxx」，
 #    原因明确）——**绝不让聊天室的加载失败把整个插件拖下水**。
 # ---------------------------------------------------------------------------
 
@@ -571,55 +571,6 @@ class ReplyLengthConfig(PluginConfigBase):
         json_schema_extra={"label": "回复篇幅（一句话选档位）"})
 
 
-class ChatroomCollectConfig(PluginConfigBase):
-    """把 Bot 的回复收进共享账本（聊天室时间线的数据来源）。"""
-
-    __ui_label__ = "回复回收"
-
-    enabled: bool = Field(
-        default=True,
-        description="打开后，聊天室会读各 Bot 虚拟群里的新消息并显示到时间线上。"
-        "关掉 = 只递话不回收（麦麦照样回话，只是聊天室的页面看不到）。",
-        json_schema_extra={"label": "把 Bot 的回复收回来"})
-
-
-class ChatroomSplitterConfig(PluginConfigBase):
-    """聊天室里的回复不要被拆成好几个气泡。"""
-
-    __ui_label__ = "回复气泡"
-
-    enabled: bool = Field(
-        default=False,
-        description="打开后，聊天室里的麦麦回复会**整条显示为一个气泡**（内部用段间空行分段，"
-        "而不是拆成多个气泡）。只影响聊天室，不影响 QQ/微信等真群聊的分段行为。"
-        "关掉就退回宿主默认分段。",
-        json_schema_extra={"label": "一条回复只显示为一个气泡"})
-
-
-class ChatroomDeliveryConfig(PluginConfigBase):
-    """把你写的台词递进各 Bot 的虚拟群。"""
-
-    __ui_label__ = "台词递送"
-
-    enabled: bool = Field(
-        default=False,
-        description="打开后，聊天室里的台词会通过宿主的消息网关递进虚拟群，麦麦才会接话。"
-        "关掉 = 界面照常，但不递话（麦麦不会开口）。",
-        json_schema_extra={"label": "把台词递进虚拟群"})
-
-
-class ChatroomCollectConfig(PluginConfigBase):
-    """把 Bot 在虚拟群里的回复收回来，显示到时间线上。"""
-
-    __ui_label__ = "回复回收"
-
-    enabled: bool = Field(
-        default=False,
-        description="打开后，聊天室会读取各 Bot 虚拟群里的新消息并显示到时间线上。"
-        "关掉 = 只递话不收话（时间线上只有你方台词）。",
-        json_schema_extra={"label": "把 Bot 的回复收回来"})
-
-
 class ChatroomConfig(PluginConfigBase):
     """麦麦聊天室：多个 Bot 与你同台一个虚拟群，你写台词、她们接话。"""
 
@@ -634,27 +585,10 @@ class ChatroomConfig(PluginConfigBase):
         description="mock = 演示模式，全部是假数据、不连接任何 Bot（出厂状态）；"
         "real = 正式模式，真的递话、真的收回复。出问题时把它切回 mock 就是一个总后门。",
         json_schema_extra={"label": "数据来源"})
-    ledger_path: str = Field(
-        default="",
-        description="共享账本（SQLite）的绝对路径。**所有参与的 Bot 必须配成同一个路径**——"
-        "它们靠这一个文件互相传递消息。留空 = 不启用共享账本，聊天室只能单机单 Bot 用。"
-        "建议放在所有 Bot 的 data 目录之外，例如 E:\\Softw\\MaiBot\\maichat\\chatroom.db",
-        json_schema_extra={"label": "共享账本路径"})
-    api_key: str = Field(
-        default="",
-        description="**本 Bot 自己**的消息服务 Key（就是该 Bot 的 bot_config.toml 里 "
-        "[maim_message].api_server_allowed_api_keys 中的一条）。插件用它把台词递进本 Bot 的虚拟群。"
-        "每个 Bot 填自己的，不要互相复制。",
-        json_schema_extra={"label": "本 Bot 的消息服务 Key"})
-
-    collect: ChatroomCollectConfig = Field(
-        default_factory=ChatroomCollectConfig, description="回复回收")
-    splitter: ChatroomSplitterConfig = Field(
-        default_factory=ChatroomSplitterConfig, description="回复气泡")
-    delivery: ChatroomDeliveryConfig = Field(
-        default_factory=ChatroomDeliveryConfig, description="台词递送")
-    collect: ChatroomCollectConfig = Field(
-        default_factory=ChatroomCollectConfig, description="回复回收")
+    # 账本路径与消息服务 Key 都自动推导（见 _chatroom_init / _chatroom_gateway_bootstrap），
+    # 不暴露给用户：账本按工作区根算 ⇒ 各 Bot 天然一致；Key 读本 Bot 的 bot_config.toml ⇒ 凭据不散落。
+    # 递话 / 收话 / 单气泡是聊天室的 innate 行为，恒开：不暴露开关。
+    # 旧配置里残留的 [chatroom.collect|splitter|delivery|ledger_path|api_key] 由 extra="ignore" 静默丢弃。
 
 
 class MaiknockConfig(PluginConfigBase):
@@ -846,17 +780,12 @@ class MaiKnockPlugin(_CHATROOM_BASE, MaiBotPlugin):
         self._chatroom_synced_room_ids: Optional[frozenset] = None
 
         cfg = await self._chatroom_config()
+        # 账本路径由**工作区根**推导 ⇒ 一号二号拿到的是同一个路径，不用人工对齐。
+        ledger_path = mk_chatroom.hostinfo.default_ledger_path(workspace)
         logger.info(
-            "[MaiKnock][聊天室] 配置：enabled=%s data_source=%s 账本=%s key=%s",
-            cfg.get("enabled"), cfg.get("data_source"),
-            "已配" if str(cfg.get("ledger_path") or "").strip() else "未配（用推导路径）",
-            "已配" if str(cfg.get("api_key") or "").strip() else "未配",
+            "[MaiKnock][聊天室] 配置：enabled=%s data_source=%s 账本=%s",
+            cfg.get("enabled"), cfg.get("data_source"), ledger_path,
         )
-        ledger_path = str(cfg.get("ledger_path") or "").strip()
-        if not ledger_path:
-            # ⚠️ 默认路径由**工作区根**推导 ⇒ 一号二号拿到的是**同一个路径**
-            #    （`<工作区>/maichat/chatroom.db`），不用人工对齐。
-            ledger_path = mk_chatroom.hostinfo.default_ledger_path(workspace)
         try:
             ledger = mk_chatroom.ChatroomLedger(ledger_path, bot_id=self._chatroom_bot_id)
             ledger.open()
@@ -883,9 +812,27 @@ class MaiKnockPlugin(_CHATROOM_BASE, MaiBotPlugin):
         if not bool(cfg.get("enabled")):
             logger.info("[MaiKnock][聊天室] 总开关未开，不连消息网关（出厂状态）")
             return
-        api_key = str(cfg.get("api_key") or "").strip()
+        # Key 自动读**本 Bot 自己**那份 bot_config.toml ⇒ 凭据只有一处、不在插件配置里散落。
+        # 每个实例只读自己那份（路径由 resolve_self_bot 得到的 directory 推导），别的 Bot 的 key 不进本进程。
+        api_key = ""
+        try:
+            import tomllib
+            cfg_path = mk_chatroom.hostinfo.bot_config_path(
+                self._chatroom_workspace, self._chatroom_self_directory
+            )
+            with open(cfg_path, "rb") as fh:
+                bot_cfg = tomllib.load(fh)
+            maim = bot_cfg.get("maim_message") if isinstance(bot_cfg, dict) else None
+            keys = maim.get("api_server_allowed_api_keys") if isinstance(maim, dict) else None
+            if isinstance(keys, list) and keys:
+                api_key = str(keys[0]).strip()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MaiKnock][聊天室] 读本 Bot 的消息服务 Key 失败：%r", exc)
         if not api_key:
-            logger.warning("[MaiKnock][聊天室] 没配 api_key，跳过握手（接入校验的握手层会判为未就绪）")
+            logger.warning(
+                "[MaiKnock][聊天室] bot_config.toml 里 [maim_message].api_server_allowed_api_keys 为空，"
+                "跳过握手（接入校验的握手层会判为未就绪）"
+            )
             return
         port = mk_chatroom.hostinfo.read_webui_port(self._chatroom_workspace)
         pool = mk_chatroom.GatewayPool(host="127.0.0.1", port=port)
@@ -943,10 +890,6 @@ class MaiKnockPlugin(_CHATROOM_BASE, MaiBotPlugin):
         pool = self._chatroom_gateway
         if ledger is None or pool is None:
             return
-        delivery_enabled = bool((await self._chatroom_config()).get("delivery", {}).get("enabled"))
-        if not delivery_enabled:
-            logger.info("[MaiKnock][聊天室] 递送开关未开，不起投递循环")
-            return
         if self._chatroom_valve is None:
             async def _valve_call(name: str, **args):
                 return await self.ctx.call_capability(name, **args)
@@ -1001,10 +944,6 @@ class MaiKnockPlugin(_CHATROOM_BASE, MaiBotPlugin):
         if self._chatroom_collector is not None:
             return
         if self._chatroom_ledger is None:
-            return
-        cfg = await self._chatroom_config()
-        if not bool((cfg.get("collect") or {}).get("enabled", True)):
-            logger.info("[MaiKnock][聊天室] 回收开关未开，不起回读循环")
             return
         # ⚠️ instance_root：语音二进制被宿主清空时按 hash 去 data/voices 找原件。
         #    ⚠️ ctx.paths.data_dir 是**插件数据目录**（如 <实例根>/data/plugins/<id>），
@@ -3416,11 +3355,6 @@ class MaiKnockPlugin(_CHATROOM_BASE, MaiBotPlugin):
             return {"action": "continue"}
         session_id = str(kwargs.get("session_id") or "")
         if not session_id:
-            return {"action": "continue"}
-        # 开关：``[chatroom.splitter] enabled``（默认关 ⇒ 一个开关回退）
-        cfg = self._chatroom_cfg_cache
-        splitter_cfg = cfg.get("splitter") if isinstance(cfg, dict) else None
-        if not isinstance(splitter_cfg, dict) or not bool(splitter_cfg.get("enabled")):
             return {"action": "continue"}
         # 房间 → session_id 快照（账本里的房间；读不到就用内存里的）
         sessions = self._chatroom_room_sessions()
