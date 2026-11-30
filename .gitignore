@@ -21,3 +21,7 @@ __pycache__/
 
 # 工具产物
 .playwright-mcp/
+
+# 开发期测试脚本与备份：只在本机跑，不随插件分发
+tests/
+*.bak
