@@ -1,0 +1,21 @@
+--- whl/src/maisaka/mode_policy.py	2026-11-29 08:20:18.000000000 +0800
++++ target/mode_policy.py	2026-12-01 00:58:06.655955557 +0800
+@@ -24,3 +24,18 @@
+     if consecutive_wait_count < 3:
+         return []
+     return [load_prompt("maisaka_wait_reminder").strip()]
++
++# [MaiKnock 宿主补丁 3] 连续相同工具调用的尾部提醒。
++# 本补丁用内联中文，避免新增 i18n 提示词文件；反馈上游时应改为 load_prompt。
++REPEATED_TOOL_REMINDER_TEXT = (
++    "注意：同一个工具已经连续多次返回相同结果，且你此前几轮都没有输出正文。"
++    "请停止用相同参数重复检索，改为直接输出你的回复正文，或调用不带时间参数的 wait 结束本轮。"
++)
++
++
++def build_repeated_tool_reminders(repeated_tool_count: int) -> List[str]:
++    """同一工具签名连续成功且无正文达 3 次后，在每轮请求尾部提醒。"""
++
++    if repeated_tool_count < 3:
++        return []
++    return [REPEATED_TOOL_REMINDER_TEXT]

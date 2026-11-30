@@ -1,0 +1,1043 @@
+# -*- coding: utf-8 -*-
+"""麦麦聊天室 · 按 Bot 清理数据（回到「没进过聊天室」的状态）。
+
+设计口径（2026-11-30 用户拍板）：
+- **以 Bot 为中心**：一次清掉某个 Bot 在聊天室留下的**全部**数据 —— 所有房间的
+  发言 / 投递 / 该 Bot 名下的私聊线程 / 错误报告 / 宿主会话消息 / 会话记忆；
+  不是「按房间清一个 Bot」那种会留尾巴的粒度。
+- **房间时间线不拆**：我方角色的台词、旁白、其他 Bot 的发言一律保留 —— 删了
+  会把房间的时间线打断，连累别的 Bot（用户明确要求「别误伤」）。
+- **按会话精确清记忆**：只软删聊天室 session 的段落 / 摘要 / Episode / checkpoint，
+  不动人物画像 / 实体关系 / 向量文件 —— portrait 可能来自真实 QQ 群，删了是误伤；
+  实体关系没有 session 键，只有「无人引用」的孤儿才软删。
+- **不跨 Bot 清记忆**：只清**目标 Bot 自己工作目录**下的主库 / 记忆库；
+  别的 Bot 记得它说过什么属于别的 Bot 的记忆，动它就算误伤（报告里如实提示）。
+- **备份先行**：三个库全部用 sqlite backup API 在线备份成功才动手；
+  任一库失败只回滚该库，错误进报告，绝不静默假装成功。
+- **幂等**：全部 DELETE / UPDATE WHERE ...，重复执行 0 行不报错。
+
+本模块**纯逻辑**（只依赖标准库 sqlite3 / pathlib / hashlib），可离线单测：
+所有路径由调用方传入，不碰 maibot_sdk、不碰插件状态。
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import os
+import shutil
+import sqlite3
+import time
+import urllib.error
+import urllib.request
+from http.cookiejar import CookieJar
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence, Set
+
+_log = logging.getLogger("plugin.maiknock.webui_companion")
+
+DELETE_REASON = "chatroom:cleanup_bot"
+
+#: 记忆库里要软删的内容层表（都是宿主检索认 is_deleted 的表）
+MEMORY_CONTENT_TABLES = ("paragraphs", "entities", "relations")
+#: 画像层不动（可能来自真实群聊，按 session 无法区分）
+#: person_identities / person_identity_aliases / person_profile_* —— 有意不清
+
+#: 宿主 DELETE /api/chat/sessions/{sid} **覆盖不到**的表 —— 只在补刀阶段删。
+#: 其余表（mai_messages / chat_sessions / tool_records / expressions /
+#: statistics_message_hourly / high_frequency_terms / jargon_*）全交给宿主路由，
+#: 它还会清 chat_manager / heartflow 的内存缓存，避免 300 秒定时保存写回。
+MAIN_SESSION_TABLES = ("maisaka_monitor_events",)
+
+#: 宿主 `DELETE /api/chat/sessions/{sid}` 覆盖的会话级表（表名/键名与真库一致）。
+#: ⚠️ 只在「Bot 没在运行、宿主接口用不了」时用来直连补删（2026-12-01）：
+#:    宿主接口要求 Bot 在线（否则 503「此 Bot 未运行或尚未就绪」），
+#:    而「重置数据」的承诺是删干净 ⇒ 没进程在跑时没有内存缓存可写回，直删是安全的。
+HOST_SESSION_TABLES = (
+    ("mai_messages", "session_id"),
+    ("expressions", "session_id"),
+    ("tool_records", "session_id"),
+    ("statistics_message_hourly", "chat_id"),
+    ("high_frequency_terms", "chat_id"),
+    ("chat_sessions", "session_id"),
+)
+
+#: F2 剧情时间线：按 Bot 实例存的插件状态（ctx.paths.data_dir 下）。
+#: 「重置数据」必须连它一起清 —— 否则删完聊天记录后虚构时间仍在，
+#: query_memory 会继续查未来空窗并空转（2026-11-30 补丁 10 的触发条件）。
+#: 2026-11-30 按流隔离：timelines/ 下一流一文件（tl_<hash>.json）；
+#: 旧的全局 timeline.json 已被插件弃用（改名 .pre-multistream.bak 留档），
+#: 清理时两处一起扫，把升级前的残留也兜住。
+TIMELINE_RELATIVE_PATH = Path("data") / "plugins" / "maiknock.webui_companion" / "timeline.json"
+TIMELINE_DIR_RELATIVE = TIMELINE_RELATIVE_PATH.parent / "timelines"
+
+
+def _peek_timeline_file(path: Path, legacy: bool) -> Dict[str, Any]:
+    """只读探一个账本文件：是否处于默认态（偏移 0 + 无叙事 + 无声明）。"""
+    info: Dict[str, Any] = {"path": str(path), "legacy": legacy, "default": True}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        info["offset_sec"] = float(raw.get("offset_sec") or 0.0)
+        info["narrative"] = str(raw.get("narrative") or "")
+        info["declaration"] = str(raw.get("declaration") or "")
+        info["default"] = (
+            info["offset_sec"] == 0.0
+            and not info["narrative"]
+            and not info["declaration"]
+        )
+    except (OSError, ValueError, TypeError) as exc:
+        info["error"] = str(exc)
+        info["default"] = False
+    return info
+
+
+def preview_timeline(bot_work_dir: Path) -> Dict[str, Any]:
+    """只读：报告这个 Bot 的剧情时间线状态（旧全局文件 + 各流账本一起扫）。"""
+    root = Path(bot_work_dir)
+    legacy_path = root / TIMELINE_RELATIVE_PATH
+    files: List[Dict[str, Any]] = []
+    if legacy_path.is_file():
+        files.append(_peek_timeline_file(legacy_path, legacy=True))
+    streams_dir = root / TIMELINE_DIR_RELATIVE
+    if streams_dir.is_dir():
+        for path in sorted(streams_dir.glob("tl_*.json")):
+            files.append(_peek_timeline_file(path, legacy=False))
+    non_default = [f for f in files if f.get("default") is False]
+    return {
+        "exists": bool(files),
+        "path": str(legacy_path),
+        "streams": len(files),
+        "non_default": len(non_default),
+        "default": not non_default,
+        "files": files,
+    }
+
+
+def reset_timeline(bot_work_dir: Path, backup_dir: Path) -> Dict[str, Any]:
+    """备份并清空这个 Bot 的剧情时间线（旧全局文件 + 全部按流账本）。
+
+    2026-11-30 按流隔离 ⇒ 「重置」= 把非默认的账本文件整份备份到 backup_dir
+    后**删除**（文件不存在 = 时间线关闭，比写回默认态更干净）。
+    全部都已是默认态 ⇒ 无事可做（reset=False）。
+    """
+    root = Path(bot_work_dir)
+    out: Dict[str, Any] = {
+        "ok": True,
+        "reset": False,
+        "path": str(root / TIMELINE_RELATIVE_PATH),
+        "streams": 0,
+        "removed": 0,
+    }
+    info = preview_timeline(root)
+    out["streams"] = int(info.get("streams") or 0)
+    targets = [Path(f["path"]) for f in info.get("files", []) if f.get("default") is False]
+    if not targets:
+        return out
+    try:
+        backup_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        out["ok"] = False
+        out["error"] = f"创建时间线备份目录失败：{exc}"
+        return out
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    errors: List[str] = []
+    removed = 0
+    for path in targets:
+        try:
+            backup = backup_dir / f"timeline_{stamp}_{path.name}"
+            shutil.copy2(path, backup)
+            path.unlink()
+            removed += 1
+        except OSError as exc:
+            errors.append(f"{path.name}：{exc}")
+    out["reset"] = removed > 0
+    out["removed"] = removed
+    if errors:
+        out["ok"] = False
+        out["error"] = "重置剧情时间线部分失败：" + "；".join(errors)
+    return out
+
+
+def forget_timelines(bot_dirs: Sequence[Path], sessions: Sequence[str]) -> Dict[str, Any]:
+    """按会话 id 删对应的时间线账本文件（删房间/删角色时随宿主会话一起清）。
+
+    2026-11-30 按流隔离后，每个聊天流的剧情时间线存放在
+    ``timelines/tl_<sha256(session_id)[:12]>.json``。宿主会话删掉后若不跟着删，
+    就是死账本（孤儿数据）——键算法与 plugin.py 的 ``_timeline_key`` 完全一致。
+    文件不存在⇒跳过；删除失败⇒记 error 不抛（调用方把 ok=False 报给前端）。
+    """
+    out: Dict[str, Any] = {"ok": True, "removed": [], "errors": []}
+    keys: Set[str] = set()
+    for sid in sessions or []:
+        sid = str(sid or "").strip()
+        if sid:
+            keys.add(hashlib.sha256(sid.encode("utf-8")).hexdigest()[:12])
+    if not keys:
+        return out
+    for work in bot_dirs or []:
+        stream_dir = Path(work) / TIMELINE_DIR_RELATIVE
+        if not stream_dir.is_dir():
+            continue
+        for key in sorted(keys):
+            path = stream_dir / f"tl_{key}.json"
+            if not path.is_file():
+                continue
+            try:
+                path.unlink()
+                out["removed"].append(str(path))
+            except OSError as exc:
+                out["errors"].append(f"{path.name}：{exc}")
+    if out["errors"]:
+        out["ok"] = False
+    return out
+
+
+# ---------------------------------------------------------------------------
+# 基础小工具（与 forget.py 同口径，但独立实现以免模块间耦合）
+# ---------------------------------------------------------------------------
+
+def _ro_uri(path: Path) -> str:
+    """Windows 上必须 as_uri()，手拼 file: 少一个斜杠会变相对路径（实测坑）。"""
+    return path.resolve().as_uri() + "?mode=ro"
+
+
+def _connect(path: Path, readonly: bool = True, timeout: float = 5.0) -> sqlite3.Connection:
+    if readonly:
+        return sqlite3.connect(_ro_uri(path), uri=True, timeout=timeout)
+    return sqlite3.connect(str(path), timeout=timeout)
+
+
+def _table_exists(conn: sqlite3.Connection, name: str) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)
+    ).fetchone() is not None
+
+
+def _columns(conn: sqlite3.Connection, name: str) -> Set[str]:
+    return {str(row[1]) for row in conn.execute(f'PRAGMA table_info("{name}")')}
+
+
+def _count(conn: sqlite3.Connection, table: str, where: str, args: Sequence[Any]) -> int:
+    if not _table_exists(conn, table):
+        return 0
+    try:
+        return int(conn.execute(f"SELECT COUNT(*) FROM {table} WHERE {where}", args).fetchone()[0])
+    except sqlite3.Error:
+        return 0
+
+
+def _placeholders(values: Sequence[Any]) -> str:
+    return ",".join("?" for _ in values)
+
+
+def _session_of_group(room_id: str) -> str:
+    return hashlib.md5(f"webui_webui_virtual_group_{room_id}".encode()).hexdigest()
+
+
+def _session_of_private(account: str) -> str:
+    return hashlib.md5(f"webui_{account}_private".encode()).hexdigest()
+
+
+# ---------------------------------------------------------------------------
+# 目标解析（账本反查，不依赖 service 的内存状态）
+# ---------------------------------------------------------------------------
+
+def resolve_target(
+    ledger_path: Path, bot_id: str, member_id: str = ""
+) -> Dict[str, Any]:
+    """从共享账本反查「这个 Bot 在聊天室的全部身份与活动范围」。
+
+    返回 ``{ok, bot_id, member_ids, room_ids, private_rooms, my_accounts,
+    sessions, errors}``。全部只读。
+    """
+    out: Dict[str, Any] = {
+        "ok": True, "bot_id": str(bot_id or ""), "member_ids": [],
+        "room_ids": [], "private_rooms": [], "my_accounts": [],
+        "sessions": [], "errors": [],
+    }
+    if not out["bot_id"]:
+        out["ok"] = False
+        out["errors"].append("缺少 bot_id")
+        return out
+    if not ledger_path.is_file():
+        out["ok"] = False
+        out["errors"].append(f"账本不存在：{ledger_path}")
+        return out
+
+    try:
+        conn = _connect(ledger_path)
+    except sqlite3.Error as exc:
+        out["ok"] = False
+        out["errors"].append(f"打开账本失败：{exc}")
+        return out
+    try:
+        # ① Bot 在账本里的所有 member_id（同名 bot_id 可能残留多条历史记录）
+        member_ids: List[str] = []
+        if _table_exists(conn, "member"):
+            rows = conn.execute(
+                "SELECT member_id FROM member WHERE kind='bot' AND bot_id=?",
+                (out["bot_id"],),
+            ).fetchall()
+            member_ids = [str(r[0]) for r in rows]
+        if member_id and member_id not in member_ids:
+            member_ids.append(str(member_id))
+        out["member_ids"] = member_ids
+
+        # ② 房间范围：member 表关联 + 投递 + 发言的并集
+        room_ids: Set[str] = set()
+        if member_ids:
+            ph = _placeholders(member_ids)
+            for table, col in (("room_member", "member_id"), ("message", "speaker_member_id")):
+                if _table_exists(conn, table):
+                    for r in conn.execute(
+                        f"SELECT DISTINCT room_id FROM {table} WHERE {col} IN ({ph})",
+                        member_ids,
+                    ):
+                        room_ids.add(str(r[0]))
+        if _table_exists(conn, "delivery"):
+            for r in conn.execute(
+                "SELECT DISTINCT room_id FROM delivery WHERE target_bot_id=?", (out["bot_id"],)
+            ):
+                room_ids.add(str(r[0]))
+
+        group_rooms = sorted(r for r in room_ids if not r.startswith("private_"))
+        private_rooms = sorted(r for r in room_ids if r.startswith("private_"))
+        out["room_ids"] = group_rooms
+        out["private_rooms"] = private_rooms
+
+        # ③ 我方角色账号（私聊 session 是按「我方角色账号」算的，不是按 Bot）
+        accounts: List[str] = []
+        if _table_exists(conn, "member"):
+            for r in conn.execute(
+                "SELECT account FROM member WHERE kind='user_role' AND account != ''"
+            ):
+                value = str(r[0] or "").strip()
+                if value and value not in accounts:
+                    accounts.append(value)
+        out["my_accounts"] = accounts
+
+        # ④ 这个 Bot 主库里要清的 session 集合
+        sessions = [_session_of_group(r) for r in group_rooms]
+        sessions += [_session_of_private(a) for a in accounts]
+        out["sessions"] = sorted(set(sessions))
+    except sqlite3.Error as exc:
+        out["errors"].append(f"查询账本失败：{exc}")
+        out["ok"] = False
+    finally:
+        conn.close()
+    return out
+
+
+# ---------------------------------------------------------------------------
+# 预览（只读，零写入）
+# ---------------------------------------------------------------------------
+
+def preview_cleanup(
+    *,
+    workspace: Path,
+    ledger_path: Path,
+    target: Dict[str, Any],
+    bot_work_dir: Path,
+) -> Dict[str, Any]:
+    """统计「将要删什么」，不改任何数据。供页面预检展示。"""
+    report: Dict[str, Any] = {
+        "ok": True, "counts": {}, "errors": [], "target": target,
+        "backup_paths": [], "bot_work_dir": str(bot_work_dir),
+    }
+    timeline_info = preview_timeline(bot_work_dir)
+    report["timeline"] = timeline_info
+    # 2026-11-30 按流隔离：计数 = 非默认的账本份数（旧全局文件 + 各流文件）
+    report["counts"]["timeline.state"] = int(timeline_info.get("non_default") or 0)
+    member_ids = list(target.get("member_ids") or [])
+    bot_id = str(target.get("bot_id") or "")
+    private_rooms = list(target.get("private_rooms") or [])
+    sessions = list(target.get("sessions") or [])
+    ph_m = _placeholders(member_ids) if member_ids else "''"
+    ph_s = _placeholders(sessions) if sessions else "''"
+
+    # ① 账本
+    try:
+        conn = _connect(ledger_path)
+        try:
+            counts = report["counts"]
+            counts["ledger.group_messages"] = _count(
+                conn, "message",
+                f"room_id NOT LIKE 'private_%' AND speaker_member_id IN ({ph_m})", member_ids,
+            )
+            counts["ledger.deliveries"] = _count(
+                conn, "delivery", "target_bot_id=?", (bot_id,)
+            )
+            counts["ledger.errors"] = _count(conn, "error_report", "bot_id=?", (bot_id,))
+            counts["ledger.room_memberships"] = _count(
+                conn, "room_member", f"member_id IN ({ph_m})", member_ids,
+            )
+            if private_rooms:
+                ph_p = _placeholders(private_rooms)
+                counts["ledger.private_rooms"] = len(private_rooms)
+                counts["ledger.private_messages"] = _count(
+                    conn, "message", f"room_id IN ({ph_p})", private_rooms,
+                )
+                counts["ledger.private_segments"] = _count(
+                    conn, "segment", f"room_id IN ({ph_p})", private_rooms,
+                )
+            else:
+                counts["ledger.private_rooms"] = 0
+                counts["ledger.private_messages"] = 0
+                counts["ledger.private_segments"] = 0
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        report["errors"].append(f"账本预检失败：{exc}")
+        report["ok"] = False
+
+    # ③ 目标 Bot 的主库 —— 会话壳/消息/统计等**交给宿主 DELETE API**，这里只预检
+    #    宿主覆盖不到的 maisaka_monitor_events（事件副本里有正文）。
+    main_db = bot_work_dir / "data" / "MaiBot.db"
+    try:
+        if main_db.is_file():
+            conn = _connect(main_db)
+            try:
+                for table in MAIN_SESSION_TABLES:
+                    report["counts"][f"main.{table}"] = _count(
+                        conn, table, f"session_id IN ({ph_s})", sessions,
+                    )
+                # 宿主 API 负责删的表也统计一下，只用于页面预检展示（不在这里删）
+                for table in ("mai_messages", "chat_sessions"):
+                    report["counts"][f"host.{table}"] = _count(
+                        conn, table, f"session_id IN ({ph_s})", sessions,
+                    )
+            finally:
+                conn.close()
+    except sqlite3.Error as exc:
+        report["errors"].append(f"主库预检失败 {main_db}：{exc}")
+        report["ok"] = False
+
+    # ③ 目标 Bot 的记忆库
+    memory_db = bot_work_dir / "data" / "a-memorix" / "metadata" / "metadata.db"
+    try:
+        if memory_db.is_file():
+            conn = _connect(memory_db)
+            try:
+                clause = (
+                    "source LIKE 'chat_summary:%' AND ("
+                    + " OR ".join([f"source LIKE ?" for _ in sessions]) + ")"
+                )
+                args = [f"%:{s}%" for s in sessions]
+                report["counts"]["memory.summary_paragraphs"] = _count(
+                    conn, "paragraphs", clause, args,
+                )
+                report["counts"]["memory.checkpoints"] = _count(
+                    conn, "chat_summary_checkpoints", f"chat_id IN ({ph_s})", sessions,
+                )
+                report["counts"]["memory.episodes"] = _count(
+                    conn, "episodes", " OR ".join(["source LIKE ?" for _ in sessions]), args,
+                )
+            finally:
+                conn.close()
+    except sqlite3.Error as exc:
+        report["errors"].append(f"记忆库预检失败 {memory_db}：{exc}")
+        report["ok"] = False
+
+    total = sum(v for v in report["counts"].values() if isinstance(v, int))
+    report["total"] = total
+    return report
+
+
+# ---------------------------------------------------------------------------
+# 备份（用在线 backup API，WAL 下拷文件会拿到半截库）
+# ---------------------------------------------------------------------------
+
+def backup_databases(
+    *, backup_dir: Path, ledger_path: Path, main_db: Path, memory_db: Path
+) -> Dict[str, Any]:
+    """三个库全部备份成功才算成功；返回 {ok, paths, errors}。"""
+    out: Dict[str, Any] = {"ok": True, "paths": [], "errors": []}
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    sources = {
+        "chatroom.db": ledger_path,
+        "MaiBot.db": main_db,
+        "metadata.db": memory_db,
+    }
+    for name, src in sources.items():
+        if not src.is_file():
+            continue  # 库不存在 = 本来就没数据，不是错误
+        dst = backup_dir / name
+        try:
+            source = _connect(src, readonly=True)
+            target = sqlite3.connect(str(dst))
+            try:
+                source.backup(target)
+            finally:
+                target.close()
+                source.close()
+            if not dst.is_file() or dst.stat().st_size == 0:
+                raise RuntimeError("备份文件为空")
+            out["paths"].append(str(dst))
+        except (sqlite3.Error, OSError, RuntimeError) as exc:
+            out["errors"].append(f"备份失败 {src} → {dst}：{type(exc).__name__}: {exc}")
+    out["ok"] = not out["errors"]
+    return out
+
+
+# ---------------------------------------------------------------------------
+# 执行
+# ---------------------------------------------------------------------------
+
+def _purge_ledger(
+    ledger_path: Path, target: Dict[str, Any]
+) -> Dict[str, Any]:
+    """账本清理：删发言 / 投递 / 私聊线程 / 错误报告 / 房间归属。
+
+    保留：room / segment（群聊）/ turn / member 登记表 / 我方角色名单。
+    """
+    out: Dict[str, Any] = {"ok": True, "counts": {}, "errors": []}
+    member_ids = list(target.get("member_ids") or [])
+    bot_id = str(target.get("bot_id") or "")
+    private_rooms = list(target.get("private_rooms") or [])
+    group_rooms_from_ledger = list(target.get("room_ids") or [])
+    if not member_ids and not bot_id:
+        out["errors"].append("没有可清理的身份")
+        out["ok"] = False
+        return out
+
+    try:
+        conn = _connect(ledger_path, readonly=False, timeout=10.0)
+    except sqlite3.Error as exc:
+        out["errors"].append(f"打开账本失败：{exc}")
+        out["ok"] = False
+        return out
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        counts = out["counts"]
+        ph_m = _placeholders(member_ids) if member_ids else "''"
+
+        # ① 收集要一起清的语音附件 id（先收集再删 message）
+        voice_ids: Set[str] = set()
+        if private_rooms:
+            ph_p = _placeholders(private_rooms)
+            for r in conn.execute(
+                f"SELECT DISTINCT voice_id FROM message"
+                f" WHERE (room_id IN ({ph_p}) OR speaker_member_id IN ({ph_m}))"
+                f" AND voice_id != ''",
+                list(private_rooms) + member_ids,
+            ):
+                voice_ids.add(str(r[0]))
+        elif member_ids:
+            for r in conn.execute(
+                f"SELECT DISTINCT voice_id FROM message WHERE speaker_member_id IN ({ph_m})"
+                f" AND voice_id != ''", member_ids,
+            ):
+                voice_ids.add(str(r[0]))
+
+        # ② 私聊线程：整线程删（消息 / 段 / 投递 / 语音）
+        if private_rooms:
+            ph_p = _placeholders(private_rooms)
+            for table in ("message", "segment", "delivery"):
+                if _table_exists(conn, table):
+                    cur = conn.execute(
+                        f"DELETE FROM {table} WHERE room_id IN ({ph_p})", private_rooms
+                    )
+                    counts[f"private.{table}"] = int(cur.rowcount or 0)
+
+        # ③ 群聊里该 Bot 自己的发言（我方 / 旁白 / 别的 Bot 一律不动）
+        if member_ids:
+            cur = conn.execute(
+                f"DELETE FROM message WHERE room_id NOT LIKE 'private_%'"
+                f" AND speaker_member_id IN ({ph_m})", member_ids,
+            )
+            counts["group.messages"] = int(cur.rowcount or 0)
+
+        # ④ 投递任务（含私聊，上面可能已删掉私聊的，幂等）
+        cur = conn.execute("DELETE FROM delivery WHERE target_bot_id=?", (bot_id,))
+        counts["deliveries"] = int(cur.rowcount or 0)
+
+        # ⑤ 语音附件本体
+        if voice_ids:
+            ph_v = _placeholders(list(voice_ids))
+            cur = conn.execute(f"DELETE FROM voice_blob WHERE voice_id IN ({ph_v})", list(voice_ids))
+            counts["voice_blobs"] = int(cur.rowcount or 0)
+
+        # ⑥ 错误报告 / 房间归属（名单移除由 service 的内存态负责，这里清账本行）
+        cur = conn.execute("DELETE FROM error_report WHERE bot_id=?", (bot_id,))
+        counts["error_reports"] = int(cur.rowcount or 0)
+        if member_ids:
+            cur = conn.execute(
+                f"DELETE FROM room_member WHERE member_id IN ({ph_m})", member_ids
+            )
+            counts["room_memberships"] = int(cur.rowcount or 0)
+
+        # ⑦ 空段收尾（只清被本次删空的那些段，不动别的房间）
+        touched_rooms = set(group_rooms_from_ledger) | set(private_rooms)
+        if touched_rooms:
+            ph_r = _placeholders(list(touched_rooms))
+            cur = conn.execute(
+                f"DELETE FROM segment WHERE room_id IN ({ph_r})"
+                " AND segment_id NOT IN (SELECT DISTINCT segment_id FROM message)",
+                list(touched_rooms),
+            )
+            counts["empty_segments"] = int(cur.rowcount or 0)
+        else:
+            counts["empty_segments"] = 0
+
+        conn.commit()
+    except sqlite3.Error as exc:
+        conn.rollback()
+        out["errors"].append(f"账本清理失败（已回滚）：{exc}")
+        out["ok"] = False
+    finally:
+        conn.close()
+    return out
+
+
+def _purge_main_db(main_db: Path, sessions: Sequence[str]) -> Dict[str, Any]:
+    """按 session_id 清目标 Bot 主库里的聊天室会话痕迹。"""
+    out: Dict[str, Any] = {"ok": True, "counts": {}, "errors": []}
+    if not main_db.is_file() or not sessions:
+        return out
+    ph_s = _placeholders(sessions)
+    try:
+        conn = _connect(main_db, readonly=False, timeout=10.0)
+    except sqlite3.Error as exc:
+        out["errors"].append(f"打开主库失败 {main_db}：{exc}")
+        out["ok"] = False
+        return out
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        for table in MAIN_SESSION_TABLES:
+            if not _table_exists(conn, table):
+                continue
+            cols = _columns(conn, table)
+            col = "session_id" if "session_id" in cols else ""
+            if not col:
+                continue
+            cur = conn.execute(f"DELETE FROM {table} WHERE {col} IN ({ph_s})", list(sessions))
+            out["counts"][table] = int(cur.rowcount or 0)
+
+        # jargon_learning_records 被 jargon_evidence_links 引用 ⇒ 先收 id 再删子表
+        if _table_exists(conn, "jargon_learning_records") and _table_exists(conn, "jargon_evidence_links"):
+            ids = [
+                str(r[0]) for r in conn.execute(
+                    f"SELECT id FROM jargon_learning_records WHERE session_id IN ({ph_s})",
+                    list(sessions),
+                )
+            ]
+            if ids:
+                ph_i = _placeholders(ids)
+                cur = conn.execute(
+                    f"DELETE FROM jargon_evidence_links WHERE jargon_id IN ({ph_i})", ids
+                )
+                out["counts"]["jargon_evidence_links"] = int(cur.rowcount or 0)
+        conn.commit()
+    except sqlite3.Error as exc:
+        conn.rollback()
+        out["errors"].append(f"主库清理失败（已回滚）{main_db}：{exc}")
+        out["ok"] = False
+    finally:
+        conn.close()
+    return out
+
+
+def purge_sessions_direct(main_db: Path, sessions: Sequence[str]) -> Dict[str, Any]:
+    """直连目标 Bot 的主库，按 session_id 删掉整个聊天流（宿主路由的离线替身）。
+
+    ⚠️ **只在 Bot 没在运行、宿主 HTTP 接口返回 503 时调用**：宿主路由的价值是
+    顺带清 `chat_manager`/heartflow 的内存缓存（防 300 秒定时保存写回）；Bot 没跑
+    就没有缓存可写回，直删是安全的。覆盖的表与宿主路由一致（HOST_SESSION_TABLES）。
+    """
+    out: Dict[str, Any] = {"ok": True, "counts": {}, "errors": []}
+    session_list = [str(s).strip() for s in sessions if str(s).strip()]
+    if not main_db.is_file() or not session_list:
+        return out
+    try:
+        conn = _connect(main_db, readonly=False, timeout=10.0)
+    except sqlite3.Error as exc:
+        out["errors"].append(f"打开主库失败 {main_db}：{exc}")
+        out["ok"] = False
+        return out
+    ph = _placeholders(session_list)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        for table, col in HOST_SESSION_TABLES:
+            if not _table_exists(conn, table):
+                continue
+            if col not in _columns(conn, table):
+                continue
+            cur = conn.execute(
+                f'DELETE FROM "{table}" WHERE "{col}" IN ({ph})', session_list
+            )
+            out["counts"][table] = int(cur.rowcount or 0)
+        conn.commit()
+    except sqlite3.Error as exc:
+        conn.rollback()
+        out["errors"].append(f"主库补删失败（已回滚）{main_db}：{exc}")
+        out["ok"] = False
+    finally:
+        conn.close()
+    return out
+
+
+def _purge_memory_db(
+    memory_db: Path, sessions: Sequence[str], *, dry_run: bool = False
+) -> Dict[str, Any]:
+    """按会话软删记忆内容；孤儿实体/关系一并软删。画像层不动。"""
+    out: Dict[str, Any] = {"ok": True, "counts": {}, "errors": [], "warnings": []}
+    if not memory_db.is_file() or not sessions:
+        return out
+    ph_s = _placeholders(sessions)
+    like_args = [f"%:{s}%" for s in sessions]
+    try:
+        conn = _connect(memory_db, readonly=False, timeout=10.0)
+    except sqlite3.Error as exc:
+        out["errors"].append(f"打开记忆库失败 {memory_db}：{exc}")
+        out["ok"] = False
+        return out
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        now = time.time()
+
+        # ① 会话摘要段落：source 里带 session_id（chat_summary:<sid>）
+        source_clause = " OR ".join(["source LIKE ?" for _ in sessions])
+        if _table_exists(conn, "paragraphs"):
+            cur = conn.execute(
+                f"UPDATE paragraphs SET is_deleted=1, deleted_at=?, deletion_reason=? "
+                f"WHERE (is_deleted IS NULL OR is_deleted=0) AND ({source_clause})",
+                [now, DELETE_REASON] + like_args,
+            )
+            out["counts"]["paragraphs_soft_deleted"] = int(cur.rowcount or 0)
+
+            # ② 只删「已无任何未删段落引用」的孤儿实体/关系
+            for link_table, target_table, link_col in (
+                ("paragraph_entities", "entities", "entity_hash"),
+                ("paragraph_relations", "relations", "relation_hash"),
+            ):
+                if not (_table_exists(conn, link_table) and _table_exists(conn, target_table)):
+                    continue
+                cols = _columns(conn, target_table)
+                if "is_deleted" not in cols:
+                    continue
+                cur = conn.execute(
+                    f"UPDATE {target_table} SET is_deleted=1, deleted_at=? "
+                    f"WHERE (is_deleted IS NULL OR is_deleted=0) AND hash IN ("
+                    f" SELECT l.{link_col} FROM {link_table} l"
+                    f" JOIN paragraphs p ON p.hash=l.paragraph_hash"
+                    f" WHERE p.deletion_reason=?"
+                    f") AND hash NOT IN ("
+                    f" SELECT l2.{link_col} FROM {link_table} l2"
+                    f" JOIN paragraphs p2 ON p2.hash=l2.paragraph_hash"
+                    f" WHERE (p2.is_deleted IS NULL OR p2.is_deleted=0)"
+                    f")",
+                    [now, DELETE_REASON],
+                )
+                out["counts"][f"{target_table}_orphans_soft_deleted"] = int(cur.rowcount or 0)
+
+        # ③ 摘要 checkpoint / Episode（无软删列，物理删；仅命中本会话）
+        for table, where, args in (
+            ("chat_summary_checkpoints", f"chat_id IN ({ph_s})", list(sessions)),
+            ("episodes", source_clause, like_args),
+        ):
+            if not _table_exists(conn, table):
+                continue
+            cur = conn.execute(f"DELETE FROM {table} WHERE {where}", args)
+            out["counts"][f"{table}_deleted"] = int(cur.rowcount or 0)
+
+        conn.commit()
+    except sqlite3.Error as exc:
+        conn.rollback()
+        out["errors"].append(f"记忆库清理失败（已回滚）{memory_db}：{exc}")
+        out["ok"] = False
+    finally:
+        conn.close()
+    out["warnings"].append(
+        "向量库 / 图谱文件未改动：宿主检索层已按 is_deleted 过滤，进程内存里的向量需重启该 Bot 才释放。"
+    )
+    out["warnings"].append(
+        "其他 Bot 工作目录下的记忆未改动：那是它们各自的记忆，按 Bot 清会误伤真实群聊内容。"
+    )
+    return out
+
+
+def execute_cleanup(
+    *,
+    workspace: Path,
+    ledger_path: Path,
+    target: Dict[str, Any],
+    bot_work_dir: Path,
+    backup_dir: Path,
+    dry_run: bool = False,
+) -> Dict[str, Any]:
+    """执行清理。dry_run=True 时只做预检 + 备份（用于联调，默认不用）。"""
+    report: Dict[str, Any] = {
+        "ok": True, "dry_run": dry_run, "counts": {}, "errors": [],
+        "warnings": [], "backup": {}, "target": target,
+    }
+    if not target.get("ok"):
+        report["ok"] = False
+        report["errors"].extend(target.get("errors") or [])
+        return report
+
+    main_db = bot_work_dir / "data" / "MaiBot.db"
+    memory_db = bot_work_dir / "data" / "a-memorix" / "metadata" / "metadata.db"
+
+    # ① 备份先行：失败就整个不干
+    backup = backup_databases(
+        backup_dir=backup_dir, ledger_path=ledger_path,
+        main_db=main_db, memory_db=memory_db,
+    )
+    report["backup"] = backup
+    if not backup["ok"]:
+        report["ok"] = False
+        report["errors"].extend(backup["errors"])
+        return report
+
+    if dry_run:
+        report["warnings"].append("dry_run：已完成备份，未删任何数据")
+        return report
+
+    # ③ 剧情时间线（F2）状态：备份后写回默认态。它是按实例存的插件文件，
+    #    不在任何数据库里；不清的话删完聊天记录后虚构时间仍会生效。
+    timeline_result = reset_timeline(bot_work_dir, backup_dir)
+    report["timeline"] = timeline_result
+    report["counts"]["timeline.reset"] = 1 if timeline_result.get("reset") else 0
+    if not timeline_result.get("ok"):
+        report["errors"].append(timeline_result.get("error") or "重置剧情时间线失败")
+
+    sessions = list(target.get("sessions") or [])
+
+    # ② 宿主会话删除**先做**：走宿主自己的 DELETE API，它会清掉 chat_manager /
+    #    heartflow 的内存缓存 ⇒ 聊天流不会在 300 秒后被定时保存写回。
+    host_result = delete_host_sessions(
+        workspace=workspace, sessions=sessions,
+        bot_ids=[str(target.get("bot_id") or "")],
+    )
+    report["host"] = {"deleted": host_result.get("deleted") or {},
+                      "skipped": host_result.get("skipped") or [],
+                      "not_running": host_result.get("not_running") or []}
+    report["counts"]["host.sessions_deleted"] = len(host_result.get("deleted") or {})
+    if not host_result.get("ok"):
+        report["ok"] = False
+        report["errors"].extend(host_result.get("errors") or [])
+        report["warnings"].append(
+            "宿主会话删除失败：聊天流条目可能还在「所有对话」列表里；请检查宿主 WebUI 是否在线。"
+        )
+    # ⚠️ 目标 Bot 没在运行 ⇒ 宿主接口用不了（503）。没有内存缓存可写回 ⇒ 直连
+    #    它自己的库按 session_id 补删（表清单与宿主路由一致），否则「重置数据」
+    #    在停着的 Bot 上会留下聊天流/消息残渣（2026-12-01 用户实测补齐）。
+    if host_result.get("not_running"):
+        direct = purge_sessions_direct(main_db, sessions)
+        for key, value in (direct.get("counts") or {}).items():
+            report["counts"][f"main.{key}"] = value
+        report["errors"].extend(direct.get("errors") or [])
+        report["warnings"].append(
+            "目标 Bot 未运行：宿主接口删不了聊天流，已直连其数据库补删"
+            "（与宿主路由覆盖的表一致）。"
+        )
+
+    # ③ 其余三层清理，各库独立事务；失败只影响该库，错误如实上报。
+    #    主库这里只删宿主 API 覆盖不到的表（事件副本），不再直接删 chat_sessions。
+    results = (
+        ("ledger", _purge_ledger(ledger_path, target)),
+        ("main", _purge_main_db(main_db, sessions)),
+        ("memory", _purge_memory_db(memory_db, sessions)),
+    )
+    for name, result in results:
+        for key, value in (result.get("counts") or {}).items():
+            report["counts"][f"{name}.{key}"] = value
+        report["errors"].extend(result.get("errors") or [])
+        report["warnings"].extend(result.get("warnings") or [])
+
+    # ③ 会话级 schedules 文件（删前已随主库备份目录之外单列，不影响回滚判断）
+    schedules_dir = bot_work_dir / "data" / "schedules"
+    removed_files = 0
+    if schedules_dir.is_dir():
+        for sid in target.get("sessions") or []:
+            candidate = schedules_dir / f"{sid}.json"
+            try:
+                if candidate.is_file():
+                    candidate.unlink()
+                    removed_files += 1
+            except OSError as exc:
+                report["errors"].append(f"删除会话计划失败 {candidate}：{exc}")
+    report["counts"]["schedule_files"] = removed_files
+
+    report["ok"] = not report["errors"]
+    return report
+
+
+def make_backup_dir(workspace: Path) -> Path:
+    """备份落在工作区 backups/ 下（绝不放 plugins/，宿主会当插件扫描）。"""
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    return Path(workspace) / "backups" / f"chatroom_cleanup_{stamp}"
+
+
+# ---------------------------------------------------------------------------
+# 宿主会话删除（必须走宿主自己的 API —— 它会清掉 chat_manager 的内存缓存）
+# ---------------------------------------------------------------------------
+
+def read_webui_port(workspace: Path, default: int = 8001) -> int:
+    """从 host/config.toml 读 WebUI 端口（与 hostinfo 同口径，独立实现便于离线单测）。"""
+    path = Path(workspace) / "host" / "config.toml"
+    if not path.is_file():
+        return default
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return default
+    in_webui = False
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line.startswith("["):
+            in_webui = line.split("#", 1)[0].strip() == "[webui]"
+            continue
+        if not in_webui or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        if key.strip() == "port":
+            try:
+                return int(value.split("#", 1)[0].strip())
+            except ValueError:
+                break
+    return default
+
+
+def purge_session_memory(
+    *, bot_dirs: Sequence[Path], sessions: Sequence[str]
+) -> Dict[str, Any]:
+    """按 session 清多个 Bot 工作目录里的会话记忆（删房间时用）。
+
+    与 `_purge_memory_db` 同口径（段落/摘要/Episode/checkpoint + 孤儿实体），
+    但遍历每个 Bot 的目录；画像层不动、向量文件不动。返回汇总报告。
+    """
+    out: Dict[str, Any] = {"ok": True, "instances": [], "errors": [], "warnings": []}
+    for work in bot_dirs:
+        work = Path(work)
+        memory_db = work / "data" / "a-memorix" / "metadata" / "metadata.db"
+        if not memory_db.is_file():
+            continue
+        one = _purge_memory_db(memory_db, sessions)
+        out["instances"].append({"work_dir": str(work), **one})
+        out["errors"].extend(one.get("errors") or [])
+        for warning in one.get("warnings") or []:
+            if warning not in out["warnings"]:
+                out["warnings"].append(warning)
+    out["ok"] = not out["errors"]
+    return out
+
+
+def delete_host_sessions(
+    *, workspace: Path, sessions: Sequence[str], bot_ids: Sequence[str] = (),
+    timeout: float = 10.0, host: str = "127.0.0.1"
+) -> Dict[str, Any]:
+    """调宿主代理的 `DELETE /api/host/bots/{bot_id}/proxy/api/chat/sessions/{sid}`。
+
+    ⚠️ **路由归属**：删会话的路由在 **Bot 自己的 WebUI**（`src/webui/routers/chat/routes.py`），
+       不在宿主 WebUI；宿主只提供 `/api/host/bots/{bot_id}/proxy/api/...` 转发
+       （`src/host/proxy.py:234-240`）。直接打宿主的 `/api/chat/...` 会 404。
+       代理路由自带 `_release_deleted_chat_runtime()`，会清 `chat_manager.sessions`
+       和 heartflow 缓存 ⇒ 聊天流不会在 300 秒后被定时保存写回。
+
+    鉴权复用 mk_common.py 的实测流程：`POST /api/webui/auth/verify` 拿 cookie；
+    urllib + ProxyHandler({}) 避免沙箱代理把本机请求丢给外网。
+    """
+    out: Dict[str, Any] = {"ok": True, "deleted": {}, "errors": [], "skipped": [], "not_running": []}
+    session_list = [str(s).strip() for s in sessions if str(s).strip()]
+    if not session_list:
+        return out
+
+    port = read_webui_port(workspace)
+    token_path = Path(workspace) / "host" / "webui.json"
+    if not token_path.is_file():
+        out["ok"] = False
+        out["errors"].append(f"宿主凭据不存在：{token_path}")
+        return out
+    try:
+        token = str(json.loads(token_path.read_text(encoding="utf-8")).get("access_token") or "")
+    except (OSError, ValueError) as exc:
+        out["ok"] = False
+        out["errors"].append(f"读宿主凭据失败：{exc}")
+        return out
+    if not token:
+        out["ok"] = False
+        out["errors"].append("宿主 webui.json 没有 access_token")
+        return out
+
+    jar = CookieJar()
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}), urllib.request.HTTPCookieProcessor(jar)
+    )
+    base = f"http://{host}:{port}"
+
+    def _request(path: str, method: str, payload: Optional[Dict[str, Any]] = None) -> tuple:
+        body = None
+        headers: Dict[str, str] = {}
+        if payload is not None:
+            body = json.dumps(payload).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        req = urllib.request.Request(base + path, data=body, headers=headers, method=method)
+        try:
+            with opener.open(req, timeout=timeout) as resp:
+                return resp.status, resp.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as exc:
+            return exc.code, exc.read().decode("utf-8", "replace")
+        except Exception as exc:  # noqa: BLE001 - 连不上/超时都要如实报
+            return None, f"{type(exc).__name__}: {exc}"
+
+    status, body = _request("/api/webui/auth/verify", "POST", {"token": token})
+    if status != 200:
+        out["ok"] = False
+        out["errors"].append(f"宿主 WebUI 登录失败 HTTP {status}：{body[:200]}")
+        return out
+    try:
+        if not json.loads(body).get("valid"):
+            out["ok"] = False
+            out["errors"].append(f"宿主 WebUI 登录被拒：{body[:200]}")
+            return out
+    except ValueError:
+        out["ok"] = False
+        out["errors"].append(f"宿主 WebUI 登录响应不是 JSON：{body[:200]}")
+        return out
+
+    targets = [str(b).strip() for b in bot_ids if str(b).strip()]
+    if not targets:
+        # 兜底：从 registry 读当前在册的 Bot（只读 URI，绝不误建库）
+        registry = Path(workspace) / "host" / "registry.sqlite3"
+        if registry.is_file():
+            try:
+                conn = sqlite3.connect(_ro_uri(registry), uri=True, timeout=3.0)
+                try:
+                    targets = [str(r[0]) for r in conn.execute(
+                        "SELECT bot_id FROM bots WHERE desired_state='running'"
+                    )]
+                finally:
+                    conn.close()
+            except sqlite3.Error as exc:
+                out["errors"].append(f"读 Bot 名单失败：{exc}")
+        if not targets:
+            out["ok"] = False
+            out["errors"].append("没有可用的 Bot 来转发删会话请求")
+            return out
+
+    for sid in session_list:
+        for bot_id in targets:
+            path = f"/api/host/bots/{bot_id}/proxy/api/chat/sessions/{sid}"
+            status, body = _request(path, "DELETE")
+            key = f"{bot_id}:{sid}"
+            if status == 200:
+                try:
+                    out["deleted"][key] = int(json.loads(body).get("deleted_total") or 0)
+                except (ValueError, TypeError):
+                    out["deleted"][key] = -1
+            elif status == 404:
+                out["skipped"].append(key)   # 宿主那边的会话本来就不存在 = 幂等
+            elif status == 503 and "未运行" in body:
+                # ⚠️ Bot 停着 ⇒ 宿主代理连不上它自己的 WebUI（503「此 Bot 未运行或
+                #    尚未就绪」）。这**不是删除失败**，是「这条通路用不了」：
+                #    调用方对停着的 Bot 走直连补删（purge_sessions_direct），
+                #    记成 skipped 即可，不该让兜底提示栏飘「彻底遗忘失败」的假警
+                #    （2026-12-01 用户实测）。
+                out["skipped"].append(key)
+                if bot_id not in out["not_running"]:
+                    out["not_running"].append(bot_id)
+            else:
+                out["ok"] = False
+                out["errors"].append(f"删会话 {sid[:12]} (Bot {bot_id[:8]}) 失败 HTTP {status}：{body[:200]}")
+    return out

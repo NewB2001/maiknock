@@ -168,6 +168,18 @@ SCHEMA: Tuple[str, ...] = (
         created_at  TEXT NOT NULL DEFAULT ''
     )
     """,
+    # ── 已并入的消息（媒体双胞胎去重的持久记忆，2026-12-01）──────────────
+    # 宿主常把一次图片/语音拆成两条消息（正文相同、message_id 不同）。采集时
+    # 认出双胞胎只留一条，但「跳过」必须**落库记下来** —— 否则开下一幕恢复扫描
+    # 重读历史时，被跳过的分身已过时间窗 ⇒ 被当新消息再写一遍
+    # （实测症状：上一幕的图片/语音在下一幕开头原地复制一份）。
+    """
+    CREATE TABLE IF NOT EXISTS merged_message (
+        message_id  TEXT PRIMARY KEY,          -- 被并入别条的消息（分身）
+        target_id   TEXT NOT NULL DEFAULT '',  -- 并入了哪条（正身的 message_id）
+        created_at  TEXT NOT NULL DEFAULT ''
+    )
+    """,
     """
     CREATE TABLE IF NOT EXISTS delivery (
         delivery_id      TEXT PRIMARY KEY,
@@ -1204,6 +1216,11 @@ class ChatroomLedger:
             params.append(segment_id)
         if not include_voided:
             sql += " AND voided = 0"
+        # ⚠️ 双胞胎去重（2026-12-01）：被并入另一条的消息（merged_message 表
+        #    记的是「分身 → 本尊」）不该再出现在时间线上。否则「先到的是语音
+        #    那条、文本后到才合并」的分身行会残留，页面显示两条同文消息
+        #    （实测：语音原地复制一份，看起来像 Bot 发了两遍）。
+        sql += " AND message_id NOT IN (SELECT message_id FROM merged_message)"
         sql += " ORDER BY rowid"
         with self.read() as conn:
             rows = conn.execute(sql, params).fetchall()
@@ -1675,7 +1692,16 @@ class ChatroomLedger:
                 " ORDER BY last_seen DESC,report_id DESC LIMIT ?",
                 (cutoff, int(limit)),
             ).fetchall()
-        return [dict(row) for row in rows]
+        # ⚠️ 历史遗留屏蔽（2026-11-30）：`forget_failed` / task=彻底遗忘 的那条
+        #    TypeError 报告是**已修复 bug 的一次性残留**（同步函数错加 await），
+        #    不再复现。账本里旧行没法从沙箱删（宿主活库写会 disk I/O error），
+        #    ⇒ 读取时过滤掉，避免通知栏一直挂着误导用户。其它错误照常显示。
+        stale = [dict(r) for r in rows if not (
+            str(r["kind"] or "") == "forget_failed"
+            and str(r["task"] or "") == "彻底遗忘"
+            and "await" in str(r["message"] or "")
+        )]
+        return stale
 
     def find_member_by_bot_id(self, bot_id: str) -> str:
         """按 bot_id 找成员 id（回读时认人用）。
@@ -1742,6 +1768,54 @@ class ChatroomLedger:
                 "SELECT message_id FROM message"
                 " WHERE room_id = ? AND content = ? AND kind = 'reply'"
                 " AND (voice_id IS NULL OR voice_id = '') AND created_at >= ?"
+                " ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                (str(room_id), content, cutoff),
+            ).fetchone()
+        return str(row["message_id"]) if row else None
+
+    def find_twin_text_reply(self, room_id: str, content: str, created_at: str) -> Optional[str]:
+        """找「同文、**同一秒**、还没挂语音」的回复行 —— 语音双胞胎的**修复用**匹配。
+
+        与 :meth:`find_recent_reply_id_for_voice` 的区别：不带时间窗，改按
+        ``created_at`` 精确匹配同一秒。仅用于「语音那条已先写成行、文本那条
+        后到/漏采」的**补挂**场景（2026-12-01 实测：语音被漏采到 300s 窗过期，
+        再扫到时 300s 窗口已失效 ⇒ 补挂不到文本行）。同一秒 + 同文 + 无语音
+        是极强的锁定，不会跨轮次误挂（隔几十秒再说同一句是新一轮，秒级不同）。
+        """
+        content = str(content or "").strip()
+        if not room_id or not content or not created_at:
+            return None
+        with self.read() as conn:
+            row = conn.execute(
+                "SELECT message_id FROM message"
+                " WHERE room_id = ? AND content = ? AND kind = 'reply'"
+                " AND (voice_id IS NULL OR voice_id = '') AND created_at = ?"
+                " ORDER BY rowid LIMIT 1",
+                (str(room_id), content, str(created_at)),
+            ).fetchone()
+        return str(row["message_id"]) if row else None
+
+    def find_recent_reply_id_by_content(
+        self, room_id: str, content: str, within_seconds: float = 60.0
+    ) -> Optional[str]:
+        """找房间里**极短时间内同正文**的回复行（TTS 一条回复拆两条消息的去重）。
+
+        宿主把一次 TTS 回复拆成文本 + 语音两条消息，message_id 不同但正文和
+        时间戳相同。采集器先看到哪条不定 ⇒ 不去重就会留下两个气泡、甚至
+        同一个 voice_id 挂到两行（2026-11-30 用户实测）。
+        只认 ``within_seconds`` 内的行：隔几十秒再说同一句是正常复述，不能合并。
+        """
+        content = str(content or "").strip()
+        if not room_id or not content:
+            return None
+        cutoff = time.strftime(
+            "%Y-%m-%d %H:%M:%S", time.localtime(time.time() - float(within_seconds))
+        )
+        with self.read() as conn:
+            row = conn.execute(
+                "SELECT message_id FROM message"
+                " WHERE room_id = ? AND content = ? AND kind = 'reply'"
+                " AND created_at >= ?"
                 " ORDER BY created_at DESC, rowid DESC LIMIT 1",
                 (str(room_id), content, cutoff),
             ).fetchone()
@@ -2044,6 +2118,56 @@ class ChatroomLedger:
             ).fetchone()
         return dict(row) if row else None
 
+    def find_recent_same_image_reply(
+        self, room_id: str, speaker_member_id: str,
+        image_md5: str, created_after: str,
+    ) -> Optional[str]:
+        """找同一房间、同一发言人、指定时刻之后**图片二进制相同**的回复行。
+
+        宿主把一次绘图发成两条：工具先发一条图，回复补充器再把**同一张图**
+        作为附件发一次。两条 message_id 不同，采集后页面出现两张一样的图
+        （2026-11-30 实测 MD5 相同）。
+
+        ⚠️ **不按 segment_id 匹配**（2026-11-30 踩坑）：图先到时若投递还没配上，
+        会被塞进 `seg_loose_...` 兜底段，后一条却归到正常段 ⇒ 段不同导致
+        同图去重失效。改为**房间 + 发言人 + 二进制 MD5 + 时间**四重锁定，
+        比段更可靠（段本身会漂移）。不跨房间、不跨人，不会串幕。
+        """
+        if not (room_id and speaker_member_id and image_md5):
+            return None
+        with self.read() as conn:
+            rows = conn.execute(
+                "SELECT message_id, emoji_data FROM message"
+                " WHERE room_id=? AND speaker_member_id=?"
+                " AND kind='reply' AND created_at >= ? AND emoji_data != ''"
+                " ORDER BY created_at DESC, rowid DESC LIMIT 20",
+                (str(room_id), str(speaker_member_id), str(created_after)),
+            ).fetchall()
+        for row in rows:
+            data = str(row["emoji_data"] or "")
+            if "," not in data:
+                continue
+            try:
+                import base64
+                import hashlib
+                raw = base64.b64decode(data.split(",", 1)[1])
+                if hashlib.md5(raw).hexdigest() == image_md5:
+                    return str(row["message_id"])
+            except Exception:  # noqa: BLE001 - 坏数据跳过，不误删
+                continue
+        return None
+
+    def update_message_content(self, message_id: str, content: str) -> bool:
+        """给已有消息补写描述文字（同图去重时把 `[图片：…]` 补到裸图行上）。"""
+        if not message_id or not content:
+            return False
+        with self.write() as conn:
+            cur = conn.execute(
+                "UPDATE message SET content=? WHERE message_id=? AND (content='' OR content='[图片]')",
+                (str(content), str(message_id)),
+            )
+        return bool(cur.rowcount)
+
     def attach_voice(self, message_id: str, voice_id: str) -> None:
         """把语音 id 挂到一条消息上（声音本体在 voice_blob 表）。"""
         if not message_id or not voice_id:
@@ -2053,6 +2177,40 @@ class ChatroomLedger:
                 "UPDATE message SET voice_id = ? WHERE message_id = ?",
                 (str(voice_id), str(message_id)),
             )
+
+    def record_merged_message(self, message_id: str, target_id: str) -> bool:
+        """记「这条消息已并入另一条」（媒体双胞胎去重的**持久**记忆）。
+
+        ⚠️ 为什么必须落库（2026-12-01 实测）：回读只在有投递时才扫群流，
+        而每次都把几小时内的消息**全部重读**。跳过双胞胎若只记在当下，
+        开下一幕恢复扫描时分身已过时间窗 ⇒ 被当新消息再写一遍
+        ⇒ 上一幕的图片/语音原地复制一份。按 message_id 记下后，
+        无论过多久重扫到它都直接跳过（文本消息靠 message_id 主键天然没这问题）。
+
+        返回 True = 新记录；False = 之前记过（保留原记录不动）。
+        """
+        message_id = str(message_id or "")
+        target_id = str(target_id or "")
+        if not message_id or not target_id or message_id == target_id:
+            return False
+        with self.write() as conn:
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO merged_message(message_id, target_id, created_at)"
+                " VALUES (?,?,?)",
+                (message_id, target_id, _now()),
+            )
+        return bool(cur.rowcount)
+
+    def find_merged_message(self, message_id: str) -> Optional[str]:
+        """这条消息此前被并入了哪条；没记录过返回 None（采集器据此永久跳过）。"""
+        if not message_id:
+            return None
+        with self.read() as conn:
+            row = conn.execute(
+                "SELECT target_id FROM merged_message WHERE message_id = ?",
+                (str(message_id),),
+            ).fetchone()
+        return str(row["target_id"]) if row else None
 
     def append_message(self, message: Dict[str, Any]) -> bool:
         """追加一条消息行。**按 message_id 去重**（同一群消息只收一次）。

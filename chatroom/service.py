@@ -46,11 +46,16 @@ from .mock_data import (
     _build_segment,
     parse_media_triggers,
 )
+from . import botavatar
 from .errorscan import describe_report
-from .hostinfo import bot_working_dir, read_bot_config, read_bots
-from .identity import DEFAULT_PLATFORM, account_of, session_id_for_private, virtual_group_id
+from .hostinfo import bot_working_dir, default_ledger_path, read_bot_config, read_bots
+from .identity import (
+    DEFAULT_PLATFORM, account_of, session_id_for_group,
+    session_id_for_private, virtual_group_id,
+)
 from .roster import build_roster, is_selectable
 from . import export as export_mod, formation, forget, narrator
+from . import cleanup as cleanup_mod
 
 _log = logging.getLogger("plugin.maiknock.webui_companion")
 
@@ -118,6 +123,31 @@ class ChatroomService:
         #    形状：{upload_id: {"chunks": {index: str}, "total": int, "at": float}}
         self._uploads: Dict[str, Dict[str, Any]] = {}
 
+        # 「按 Bot 清理数据」的后台任务表（2026-11-30）：
+        #   页面 action 只负责**启动**任务并返回 task_id ⇒ 避开宿主 10 秒超时；
+        #   前端轮询 shell_cleanup_status 拿进度/报告。
+        #   ⚠️ 内存态：插件热重载会丢 ⇒ 页面要提示「重载后请查日志」，
+        #      但清理本身是幂等的，重复点不会造成二次伤害。
+        self._cleanup_tasks: Dict[str, Dict[str, Any]] = {}
+
+        # Bot 头像磁盘读取缓存（2026-11-30）：{bot_id: (文件签名, data URI)}。
+        # 各 Bot 自报进账本的头像可能滞后 ⇒ 中控读**本人磁盘上的原图**为准；
+        # 按 mtime/size 缓存，避免 8s 轮询反复解 2.5MB 原图。
+        self._avatar_disk_cache: Dict[str, tuple] = {}
+
+    def _new_custom_member_id(self, prefix: str = "custom") -> str:
+        """生成一个**永不复用**的自建角色/群员 id。
+
+        ⚠️ 为什么不用递增计数器（2026-11-30 实测）：计数器每次从 0 开始，
+        删掉「鸣人」(custom_001) 再建同名的，还是 custom_001 ⇒ 账号还是
+        `user.custom_001` ⇒ 私聊流 id 由账号算出 ⇒ **复用旧聊天流**，
+        麦麦直接接上旧记忆（用户实测）。⇒ 用时间戳+随机串，删了重建必是新流。
+        计数器仍保留给 sort_order 用（显示顺序），不拿它当身份。
+        """
+        import uuid as _uuid
+        stamp = int(time.time() * 1000)
+        return f"{prefix}_{stamp}_{_uuid.uuid4().hex[:6]}"
+
     def _member_pool(self) -> List[Dict[str, Any]]:
         """全部可选群员 = 固定候选池 + 用户自建的（本实例自己的副本）。"""
         return list(self._members.values())
@@ -134,6 +164,33 @@ class ChatroomService:
             if member and member.get("kind") == "bot":
                 peers.append(member)
         return peers
+
+    def _stream_session_id(
+        self,
+        room_id: str = "",
+        peer_member_id: str = "",
+        my_member_id: str = "",
+    ) -> str:
+        """把「房间」或「私聊（对方 × 我方角色）」翻译成宿主 session_id。
+
+        时光机锚点（shell_story_now）用：F2 时间线 2026-11-30 起按聊天流隔离，
+        页面要知道「当前开的这个窗口」对应哪本账。口径与投递侧完全一致：
+        - 群聊（虚拟群）：``session_id_for_group(virtual_group_id(room_id))``
+        - 私聊：按**我方角色**账号算 ``session_id_for_private(account, platform)``
+          （与 shell_private_real 的专属流同口径——私聊流认发言人，不认对方）
+        返回空串 = 认不出流（调用方按「未启用」处理，显示现实时间）。
+        """
+        room = str(room_id or "").strip()
+        if room:
+            return session_id_for_group(virtual_group_id(room))
+        if str(peer_member_id or "").strip():
+            me = self._member_map().get(str(my_member_id or "").strip())
+            account = str((me or {}).get("account") or "")
+            if account:
+                return session_id_for_private(
+                    account, str((me or {}).get("platform") or DEFAULT_PLATFORM)
+                )
+        return ""
 
     async def _managed_bot_list(self) -> List[Dict[str, Any]]:
         """宿主受管 Bot 列表（私聊对象的可选范围）。
@@ -176,9 +233,36 @@ class ChatroomService:
             return False
         state = await self._alread(ledger.load_state)
         if not state:
+            # real 模式（2026-12-01）：出厂演示房间只属于 mock 演示模式，
+            # 账本为空时也不把构造函数预置的演示房间带进 real 页面。
+            if await self._data_source() == "real":
+                self._rooms = []
             return False
         if state:
             self._rooms = list(state.get("rooms") or [])
+            # real 模式不加载出厂演示房间（2026-12-01）：room_ramen / room_mission /
+            # room_school 是 mock 演示的出厂房间，早年随「首次迁移」进了账本，
+            # 之后每次 restore 都被当成合法状态原样读回来（用户看到的就是它们）。
+            # 在 restore 入口按 id 过滤：用户新建房间的 id 一律是
+            # room_mock_<毫秒时间戳>，永不撞车；只过滤内存态、**不动账本数据**；
+            # mock 模式完全不受影响。
+            if await self._data_source() == "real":
+                factory_ids = {str(r.get("room_id") or "") for r in ROOMS}
+                kept = [
+                    r for r in self._rooms
+                    if str(r.get("room_id") or "") not in factory_ids
+                ]
+                if len(kept) != len(self._rooms):
+                    gone = [
+                        str(r.get("name") or r.get("room_id") or "（未命名）")
+                        for r in self._rooms
+                        if str(r.get("room_id") or "") in factory_ids
+                    ]
+                    _log.info(
+                        "[聊天室] real 模式忽略 %d 个出厂演示房间（账本数据未动）：%s",
+                        len(gone), "、".join(gone),
+                    )
+                    self._rooms = kept
             self._members = {str(m.get("member_id")): dict(m) for m in (state.get("members") or [])}
             # ⚠️ 账号迁移（2026-11-27）：旧代码建的自建角色（如「井野」）没写
             #    platform/account，已持久化在账本里 ⇒ 重载后依然坏，发言报
@@ -431,12 +515,20 @@ class ChatroomService:
                 None,
             )
             member_id = member["member_id"] if member else f"bot_{entry['bot_id']}"
+            # ⚠️ 名字也要用**解析后**的（bot_config.toml 的 nickname），
+            #    而不是内存副本里的旧值 —— 否则改名后 peer_name 永久是旧名。
+            profile = await self._load_bot_profile(entry["bot_id"])
+            peer_name = (
+                (profile or {}).get("display_name")
+                or (member or {}).get("display_name")
+                or entry["bot_name"]
+            )
             items.append(
                 {
                     "bot_id": entry["bot_id"],
                     "bot_name": entry["bot_name"],
                     "peer_member_id": member_id,
-                    "peer_name": member["display_name"] if member else entry["bot_name"],
+                    "peer_name": peer_name,
                     "status": entry["status"],
                     "status_label": entry["status_label"],
                     "selectable": entry["selectable"],
@@ -465,8 +557,40 @@ class ChatroomService:
                 ordered.append(member)
         return ordered
 
+    async def _bot_avatar_from_disk(self, workspace: Any, directory: str, bot_id: str) -> str:
+        """从该 Bot 自己的工作目录读头像原图 → 缩图 data URI（按 mtime 缓存）。
+
+        账本里的 `bot_status.avatar` 是各实例自报的，换头像后要等心跳才更新；
+        中控能读共享工作区 ⇒ 直接读原图才是最新的。2.5MB 原图走线程解压，
+        并按 (path, mtime_ns, size) 缓存，8s 轮询不会反复解同一张图。
+        """
+        import asyncio as _asyncio
+
+        root = bot_working_dir(workspace, directory)
+        sig = None
+        try:
+            found = botavatar.find_bot_avatar_path(root)
+            if found is not None:
+                st = found.stat()
+                sig = (str(found), st.st_mtime_ns, st.st_size)
+        except Exception as exc:  # noqa: BLE001
+            _log.debug("[聊天室] 头像文件签名失败（%s）：%r", bot_id, exc)
+        cached = self._avatar_disk_cache.get(bot_id)
+        if cached is not None and cached[0] == sig:
+            return cached[1]
+        if sig is None:
+            self._avatar_disk_cache[bot_id] = (None, "")
+            return ""
+        try:
+            uri = await _asyncio.to_thread(botavatar.load_bot_avatar, root) or ""
+        except Exception as exc:  # noqa: BLE001
+            _log.debug("[聊天室] 头像磁盘读取失败（%s）：%r", bot_id, exc)
+            uri = ""
+        self._avatar_disk_cache[bot_id] = (sig, uri)
+        return uri
+
     async def _load_bot_profile(self, bot_id: str) -> Optional[Dict[str, Any]]:
-        """从 Bot 自己的配置里读显示名 / 人格标签。
+        """从 Bot 自己的配置里读显示名 / 头像 / 人格标签。
 
         - **real 模式**：读该 Bot 自己的 ``config/bot_config.toml`` ——
           ``[bot].nickname`` 是它自称的名字（麦麦一号那边是「日向雏田」，
@@ -513,6 +637,11 @@ class ChatroomService:
                     profile["avatar"] = str(status["avatar"])
             except Exception:  # noqa: BLE001
                 pass
+        # ⚠️ 2026-11-30：账本自报会滞后 ⇒ 以**该 Bot 工作目录里的原图**为准。
+        #    这样页面重载、手动刷新、8s 轮询都能立即看到新上传的头像。
+        disk_avatar = await self._bot_avatar_from_disk(workspace, entry["directory"], bot_id)
+        if disk_avatar:
+            profile["avatar"] = disk_avatar
         return profile or None
 
     async def _resolve_member(self, member: Dict[str, Any]) -> Dict[str, Any]:
@@ -790,7 +919,9 @@ class ChatroomService:
             return {"ok": False, "error": f"已经有叫「{clean}」的角色了"}
 
         self._custom_counter += 1
-        member_id = f"custom_{self._custom_counter:03d}"
+        # ⚠️ 唯一 id（2026-11-30）：不再用 custom_001 这种会复用的递增号，
+        #    否则删掉重建同名角色会接上旧聊天流/旧记忆。sort_order 仍用计数器。
+        member_id = self._new_custom_member_id("custom")
         member = {
             "member_id": member_id,
             "kind": "user_role",
@@ -974,6 +1105,230 @@ class ChatroomService:
                 }
             )
             pool[member_id] = member
+            # ⚠️ **新 Bot 也要进「私聊对象」上游名单**（2026-12-01 实测 bug）：
+            #    房间群员的候选来自 `_peer_list()`，而它遍历的是 `_peer_order`；
+            #    这里原来只把新 Bot 放进成员池、不放进顺序表 ⇒ 新建的 Bot
+            #    在「群员 → 添加」下拉里永远选不到，私聊对象里却看得到
+            #    （私聊列表直接读 registry 真名单，走的是另一条路）。
+            #    顺序表与真实名单保持一致：新来的追加到末尾，已有的保持原顺序。
+            if member_id not in self._peer_order:
+                self._peer_order.append(member_id)
+
+    # ── 按 Bot 清理数据（2026-11-30）────────────────────────────────────
+    # 用户口径：「Bot 清理之后就回到它没进入过聊天室的状态」。
+    # 入口在左栏 Bot 行（群员 / 私聊对象）的「清数据」按钮：
+    #   preview → 展示将删什么 → execute（后台任务）→ status 轮询 → 报告。
+    # 名单移除复用 shell_remove_member / shell_delete_peer（现成的初创功能），
+    # 数据清理复用 forget.py 的软删机制，补齐它们漏掉的投递/监控事件/私聊线程。
+
+    def _cleanup_member(self, member_id: str) -> Dict[str, Any]:
+        """校验清理目标：必须是 Bot 成员，且能拿到 bot_id。"""
+        member = self._member_map().get(str(member_id or ""))
+        if member is None:
+            return {"ok": False, "error": f"角色不存在：{member_id}"}
+        if member.get("kind") != "bot":
+            return {"ok": False, "error": "只能清理 Bot，不能清理「我的角色」"}
+        bot_id = str(member.get("bot_id") or "").strip()
+        if not bot_id:
+            return {"ok": False, "error": "这个 Bot 没有 bot_id，无法定位它的宿主数据"}
+        return {"ok": True, "member": member, "bot_id": bot_id}
+
+    def _cleanup_context(self) -> Dict[str, Any]:
+        """算出清理需要的工作区 / 账本 / Bot 工作目录。"""
+        workspace = self._workspace()
+        if workspace is None:
+            return {"ok": False, "error": "找不到工作区根，无法清理宿主数据"}
+        workspace = Path(workspace)
+        ledger_path = Path(default_ledger_path(workspace))
+        if not ledger_path.is_file():
+            return {"ok": False, "error": f"共享账本不存在：{ledger_path}"}
+        return {"ok": True, "workspace": workspace, "ledger_path": ledger_path}
+
+    def _cleanup_bot_dir(self, bot_id: str, workspace: Path) -> Path:
+        """目标 Bot 自己的工作目录（只清它自己，别的 Bot 不碰）。"""
+        bots = read_bots(workspace)
+        for bot in bots:
+            if str(bot.get("bot_id") or "") == bot_id:
+                return bot_working_dir(workspace, str(bot.get("directory") or "."))
+        # 找不到就退回工作区根（一号）—— 报告里会记 warning
+        return Path(workspace)
+
+    async def shell_cleanup_preview(self, member_id: str) -> Dict[str, Any]:
+        """只读预检：展示「将要删什么」，不写任何数据。"""
+        target_check = self._cleanup_member(member_id)
+        if not target_check.get("ok"):
+            return target_check
+        ctx = self._cleanup_context()
+        if not ctx.get("ok"):
+            return ctx
+        member = target_check["member"]
+        bot_id = target_check["bot_id"]
+        bot_dir = self._cleanup_bot_dir(bot_id, ctx["workspace"])
+        ledger = self._ledger()
+
+        def _do() -> Dict[str, Any]:
+            target = cleanup_mod.resolve_target(
+                ctx["ledger_path"], bot_id, str(member_id)
+            )
+            report = cleanup_mod.preview_cleanup(
+                workspace=ctx["workspace"], ledger_path=ctx["ledger_path"],
+                target=target, bot_work_dir=bot_dir,
+            )
+            report["bot_id"] = bot_id
+            report["bot_name"] = str(member.get("display_name") or bot_id)
+            report["member_id"] = str(member_id)
+            report["warning"] = (
+                "预检只统计当前账本/宿主库中有多少数据；实际执行时会再备份并复核一次。"
+            )
+            return report
+
+        try:
+            if ledger is not None and hasattr(ledger, "run"):
+                return await ledger.run(_do)
+            return _do()
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": f"预检失败：{type(exc).__name__}: {exc}"}
+
+    async def shell_cleanup_bot(self, member_id: str, confirm: bool = False) -> Dict[str, Any]:
+        """启动后台清理任务，立刻返回 task_id（避开宿主 10 秒 API 超时）。
+
+        `confirm=True` 由前端二次确认弹窗传进来 —— 没有它一律拒绝启动。
+        """
+        if not confirm:
+            return {"ok": False, "error": "需要二次确认（confirm=true）才能清理"}
+        target_check = self._cleanup_member(member_id)
+        if not target_check.get("ok"):
+            return target_check
+        ctx = self._cleanup_context()
+        if not ctx.get("ok"):
+            return ctx
+        import asyncio as _asyncio
+        import uuid as _uuid
+
+        task_id = f"cleanup_{_uuid.uuid4().hex[:16]}"
+        self._cleanup_tasks[task_id] = {
+            "task_id": task_id, "state": "queued", "progress": "",
+            "ok": False, "report": None, "error": "",
+        }
+        self._cleanup_tasks[task_id]["task"] = _asyncio.create_task(
+            self._cleanup_worker(
+                task_id, member_id, target_check, ctx
+            )
+        )
+        return {"ok": True, "task_id": task_id, "state": "queued"}
+
+    async def _cleanup_worker(
+        self, task_id: str, member_id: str, target_check: Dict[str, Any],
+        ctx: Dict[str, Any],
+    ) -> None:
+        """后台任务：备份 → 名单移除 → 账本/宿主库/记忆库清理 → 报告。"""
+        slot = self._cleanup_tasks.get(task_id)
+        if slot is None:
+            return
+        slot["state"] = "running"
+        member = target_check["member"]
+        bot_id = target_check["bot_id"]
+        bot_name = str(member.get("display_name") or bot_id)
+        ledger = self._ledger()
+        workspace: Path = ctx["workspace"]
+        ledger_path: Path = ctx["ledger_path"]
+        bot_dir = self._cleanup_bot_dir(bot_id, workspace)
+
+        try:
+            slot["progress"] = "备份数据库"
+            backup_dir = cleanup_mod.make_backup_dir(workspace)
+
+            def _resolve_and_preview() -> Dict[str, Any]:
+                target = cleanup_mod.resolve_target(ledger_path, bot_id, str(member_id))
+                if not target.get("ok"):
+                    return {"ok": False, "target": target, "errors": target.get("errors")}
+                report = cleanup_mod.preview_cleanup(
+                    workspace=workspace, ledger_path=ledger_path,
+                    target=target, bot_work_dir=bot_dir,
+                )
+                return {"ok": report.get("ok"), "target": target, "preview": report}
+
+            probe = await ledger.run(_resolve_and_preview) if ledger is not None else _resolve_and_preview()
+            if not probe.get("ok"):
+                slot.update(state="failed", ok=False,
+                            error="；".join(str(e) for e in probe.get("errors") or [])[:500])
+                return
+
+            slot["progress"] = "移除名单"
+            # ① 名单移除只做「退出房间」：复用 shell_remove_member（初创功能，
+            #    只动内存态；由 api 层 persist_state 写回）。
+            #    ⚠️ **绝不调 shell_delete_peer** —— 它会把 Bot 从 _peer_order
+            #    （私聊对象上游名单）摘掉，而群员面板的添加下拉只从这份名单取候选
+            #    ⇒ 清理后 Bot 再也无法加进任何房间（2026-11-30 用户实测踩到）。
+            #    「重置数据」= 数据归零 + 退群，Bot 仍留在私聊对象名单里，随时能再加回来。
+            removed_rooms: List[str] = []
+            for room in list(self._rooms):
+                if member_id in (room.get("member_ids") or []):
+                    result = await self.shell_remove_member(str(room.get("room_id") or ""), member_id)
+                    if result.get("ok"):
+                        removed_rooms.append(str(room.get("room_id") or ""))
+            # 有些 Bot 是从宿主名单同步来的「候选」，还没进过私聊名单 ——
+            # 重置后补回 _peer_order，保证群员面板的添加下拉里一定有它。
+            if member_id not in self._peer_order:
+                self._peer_order.append(member_id)
+            if ledger is not None:
+                await self.persist_state()   # 把名单变化先写回账本
+
+            slot["progress"] = "清理数据（备份 + 三层删除）"
+            report = await ledger.run(
+                cleanup_mod.execute_cleanup,
+                workspace=workspace, ledger_path=ledger_path,
+                target=probe["target"], bot_work_dir=bot_dir, backup_dir=backup_dir,
+            ) if ledger is not None else cleanup_mod.execute_cleanup(
+                workspace=workspace, ledger_path=ledger_path,
+                target=probe["target"], bot_work_dir=bot_dir, backup_dir=backup_dir,
+            )
+            report["bot_id"] = bot_id
+            report["bot_name"] = bot_name
+            report["member_id"] = member_id
+            report["removed_from_rooms"] = removed_rooms
+            report["preview"] = probe.get("preview") or {}
+            slot.update(state="done", ok=bool(report.get("ok")), report=report, progress="完成")
+            if not report.get("ok"):
+                _log.error("[聊天室] 清理 Bot「%s」未完全成功：%s", bot_name,
+                           "；".join(str(e) for e in report.get("errors", []))[:500])
+        except Exception as exc:  # noqa: BLE001
+            slot.update(state="failed", ok=False,
+                        error=f"{type(exc).__name__}: {exc}", progress="失败")
+            _log.exception("[聊天室] 清理 Bot「%s」异常", bot_name)
+
+    async def shell_cleanup_status(self, task_id: str = "") -> Dict[str, Any]:
+        """轮询清理任务状态 / 报告。task_id 为空 = 列最近的任务摘要。"""
+        if task_id:
+            slot = self._cleanup_tasks.get(str(task_id))
+            if slot is None:
+                return {"ok": False, "error": f"任务不存在或插件已重载：{task_id}"}
+            task = slot.get("task")
+            if task is not None and getattr(task, "done", lambda: False)() and not slot.get("report") and not slot.get("error"):
+                try:
+                    task.result()
+                except Exception as exc:  # noqa: BLE001
+                    slot.update(state="failed", ok=False, error=f"{type(exc).__name__}: {exc}")
+            return {
+                "ok": True, "task_id": task_id, "state": slot.get("state"),
+                "progress": slot.get("progress"), "ok_done": slot.get("ok"),
+                "report": slot.get("report"), "error": slot.get("error"),
+            }
+        return {
+            "ok": True,
+            "tasks": [
+                {k: v for k, v in slot.items() if k != "task"}
+                for slot in self._cleanup_tasks.values()
+            ],
+        }
+
+    async def cancel_cleanup_tasks(self) -> None:
+        """卸载时取消未完成的清理任务（热重载不留孤儿）。"""
+        for slot in self._cleanup_tasks.values():
+            task = slot.get("task")
+            if task is not None and not task.done():
+                task.cancel()
+        self._cleanup_tasks.clear()
 
     async def shell_delete_peer(self, member_id: str) -> Dict[str, Any]:
         """从「私聊对象」里删掉一个 Bot（也会从各房间的成员名单里移除）。"""
@@ -1125,12 +1480,40 @@ class ChatroomService:
                     res["errors"].extend(alias_errors)
                     res["ok"] = False
                 res["aliases"] = aliases
+                # ④ 按流隔离的时间线账本随私聊会话一起删（防孤儿，2026-11-30）
+                res["timeline"] = cleanup_mod.forget_timelines(
+                    bot_dirs=bot_dirs, sessions=[session_id]
+                )
                 return res
 
             if ledger is not None and hasattr(ledger, "run"):
                 report = await ledger.run(_do)
             else:
                 report = _do()   # 兜底：无账本时同步跑（离线场景）
+
+            # ③ 宿主聊天流本身（2026-11-30 补缺口）：forget.py 只清记忆/名片，
+            #    不删 chat_sessions ⇒ 会话还在，重建同名角色（账号相同）就直接
+            #    接上旧流。必须走宿主的 DELETE API（它会清 chat_manager 内存缓存，
+            #    直删库会被 300 秒定时保存写回来）。失败如实上报，不静默。
+            def _delete_host_session() -> Dict[str, Any]:
+                return cleanup_mod.delete_host_sessions(
+                    workspace=Path(workspace), sessions=[session_id],
+                    bot_ids=[str(b.get("bot_id") or "") for b in bots],
+                )
+
+            if ledger is not None and hasattr(ledger, "run"):
+                host_result = await ledger.run(_delete_host_session)
+            else:
+                host_result = _delete_host_session()   # 离线兜底
+            report["host_session"] = host_result
+            # runtime_state 里按会话记的冷却键随私聊会话一起清（防孤儿；失败不挡删除）
+            try:
+                self._plugin.prune_runtime_sessions([session_id])
+            except Exception as exc:  # noqa: BLE001
+                _log.warning("[聊天室] 清理 runtime_state 会话键失败（account=%s）：%r", account, exc)
+            if not host_result.get("ok"):
+                report.setdefault("errors", []).extend(host_result.get("errors") or [])
+                report["ok"] = False
         except Exception as exc:  # noqa: BLE001
             report = {"ok": False, "errors": [f"彻底遗忘异常：{type(exc).__name__}: {exc}"]}
 
@@ -1294,6 +1677,79 @@ class ChatroomService:
                 return {"ok": False, "error": f"检查房间聊天记录失败（房间未删）：{exc}"}
 
             bots = await self._room_bot_members(room) if has_chat_history else []
+
+            # ── ①-a 清宿主的会话 + 在场 Bot 的会话记忆（2026-11-30 补缺口）──
+            # 原实现只删账本 + 发旁白 ⇒ Bot 的 a-memorix 里这个虚拟群的摘要还在，
+            # 下次聊天她还会提起老房间剧情（用户实测撞到）。
+            # 顺序：**先清记忆再发旁白、删账本** —— 旁白是"此后是过往"的新起点，
+            # 不能让清记忆把旁白刚播下的种子也一起抹掉。
+            host_report: Dict[str, Any] = {"ok": True, "skipped": True}
+            memory_report: Dict[str, Any] = {"ok": True, "skipped": True}
+            timeline_report: Dict[str, Any] = {"ok": True, "skipped": True}
+            if has_chat_history:
+                sid = session_id_for_group(virtual_group_id(room_id))
+                workspace = self._workspace()
+                if workspace is not None:
+                    from .hostinfo import bot_working_dir, read_bots
+                    all_bots = read_bots(Path(workspace))
+                    bot_dirs = [
+                        bot_working_dir(Path(workspace), str(b.get("directory") or "."))
+                        for b in all_bots
+                    ] or [Path(workspace)]
+
+                    def _forget_room() -> Dict[str, Any]:
+                        return {
+                            "host": cleanup_mod.delete_host_sessions(
+                                workspace=Path(workspace), sessions=[sid],
+                                bot_ids=[str(b.get("bot_id") or "") for b in bots],
+                            ),
+                            "memory": cleanup_mod.purge_session_memory(
+                                bot_dirs=bot_dirs, sessions=[sid]
+                            ),
+                            # ③ 按流隔离的时间线账本随房间一起删（防孤儿，2026-11-30）：
+                            #    宿主会话没了，tl_<会话>.json 留着就是死账本。
+                            "timeline": cleanup_mod.forget_timelines(
+                                bot_dirs=bot_dirs, sessions=[sid]
+                            ),
+                        }
+
+                    try:
+                        reports = await ledger.run(_forget_room) if ledger is not None else _forget_room()
+                        host_report = reports["host"]
+                        memory_report = reports["memory"]
+                        timeline_report = reports.get("timeline") or {"ok": True, "skipped": True}
+                        host_report["skipped"] = False
+                        memory_report["skipped"] = False
+                        if not host_report.get("ok") or not memory_report.get("ok") or not timeline_report.get("ok"):
+                            errors = ((host_report.get("errors") or []) + (memory_report.get("errors") or [])
+                                      + (timeline_report.get("errors") or []))
+                            _log.error("[聊天室] 删房间「%s」的宿主记忆清理失败：%s",
+                                       room.get("name"), "；".join(str(e) for e in errors)[:500])
+                            # 失败不静默：写进前端提示栏；但不阻断房间删除
+                            try:
+                                import uuid
+                                ledger.report_error({
+                                    "report_id": f"room_forget_{uuid.uuid4().hex[:16]}",
+                                    "bot_id": str(getattr(self._plugin, "_chatroom_bot_id", "") or ""),
+                                    "kind": "room_forget_failed",
+                                    "task": "删房间时清理宿主记忆",
+                                    "message": "；".join(str(e) for e in errors)[:500],
+                                    "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                                })
+                            except Exception:  # noqa: BLE001
+                                pass
+                    except Exception as exc:  # noqa: BLE001
+                        host_report = {"ok": False, "skipped": False, "errors": [str(exc)]}
+                        memory_report = {"ok": False, "skipped": False, "errors": [str(exc)]}
+                        _log.exception("[聊天室] 删房间时清理宿主记忆异常")
+
+                    # ③-b runtime_state 里按会话记的「上次主动开口」冷却键随房间一起清
+                    #     （防孤儿，2026-11-30 用户指出；失败只告警，不挡房间删除）
+                    try:
+                        self._plugin.prune_runtime_sessions([sid])
+                    except Exception as exc:  # noqa: BLE001
+                        _log.warning("[聊天室] 清理 runtime_state 会话键失败（room=%s）：%r", room_id, exc)
+
             if bots:
                 # ── ① 只有房间确实聊过，才给所有在场 Bot 入队遮蔽旁白 ──
                 segment_id = f"seg_del_{int(time.time() * 1000)}"
@@ -1344,6 +1800,9 @@ class ChatroomService:
             "deleted": room,
             "narration_sent": narration_sent,
             "purged": purged,
+            "host_session_deleted": host_report,
+            "memory_purged": memory_report,
+            "timeline_forgotten": timeline_report,
             "member_pool": [await self._resolve_member(item) for item in self._member_pool()],
         }
 
@@ -1462,7 +1921,9 @@ class ChatroomService:
             return {"ok": False, "error": f"已经有叫「{clean}」的群员了"}
 
         self._custom_counter += 1
-        member_id = f"custom_{self._custom_counter:03d}"
+        # ⚠️ 唯一 id（2026-11-30）：不再用 custom_001 这种会复用的递增号，
+        #    否则删掉重建同名角色会接上旧聊天流/旧记忆。sort_order 仍用计数器。
+        member_id = self._new_custom_member_id("custom")
         member = {
             "member_id": member_id,
             "kind": kind,
@@ -1658,7 +2119,9 @@ class ChatroomService:
             return {"private_threads": self._seeded_private_threads()}
         ledger = self._ledger()
         if ledger is None:
-            return {"private_threads": self._seeded_private_threads()}
+            # real 模式（2026-12-01）：没账本就返回空列表，
+            # 不再回退出厂演示私聊线程（前端会用「全部受管 Bot」兜底展示）。
+            return {"private_threads": []}
         # ⚠️ 先同步真名单 —— 否则 self._members 还停在种子默认（不认识真 bot_id）
         await self._sync_real_members()
         rows = await self._alread(ledger.list_private_rooms) or []
@@ -1827,8 +2290,8 @@ class ChatroomService:
             ledger = self._ledger()
             if ledger is not None:
                 segments = await self._alread(ledger.list_timeline, room_id, True) or []
-        if not segments:
-            # mock / 账本没段 ⇒ 用出厂预置
+        if not segments and source != "real":
+            # mock 演示：账本没段 ⇒ 用出厂预置（real 模式空就空，不再喂演示数据）
             for seg in (self._seeded_timeline() or {}).get(room_id, []) or []:
                 segments.append(
                     {
@@ -1868,8 +2331,8 @@ class ChatroomService:
         segments: List[Dict[str, Any]] = []
         if ledger is not None:
             segments = await self._alread(ledger.list_timeline, room_id) or []
-        if not segments:
-            # 账本里还没有 ⇒ 用出厂预置的（房间不至于空着）
+        if not segments and await self._data_source() != "real":
+            # mock 演示：账本里还没有 ⇒ 用出厂预置的（real 模式空就空，不喂演示数据）
             for seg in (self._seeded_timeline() or {}).get(room_id, []) or []:
                 segments.append(
                     {
@@ -1886,14 +2349,14 @@ class ChatroomService:
         """页面要的时间线。
 
         - **real 模式**：从**共享账本**读（含回读收进来的 Bot 回复）
-          —— 没读到的房间退回出厂预置时间线（别让房间空着）。
-        - **mock 模式**：出厂预置时间线。
+          —— 只返回账本里真实存在的段，不再拿出厂演示时间线补空（2026-12-01）。
+        - **mock 模式**：出厂预置时间线（演示模式保持原样）。
         """
         if source != "real":
             return self._seeded_timeline()
         ledger = self._ledger()
         if ledger is None:
-            return self._seeded_timeline()
+            return {}
         timeline: Dict[str, Any] = {}
         rooms = await self._alread(ledger.list_rooms) or []
         for index, room in enumerate(rooms):
@@ -1905,9 +2368,6 @@ class ChatroomService:
             segments = await self._alread(ledger.list_timeline, room_id) or []
             if segments:
                 timeline[room_id] = segments
-        # 账本里还没有段的房间 ⇒ 用出厂预置的（房间不至于空着）
-        for room_id, segments in (self._seeded_timeline() or {}).items():
-            timeline.setdefault(room_id, segments)
         return timeline
 
     async def _chatroom_errors(self, limit: int = 200) -> List[Dict[str, Any]]:
@@ -1933,7 +2393,10 @@ class ChatroomService:
         return out
 
     async def shell_bot_status(self) -> Dict[str, Any]:
-        """页面轮询用的**轻量 Bot 可用性快照**（只带状态，不碰大 payload）。
+        """页面轮询用的**轻量 Bot 快照**（状态 + 名字 + 小头像 data URI）。
+
+        2026-11-30：原来只带状态 ⇒ 用户在宿主改名/换头像后页面不会自动更新；
+        现在把解析后的 ``display_name`` / ``avatar`` 一起带上（缩图后各 ~4KB）。
 
         判据直接复用 roster.is_selectable：
         ``ready`` / ``style_unfixed`` ⇒ available，其余（``stopped`` /
@@ -1953,6 +2416,10 @@ class ChatroomService:
             if not status:
                 member = pool.get(peer_id) or {}
                 status = str(member.get("status") or "")
+            # ⚠️ 2026-11-30：8s 轮询要带上**名字/头像**——否则用户在宿主改名/换头像后
+            #    页面要等手动刷新才变。值走 _load_bot_profile（配置+磁盘头像，带缓存），
+            #    只有几 KB，不会撑爆宿主桥。
+            profile = await self._load_bot_profile(str(bot.get("bot_id") or "")) or {}
             items.append(
                 {
                     "bot_id": str(bot.get("bot_id") or ""),
@@ -1960,6 +2427,8 @@ class ChatroomService:
                     "status": status,
                     "status_label": str(bot.get("status_label") or STATUS_LABELS.get(status, "")),
                     "available": is_selectable(status) if status else True,
+                    "display_name": str(profile.get("display_name") or (pool.get(peer_id) or {}).get("display_name") or ""),
+                    "avatar": str(profile.get("avatar") or ""),
                 }
             )
         return {"ok": True, "bots": items}
@@ -2292,11 +2761,15 @@ class ChatroomService:
     ) -> Dict[str, Any]:
         """私聊时光机：把剧情翻成 mk 命令，投进「我 × 对方 Bot」那条专属私聊流。
 
-        私聊不是真的一对一，而是「我的角色 + Bot + 剧情旁白」三人小群。
-        旁白借**我的角色账号**进流（session 由发言人账号算，必须和当前线程一致），
-        显示名仍是「剧情旁白」；命令正文由 narrator.build_mk_lines 拼好。
-        走普通私聊投递（不带 @、不建 turn，与私聊 mk 命令同款）⇒ Bot 收到命令、
-        真执行、就着剧情说台词，台词由 collector 收回这条私聊线程。
+        2026-12-01 用户定案：**私聊不产生旁白身份**——旁白台词直接以
+        「我的角色」身份发给麦麦（账号、昵称都是我方角色）。
+        ⚠️ 曾经的实现借我方角色账号但昵称写「剧情旁白」，宿主按最后发言者
+        昵称标记聊天流 ⇒ 私聊流被改名成「剧情旁白」（实测 chat_sessions
+        user_nickname 被污染），已改回我方角色昵称。
+        命令正文由 narrator.build_mk_lines 拼好；走普通私聊投递（不带 @、
+        不建 turn，与私聊 mk 命令同款）⇒ Bot 收到命令、真执行、就着剧情说
+        台词，台词由 collector 收回这条私聊线程。账本时间线上的剧情段仍按
+        kind=narrator 展示（纯页面显示，不进宿主）。
         """
         if await self._data_source() != "real":
             return {"ok": True, "mode": "mock"}
@@ -2348,11 +2821,14 @@ class ChatroomService:
                     content=text,
                     room_id=thread_id,
                     segment_id=segment_id,
-                    # 借我的角色账号进流（session 才能对上当前私聊线程）
+                    # 借我的角色账号进流（session 才能对上当前私聊线程）。
+                    # ⚠️ 昵称也必须是我方角色（2026-12-01 用户定案：私聊不亮旁白身份）——
+                    #    worker 把 sender_nickname 原样交宿主，宿主按最后发言者昵称
+                    #    标记聊天流 ⇒ 写「剧情旁白」会把整条私聊流改名（实测踩过）。
                     sender_member_id=speaker_id,
                     sender_platform=str(speaker.get("platform") or DEFAULT_PLATFORM),
                     sender_account=speaker_account,
-                    sender_nickname=str(narrator_member["display_name"]),
+                    sender_nickname=str(speaker.get("display_name") or ""),
                     group_id="",
                     group_name="",
                     seq=seq,

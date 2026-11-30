@@ -1,0 +1,53 @@
+--- whl/src/maisaka/reasoning_engine.py	2026-11-29 08:20:18.000000000 +0800
++++ target/reasoning_engine.py	2026-12-01 00:58:06.656955557 +0800
+@@ -59,7 +59,7 @@
+     is_builtin_tool_in_action_stage,
+ )
+ from .chat_loop_service import ChatResponse
+-from .mode_policy import build_consecutive_wait_reminders
++from .mode_policy import build_consecutive_wait_reminders, build_repeated_tool_reminders  # [MaiKnock 宿主补丁 3]
+ from .reply_supplement import ReplySupplement, generate_reply_supplement
+ from .tool_result_condenser import condense_tool_result, should_condense_tool_result
+ from src.maisaka.visual.chat_history_refresher import (
+@@ -746,7 +746,11 @@
+                 on_private_screen=mark_private_screen,
+                 deferred_tools_reminder=deferred_tools_reminder,
+                 injected_user_messages=injected_user_messages or None,
+-                tail_user_messages=build_consecutive_wait_reminders(self._runtime._consecutive_wait_count),
++                # [MaiKnock 宿主补丁 3] 连续 wait / 连续相同工具调用共用尾部提醒通道。
++                tail_user_messages=(
++                    build_consecutive_wait_reminders(self._runtime._consecutive_wait_count)
++                    + build_repeated_tool_reminders(self._runtime._repeated_tool_count)
++                ),
+                 tool_definitions=action_tool_definitions,
+             )
+         finally:
+@@ -1039,6 +1043,14 @@
+                 self._runtime._enter_stop_state()
+                 cycle_end = self._cycle_end_for_max_rounds(self._runtime._max_internal_rounds)
+             elif cycle_end.reason in {"continue", "tool_continue"}:
++                # [MaiKnock 宿主补丁 3] 可观测性兜底：不改行为，只把静默丢消息变成明确告警。
++                repeated = getattr(self._runtime, "_repeated_tool_count", 0)
++                if repeated >= 3:
++                    logger.warning(
++                        f"{self._runtime.log_prefix} 连续相同工具调用 {repeated} 次后 "
++                        f"{self._runtime._max_internal_rounds} 轮耗尽，整轮没有可见回复"
++                        "（空结果工具循环形态）"
++                    )
+                 cycle_end = self._cycle_end_for_max_rounds(self._runtime._max_internal_rounds)
+ 
+         response = state.response
+@@ -2309,6 +2321,13 @@
+             tool_ended_at = time.time()
+             if invocation.tool_name != "wait":
+                 self._runtime._reset_consecutive_wait_count(f"tool:{invocation.tool_name}")
++            # [MaiKnock 宿主补丁 3] 同签名 + 成功 + 本轮无正文才累加；换参数/有正文/失败自动重置。
++            self._runtime._record_repeated_tool_call(
++                invocation.tool_name,
++                invocation.arguments,  # 注意：ToolInvocation 的真实字段是 arguments，不是 args
++                success=bool(result.success),
++                has_reasoning_text=bool(latest_thought),
++            )
+             if result.success and invocation.tool_name == "reply" and not self.passive_replyer_enabled:
+                 after_reply = result.metadata.get("after_reply", "continue")
+                 if after_reply == "wait":

@@ -182,6 +182,59 @@
   .panel-head .head-notice.err { color: var(--danger); }
   .panel-head .head-notice.ok { color: #6ee7a8; }
 
+  /* ── 后台故障：标题行小圆点 + 点开清单（2026-12-01 重做）─────────────
+     标题行不再显示故障文字，只留一个可点的计数小圆点；
+     这样周期性故障轮询不会顶掉「已添加/发送失败」这类操作反馈。 */
+  .alert-bell {
+    flex: 0 0 auto;
+    align-self: center;
+    /* 推到标题行右端（故障提示文字通常是隐藏的⇒不能靠它占位），
+       并留一点右边距，别紧贴边框（2026-12-01 用户要求）。 */
+    margin-left: auto;
+    margin-right: 8px;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 5px;
+    border: 1px solid var(--danger);
+    border-radius: 9px;
+    background: var(--danger);
+    color: #fff;
+    font-size: 10px;
+    line-height: 16px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .alert-bell:hover { filter: brightness(1.12); }
+  .alert-pop {
+    position: fixed;
+    z-index: 60;
+    min-width: 280px;
+    max-width: min(440px, calc(100vw - 24px));
+    max-height: 52vh;
+    overflow: auto;
+    padding: 10px 12px;
+    border-radius: 10px;
+    border: 1px solid #6b5620;
+    background: #2a2413;
+    color: #ffd479;
+    font-size: 12px;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, .45);
+  }
+  .alert-pop-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 6px;
+    font-weight: 600;
+  }
+  .alert-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+  .alert-list li { border-top: 1px solid rgba(255, 212, 121, .18); padding-top: 7px; line-height: 1.5; word-break: break-word; }
+  .alert-list li:first-child { border-top: none; padding-top: 0; }
+  .alert-item-meta { opacity: .65; margin-right: 6px; white-space: nowrap; }
+  .alert-pop-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 9px; }
+  .alert-pop-foot .muted { opacity: .65; }
+
   /* 聊天标题不可被长报错挤窄换行；空间优先由通知栏收缩并在自身省略。 */
   #stage-view > .panel-head,
   #private-view > .panel-head { flex-wrap: nowrap; min-width: 0; }
@@ -323,6 +376,9 @@
   .memberlist li.is-current { background: var(--soft); border-radius: 10px; }
   .memberlist li.is-clickable { cursor: pointer; }
   .memberlist li.is-clickable:hover { background: var(--soft); border-radius: 10px; }
+  /* 私聊对象（2026-11-30）：悬浮不再套用「选中」的背景，避免看着像已选中。
+     只压这一列的未选中行；选中行仍高亮，群员/角色列表保持原样。 */
+  #private-peers > li.is-clickable:not(.is-current):hover { background: transparent; }
 
   /* Bot 不可用（2026-11-28）：微微红色背景的禁用行，点击不再切走 */
   .memberlist li.is-unavailable,
@@ -391,7 +447,9 @@
   .name-edit {
     font: inherit;
     font-size: 13px;
-    width: 100%;
+    /* 2026-11-30：原来 100% 太宽，点行选角色时容易误入编辑框 ⇒ 缩到约一半 */
+    width: 50%;
+    max-width: 120px;
     padding: 1px 5px;
     border-radius: 6px;
     border: 1px solid var(--primary);
@@ -406,6 +464,9 @@
   }
 
   .member-actions .icon-btn { padding: 3px 5px; font-size: 11px; }
+
+  /* 私聊对象行里的「重置数据」按钮（不在 member-actions 里，靠右边） */
+  #private-peers > li > .icon-btn { margin-left: auto; flex: 0 0 auto; }
 
   .status {
     font-size: 11px;
@@ -449,16 +510,6 @@
   }
 
   .member-add-row .maibot-button { flex: 0 0 auto; padding: 5px 10px; }
-
-  /* 「我的角色」面板顶部：当前操作的角色（私聊以它为视角） */
-  .speaker-picker-row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin-bottom: 10px;
-  }
-  .speaker-picker-label { font-size: 12px; color: var(--muted); flex: 0 0 auto; }
-  .speaker-picker-row .script-speaker { flex: 1 1 auto; }
 
   .picker-cands {
     display: flex;
@@ -914,10 +965,20 @@
 
   /* 空态禁用（2026-11-26 用户拍板）：无房间/无私聊对象时整个「消息发送+剧本」窗口不可交互 */
   .composer.is-disabled { pointer-events: none; opacity: .55; }
+  /* 私聊发送窗禁用时保留 hover（否则整窗的 title 提示不显示）：
+     只禁掉内部控件，不禁用窗口本身。 */
+  #composer-private.is-disabled { pointer-events: auto; cursor: not-allowed; }
+  #composer-private.is-disabled textarea,
+  #composer-private.is-disabled button,
+  #composer-private.is-disabled input { pointer-events: none; }
 
   /* Bot 不可用（2026-11-28）：所属聊天窗口 + 剧本窗口整块禁用（半透明 + 不可交互）。
      ⚠️ 聊天窗口也禁 —— 用户明确要求「直到恢复正常」才可再用。 */
   .stage.is-unavailable, .composer.is-unavailable { pointer-events: none; opacity: .45; }
+  /* 无房间时整块禁用「群员」窗口（2026-12-01）：
+     容器保留 pointer-events 以便悬浮显示 title 提示「请先创建房间」，只禁内部控件。 */
+  #panel-members.is-disabled { cursor: not-allowed; opacity: .5; }
+  #panel-members.is-disabled > * { pointer-events: none; }
   /* 等待 Bot 回复：只让当前窗口的输入变灰，切换入口照常可点 */
   .script-rows.is-readonly, .script[readonly] { opacity: .5; }
 
@@ -1010,6 +1071,24 @@
   .confirm-card .cf-title { font-weight: 600; margin-bottom: 6px; }
   .confirm-card .cf-detail { color: var(--muted); font-size: 12px; margin-bottom: 14px; }
   .confirm-card .cf-actions { display: flex; justify-content: flex-end; gap: 8px; }
+
+  /* 按 Bot 清理数据的报告弹层：Confirmation 卡片要装得下逐项统计 */
+  .cleanup-card { max-width: 460px; max-height: 80vh; display: flex; flex-direction: column; }
+  .cleanup-card .cleanup-body {
+    flex: 1 1 auto;
+    min-height: 60px;
+    max-height: 52vh;
+    overflow: auto;
+    margin: 0 0 14px;
+    padding: 8px 10px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--soft);
+    color: var(--fg);
+    font: 11px/1.6 ui-monospace, Consolas, monospace;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
 
   /* 输入区上方的状态条 */
   .stage-bar {
@@ -1423,10 +1502,7 @@
           <span>我的角色</span>
           <span class="muted" id="my-role-count"></span>
         </div>
-        <div class="speaker-picker-row">
-          <span class="speaker-picker-label">当前操作的角色</span>
-          <select class="script-speaker" id="private-speaker" title="当前用哪个角色私聊"></select>
-        </div>
+        <!-- 2026-11-30：移除「当前操作的角色」下拉 —— 直接点「我的角色」里的行即选中 -->
         <div class="member-add-row" id="my-role-add-row"></div>
         <ul class="memberlist" id="my-roles"></ul>
       </section>
@@ -1439,6 +1515,8 @@
           <button class="maibot-button maibot-button-secondary" type="button" id="time-machine-btn" disabled
                   title="前往未来：生成一段剧情（低频功能，不抢主操作的注意力）">时光机</button>
           <span class="head-notice" id="script-error" hidden></span>
+          <button class="alert-bell" type="button" id="alert-bell-group" hidden
+                  title="后台有故障（点击查看）"></button>
           <button class="maibot-button maibot-button-danger" type="button" id="stop-turn" hidden>停止本轮</button>
         </div>
         <div id="tm-slot-group"></div>
@@ -1456,6 +1534,8 @@
           <button class="maibot-button maibot-button-secondary" type="button" id="time-machine-private-btn"
                   title="前往未来：生成一段剧情（低频功能，不抢主操作的注意力）">时光机</button>
           <span class="head-notice" id="private-script-error" hidden></span>
+          <button class="alert-bell" type="button" id="alert-bell-private" hidden
+                  title="后台有故障（点击查看）"></button>
           <button class="maibot-button maibot-button-danger" type="button" id="stop-private-turn" hidden>停止本轮</button>
         </div>
         <div id="tm-slot-private"></div>
@@ -1533,6 +1613,34 @@
       <button class="maibot-button" type="button" id="confirm-cancel">取消</button>
       <button class="maibot-button maibot-button-danger" type="button" id="confirm-ok">确认删除</button>
     </div>
+  </div>
+</div>
+
+<!-- 按 Bot 清理数据：预检报告 / 执行报告（2026-11-30） -->
+<div class="confirm-overlay" id="cleanup-overlay" hidden>
+  <div class="confirm-card cleanup-card" role="alertdialog" aria-modal="true">
+    <div class="cf-title" id="cleanup-title">清理数据</div>
+    <div class="cf-detail" id="cleanup-detail"></div>
+    <pre class="cleanup-body" id="cleanup-body"></pre>
+    <div class="cf-actions">
+      <button class="maibot-button" type="button" id="cleanup-cancel">取消</button>
+      <button class="maibot-button maibot-button-danger" type="button" id="cleanup-ok">确认清理</button>
+    </div>
+  </div>
+</div>
+
+<!-- 后台故障清单（2026-12-01 重做提示机制）：标题行只留一个小圆点，
+     点开才是这张清单。故障不再占用标题行的文字位置、不会顶掉你的操作反馈。 -->
+<div class="alert-pop" id="alert-pop" hidden role="dialog" aria-label="后台故障">
+  <div class="alert-pop-head">
+    <span id="alert-pop-title">后台故障</span>
+    <button class="icon-btn" type="button" id="alert-pop-close" title="关闭">✕</button>
+  </div>
+  <ul class="alert-list" id="alert-list"></ul>
+  <div class="alert-pop-foot">
+    <span class="muted">只是后台摘要，不影响聊天收发。</span>
+    <button class="maibot-button maibot-button-secondary" type="button" id="alert-dismiss"
+            title="本页不再提示当前这批故障；刷新页面后会重新出现（故障本身仍记录在账本里）">全部忽略（本页）</button>
   </div>
 </div>
 
@@ -1655,6 +1763,11 @@
     });
     var timeMachineButton = $("time-machine-btn");
     if (timeMachineButton) { timeMachineButton.disabled = !hasRoom; }
+    var membersPanel = $("panel-members");
+    if (membersPanel) {
+      membersPanel.classList.toggle("is-disabled", !hasRoom);
+      membersPanel.title = !hasRoom ? "请先创建房间" : "";
+    }
     if (!hasRoom && state.tmGroup) {
       state.tmGroup.hidden = true;
       if (state.tmOpen === "group") { state.tmOpen = null; }
@@ -1721,15 +1834,15 @@
     return null;
   }
 
-  // 切到某个私聊对象。视角（当前操作的角色）由下拉框固定，不随点 Bot 而变；
-  // 只有当前角色已失效时才兜底选第一个。
+  // 切到某个私聊对象。视角（当前操作的角色）由「我的角色」面板点选决定，
+  // 不随点 Bot 而变；只有当前角色已失效时才兜底选第一个。
   function switchPeer(peerId) {
     state.currentPeerId = peerId;
     if (!allMyRoles().some(function (m) { return m.member_id === state.privateSpeaker; })) {
       state.privateSpeaker = allMyRoles().length ? allMyRoles()[0].member_id : "";
     }
     renderPrivatePeers();
-    renderPrivateSpeaker();
+    renderMyRoles();
     renderPrivate();
     renderPrivateTurnState();
     updateSubmitButtons();   // 切私聊对象 ⇒ 按新的一对重算禁用
@@ -1791,8 +1904,7 @@
       var remove = document.createElement("button");
       remove.type = "button";
       remove.className = "icon-btn is-danger";
-      remove.textContent = "✕";
-      remove.title = "删掉这个房间";
+      remove.textContent = "删除";
       remove.onclick = function () {
         askConfirm(
           "删除房间「" + room.name + "」？",
@@ -2280,6 +2392,9 @@
       );
     };
     actions.appendChild(remove);
+    // ⚠️ 群员面板**不放**「清数据」按钮（2026-11-30 用户拍板）：
+    //    这里的「删除」= Bot 退群，语义已经明确；清理是全聊天室级的不可逆操作，
+    //    入口只放在私聊面板「私聊对象」行（那里每行就是一个受管 Bot，不跟退群混淆）。
     li.appendChild(actions);
     return li;
   }
@@ -2601,30 +2716,6 @@
   // 剧本框里能选的角色**只有「我的角色」**——Bot 是接话方，不是说话方。
   function renderScriptRows() {
     renderRowsInto($("script-rows"), state.scriptRows, myRoleMembers(currentRoom()));
-  }
-
-  // 私聊窗口只有一个发言人 + 一段话，没有「台词行」那套结构。
-  function renderPrivateSpeaker() {
-    var select = $("private-speaker");
-    var roles = allMyRoles();
-    select.innerHTML = "";
-    roles.forEach(function (member) {
-      var option = document.createElement("option");
-      option.value = member.member_id;
-      option.textContent = member.display_name;
-      if (member.member_id === state.privateSpeaker) { option.selected = true; }
-      select.appendChild(option);
-    });
-    if (!state.privateSpeaker && roles.length) {
-      state.privateSpeaker = roles[0].member_id;
-      select.value = state.privateSpeaker;
-    }
-    if (!roles.length) {
-      var empty = document.createElement("option");
-      empty.value = "";
-      empty.textContent = "（还没有我的角色）";
-      select.appendChild(empty);
-    }
   }
 
   // 略缩图条拖拽换位（私聊 + 剧本行共用，2026-11-30 三版·Pointer 自实现）：
@@ -2971,13 +3062,29 @@
 
   function myRoleRow(member, index, roles) {
     var li = document.createElement("li");
+    // ⚠️ 点整行 = 选这个角色作为「当前操作的角色」（2026-11-30：跟私聊对象一样点谁选谁）
+    var selected = member.member_id === state.privateSpeaker;
+    if (selected) { li.className = "is-current"; }
+    li.title = selected ? "当前正在用这个角色私聊" : "点一下用这个角色私聊";
+    li.onclick = function () {
+      if (state.privateSpeaker === member.member_id) { return; }
+      state.privateSpeaker = member.member_id;
+      renderMyRoles();
+      renderPrivatePeers();
+      renderPrivate();
+      renderPrivateTurnState();
+      updateSubmitButtons();
+    };
 
     var avatar = document.createElement("button");
     avatar.type = "button";
     avatar.className = "avatar";
     fillAvatar(avatar, member.avatar, member.display_name.slice(0, 1));
     avatar.title = "点击上传头像";
-    avatar.onclick = function () { pickAvatarImage(member.member_id); };
+    avatar.onclick = function (event) {
+      event.stopPropagation();   // 别触发「选中这个角色」
+      pickAvatarImage(member.member_id);
+    };
     li.appendChild(avatar);
 
     var text = document.createElement("div");
@@ -2997,8 +3104,12 @@
       var name = document.createElement("div");
       name.className = "member-name is-editable";
       name.textContent = member.display_name;
-      name.title = "点击改名字";
-      name.onclick = function () { state.editingName = member.member_id; renderMyRoles(); };
+      name.title = "双击改名字";
+      // 2026-11-30：单击留给「选中角色」，改名改双击（单击太容易误触）
+      name.ondblclick = function (event) {
+        event.stopPropagation();
+        state.editingName = member.member_id; renderMyRoles();
+      };
       text.appendChild(name);
     }
     li.appendChild(text);
@@ -3012,7 +3123,7 @@
     up.textContent = "↑";
     up.title = "上移一位";
     up.disabled = index === 0;
-    up.onclick = function () { moveMyRole(index, -1); };
+    up.onclick = function (event) { event.stopPropagation(); moveMyRole(index, -1); };
     actions.appendChild(up);
 
     var down = document.createElement("button");
@@ -3021,7 +3132,7 @@
     down.textContent = "↓";
     down.title = "下移一位";
     down.disabled = index === roles.length - 1;
-    down.onclick = function () { moveMyRole(index, 1); };
+    down.onclick = function (event) { event.stopPropagation(); moveMyRole(index, 1); };
     actions.appendChild(down);
 
     var del = document.createElement("button");
@@ -3029,7 +3140,8 @@
     del.className = "icon-btn is-danger";
     del.textContent = "删除";
     del.title = "删掉这个角色（也会从所有房间里移除）";
-    del.onclick = function () {
+    del.onclick = function (event) {
+      event.stopPropagation();   // 别触发「选中这个角色」
       askConfirm(
         "删除我的角色「" + member.display_name + "」？",
         "这个角色会从所有房间里一并移除，不可撤销。",
@@ -3057,6 +3169,14 @@
   function deleteMyRole(memberId) {
     var member = memberById(memberId);
     var name = member ? member.display_name : "这个角色";
+    // ⚠️ 选中态先移到相邻角色（2026-11-30）：删掉正在用的角色后不能留空，
+    //    否则消息发送窗会被禁用、用户还得手动点一个。按当前列表取上/下一个。
+    var remaining = allMyRoles().filter(function (m) { return m.member_id !== memberId; });
+    if (state.privateSpeaker === memberId) {
+      var at = allMyRoles().findIndex(function (m) { return m.member_id === memberId; });
+      var neighbor = remaining[Math.max(0, Math.min(at, remaining.length - 1))];
+      state.privateSpeaker = neighbor ? neighbor.member_id : "";
+    }
     // ⚠️ 彻底遗忘不可恢复（2026-11-27 用户拍板）：删角色 = 舞台撤走 + 宿主记忆清空，
     //    没有归档、没有恢复入口。确认文案必须说清，别让用户以为能反悔。
     askConfirm(
@@ -3068,14 +3188,32 @@
           if (failure) { showError("删除角色失败：" + failure); return; }
           applyMemberResult(result);
           clearError();
+          // ⚠️ 删角色后必须清私聊缓存 + 重拉 bootstrap（2026-11-30 实测）：
+          //    否则中间聊天窗口还在画旧角色的 timeline、左侧宿主「所有对话」
+          //    还是删之前的快照 —— 用户得手动 F5 才对。
+          state.privateTimeline = {};
+          state.privateThreads = [];
+          window.maibot.query("bootstrap").then(function (fresh) {
+            state.peers = fresh.peers || state.peers;
+            state.myRoles = fresh.my_roles || state.myRoles;
+            state.managedBots = fresh.managed_bots || state.managedBots;
+            state.rooms = fresh.rooms || state.rooms;
+            state.privateThreads = fresh.private_threads || [];
+            state.privateTimeline = {};
+            state.currentPeerId = (fresh.managed_bots || []).length
+              ? fresh.managed_bots[0].peer_member_id
+              : null;
+            renderPrivatePeers();
+            renderMyRoles();
+            renderPrivate();
+            renderTimeline();
+          }).catch(function () { /* 刷新失败不覆盖当前视图 */ });
           renderMyRoles();
-          renderPrivatePeers();
-          renderPrivateSpeaker();
           renderMembers();
           renderSpeakerChecks();
           updateTurnHint();
-          renderScriptRows();
-          renderTimeline();
+          // ⚠️ renderScriptRows / renderTimeline 由上面的 bootstrap 回调负责，
+          //    这里不再画一次（否则会用旧缓存闪一下）。
           // ⚠️ 清理失败必须让用户看见（后端也会写 error_report，这里是即时反馈）
           var forget = result.forget || {};
           if (forget.skipped) {
@@ -3114,7 +3252,7 @@
       clearError();
       renderMyRoles();
       renderPrivatePeers();
-      renderPrivateSpeaker();
+      renderMyRoles();
       renderMembers();
       renderSpeakerChecks();
       updateTurnHint();
@@ -3135,11 +3273,23 @@
      一段 = 我方一次提交的多条台词 + 紧随其后的一轮 Bot 回复。
      时间线就是「一串段」，月光宝盒的截断就是在这串段上做。 */
 
+  // 周期轮询（2s/8s）拉到的数据若和页面里已渲染的一样，就跳过重绘。
+  // 否则每轮重建 <audio>，正在播的语音会被打断、进度归零
+  // （2026-12-01 修的三个语音 bug 的共同根因）。
+  function timelinesEqual(a, b) {
+    if (a === b) { return true; }
+    if (!a || !b) { return false; }
+    return JSON.stringify(a) === JSON.stringify(b);
+  }
+
   async function loadPrivateThreads() {
     // 拉私聊线程列表；失败时不影响群聊
     try {
       var data = await window.maibot.query("private_threads");
       var fresh = (data && data.private_threads) || [];
+      // ⚠️ 数据没变就别重绘（2026-12-01）：重绘会重建正在播的 <audio>，
+      //    把私聊语音进度打断、归零。
+      if (timelinesEqual(state.privateThreads, fresh)) { return; }
       // ⚠️ 先清 segmentsOf 的缓存再写线程列表（2026-11-27）：
       //    页面切走再回来 iframe 重建时，renderPrivate() 可能在线程列表到达前
       //    就用空 threads 建过缓存 ⇒ 不清的话「还没有聊天记录」会一直显示，
@@ -3158,6 +3308,9 @@
     try {
       var data = await window.maibot.query("timeline", { room_id: roomId });
       var segments = (data && data.segments) || [];
+      // ⚠️ 数据没变就别重绘（2026-12-01）：重绘会重建正在播的 <audio>，
+      //    把语音进度打断、归零（2s/8s 轮询都会触发）。
+      if (timelinesEqual(state.timeline[roomId], segments)) { return; }
       state.timeline[roomId] = segments;
       if (state.currentRoomId === roomId) { renderTimeline(); }
     } catch (error) {
@@ -3526,16 +3679,24 @@
       if (state.tmPrivate) { state.tmPrivate.hidden = true; }
       panel.hidden = false;
       state.tmOpen = scope;
-      loadStoryAnchor(panel);   // 打开时读一次「当前剧情线」
+      loadStoryAnchor(panel, scope);   // 打开时读一次「当前剧情线」（按流隔离，2026-11-30）
     }
   }
 
   // 读 /mk now 的当前剧情时间，显示在时光机的时间下拉框右边。
-  async function loadStoryAnchor(panel) {
+  // ⚠️ 按流隔离（2026-11-30）：群聊带房间、私聊带「对方 + 我方角色」，
+  //    后端据此读各自的时间线账本；不带参数只会读到「未启用」（现实时间）。
+  async function loadStoryAnchor(panel, scope) {
     if (!panel || !panel.anchorNode) { return; }
     try {
-      var data = await window.maibot.query("story_now");
-      var data = await window.maibot.query("story_now");
+      var params = {};
+      if (scope === "group" && state.currentRoomId) {
+        params.room_id = state.currentRoomId;
+      } else if (scope === "private") {
+        if (state.currentPeerId) { params.peer_member_id = state.currentPeerId; }
+        if (state.privateSpeaker) { params.my_member_id = state.privateSpeaker; }
+      }
+      var data = await window.maibot.query("story_now", params);
       panel.anchorTs = data && data.story_ts ? Number(data.story_ts) : 0;
       panel.anchorNode.textContent = data && data.story_now
         ? "当前剧情线：" + data.story_now
@@ -3546,7 +3707,17 @@
   }
   function renderTimeline(keepScroll) {
     var box = $("timeline");
-    var saved = savedScrollTop(box, keepScroll);
+    var convChanged = resetScrollForConversation(box, String(state.currentRoomId || ""));
+    // ⚠️ 隐藏期间（切去别的宿主页面 / iframe 重建还没排版）布局高度为 0：
+    //    scrollTop 读到全是 0、写也白写 ⇒ 隐藏时不动滚动条，只标记「回来要补位」，
+    //    由 installScrollRestore 在面板真正可见时按记忆恢复（见滚动管理注释）。
+    // ⚠️ 只有「上一次也可见」才信任当前位置做快照（2026-12-01 实测踩过）：
+    //    面板刚被显示时旧内容还停在顶部（隐藏期间写不进滚动条），做快照会被
+    //    误判成「用户在看老剧情」⇒ 判定不跟随 ⇒ 永远回不到底部。新显示的面板
+    //    一律交给 applyScrollAfterRender（默认贴底）。
+    var st = boxScrollState(box);
+    var hiddenNow = document.hidden || !box.clientHeight;
+    if (!hiddenNow && !convChanged && st.visible) { snapshotScroll(box); }
     box.innerHTML = "";
     var room = currentRoom();
     // 顶栏标题直接显示房间名，不加「群聊 ·」前缀（视图本身已经说明了当前模式）
@@ -3573,7 +3744,8 @@
     segments.forEach(function (segment, index) {
       box.appendChild(segmentElement(segment, index, "group"));
     });
-    if (saved === null) { scrollToBottom(box); } else { box.scrollTop = saved; }
+    if (hiddenNow) { st.pending = true; }
+    else { applyScrollAfterRender(box, keepScroll); }
     renderTruncateBubble("group");     // ⚠️ 任何重绘都要恢复气泡：8s 低频拉时间线会冲掉它
   }
 
@@ -4104,7 +4276,9 @@
     if (voiceId || voiceRef || voiceInline.indexOf("data:audio/") === 0) {
       var audio = document.createElement("audio");
       audio.setAttribute("data-mk-voice", "1");
-      audio.preload = "metadata";        // 同宿主官方：src 就绪后只取头部拿总长，不预载整段
+      audio.preload = "auto";          // ⚠️ 2026-12-01 修「播几秒就归零」：data URI 下
+                                       //    metadata 只取头，Chrome 会播到解码边界就停/回跳；
+                                       //    auto 全量解码（data URI 无网络成本，WAV 解码瞬时）。
       audio.style.display = "none";      // 无 controls，不出原生条
       audio.title = "麦麦的语音";
       if (voiceInline.indexOf("data:audio/") === 0) {
@@ -4301,23 +4475,26 @@
         renderTime();
       };
       var dragging = false;
+      var endDrag = function (e) {
+        if (!dragging) { return; }
+        dragging = false;
+        try { track.releasePointerCapture(e.pointerId); } catch (err) { /* 已释放 */ }
+      };
       track.addEventListener("pointerdown", function (e) {
         if (!audio.src) { togglePlay(); return; }   // 没音频时点进度条=重试取用
         dragging = true;
-        track.setPointerCapture(e.pointerId);
+        try { track.setPointerCapture(e.pointerId); } catch (err) { /* 捕获失败也照常点按 seek */ }
         seekTo(e.clientX);
         e.preventDefault();
       });
       track.addEventListener("pointermove", function (e) {
         if (dragging) { seekTo(e.clientX); }
       });
-      var endDrag = function (e) {
-        if (!dragging) { return; }
-        dragging = false;
-        try { track.releasePointerCapture(e.pointerId); } catch (err) { /* 已释放 */ }
-      };
       track.addEventListener("pointerup", endDrag);
       track.addEventListener("pointercancel", endDrag);
+      // 指针被系统/别处夺走（lostpointercapture）时也要收住拖动态：
+      // 否则 dragging 卡在 true，后续 pointermove 会一直 seek（一碰就跳回 0）。
+      track.addEventListener("lostpointercapture", endDrag);
       track.addEventListener("keydown", function (e) {
         if (!audio.src || totalDur <= 0) { return; }
         if (e.key === "ArrowRight") {
@@ -4445,16 +4622,125 @@
     return (box.scrollHeight - box.scrollTop - box.clientHeight) > 80;
   }
 
-  // 重绘前的滚动位置：keepScroll 显式要求 或 用户正在回顾老剧情 ⇒ 保住；
-  // 否则 null ⇒ 末尾会 scrollToBottom（正常跟随新消息）。
-  function savedScrollTop(box, keepScroll) {
-    if (!box) { return null; }
-    return (keepScroll || userScrollingBack(box)) ? box.scrollTop : null;
+  // ── 滚动位置管理（2026-12-01 重做）──────────────────────────────
+  // ① **贴底跟随**（stick）：用户停在底部时，新消息、尤其是**图片后加载把高度撑大**，
+  //    都自动重新贴底。旧实现拿「离底 > 80px」当用户意图的替身 ⇒ 图片加载把视图
+  //    顶上去后会被误判成「他在看老剧情」，此后每次重绘都忠实保住这个假位置
+  //    ⇒ 永远停半路/顶端（实测症状）。
+  // ② **用户回看不被抢**：用户真的往上滚（滚动事件）后只保位置、不贴底
+  //    —— 不复活 2026-11-28 那个「按时把人拽回底部」的 bug。
+  // ③ **隐藏→可见补位**：切去别的宿主页面时整个 iframe 会被销毁重建；重建后的
+  //    首绘常常发生在「还没排版 / 面板还藏着」的时刻（高度 0，scrollTop 读写皆废）。
+  //    等面板真正可见（ResizeObserver 抓到 0→有高度）再按记忆补位；没有记忆
+  //    （刚重建）就贴底，不能停在顶端旧消息（实测症状）。
+  var scrollState = {};
+
+  function scrollKey(box) { return (box && box.id) || "box"; }
+
+  function boxScrollState(box) {
+    var key = scrollKey(box);
+    var st = scrollState[key];
+    if (!st) { st = scrollState[key] = {stick: true, top: 0, valid: false, pending: false, visible: false}; }
+    return st;
+  }
+
+  // 重绘前：记下「当前在哪、是不是贴底」（没有布局时不覆盖，保住上次可见的快照）
+  function snapshotScroll(box) {
+    var st = boxScrollState(box);
+    if (!box.clientHeight) { return; }
+    st.top = box.scrollTop;
+    st.stick = !userScrollingBack(box);
+    st.valid = true;
+  }
+
+  // 重绘后：贴底就滚到新高度（跟随新消息/图片加载），否则回原位
+  function applyScrollAfterRender(box, keepScroll) {
+    var st = boxScrollState(box);
+    if (keepScroll) { box.scrollTop = st.top; return; }
+    if (!st.stick) { box.scrollTop = st.top; return; }
+    box.scrollTop = box.scrollHeight;
+    // ⚠️ 图片解码/排版常常**在 <img> 已加载完之后**才把高度撑开（内联 data URI
+    //    尤其如此，load 事件早就错过）⇒ 稍后按同一「贴底」意图再补一次。
+    //    用户在这 150ms 里往上滚（滚动事件会把 stick 置假）就不补，不抢人。
+    setTimeout(function () {
+      var now = boxScrollState(box);
+      if (now.stick && !document.hidden && box.clientHeight) { box.scrollTop = box.scrollHeight; }
+    }, 150);
+  }
+
+  // 重新可见时补位：有记忆且用户当时在回看 ⇒ 回原位；否则（含刚重建、无记忆）贴底
+  function restoreAfterReveal(box) {
+    var st = boxScrollState(box);
+    if (!box.clientHeight) { return; }   // 还不可见 ⇒ 留着下次再试
+    st.pending = false;
+    if (st.valid && !st.stick) { box.scrollTop = st.top; }
+    else { box.scrollTop = box.scrollHeight; }
+  }
+
+  // 换房间 / 换私聊对象 = 换了一段对话 ⇒ 从底部看起（不沿用上一段的阅读位置）
+  // 返回 true = 确实换了会话（此时不要再用旧内容的滚动位置做快照）
+  function resetScrollForConversation(box, convKey) {
+    var st = boxScrollState(box);
+    if (st.conv === convKey) { return false; }
+    st.conv = convKey;
+    st.stick = true;
+    st.valid = false;
+    st.top = 0;
+    return true;
+  }
+
+  function installScrollRestore() {
+    ["timeline", "private-timeline"].forEach(function (id) {
+      var box = $(id);
+      if (!box) { return; }
+      var st = boxScrollState(box);
+      // 用户滚动 ⇒ 更新「是否贴底」。程序化滚动触发的 scroll 也会走到这里，
+      // 但结果与程序化的意图一致（滚到底=贴底、回原位=回看），不会打架。
+      box.addEventListener("scroll", function () {
+        if (!box.clientHeight) { return; }
+        st.top = box.scrollTop;
+        st.stick = !userScrollingBack(box);
+        st.valid = true;
+      });
+      // 图片后加载把高度撑大：贴底时重新贴底，别把视图顶在半路
+      box.addEventListener("load", function (event) {
+        if (event.target && event.target.tagName === "IMG"
+            && st.stick && !document.hidden && box.clientHeight) {
+          box.scrollTop = box.scrollHeight;
+        }
+      }, true);
+      // 面板从「没布局/被藏起来」变成可见 ⇒ 补位（iframe 重建、页内切视图都走这里）
+      if (typeof ResizeObserver !== "undefined") {
+        var lastVisible = box.clientHeight > 0;
+        st.visible = lastVisible;
+        new ResizeObserver(function () {
+          var visibleNow = box.clientHeight > 0;
+          if (visibleNow && !lastVisible) { restoreAfterReveal(box); }
+          lastVisible = visibleNow;
+          st.visible = visibleNow;
+        }).observe(box);
+      }
+    });
+    document.addEventListener("visibilitychange", function () {
+      if (document.hidden) { return; }
+      ["timeline", "private-timeline"].forEach(function (id) {
+        var box = $(id);
+        if (box && boxScrollState(box).pending) { restoreAfterReveal(box); }
+      });
+    });
   }
 
   function renderPrivate(keepScroll) {
     var box = $("private-timeline");
-    var saved = savedScrollTop(box, keepScroll);
+    var convChanged = resetScrollForConversation(
+      box, String(state.currentPeerId || "") + "::" + String(state.privateSpeaker || "")
+    );
+    // ⚠️ 隐藏期间不动滚动条（理由同 renderTimeline）：布局高度为 0 时读写的
+    //    都是假 0，回来就钉在顶端；标记 pending，由恢复回调在可见时补位。
+    //    只有「上一次也可见」才信任当前位置做快照（同上：新显示的面板默认贴底）。
+    var st = boxScrollState(box);
+    var hiddenNow = document.hidden || !box.clientHeight;
+    if (!hiddenNow && !convChanged && st.visible) { snapshotScroll(box); }
     box.innerHTML = "";
     // 标题按「对方 × 我方角色」拼，跟有没有线程无关。
     // 对方从受管 Bot / 成员池里找（私聊列表的数据源），不再依赖 state.peers。
@@ -4497,7 +4783,8 @@
     segments.forEach(function (segment, index) {
       box.appendChild(segmentElement(segment, index, "private"));
     });
-    if (saved === null) { scrollToBottom(box); } else { box.scrollTop = saved; }
+    if (hiddenNow) { st.pending = true; }
+    else { applyScrollAfterRender(box, keepScroll); }
     renderTruncateBubble("private");    // ⚠️ 任何重绘都要恢复气泡
   }
 
@@ -4533,6 +4820,9 @@
       if (data.member_pool) { state.memberPool = data.member_pool; }
       if (data.my_roles) { state.myRoles = data.my_roles; }
       if (data.managed_bots) { state.managedBots = data.managed_bots; }
+      // ⚠️ 房间「群员 → 添加」的候选来自 state.peers（上游名单），刷新时一并更新
+      //    （2026-12-01 实测：新建的宿主 Bot 在私聊对象里看得到，群员下拉却选不到）。
+      if (data.peers) { state.peers = data.peers; }
       if (data.private_threads && data.private_threads.length) {
         state.privateThreads = data.private_threads;
         state.privateTimeline = {}; // 线程快照变了，旧的重绘缓存作废
@@ -4546,8 +4836,9 @@
         ? keepSpeakerId : (roleIds.length ? roleIds[0] : "");
 
       renderPrivatePeers();
-      renderPrivateSpeaker();
+      renderMyRoles();
       renderPrivate();
+      renderMembers();          // 群员下拉的候选（state.peers）也变了 ⇒ 重建添加组件
       renderPrivateTurnState();
       // ⚠️ 真模式下私聊线程要单独拉（bootstrap 的 private_threads 是懒加载空表）
       state.privateTimeline = {};
@@ -4571,9 +4862,10 @@
       var full = memberById(managed.peer_member_id) || {};
       return {
         member_id: managed.peer_member_id,
-        display_name: managed.peer_name || full.display_name || managed.bot_name || "未命名 Bot",
+        display_name: full.display_name || managed.peer_name || managed.bot_name || "未命名 Bot",
         bot_name: managed.bot_name || "",
-        avatar: full.avatar || "🤖",
+        // 头像以解析后的成员池为准（配置名 + 磁盘原图）；轮询带回来的新值兜底
+        avatar: full.avatar || managed.avatar || "🤖",
         status: managed.status || full.status || "",
         last: lastChatTime(managed.peer_member_id)
       };
@@ -4610,7 +4902,7 @@
       name.textContent = peer.display_name;
       var sub = document.createElement("div");
       sub.className = "member-sub";
-      sub.textContent = peer.last ? ("最近聊于 " + peer.last) : (peer.bot_name || "私聊对象");
+      sub.textContent = peer.bot_name || "私聊对象";
       text.appendChild(name);
       text.appendChild(sub);
       li.appendChild(text);
@@ -4619,6 +4911,17 @@
       if (!unavailable) {
         li.onclick = function () { switchPeer(peer.member_id); };
       }
+      // 重置数据：只清它留在聊天室里的数据，Bot 仍留在私聊对象名单里，随时能加回群聊
+      var purge = document.createElement("button");
+      purge.type = "button";
+      purge.className = "icon-btn";
+      purge.textContent = "重置数据";
+      purge.title = "清掉这个 Bot 在聊天室留下的数据，它仍会留在私聊对象名单";
+      purge.onclick = function (event) {
+        event.stopPropagation();   // 别触发整行的「切到这个私聊」
+        startCleanup(peer.member_id, peer.display_name);
+      };
+      li.appendChild(purge);
       box.appendChild(li);
     });
     updateWindowDisabled();   // 私聊对象列表变化后同步「聊天 + 消息发送」窗口禁用态
@@ -4637,7 +4940,15 @@
     }
     var composerP = $("composer-private");
     if (composerP) {
-      composerP.classList.toggle("is-disabled", !(state.managedBots || []).length);
+      // ⚠️ 私聊发送窗的整窗禁用判据（2026-11-30）：既要选了对方 Bot，
+      //    也要选了「我的角色」——没选角色时整窗灰掉，并把原先由发送按钮
+      //    弹到顶端提示栏的那句话挂到整个窗口的 title 上。
+      var noRole = !(state.myRoles || []).some(function (m) {
+        return m.member_id === state.privateSpeaker;
+      });
+      var noPeer = !(state.managedBots || []).length;
+      composerP.classList.toggle("is-disabled", noPeer || noRole);
+      composerP.title = noRole ? "先在左边「我的角色」里选择一个角色。" : "";
     }
   }
 
@@ -5223,17 +5534,17 @@
     //      mock 模式用这个 id 演本地动画。
     if (!state.currentPeerId) { showPrivateError("还没有私聊对象。"); return; }
     var thread = currentThread() || {
-      thread_id: "private_" + state.currentPeerId + "_" + ($("private-speaker").value || ""),
+      thread_id: "private_" + state.currentPeerId + "_" + (state.privateSpeaker || ""),
       peer_member_id: state.currentPeerId,
-      my_member_id: $("private-speaker").value || "",
+      my_member_id: state.privateSpeaker || "",
       segments: []
     };
 
     var text = ($("private-text").value || "").trim();
     var attach = state.privateAttach.slice();
     if (!text && !attach.length) { showPrivateError("还没写要说什么。"); return; }
-    var speakerId = $("private-speaker").value;
-    if (!speakerId) { showPrivateError("先在左边「我的角色」里加一个角色。"); return; }
+    var speakerId = state.privateSpeaker;
+    if (!speakerId) { return; }   // 没选角色 ⇒ 发送窗已整体禁用，走不到这里
     var speaker = memberById(speakerId);
 
     var button = $("submit-private");
@@ -5551,6 +5862,8 @@
       var last = segs.length ? segs[segs.length - 1] : null;
       // ⚠️ 只把「真正的角色台词」当回复：排除 F2 种子消息（插件投的中性占位，
       //    collector 通常已跳过它，这里再兜一道，避免它提前收尾）。
+      // ⚠️ 裸图也算「说完」（2026-12-01 用户拍板）：收尾判定只认「有没有 reply」，
+      //    不再藏任何「多等一会儿」的被动机制；迟到的文字说明由 8 秒兜底刷新补上。
       var hasRealReply = !!(last && (last.messages || []).some(function (m) {
         return m.kind === "reply" && m.content !== "（剧情时间已更新）";
       }));
@@ -5662,9 +5975,9 @@
     return state.currentView === "private" ? $("private-script-error") : $("script-error");
   }
 
-  // source: "user"（用户操作提示，如「已经有叫佐助的角色了」）/ "upstream"（上游错误轮询）
-  // ⚠️ 两类共用一个 DOM 节点，但**不能互相清掉**：8s 的 pollErrors 拉到空错误列表时
-  //    只清自己写的 upstream 提示，不许把用户操作提示顺手清掉（2026-11-27 修复）。
+  // source: "user"（用户操作提示，如「已经有叫佐助的角色了」）/ "upstream"（旧版上游轮询，现不再写入）
+  // ⚠️ 2026-12-01 起：这里是**纯操作反馈**，上游故障改走标题行小圆点（见 renderErrorNotice）。
+  //    且反馈是临时的——4 秒（成功）/ 8 秒（错误）后自动消失，不再挂到下一次操作。
   function setNotice(box, kind, text, source) {
     if (!box) { return; }
     box.classList.remove("err", "ok");
@@ -5673,10 +5986,16 @@
     box.title = text;
     box.dataset.noticeSource = source || "user";
     box.hidden = false;
+    if (box.__clearTimer) { clearTimeout(box.__clearTimer); }
+    box.__clearTimer = setTimeout(function () {
+      box.__clearTimer = null;
+      clearNotice(box);
+    }, kind === "ok" ? 4000 : 8000);
   }
 
   function clearNotice(box) {
     if (!box) { return; }
+    if (box.__clearTimer) { clearTimeout(box.__clearTimer); box.__clearTimer = null; }
     box.hidden = true;
     box.textContent = "";
     box.title = "";
@@ -5700,31 +6019,111 @@
     setNotice($("private-script-error"), "err", text);
   }
 
-  /* ── 上游故障摘要（按类型合并；静默后自动退出提示）────────────── */
+  /* ── 后台故障：标题行小圆点 + 点开清单（2026-12-01 重做）────────────
+     旧版把故障摘要直接写进标题行那段文字，每 8 秒轮询重写一次 ⇒
+     ① 常驻、点掉还会回来；② 顶掉「已添加 / 发送失败」这类操作反馈；
+     ③ 路径、HTTP 码这种技术串直接糊在标题上。
+     新版：标题行只留一个红色计数小圆点（有故障才出现），点开才是清单；
+     点「全部忽略（本页）」后，本页不再提示当前这批故障。 */
 
-  function renderErrorNotice() {
+  function activeErrors() {
     var all = state.errors || [];
     var cutoff = String(state.errorsDismissedThrough || "");
-    var errs = all.filter(function (item) {
+    return all.filter(function (item) {
       var lastSeen = String(item.last_seen || item.created_at || "").replace("T", " ");
       return !cutoff || lastSeen > cutoff;
     });
-    if (!errs.length) {
-      // 只清「上游故障」自己的提示，不动用户操作错误。
-      ["script-error", "private-script-error"].forEach(function (id) {
-        var box = $(id);
-        if (box && box.dataset.noticeSource === "upstream") { clearNotice(box); }
-      });
-      return;
+  }
+
+  function alertKindLabel(kind) {
+    var map = {
+      forget_failed: "删除清理",
+      llm_error: "模型调用",
+      upstream: "上游服务",
+      plugin_diag: "插件诊断"
+    };
+    return map[String(kind || "")] || (kind || "故障");
+  }
+
+  function fillAlertList(errs) {
+    var list = $("alert-list");
+    if (!list) { return; }
+    list.innerHTML = "";
+    errs.forEach(function (item) {
+      var li = document.createElement("li");
+      var meta = document.createElement("span");
+      meta.className = "alert-item-meta";
+      var stamp = String(item.last_seen || item.created_at || "").replace("T", " ");
+      meta.textContent = "[" + alertKindLabel(item.kind) + "] " + (stamp.slice(5, 16) || "");
+      li.appendChild(meta);
+      li.appendChild(document.createTextNode(String(item.text || "（没有摘要）")));
+      list.appendChild(li);
+    });
+    var title = $("alert-pop-title");
+    if (title) { title.textContent = "后台故障 · " + errs.length + " 条"; }
+  }
+
+  function positionAlertPop(bell) {
+    var pop = $("alert-pop");
+    if (!pop || !bell) { return; }
+    var r = bell.getBoundingClientRect();
+    pop.style.top = Math.round(r.bottom + 6) + "px";
+    pop.style.right = Math.max(8, Math.round(window.innerWidth - r.right)) + "px";
+  }
+
+  function openAlertPop(bell) {
+    var errs = activeErrors();
+    if (!errs.length) { return; }
+    fillAlertList(errs);
+    var pop = $("alert-pop");
+    if (!pop) { return; }
+    pop.hidden = false;
+    positionAlertPop(bell);
+  }
+
+  function closeAlertPop() {
+    var pop = $("alert-pop");
+    if (pop) { pop.hidden = true; }
+  }
+
+  function toggleAlertPop(bell) {
+    var pop = $("alert-pop");
+    if (!pop) { return; }
+    if (!pop.hidden) { closeAlertPop(); return; }
+    openAlertPop(bell);
+  }
+
+  function renderErrorNotice() {
+    var errs = activeErrors();
+    // 标题行：只更新小圆点（有故障才出现；数字=当前这批的条数）
+    ["alert-bell-group", "alert-bell-private"].forEach(function (id) {
+      var bell = $(id);
+      if (!bell) { return; }
+      if (!errs.length) {
+        bell.hidden = true;
+        bell.textContent = "";
+        bell.title = "";
+      } else {
+        bell.hidden = false;
+        bell.textContent = String(errs.length);
+        bell.title = "后台故障 " + errs.length + " 条（点击查看）";
+      }
+    });
+    // 清单开着就跟着刷新（故障可能新增/过期）
+    var pop = $("alert-pop");
+    if (pop && !pop.hidden) {
+      if (!errs.length) { closeAlertPop(); }
+      else {
+        fillAlertList(errs);
+        var bell = state.currentView === "private" ? $("alert-bell-private") : $("alert-bell-group");
+        if (bell && !bell.hidden) { positionAlertPop(bell); }
+      }
     }
-    var latest = errs[0] || {};
-    var text = latest.text || ("上游故障：" + (latest.kind || "未知错误"));
-    if (errs.length > 1) {
-      text = text + "（另有 " + (errs.length - 1) + " 类近期故障）";
-    }
-    var box = errorBox();
-    setNotice(box, "err", text, "upstream");
-    if (box) { box.title = text + "\n点击可暂时隐藏当前摘要；复发会再次提示。本次隐藏只对当前页面有效。"; }
+    // 旧版会把「上游故障」写进标题行文字：这里兜底清掉残留，升级后不会再写。
+    ["script-error", "private-script-error"].forEach(function (id) {
+      var box = $(id);
+      if (box && box.dataset.noticeSource === "upstream") { clearNotice(box); }
+    });
   }
 
   function dismissErrorsForPage() {
@@ -5735,6 +6134,7 @@
       if (lastSeen > latest) { latest = lastSeen; }
     });
     if (latest) { state.errorsDismissedThrough = latest; }
+    closeAlertPop();
     renderErrorNotice();
   }
 
@@ -5748,8 +6148,8 @@
     }
   }
 
-  // 轮询 Bot 可用性（2026-11-28）：恢复后可自动解禁，不用手动刷新。
-  // ⚠️ 只在状态**真的变了**才重绘 —— 避免每隔 8 秒冲掉用户在聊天窗口的滚动位置。
+  // 轮询 Bot 可用性 + 资料（2026-11-28/30）：恢复后可自动解禁，改名/换头像也自动跟上。
+  // ⚠️ 只在**真的变了**才重绘 —— 避免每隔 8 秒冲掉用户在聊天窗口的滚动位置。
   async function pollBotStatus() {
     try {
       var data = await window.maibot.query("bot_status");
@@ -5758,15 +6158,30 @@
       var changed = false;
       fresh.forEach(function (b) {
         var pid = String(b.peer_member_id || "");
+        var newName = String(b.display_name || "");
+        var newAvatar = String(b.avatar || "");
         var managed = managedBotById(pid);
+        var member = memberById(pid);
         if (managed && String(managed.status || "") !== String(b.status || "")) {
           managed.status = b.status || "";
           changed = true;
         }
-        var member = memberById(pid);
+        // 资料变化：后端已从配置/头像原图解析好，前端只比对后更新并重绘。
+        if (managed && newName && String(managed.peer_name || "") !== newName) {
+          managed.peer_name = newName; changed = true;
+        }
+        if (managed && newAvatar && String(managed.avatar || "") !== newAvatar) {
+          managed.avatar = newAvatar; changed = true;
+        }
         if (member && String(member.status || "") !== String(b.status || "")) {
           member.status = b.status || "";
           changed = true;
+        }
+        if (member && newName && String(member.display_name || "") !== newName) {
+          member.display_name = newName; changed = true;
+        }
+        if (member && newAvatar && String(member.avatar || "") !== newAvatar) {
+          member.avatar = newAvatar; changed = true;
         }
       });
       if (changed) {
@@ -5777,6 +6192,33 @@
       }
     } catch (error) {
       /* 轮询失败不打扰用户（可能是插件重载中） */
+    }
+  }
+
+  // ⚠️ **后台兜底刷新必须串行**（2026-12-01 实测根因）：
+  //    页面↔宿主的桥**同时只允许 2 个在途请求**，第 3 个直接报
+  //    「Two requests are already running」。原来这里是四个查询一起发 ⇒
+  //    errors / bot_status 占满两个槽、后面的 timeline / private_threads 每轮
+  //    都被拒，又被各自的 catch 静默吞掉 —— 表现为「刷新一直在跑，数据永远拉不回来」
+  //    （实测：私聊迟到的文字说明 10 秒就进了账本，页面却要手动刷新才显示）。
+  //    ⇒ 逐个 await：任一时刻最多 1 个在途；上一轮没跑完就跳过本轮。
+  var backgroundRefreshBusy = false;
+
+  async function runBackgroundRefresh() {
+    if (backgroundRefreshBusy) { return; }
+    backgroundRefreshBusy = true;
+    try {
+      try { await pollErrors(); } catch (error) { /* 各自兜底，别拖累后面的 */ }
+      try { await pollBotStatus(); } catch (error) { /* Bot 可用性 */ }
+      // 等待期由 pollRealBeat / pollPrivateReal 每 2s 拉，这里只兜底「收尾后」的空窗。
+      try {
+        if (!state.turn && state.currentRoomId) { await loadRoomTimeline(state.currentRoomId); }
+      } catch (error) { /* 群聊时间线 */ }
+      try {
+        if (!state.privateTurn) { await loadPrivateThreads(); }
+      } catch (error) { /* 私聊线程 */ }
+    } finally {
+      backgroundRefreshBusy = false;
     }
   }
 
@@ -5830,6 +6272,184 @@
     return null;
   }
 
+  /* ── 按 Bot 清理数据（2026-11-30）──────────────────────────────────
+     入口只在左栏「私聊对象」行（群员面板的「删除」= 退群，不放清理按钮）。
+     点一下先预检（只读），展示将删什么；确认后才启动后台任务，
+     轮询状态直到出报告。宿主 API 10 秒超时 ⇒ 执行必须异步。      */
+  var cleanupAction = null;
+  var cleanupTimer = null;
+
+  function closeCleanup() {
+    if (cleanupTimer) { clearInterval(cleanupTimer); cleanupTimer = null; }
+    cleanupAction = null;
+    var overlay = $("cleanup-overlay");
+    if (overlay) { overlay.hidden = true; }
+  }
+
+  function showCleanup(title, detail, body, onOk, okLabel, hideCancel) {
+    var overlay = $("cleanup-overlay");
+    if (!overlay) { if (onOk) { onOk(); } return; }
+    cleanupAction = onOk || null;
+    $("cleanup-title").textContent = title;
+    $("cleanup-detail").textContent = detail || "";
+    $("cleanup-body").textContent = body || "";
+    $("cleanup-ok").textContent = okLabel || "确认清理";
+    $("cleanup-ok").hidden = !onOk;
+    $("cleanup-cancel").hidden = !!hideCancel;
+    overlay.hidden = false;
+    var focusTarget = onOk ? $("cleanup-ok") : $("cleanup-cancel");
+    if (focusTarget && !focusTarget.hidden) { focusTarget.focus(); }
+  }
+
+  function initCleanup() {
+    $("cleanup-ok").onclick = function () {
+      var action = cleanupAction;
+      cleanupAction = null;
+      if (action) { action(); }
+    };
+    $("cleanup-cancel").onclick = closeCleanup;
+    $("cleanup-overlay").onclick = function (event) {
+      if (event.target === $("cleanup-overlay")) { closeCleanup(); }
+    };
+    document.addEventListener("keydown", function (event) {
+      if (event.key === "Escape" && !$("cleanup-overlay").hidden) { closeCleanup(); }
+    });
+  }
+
+  // 面向人说的话，不露表名 / 字段名 / "soft_deleted" 这类术语
+  function cleanupText(preview) {
+    var c = (preview && preview.counts) || {};
+    var n = function (key) { return typeof c[key] === "number" ? c[key] : 0; };
+    var rooms = n("ledger.room_memberships");
+    var lines = ["会清掉："];
+    var items = [
+      ["这个 Bot 在群聊里的发言", n("ledger.group_messages")],
+      ["给这个 Bot 的台词和回复", n("ledger.deliveries")],
+      ["和这个 Bot 的私聊", n("ledger.private_messages")],
+      ["这个 Bot 的记忆与摘要", n("memory.summary_paragraphs") + n("memory.checkpoints") + n("memory.episodes")],
+      ["聊天记录里关于它的内容", n("host.mai_messages") + n("host.chat_sessions") + n("main.maisaka_monitor_events")],
+      ["剧情时间线（虚构时间）", n("timeline.state")]
+    ];
+    items.forEach(function (item) {
+      if (item[1] > 0) { lines.push("· " + item[0] + "：" + item[1] + " 条"); }
+    });
+    if (rooms > 0) { lines.push("· 从 " + rooms + " 个房间里移除"); }
+    if (lines.length === 1) { lines.push("· 目前没有找到它的痕迹"); }
+    lines.push("");
+    lines.push("会留住：你的台词、旁白、其他人的发言，还有它的性格设定。");
+    lines.push("动手前会先备份，但删掉后没法撤销。");
+    lines.push("它记住的东西要等麦麦重启后才会彻底释放。");
+    return lines.join("\n");
+  }
+
+  function cleanupReportText(report) {
+    if (!report) { return "（没收到清理结果）"; }
+    var c = report.counts || {};
+    var n = function (key) { return typeof c[key] === "number" ? c[key] : 0; };
+    var lines = ["已经清掉："];
+    var items = [
+      ["群聊里的发言", n("ledger.group_messages")],
+      ["给它的台词", n("ledger.deliveries")],
+      ["和它的私聊", n("ledger.private_messages")],
+      ["它的记忆与摘要", n("memory.paragraphs_soft_deleted") + n("memory.chat_summary_checkpoints_deleted") + n("memory.episodes_deleted")],
+      ["聊天流和聊天记录", n("host.sessions_deleted") + n("main.maisaka_monitor_events")
+        // Bot 未运行时走不了宿主接口 ⇒ 直连补删的条数也计入（2026-12-01）
+        + n("main.chat_sessions") + n("main.mai_messages") + n("main.expressions")
+        + n("main.tool_records") + n("main.statistics_message_hourly") + n("main.high_frequency_terms")],
+      ["房间名单里的位置", n("ledger.room_memberships")],
+      ["剧情时间线", n("timeline.reset")]
+    ];
+    var any = false;
+    items.forEach(function (item) {
+      if (item[1] > 0) { lines.push("· " + item[0] + "：" + item[1] + " 条"); any = true; }
+    });
+    if (!any) { lines.push("· 本来就没有它的痕迹，不用删"); }
+    lines.push("");
+    var backup = report.backup || {};
+    var paths = backup.paths || [];
+    if (paths.length) {
+      var folder = paths[0].replace(/\\/g, "/").replace(/\/[^\/]+$/, "");
+      lines.push("清之前的数据已备份到：" + folder);
+    }
+    if ((report.errors || []).length) {
+      lines.push("");
+      lines.push("还有这些没清干净，可以照着报错处理：" + report.errors.join("；"));
+    }
+    lines.push("");
+    lines.push("· 它记住的东西要等麦麦重启后才会彻底释放。");
+    lines.push("· 别人记得它的部分是别人自己的记忆，没有动，免得误删。");
+    return lines.join("\n");
+  }
+
+  function startCleanup(memberId, displayName) {
+    showError("");
+    window.maibot.query("cleanup_status", {}).catch(function () {}); // 预热（无害）
+    window.maibot.action("cleanup_preview", { member_id: memberId }).then(function (preview) {
+      var failure = businessError(preview);
+      if (failure) { showError("预检失败：" + failure); return; }
+      if (!preview.ok) {
+        showError("预检失败：" + ((preview.errors || []).join("；") || "未知错误"));
+        return;
+      }
+      showCleanup(
+        "清理「" + displayName + "」在聊天室的全部数据？",
+        "这个 Bot 会从所有房间和私聊名单移除；它的发言、投递、会话消息与会话记忆会被清掉。"
+        + "我的台词、其他 Bot 的发言和它的人格都不动。",
+        cleanupText(preview),
+        function () { runCleanup(memberId, displayName); },
+        "确认清理"
+      );
+    }).catch(function (error) { showError("预检失败：" + error.message); });
+  }
+
+  function runCleanup(memberId, displayName) {
+    window.maibot.action("cleanup_bot", { member_id: memberId, confirm: true })
+      .then(function (result) {
+        var failure = businessError(result);
+        if (failure) { showError("清理启动失败：" + failure); return; }
+        var taskId = result.task_id;
+        showCleanup("正在清理「" + displayName + "」…", "别急，正在收拾它的东西。", "正在动手…", null);
+        var ticks = 0;
+        cleanupTimer = setInterval(function () {
+          ticks += 1;
+          window.maibot.query("cleanup_status", { task_id: taskId }).then(function (status) {
+            var err = businessError(status);
+            if (err) { closeCleanup(); showError("查询清理状态失败：" + err); return; }
+            if (status.state === "done" || status.state === "failed") {
+              closeCleanup();
+              var okDone = !!status.ok_done;
+              showCleanup(
+                (okDone ? "清理完成：" : "清理未完全成功：") + displayName,
+                okDone ? "它现在跟没来过聊天室一样。" : "有些内容没清掉，可以照着下面的提示处理。",
+                cleanupReportText(status.report || { errors: [status.error || ""] }),
+                closeCleanup, "确认", true
+              );
+              // 名单可能变了（重置后 Bot 退出房间但保留在候选池）⇒ 重拉 bootstrap
+              // 刷新 state.peers / state.rooms，否则添加下拉还是旧数据。
+              window.maibot.query("bootstrap").then(function (fresh) {
+                state.peers = fresh.peers || state.peers;
+                state.rooms = fresh.rooms || state.rooms;
+                state.managedBots = fresh.managed_bots || state.managedBots;
+                renderMembers();
+                renderPrivatePeers();
+              }).catch(function () { /* 刷新失败不覆盖当前视图 */ });
+              return;
+            }
+            var stage = String(status.progress || "");
+            var friendly = stage.indexOf("备份") >= 0 ? "正在备份它的聊天记录…"
+              : stage.indexOf("名单") >= 0 ? "正在把它移出房间和私聊名单…"
+              : stage.indexOf("清理数据") >= 0 ? "正在清理它的发言和记忆…"
+              : stage.indexOf("完成") >= 0 || stage.indexOf("失败") >= 0 ? "快好了…"
+              : "正在收拾它的东西…";
+            $("cleanup-body").textContent = friendly;
+          }).catch(function (error) {
+            // 轮询失败不打扰（插件可能正在重载），超时后收手
+            if (ticks > 120) { closeCleanup(); showError("清理状态查询超时：" + error.message); }
+          });
+        }, 2000);
+      }).catch(function (error) { showError("清理启动失败：" + error.message); });
+  }
+
   /* ── 视图切换 ─────────────────────────────────────────── */
 
   function switchView(view) {
@@ -5858,7 +6478,7 @@
       renderPrivate();
       renderPrivatePeers();
       renderMyRoles();
-      renderPrivateSpeaker();
+      renderMyRoles();
       renderPrivateTurnState();
     }
   }
@@ -5867,6 +6487,7 @@
 
   function bindEvents() {
     initConfirm();
+    initCleanup();
     // 群聊/私聊 拨片现在在两个视图的标题栏里各有一份，用事件委托统一处理
     document.addEventListener("click", function (event) {
       var target = event.target.closest(".viewtab");
@@ -5892,13 +6513,6 @@
       event.preventDefault();
       submitPrivate();
     };
-    $("private-speaker").onchange = function (event) {
-      state.privateSpeaker = event.target.value;
-      renderPrivatePeers(); // 按新角色重新排「最近聊过」的顺序
-      renderPrivate();
-      renderPrivateTurnState();
-      updateSubmitButtons(); // 换角色 ⇒ 换了一对，禁用跟着重算
-    };
     $("submit-beat").onclick = submitBeat;
     bindAttachPicker();   // 用户发图（2026-11-29）：「发送图片」按钮 + 多选文件
     bindScriptAttachPicker();   // 剧行发图（2026-11-29）：行「插入图片」图标按钮
@@ -5908,16 +6522,37 @@
     $("memory-notice-close").onclick = function () { $("memory-notice").hidden = true; };
     $("submit-private").onclick = submitPrivate;
     $("stop-private-turn").onclick = stopPrivateTurn;
-    $("script-error").onclick = function () {
-      var box = $("script-error");
-      if (box && box.dataset.noticeSource === "upstream") { dismissErrorsForPage(); }
-      else { clearError(); }
-    };
-    $("private-script-error").onclick = function () {
-      var box = $("private-script-error");
-      if (box && box.dataset.noticeSource === "upstream") { dismissErrorsForPage(); }
-      else { clearPrivateError(); }
-    };
+    // 标题行提示现在只承载「操作反馈」：点一下就是收掉它（2026-12-01 起）
+    $("script-error").onclick = function () { clearNotice($("script-error")); };
+    $("private-script-error").onclick = function () { clearNotice($("private-script-error")); };
+
+    // 后台故障：小圆点 → 清单（2026-12-01 重做提示机制）
+    ["alert-bell-group", "alert-bell-private"].forEach(function (id) {
+      var bell = $(id);
+      if (!bell) { return; }
+      bell.onclick = function (event) {
+        event.stopPropagation();   // 别让 document 的「点外面关闭」立刻把它关掉
+        toggleAlertPop(bell);
+      };
+    });
+    $("alert-pop-close").onclick = closeAlertPop;
+    $("alert-dismiss").onclick = dismissErrorsForPage;
+    document.addEventListener("click", function (event) {
+      var pop = $("alert-pop");
+      if (!pop || pop.hidden) { return; }
+      if (pop.contains(event.target)) { return; }
+      if (event.target.closest && event.target.closest(".alert-bell")) { return; }
+      closeAlertPop();
+    });
+    document.addEventListener("keydown", function (event) {
+      if (event.key === "Escape") { closeAlertPop(); }
+    });
+    window.addEventListener("resize", function () {
+      var pop = $("alert-pop");
+      if (!pop || pop.hidden) { return; }
+      var bell = state.currentView === "private" ? $("alert-bell-private") : $("alert-bell-group");
+      if (bell) { positionAlertPop(bell); }
+    });
   }
 
   function applyContext(context) {
@@ -5929,6 +6564,7 @@
 
   async function boot() {
     bindEvents();
+    installScrollRestore();   // 隐藏期间渲染过的窗口，重新可见时恢复滚动位置
     try {
       var data = await window.maibot.query("bootstrap");
       state.version = data.version || "";
@@ -5997,7 +6633,7 @@
       renderSpeakerChecks();
       updateTurnHint();
       renderScriptRows();
-      renderPrivateSpeaker();
+      renderMyRoles();
       renderTimeline();
       renderPrivate();
       renderPrivatePeers();
@@ -6016,13 +6652,10 @@
       //    宽限期捞到的迟到回复靠它自动显示，不再依赖用户手动切房间/刷新。
       //    loadRoomTimeline 幂等（按 message_id 去重、失败保留旧内容），重绘安全。
       if (state.errorTimer) { clearInterval(state.errorTimer); }
-      state.errorTimer = setInterval(function () {
-        pollErrors();
-        pollBotStatus();   // Bot 可用性：恢复后自动解禁（仅状态变化时才重绘）
-        // 等待期由 pollRealBeat 每 2s 拉，这里只兜底「收尾后」的空窗；
-        // 15s 一次避免跟 worker 的插件→宿主 RPC 抢 IPC 通道（实测重叠会超时）。
-        if (!state.turn && state.currentRoomId) { loadRoomTimeline(state.currentRoomId); }
-      }, 8000);
+      // ⚠️ 每 8 秒一次、**串行执行**（见 runBackgroundRefresh 注释：页面桥同时
+      //    只允许 2 个在途请求，并发发多个查询会被静默拒掉）。兜底「收尾后」的
+      //    空窗：迟到的回复/文字说明靠它自动显示，不必手动刷新页面。
+      state.errorTimer = setInterval(runBackgroundRefresh, 8000);
     } catch (error) {
       showError("读取初始假数据失败：" + error.message);
     }

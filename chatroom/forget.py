@@ -26,6 +26,9 @@
 **失败处理**：**不抛异常吞掉**——每个库/每张表的失败都记进 errors 列表返回，
 由调用方写 ledger.report_error（前端提示栏可见）+ 插件 logger。
 "静默假装成功"是最不能接受的。
+⚠️ 例外（2026-12-01）：**库文件不存在记 warning、不算失败** —— 没有库就说明这个
+Bot 没有可忘的数据（新建但从未运行过），不是错误；按 error 报会让兜底提示栏
+对一次正常删除持续飘假警。
 
 **纯逻辑模块**：只依赖标准库 sqlite3 / pathlib ⇒ 可离线单测（传临时库路径）。
 """
@@ -59,6 +62,15 @@ IDENTITY_TABLES = (
 
 #: 内容层要软删的表（都有 is_deleted/deleted_at，宿主检索认这个标记）
 CONTENT_TABLES = ("paragraphs", "entities", "relations")
+
+#: 会话级附属表（与宿主 `DELETE /api/chat/sessions/{sid}` 覆盖的一致）。
+#: 停着的 Bot 走不了宿主 HTTP 路由 ⇒ 在这里按 session_id 直接删，补齐残渣。
+SESSION_SCOPED_TABLES = (
+    ("expressions", "session_id"),
+    ("tool_records", "session_id"),
+    ("statistics_message_hourly", "chat_id"),
+    ("high_frequency_terms", "chat_id"),
+)
 
 #: 删除原因（写进 deletion_reason，方便事后审计）
 DELETE_REASON = "chatroom:forget_role"
@@ -181,6 +193,17 @@ def _delete_identity(
         elif table == "mai_messages" and "user_id" in cols:
             cur = conn.execute("DELETE FROM mai_messages WHERE user_id=?", (user_id,))
             counts[table] = int(cur.rowcount or 0)
+    # ⚠️ 会话级附属表（2026-12-01 补）：宿主「删聊天流」路由会清这几张表，但它要求
+    #    **Bot 在运行**；停着的 Bot 走不了 HTTP ⇒ 只能在这里按 session_id 直接删，
+    #    否则「彻底遗忘」在停着的 Bot 上会留残渣（用户口径：删不干净不如不删）。
+    if session_id:
+        for table, col in SESSION_SCOPED_TABLES:
+            if not _table_exists(conn, table):
+                continue
+            if col not in _columns(conn, table):
+                continue
+            cur = conn.execute(f'DELETE FROM "{table}" WHERE "{col}"=?', (session_id,))
+            counts[table] = int(cur.rowcount or 0)
     return counts
 
 
@@ -208,20 +231,24 @@ def forget_account(
         "memory_db": str(memory_db), "main_db": str(main_db),
     }
 
-    def _open(path: Path, errors: List[str]) -> Optional[sqlite3.Connection]:
+    def _open(path: Path, result: Dict[str, Any]) -> Optional[sqlite3.Connection]:
         if not path.is_file():
-            errors.append(f"库文件不存在：{path}")
+            # ⚠️ 库文件不存在 = **这个 Bot 本来就没有可忘的东西**（例如新建但从未
+            #    运行过的实例，data/ 下两张库都没有）⇒ 属于「无事可做」，记 warning。
+            #    原来按 error 报 ⇒ 删一个角色就飘「彻底遗忘失败」的假警（2026-12-01
+            #    用户实测：兜底提示栏一直报错，其实一号那边已删干净）。
+            result["warnings"].append(f"库文件不存在（跳过，无数据可忘）：{path}")
             return None
         try:
             conn = sqlite3.connect(str(path), timeout=5.0)
             conn.row_factory = sqlite3.Row
             return conn
         except sqlite3.Error as exc:
-            errors.append(f"打开库失败 {path}: {exc}")
+            result["errors"].append(f"打开库失败 {path}: {exc}")
             return None
 
     # ① 长期记忆库：内容层软删 + 画像层物理删
-    conn = _open(memory_db, result["errors"])
+    conn = _open(memory_db, result)
     if conn is not None:
         try:
             result["counts"]["memory"] = _soft_delete_content(conn, aliases, reason)
@@ -237,7 +264,7 @@ def forget_account(
             conn.close()
 
     # ② 主库：身份/会话物理删
-    conn = _open(main_db, result["errors"])
+    conn = _open(main_db, result)
     if conn is not None:
         try:
             result["counts"]["identity"] = _delete_identity(

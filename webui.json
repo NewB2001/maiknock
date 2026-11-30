@@ -18,8 +18,28 @@
         "bootstrap": {
           "api": "shell_bootstrap"
         },
+        "bot_status": {
+          "api": "shell_bot_status"
+        },
         "story_now": {
-          "api": "shell_story_now"
+          "api": "shell_story_now",
+          "parameters": {
+            "room_id": {
+              "type": "string",
+              "required": false,
+              "max_length": 64
+            },
+            "peer_member_id": {
+              "type": "string",
+              "required": false,
+              "max_length": 64
+            },
+            "my_member_id": {
+              "type": "string",
+              "required": false,
+              "max_length": 64
+            }
+          }
         },
         "errors": {
           "api": "shell_errors"
@@ -79,6 +99,16 @@
               "type": "string",
               "required": false,
               "max_length": 16
+            }
+          }
+        },
+        "cleanup_status": {
+          "api": "shell_cleanup_status",
+          "parameters": {
+            "task_id": {
+              "type": "string",
+              "required": false,
+              "max_length": 64
             }
           }
         }
@@ -528,6 +558,30 @@
               "type": "string",
               "required": false,
               "max_length": 128
+            }
+          }
+        },
+        "cleanup_preview": {
+          "api": "shell_cleanup_preview",
+          "parameters": {
+            "member_id": {
+              "type": "string",
+              "required": true,
+              "max_length": 64
+            }
+          }
+        },
+        "cleanup_bot": {
+          "api": "shell_cleanup_bot",
+          "parameters": {
+            "member_id": {
+              "type": "string",
+              "required": true,
+              "max_length": 64
+            },
+            "confirm": {
+              "type": "boolean",
+              "required": true
             }
           }
         }

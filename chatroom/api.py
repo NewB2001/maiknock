@@ -88,13 +88,28 @@ class ChatroomApiMixin:
         """一次性拉取页面需要的全部初始假数据。"""
         return await self._svc_call("shell_bootstrap", )
 
-    @API("shell_story_now", description="时光机锚点：读取 /mk now 的当前剧情时间", version="1")
-    async def shell_story_now(self) -> Dict[str, Any]:
-        """时光机的「当前剧情线」锚点。
+    @API(
+        "shell_story_now",
+        description="时光机锚点：读取某个聊天流（房间/私聊）的当前剧情时间",
+        # ⚠️ 版本必须保持 "1"：webui.json 的 story_now 静态声明不带版本号，
+        #    宿主默认按 <名字>@1 找；提到 @2 会 E_BAD_PAYLOAD、整个插件启动失败
+    #    （2026-11-30 实机踩过）。新增可选参数不构成破坏性变更，不升版本。
+        version="1",
+    )
+    async def shell_story_now(
+        self,
+        room_id: str = "",
+        peer_member_id: str = "",
+        my_member_id: str = "",
+    ) -> Dict[str, Any]:
+        """时光机的「当前剧情线」锚点（2026-11-30 起按聊天流隔离）。
 
-        ⚠️ 直接读麦麦敲门自己的时间线状态（``_load_timeline``）—— 与用户敲
-        ``/mk now`` 看到的故事时间**同源**，不是另存一份。
-        未启用（MODE_OFF）时故事时间=现实时间，照常返回一个可用锚点。
+        ⚠️ 房间与私聊各有各的时间线账本：
+        - 带 ``room_id`` ⇒ 读那个房间（虚拟群）的流；
+        - 带 ``peer_member_id``(+``my_member_id``) ⇒ 读那条私聊专属流
+          （会话按「我方角色」账号算，与投递侧同口径）；
+        - 什么都不带（旧版页面）⇒ 认不出流，按「未启用」返回现实时间。
+        时间线状态与用户敲 ``/mk now`` 看到的**同源**，不是另存一份。
         """
         import sys as _sys
         import time as _time
@@ -102,7 +117,8 @@ class ChatroomApiMixin:
             # plugin.py 已按文件路径加载好 timeline 模块并注册进 sys.modules
             # （见 plugin.py 顶部加载逻辑）—— 复用同一份，避免第二份状态口径。
             _tl = _sys.modules.get("maiknock_timeline")
-            state = self._load_timeline()          # type: ignore[attr-defined]
+            sid = self._svc()._stream_session_id(room_id, peer_member_id, my_member_id)
+            state = self._load_timeline(sid)          # type: ignore[attr-defined]
             if state is not None and _tl is not None:
                 now = _time.time()
                 return {
@@ -466,4 +482,31 @@ class ChatroomApiMixin:
     async def shell_bot_status(self) -> Dict[str, Any]:
         """返回每个受管 Bot 的状态 / available（页面 8 秒轮询一次，自动解禁）。"""
         return await self._svc_call("shell_bot_status")
+
+    @API(
+        "shell_cleanup_preview",
+        description="按 Bot 清理数据的只读预检：展示将删什么，不写任何数据",
+        version="1",
+    )
+    async def shell_cleanup_preview(self, member_id: str) -> Dict[str, Any]:
+        """预检某个 Bot 在聊天室里的数据分布（只读）。"""
+        return await self._svc_call("shell_cleanup_preview", member_id)
+
+    @API(
+        "shell_cleanup_bot",
+        description="启动按 Bot 清理的后台任务（需 confirm=true），返回 task_id",
+        version="1",
+    )
+    async def shell_cleanup_bot(self, member_id: str, confirm: bool = False) -> Dict[str, Any]:
+        """启动清理任务；宿主 10 秒超时内只返回 task_id，进度靠状态轮询。"""
+        return await self._svc_call("shell_cleanup_bot", member_id, confirm=confirm)
+
+    @API(
+        "shell_cleanup_status",
+        description="轮询按 Bot 清理任务的进度与最终报告",
+        version="1",
+    )
+    async def shell_cleanup_status(self, task_id: str = "") -> Dict[str, Any]:
+        """查清理任务状态；task_id 为空列出最近任务摘要。"""
+        return await self._svc_call("shell_cleanup_status", task_id)
 

@@ -10,7 +10,10 @@
 ③ 画像层/身份层物理删干净；
 ④ 幂等：重复执行是空操作，不报错（两个 Bot 实例都触发也无害）；
 ⑤ dry_run 不落盘；
-⑥ 库文件缺失/表结构异常 ⇒ errors 里有明确原因（不静默假装成功）。
+⑥ **库文件缺失 = 没有可忘的数据 ⇒ warning，不算失败**（2026-12-01：新建但从未
+   运行的 Bot 两张库都没有，原来按 error 报会让提示栏飘假警）；其他失败仍进 errors；
+⑦ 停着的 Bot 走不了宿主删会话接口 ⇒ 会话级表（expressions/tool_records/
+   统计/高频词）由 forget 直接按 session_id 删；cleanup 的直连补删同样覆盖。
 """
 from __future__ import annotations
 
@@ -99,11 +102,21 @@ def make_main_db(path: Path) -> None:
         CREATE TABLE person_info (id INTEGER PRIMARY KEY, person_id TEXT, platform TEXT, user_id TEXT, user_nickname TEXT);
         CREATE TABLE chat_sessions (id INTEGER PRIMARY KEY, session_id TEXT, platform TEXT, user_id TEXT);
         CREATE TABLE mai_messages (id INTEGER PRIMARY KEY, message_id TEXT, session_id TEXT, user_id TEXT, processed_plain_text TEXT);
+        CREATE TABLE expressions (id INTEGER PRIMARY KEY, session_id TEXT, style TEXT);
+        CREATE TABLE tool_records (id INTEGER PRIMARY KEY, session_id TEXT, tool_name TEXT);
+        CREATE TABLE statistics_message_hourly (id INTEGER PRIMARY KEY, chat_id TEXT, message_count INTEGER);
+        CREATE TABLE high_frequency_terms (id INTEGER PRIMARY KEY, chat_id TEXT, term TEXT);
         """
     )
     conn.execute("INSERT INTO person_info VALUES (?,?,?,?,?)", (1, "pid1", "webui", "user.naruto", "鸣人"))
     conn.execute("INSERT INTO chat_sessions VALUES (?,?,?,?)", (1, "sid1", "webui", "user.naruto"))
     conn.execute("INSERT INTO mai_messages VALUES (?,?,?,?,?)", (1, "m1", "sid1", "user.naruto", "你好"))
+    # 会话级附属表：一条属于 sid1（要删），一条属于 other（不能误伤）
+    conn.execute("INSERT INTO expressions VALUES (?,?,?)", (1, "sid1", "x"))
+    conn.execute("INSERT INTO expressions VALUES (?,?,?)", (2, "other", "y"))
+    conn.execute("INSERT INTO tool_records VALUES (?,?,?)", (1, "sid1", "t1"))
+    conn.execute("INSERT INTO statistics_message_hourly VALUES (?,?,?)", (1, "sid1", 5))
+    conn.execute("INSERT INTO high_frequency_terms VALUES (?,?,?)", (1, "sid1", "拉面"))
     conn.commit()
     conn.close()
 
@@ -138,6 +151,17 @@ def main() -> int:
         check("person_info 物理删", c.execute("SELECT count(*) FROM person_info").fetchone()[0] == 0)
         check("chat_sessions 物理删", c.execute("SELECT count(*) FROM chat_sessions").fetchone()[0] == 0)
         check("mai_messages 物理删", c.execute("SELECT count(*) FROM mai_messages").fetchone()[0] == 0)
+        # ⚠️ 2026-12-01：停着的 Bot 走不了宿主删会话接口 ⇒ 这几张会话级表必须在这里删
+        check("expressions 按会话删", c.execute(
+            "SELECT count(*) FROM expressions WHERE session_id='sid1'").fetchone()[0] == 0)
+        check("expressions 不误伤别的会话", c.execute(
+            "SELECT count(*) FROM expressions WHERE session_id='other'").fetchone()[0] == 1)
+        check("tool_records 按会话删", c.execute(
+            "SELECT count(*) FROM tool_records WHERE session_id='sid1'").fetchone()[0] == 0)
+        check("statistics_message_hourly 按会话删", c.execute(
+            "SELECT count(*) FROM statistics_message_hourly WHERE chat_id='sid1'").fetchone()[0] == 0)
+        check("high_frequency_terms 按会话删", c.execute(
+            "SELECT count(*) FROM high_frequency_terms WHERE chat_id='sid1'").fetchone()[0] == 0)
         c.close()
 
         print("== 2. 幂等：重复执行不报错 ==")
@@ -165,7 +189,7 @@ def main() -> int:
               c.execute("SELECT count(*) FROM paragraphs WHERE is_deleted=0").fetchone()[0] == 3)
         c.close()
 
-    print("== 4. 失败留痕：缺库/缺字段 ==")
+    print("== 4. 缺库 = 「无数据可忘」：记 warning，不算失败 ==")
     with tempfile.TemporaryDirectory() as tmp:
         md = Path(tmp) / "none.db"
         bd = Path(tmp) / "MaiBot.db"
@@ -174,10 +198,35 @@ def main() -> int:
             memory_db=md, main_db=bd, person_id="pid1", user_id="user.naruto",
             session_id="sid1", aliases=["鸣人"],
         )
-        check("缺库时 ok=False", not res["ok"])
-        check("缺库时有明确错误", any("库文件不存在" in e for e in res["errors"]), f"{res['errors']}")
+        # ⚠️ 2026-12-01 用户实测：新建但从未运行的 Bot 没有这两张库，
+        #    原来按 error 报 ⇒ 删角色后顶部提示栏一直飘「彻底遗忘失败」的假警。
+        check("缺库仍算成功（没有可忘的数据）", res["ok"], f"{res['errors']}")
+        check("缺库记 warning 且说明跳过",
+              any("库文件不存在" in w for w in res["warnings"]), f"{res['warnings']}")
+        check("缺库不再进 errors", not res["errors"], f"{res['errors']}")
 
-    print("== 5. 多实例遍历 ==")
+    print("== 5. 直连补删（Bot 未运行时，宿主接口用不了）==")
+    with tempfile.TemporaryDirectory() as tmp:
+        from chatroom.cleanup import purge_sessions_direct  # noqa: PLC0415
+
+        bd = Path(tmp) / "MaiBot.db"
+        make_main_db(bd)
+        res = purge_sessions_direct(bd, ["sid1"])
+        check("直连补删成功", res["ok"], f"{res['errors']}")
+        c = sqlite3.connect(str(bd))
+        check("chat_sessions 已删", c.execute(
+            "SELECT count(*) FROM chat_sessions WHERE session_id='sid1'").fetchone()[0] == 0)
+        check("mai_messages 已删", c.execute(
+            "SELECT count(*) FROM mai_messages WHERE session_id='sid1'").fetchone()[0] == 0)
+        check("expressions 已删", c.execute(
+            "SELECT count(*) FROM expressions WHERE session_id='sid1'").fetchone()[0] == 0)
+        check("别的会话不受影响", c.execute(
+            "SELECT count(*) FROM expressions WHERE session_id='other'").fetchone()[0] == 1)
+        c.close()
+        res2 = purge_sessions_direct(Path(tmp) / "nope.db", ["sid1"])
+        check("库不存在 ⇒ 空操作不报错", res2["ok"] and not res2["counts"], str(res2))
+
+    print("== 6. 多实例遍历 ==")
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         for name in ("bot1", "bot2"):

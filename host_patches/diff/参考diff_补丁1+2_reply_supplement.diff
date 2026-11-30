@@ -1,0 +1,43 @@
+--- whl/src/maisaka/reply_supplement.py	2026-11-29 08:20:18.000000000 +0800
++++ target/reply_supplement.py	2026-12-01 00:58:06.655955557 +0800
+@@ -139,12 +139,24 @@
+         return matches[0]
+ 
+     def inventory(self) -> Dict[str, Any]:
++        # [MaiKnock 宿主补丁 2] 资源清单与输出 schema 同构。
++        # 原实现给的是 {"source": ..., "indices": [0,1,2,...]}，但 PictureNode / EmojiNode
++        # 的输出字段是 index（单个 int），且 model_config 为 extra="forbid"：
++        # 模型照抄清单输出 indices → ValidationError(parts.N.*.indices Extra inputs
++        # are not permitted) → 整轮回复失败。展开成 (source, index) 对后无此矛盾。
+         return {
+             "message_ids": [to_display_message_id(key) for key in self.messages],
+-            "pictures": [{"source": key if key.startswith("tool_result:") else to_display_message_id(key),
+-                          "indices": list(range(len(images)))} for key, images in self.pictures.items()],
+-            "context_emojis": [{"source": to_display_message_id(key), "indices": list(range(len(emojis)))}
+-                               for key, emojis in self.context_emojis.items()],
++            "pictures": [
++                {"source": key if key.startswith("tool_result:") else to_display_message_id(key),
++                 "index": index}
++                for key, images in self.pictures.items()
++                for index in range(len(images))
++            ],
++            "context_emojis": [
++                {"source": to_display_message_id(key), "index": index}
++                for key, emojis in self.context_emojis.items()
++                for index in range(len(emojis))
++            ],
+             "allow_at": self.allow_at,
+         }
+ 
+@@ -273,6 +285,11 @@
+ 
+     def build_request() -> Union[ResponseRequest, ACPPlannerSnapshot]:
+         request = snapshot.request.detached_snapshot()
++        # [MaiKnock 宿主补丁 1] 补充器只应输出 JSON，剥离 Planner 的工具声明。
++        # 原逻辑：请求继承 Planner 的 tools，模型偶发误调 stop/wait，触发
++        # 「回复补充器不得调用工具」ValueError，导致整条回复被丢弃。
++        if isinstance(request, ResponseRequest):
++            request = request.copy_with(tool_options=None, tool_choice="none")
+         schema = ReplySupplementPlan.model_json_schema()
+         schema["properties"]["plugin_options"] = extension_schema
+         if voice_schema is None:

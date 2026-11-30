@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""F4 小说体风格守卫的离线单测（规格 §5 验收第 1 条）。
+"""F3 小说体风格守卫的离线单测（规格 §5 验收第 1 条）。
 
 跑法（必须用宿主解释器 3.13）：
     "C:/Users/29411/AppData/Roaming/uv/tools/maibot/Scripts/python.exe" test_style_guard.py

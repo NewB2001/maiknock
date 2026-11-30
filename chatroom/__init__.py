@@ -47,7 +47,7 @@ from . import (
     worker,
 )
 from .gateway import GatewayPool, MaimConnection, build_envelope
-from .identity import session_id_for_group, virtual_group_id
+from .identity import session_id_for_group, session_id_for_private, virtual_group_id
 from .ledger import ChatroomLedger
 from .service import ChatroomService
 from .talkvalve import TalkValve
@@ -73,6 +73,7 @@ __all__ = [
     "mock_data",
     "service",
     "session_id_for_group",
+    "session_id_for_private",
     "splitter_guard",
     "talkrules",
     "talkvalve",

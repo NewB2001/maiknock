@@ -1,0 +1,130 @@
+# -*- coding: utf-8 -*-
+"""麦麦聊天室 · 表情包「被动技能」回复扩展（2026-11-30）。
+
+**要解决的问题**：passive_replyer 模式下宿主把 `reply` 工具整个隐藏
+（`src/maisaka/builtin_tool/__init__.py:190-191`），而 `attach_emoji` 参数挂在
+reply 工具上 ⇒ Planner 看不到表情包能力，`tool_search("表情包")` 也搜不到
+（表情包不通过 deferred tool 通道暴露）⇒ 它在发言指导里写「我发不出去」，
+Replyer 照抄、补充器也不配 emoji ⇒ 用户明明准备了 66 张素材，麦麦却总说没有。
+
+**为什么不改宿主/补丁 2**：宿主有正式的 `reply_extension` 组件通道——
+补充器把已注册的扩展列进「当前可用的插件回复能力」，模型通过
+`plugin_options` 按完整名称选择。这是被动能力：模型在**任何**觉得该发表情的
+语境都可能选用，不是关键词触发。且不动宿主源码、不动补丁 2（补丁 2 剥的是
+补充器的工具调用，与本扩展的 plugin_options 编排无关）、不动分段守卫。
+
+**概率控制**：扩展的 description 明确「仅在情绪明显、确实贴合时可选，
+不要每句都发」；宿主补充器 prompt 本身也有「不要为了丰富内容强行发表情」的
+克制条款 ⇒ 自然频率，不是 100%。
+
+**处理阶段**：只在 `before_send` 工作——`prepare` 返回空（不注入正文要求）。
+收到补充器已编好的 messages，在末尾插入一条 emoji 消息段；表情图由
+`emoji.get_by_description` 按模型给的情绪/画面从用户素材库里挑。
+"""
+from __future__ import annotations
+
+import base64
+import logging
+from typing import Any, Dict, List
+
+from maibot_sdk import ReplyExtension
+
+_log = logging.getLogger("plugin.maiknock.webui_companion")
+
+EXT_DESCRIPTION = (
+    "在聊天室回复里自然地附带一张表情包。当你表达的情绪很明显、"
+    "或画面确实适合用表情回应时（开心、撒娇、害羞、惊讶、安慰等）可选；"
+    "仅在贴合时选用，不要每句话都发，不要为了热闹强行加。"
+    "填写你想表达的情绪或想要的画面，插件会从你的表情库里挑一张最贴切的。"
+)
+
+# 参数 schema：只给语义描述，不暴露素材编号（让模型像用「被动技能」一样用）
+PARAMETERS = {
+    "type": "object",
+    "properties": {
+        "emotion": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80,
+            "description": "想表达的情绪或语气，如「开心地撒娇」「不好意思地笑」。",
+        },
+        "content": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120,
+            "description": "想要的画面内容，如「一只害羞的小兔子」。与 emotion 至少填一个。",
+        },
+    },
+    "anyOf": [{"required": ["emotion"]}, {"required": ["content"]}],
+    "additionalProperties": False,
+}
+
+
+class ChatroomEmojiExtension:
+    """通过混入类挂到 MaiKnockPlugin（宿主用 dir(instance) 收集组件）。"""
+
+    @ReplyExtension(
+        name="chatroom_emoji",
+        description=EXT_DESCRIPTION,
+        parameters=PARAMETERS,
+        platforms=["webui"],
+        timeout_ms=15000,
+    )
+    async def reply_extension_chatroom_emoji(self, **kwargs: Any) -> Dict[str, Any]:
+        """扩展处理器：prepare 空操作；before_send 在消息末尾插入表情段。"""
+        phase = str(kwargs.get("phase") or "")
+        if phase != "before_send":
+            return {}
+        parameters = kwargs.get("parameters") or {}
+        emotion = str(parameters.get("emotion") or "").strip()
+        content = str(parameters.get("content") or "").strip()
+        if not emotion and not content:
+            return {}
+        messages = kwargs.get("messages")
+        if not isinstance(messages, list) or not messages:
+            return {}
+
+        # 走宿主现成的表情检索能力（用户 66 张素材就在里面）
+        try:
+            result = await self.ctx.call_capability(
+                "emoji.get_by_description", description=emotion or content
+            )
+        except Exception as exc:  # noqa: BLE001 - 扩展失败不能拖垮整条回复
+            _log.warning("[聊天室][表情扩展] 检索失败：%r", exc)
+            return {}
+        if not isinstance(result, dict) or not result.get("success"):
+            _log.warning("[聊天室][表情扩展] 检索返回异常：%r", result)
+            return {}
+        emoji = result.get("emoji")
+        if not isinstance(emoji, dict):
+            _log.info("[聊天室][表情扩展] 没找到贴合的表情，本次不附加")
+            return {}
+        encoded = str(emoji.get("base64") or "")
+        if not encoded:
+            return {}
+        # 校验 base64，坏数据宁可不发（宿主 validate_reply_messages 会整条拒绝）
+        try:
+            base64.b64decode(encoded, validate=True)
+        except Exception:  # noqa: BLE001
+            _log.warning("[聊天室][表情扩展] 表情 base64 无效，跳过")
+            return {}
+
+        description = str(emoji.get("description") or "表情包").strip()
+        segment = {
+            "type": "emoji",
+            "data": f"[表情包: {description}]",
+            "binary_data_base64": encoded,
+        }
+        new_messages: List[Dict[str, Any]] = [
+            dict(msg) for msg in messages if isinstance(msg, dict)
+        ]
+        if not new_messages:
+            return {}
+        # 追加到最后一条消息的段列表末尾（表情作为独立的一条跟在正文后）
+        last = new_messages[-1]
+        segments = last.get("segments")
+        if not isinstance(segments, list):
+            return {}
+        last["segments"] = list(segments) + [segment]
+        _log.info("[聊天室][表情扩展] 已附加表情：%s", description[:30])
+        return {"messages": new_messages}

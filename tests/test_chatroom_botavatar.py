@@ -115,6 +115,25 @@ def main() -> int:
         check("传新值会覆盖", bool(s3 and s3.get("avatar") == "data:image/png;base64,BBB"), f"{s3}")
         led.close()
 
+    print("== 4. 嵌套 Bot 目录（2026-11-30 新 Bot 头像不显示的真机 bug）==")
+    from chatroom import errorscan
+    with tempfile.TemporaryDirectory() as tmp:
+        ws = Path(tmp)
+        instance = ws / "bots" / "4720729eba3047d7bb326325f8b5ac04"
+        plugin_data = instance / "data" / "plugins" / "maiknock.webui_companion"
+        plugin_data.mkdir(parents=True)
+        avdir = instance / "data" / "avatar" / "internal"
+        avdir.mkdir(parents=True)
+        from PIL import Image
+        import io as _io
+        _buf = _io.BytesIO()
+        Image.new("RGB", (120, 120), (30, 180, 90)).save(_buf, format="PNG")
+        (avdir / "webui_bot_nested.png").write_bytes(_buf.getvalue())
+        root = errorscan.instance_root_from_data_dir(plugin_data)
+        check("从插件数据目录反推实例根", root is not None and root.resolve() == instance.resolve(), f"{root}")
+        uri = botavatar.load_bot_avatar(root) if root is not None else None
+        check("★ 嵌套 Bot 头像能读出", bool(uri and uri.startswith("data:image/jpeg;base64,")), f"{str(uri)[:40]}")
+
     print("\n=== 全部通过 ===" if not FAILED else f"\n=== 失败 {len(FAILED)} 项 ===")
     return 1 if FAILED else 0
 

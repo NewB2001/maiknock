@@ -2,20 +2,20 @@
 """麦麦敲门 MaiKnock —— WebUI 原生私聊伴侣插件。
 
 功能规划：
-- F1 主动私聊：静默超时后让麦麦主动开口（官方 maisaka.proactive.trigger 能力）
+- F1 麦麦找你（被动）：静默超时后让麦麦主动开口（官方 maisaka.proactive.trigger 能力）
 - F2 剧情时间线：/mk now|add|back|set 四命令，钩子改写注入给模型的「当前时间」与相对时间标注
-- F3 手动打招呼：/mk hi 立即让麦麦开口
+- F1 麦麦找你（主动）：/mk hi 立即让麦麦开口
 
 版本号单一来源：见下方 VERSION 常量（审计 A-3：此前版本号散落 6 处手动编辑——
 文档串 / config_version / 加载日志 / help / _manifest.json / config.toml，极易漂移）。
 _manifest.json 与 config.toml 无法引用 Python 常量，改由启动自检
 _check_version_consistency() 比对并告警。
 
-0.4.0（2026-11-24 已发布）：F5 消息分段管理 —— 回复字数配置 + 段落间空行。
+0.4.0（2026-11-24 已发布）：F4 消息分段管理 —— 回复字数配置 + 段落间空行。
     ⚠️ 版本号只在发布时前进，开发期小修小改不涨号（PM 2026-11-23 拍板）。
-    0.4.0 由 PM 拍板定版（2026-11-24）：F5 是面向用户的新功能（新配置项 + 新行为），
+    0.4.0 由 PM 拍板定版（2026-11-24）：F4 是面向用户的新功能（新配置项 + 新行为），
     按「体量/性质超补丁号 ⇒ 涨号」的既有判据（0.3.0 同判据）升 minor。
-    本版本含 F5 两条新行为：
+    本版本含 F4 两条新行为：
     - 功能 A 回复字数配置（新纯逻辑模块 reply_length.py + 配置节 [reply_length] 的
       「回复篇幅」下拉）：简短（60-200字）/ 适中（100-400字）/ 详细（150-600字）/ 自由，
       四档；字数下限恒为 60（用户铁律）；「自由」= 只放开字数，小说体格式、内心/动作
@@ -28,7 +28,7 @@ _check_version_consistency() 比对并告警。
 
 0.3.0（2026-11-24 已发布）：0.2.2 之后的**所有**变更统一累积在本版本。
     ⚠️ 版本号只在发布时前进，开发期小修小改不涨号（PM 2026-11-23 拍板）。
-    0.3.0 由 PM 测试收尾时拍板改定（2026-11-24：F2 命令面大改 + F4 开关真值
+    0.3.0 由 PM 测试收尾时拍板改定（2026-11-24：F2 命令面大改 + F3 开关真值
     新机制 + 两个新逻辑模块，体量远超补丁号，测试方建议采纳）。
     本版本 F2 命令面大改（PM 拍板：用户是来娱乐的，只留四条时间线命令）：
     - 四命令：/mk now=查看剧情时间（唯一入口）/ /mk add 3d [剧情提示词] /
@@ -52,7 +52,7 @@ _check_version_consistency() 比对并告警。
        「启用关闭→两开关自动隐藏/置灰」的联动 UI；运行时 enabled=false 时守卫
        整体跳过（两开关天然失效），语义等价，用文案补足依赖关系。
 
-0.3.3 变更要点（2026-11-23，PM 三条拍板：抽签网格化 + 免打扰多时段 + F4 全量生效）：
+0.3.3 变更要点（2026-11-23，PM 三条拍板：抽签网格化 + 免打扰多时段 + F3 全量生效）：
 - 抽签以 **2 分钟为步长**（偶数分钟）：与扫描节奏同网格（扫描 tick=120s），用户对 1~2 分钟
   误差无感，避免无谓的秒级粒度。⚠️ 语义澄清（PM 误以为每 2 分钟重抽）：goal 仍是**一次
   抽签落盘复用**——抽中 76 就在第 76 分钟找；没回复则触发后清空重抽。「再随机一次」
@@ -67,7 +67,7 @@ _check_version_consistency() 比对并告警。
   style_guard.managed_session/compute_session_id 保留未删（宿主升级回归对照仍有价值）。
 - 回滚备份：backups/maiknock-v033-quiet-spans-20261123/
 
-0.3.2 变更要点（2026-11-23，主动私聊节奏人性化 + F4 开关中文化，PM 四条拍板）：
+0.3.2 变更要点（2026-11-23，主动私聊节奏人性化 + F3 开关中文化，PM 四条拍板）：
 - 静默阈值改**随机区间**：silence_threshold_minutes(最早,60) + 新增 silence_threshold_max_minutes(最晚,90)。
   每次冷场在区间内抽一个「本次目标」（落盘 pstate.silence_goal_sec 复用，避免每轮重抽导致
   触发时刻分布偏向早端）；触发成功后清空重抽。不再有「60 分钟准点找」的机械感。
@@ -79,7 +79,7 @@ _check_version_consistency() 比对并告警。
 - **删除 hi_cooldown_minutes（/mk hi 冷却）**：PM 拍板「手动技能不该有冷却，我不会给自己刷屏」。
   防叠触发靠 pending 锁位 + 回读窗口（原有）；_do_proactive_trigger 的 cooldown_sec 参数保留，
   两个调用方现均传 0。
-- F4 开关中文化 + 扁平化：[style_guard.blocks] inner_enabled/action_enabled →
+- F3 开关中文化 + 扁平化：[style_guard.blocks] inner_enabled/action_enabled →
   [style_guard] 直属中文字段 `内心想法` / `动作环境`（TOML/Python/pydantic 均支持中文标识符；
   SDK extra="ignore" ⇒ 旧 blocks 节被忽略）。_f4_blocks 读新键、兼容回退旧 blocks.inner_enabled；
   _cmd_styleguard 同步。UI 不再出现英文 key 与嵌套类型行。
@@ -95,7 +95,7 @@ _check_version_consistency() 比对并告警。
   plugin-config 前端确认遵守）；所有 label/description/节 docstring 重写为大白话
 - PluginConfigBase extra="ignore"（maibot_sdk/config.py:51）⇒ 旧 config.toml 残留键被忽略不报错
 
-0.3.0 变更要点（2026-11-23，F4 小说体风格守卫 —— 规格经外部技术评审 + 逐条复核）：
+0.3.0 变更要点（2026-11-23，F3 小说体风格守卫 —— 规格经外部技术评审 + 逐条复核）：
 - 新增纯逻辑模块 style_guard.py（无 IO、无宿主依赖，可离线单测 tests/test_style_guard.py）：
   三段式契约生成（四种开关组合）、块扫描、显式内心标记转换（（内心：…）→【内心：…】，
   迁移主路径）、缺块判定、按开关删块（空正文保护）、会话识别（md5 公式镜像宿主
@@ -103,7 +103,7 @@ _check_version_consistency() 比对并告警。
 - 挂两个新 hook（F2 的两个不动）：
   * before_model_request 第二个 handler，名 `maiknock_style_guard` —— ⚠️ 同 mode/order
     下按 handler 名字母序执行（hook_dispatcher.py:358-364），r < s ⇒ 排在
-    `maiknock_replier_timeline` 之后，F2 的 strip_declarations 不会碰 F4 的 item；
+    `maiknock_replier_timeline` 之后，F2 的 strip_declarations 不会碰 F3 的 item；
     **改名即翻车**
   * after_response，名 `maiknock_style_guard_after`（⚠️ 不可与 before 同名：宿主组件表
     full_name 全局唯一，同名时 after 覆盖 before 注册条目 → 契约注入静默失效）：
@@ -188,6 +188,7 @@ _check_version_consistency() 比对并告警。
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -209,7 +210,9 @@ except ImportError:  # Python < 3.11
     except ImportError:
         tomllib = None  # type: ignore[assignment]
 
-from maibot_sdk import Command, Field, HookHandler, MaiBotPlugin, PluginConfigBase
+from maibot_sdk import (
+    Command, Field, HookHandler, MaiBotPlugin, PluginConfigBase, ReplyExtension,
+)
 # ⚠️ `HookMode` / `HookOrder` **不在 maibot_sdk 顶层导出**，只在 components 里
 from maibot_sdk.components import HookMode, HookOrder
 from pydantic import ValidationError
@@ -218,7 +221,46 @@ from pydantic import ValidationError
 # （src/plugin_runtime/runner/log_handler.py:66）——自定义名（如 "maiknock"）会绕过
 # 宿主日志管线、不走 IPC（P3，15:50 审计）。改为规范名 plugin.<plugin_id>，
 # 与 SDK ctx.logger 的命名一致（maibot_sdk/context.py:235）。
+# ⚠️ 必须定义在表情包扩展加载**之前**——它的失败兜底分支要用 logger
+#    （2026-11-30 离线测试发现：原位置在兜底分支之后，扩展一旦加载失败
+#    会 NameError: logger，把「插件照常启动」的降级设计整个打穿）。
 logger = logging.getLogger("plugin.maiknock.webui_companion")
+
+# 表情包「被动技能」回复扩展：按文件绝对路径加载（宿主 sys.path 不含插件目录，
+# 裸 import 会 ImportError —— 踩坑 66 同款；2026-11-30 实机踩过一次）。
+
+class _EmojiExtStub:
+    """扩展模块加载失败时的占位基类：插件照常启动，只是没有表情包扩展。"""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+
+
+def _load_emoji_extension():
+    """按路径加载 chatroom_emoji_ext.py，返回混入类。"""
+    import importlib.util as _iu
+    import sys as _sys
+
+    path = Path(__file__).parent / "chatroom_emoji_ext.py"
+    if not path.exists():
+        raise ImportError(f"表情扩展文件不存在：{path}")
+    spec = _iu.spec_from_file_location("maiknock_chatroom_emoji_ext", str(path))
+    if spec is None or spec.loader is None:
+        raise ImportError(f"无法为 {path} 创建 spec")
+    mod = _iu.module_from_spec(spec)
+    _sys.modules["maiknock_chatroom_emoji_ext"] = mod
+    spec.loader.exec_module(mod)
+    return mod.ChatroomEmojiExtension
+
+
+try:
+    _EMOJI_EXT_BASE = _load_emoji_extension()
+except Exception as _ext_exc:  # noqa: BLE001 - 扩展失败绝不让插件加载不了
+    _EMOJI_EXT_BASE = _EmojiExtStub
+    logger.error("[MaiKnock] 表情包扩展加载失败（插件仍可用，只是没有该扩展）：%r", _ext_exc)
+
+# Runner 的 IPC 日志白名单只放行 "plugin." / "plugin_runtime." / "_maibot_plugin_" 前缀
+# （定义已上移到表情包扩展加载之前——它的失败兜底分支要用 logger）
 
 #: replyer 侧 blob 的块起点正则（行首锚定）——
 #: ⚠️ **只能用正则**，不能用字面量 "[HH:MM:SS]"（实际是 `[16:50:07]` 这种真实时刻）。
@@ -353,7 +395,7 @@ except Exception as _mk_exc:  # noqa: BLE001
     )
 
 # ---------------------------------------------------------------------------
-# F4 小说体风格守卫：纯逻辑模块 style_guard.py（无 IO、无宿主依赖，可离线单测）
+# F3 小说体风格守卫：纯逻辑模块 style_guard.py（无 IO、无宿主依赖，可离线单测）
 #
 # ⚠️ 必须按文件路径加载（裸 `import style_guard` 会 ImportError，踩坑 66：
 #    宿主把插件**父目录**加进 sys.path，不是插件目录本身）。
@@ -361,16 +403,16 @@ except Exception as _mk_exc:  # noqa: BLE001
 #    静默降级是本项目历史上最贵的坑。
 # ---------------------------------------------------------------------------
 mk_style_guard = None
-try:  # pragma: no cover - 加载失败只降级 F4，不阻断插件其余功能
+try:  # pragma: no cover - 加载失败只降级 F3，不阻断插件其余功能
     mk_style_guard = _load_sibling("style_guard", "style_guard.py")
 except Exception as _sg_exc:  # noqa: BLE001
     mk_style_guard = None
     logger.error("[MaiKnock] F4 风格守卫模块 style_guard.py 加载失败，F4 功能不可用：%r", _sg_exc)
 
-# F5 功能 A 字数配置：纯逻辑模块 reply_length.py（全文口径+硬上限措辞，无代码截断）
+# F4 功能 A 字数配置：纯逻辑模块 reply_length.py（全文口径+硬上限措辞，无代码截断）
 # ⚠️ 按文件路径加载（裸 import 会 ImportError，踩坑 66）；R6-29：加载失败必须可见
 mk_reply_length = None
-try:  # pragma: no cover - 加载失败只降级 F5，不阻断插件其余功能
+try:  # pragma: no cover - 加载失败只降级 F4，不阻断插件其余功能
     mk_reply_length = _load_sibling("reply_length", "reply_length.py")
 except Exception as _rl_exc:  # noqa: BLE001
     mk_reply_length = None
@@ -610,7 +652,7 @@ class MaiknockConfig(PluginConfigBase):
 # ---------------------------------------------------------------------------
 
 
-class MaiKnockPlugin(_CHATROOM_BASE, MaiBotPlugin):
+class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
     """麦麦敲门 + 麦麦聊天室。
 
     ⚠️ **基类顺序有意义**：`_CHATROOM_BASE`（聊天室的 API 混入类）在前、
@@ -649,7 +691,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, MaiBotPlugin):
         self._config_invalid: bool = False
         # F-12（0.2.3 回归轮 2026-11-24 实测·P1）：宿主 config.get_plugin 返回的是
         # 它自己读文件后的**缓存段**（保留未知键、缺失新键不填默认值），且宿主
-        # watchfiles 丢变更通知时缓存陈旧是永久的 ⇒ F4 开关真值一律以原始
+        # watchfiles 丢变更通知时缓存陈旧是永久的 ⇒ F3 开关真值一律以原始
         # config.toml 为准（_effective_style_guard）。这里缓存原始文件的
         # (mtime, [style_guard] 段)，mtime 没变就复用，变了才重读
         self._f4_raw_cache: Optional[Tuple[float, Dict[str, Any]]] = None
@@ -685,6 +727,10 @@ class MaiKnockPlugin(_CHATROOM_BASE, MaiBotPlugin):
         # ⚠️ 由后台回读循环刷新 ⇒ **分段守卫的 Hook 只读这个** ——
         #    Hook 是同步的（宿主在等它返回）⇒ 不能在里面读账本（同步 SQLite 读会阻塞事件循环）
         self._chatroom_sessions_cache: Dict[str, str] = {}
+        # 「Bot 资料」（头像文件 / 本 Bot 的 bot_config.toml）的签名缓存：
+        # 心跳里比对，变了才重写账本 ⇒ 在宿主私聊窗口换头像/改名字后自动刷新（免重启）。
+        self._chatroom_profile_sig: Optional[tuple] = None
+        self._chatroom_profile_report_task: Optional[asyncio.Task] = None
 
     # ---- 生命周期（B-2：宿主只调用 on_load/on_unload/on_config_update）----
 
@@ -700,7 +746,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, MaiBotPlugin):
         except Exception as exc:  # noqa: BLE001
             logger.warning("[MaiKnock] 加载时配置自校验未能完成：%r", exc)
         # F-10/F-12：预热原始 config.toml 缓存并提前告警旧格式——
-        # F4 开关真值每次 gate 都以原始文件为准（_effective_style_guard），
+        # F3 开关真值每次 gate 都以原始文件为准（_effective_style_guard），
         # 这里只是让迁移 warning 在加载时就打出来，不等第一条消息
         self._detect_legacy_style_guard()
         self._ensure_scan_loop()
@@ -1039,6 +1085,21 @@ class MaiKnockPlugin(_CHATROOM_BASE, MaiBotPlugin):
                 continue
             group_id = str(room.get("group_id") or "") or mk_chatroom.virtual_group_id(room_id)
             out[mk_chatroom.session_id_for_group(group_id)] = room_id
+        # ⚠️ **私聊 session 只进「分段守卫」的快照，不进回读的 session→room map**：
+        #    回读把 out 的 value 当 room_id 写账本，私聊线程的正确 room_id 是
+        #    `private_<bot_member>_<my_member>`（带对方 Bot），这里拼不出；
+        #    若塞 `private_<mid>` 进去，语音/文字会被写到幽灵线程、页面看不到
+        #    （2026-11-30 实测）。⇒ 私聊 session 单独存一个集合给 Hook 用。
+        svc = getattr(self, "_chatroom", None)
+        my_roles = list(getattr(svc, "_my_role_order", []) or [])
+        member_map = getattr(svc, "_members", {}) or {}
+        private_sids: List[str] = []
+        for mid in my_roles:
+            member = member_map.get(mid) or {}
+            account = str(member.get("account") or "")
+            if account:
+                private_sids.append(mk_chatroom.session_id_for_private(account))
+        self._chatroom_private_session_ids = private_sids
         # ⚠️ **刷新快照**（Hook 只能读这个，不能碰账本）
         self._chatroom_sessions_cache = dict(out)
         # ⚠️ **维护 bot_config 的提及触发配置**（房间集合变了才写文件）：
@@ -1130,7 +1191,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, MaiBotPlugin):
     async def _chatroom_style_fixed(self) -> Optional[bool]:
         """本 Bot 的说话风格是否已按敲门侧固化。
 
-        **判定口径**：F4 小说体格式守卫在生效（``style_guard.enabled = true``）
+        **判定口径**：F3 小说体格式守卫在生效（``style_guard.enabled = true``）
         ⇒ 风格已固化；关掉 ⇒ 未固化；读不到 ⇒ 不知道（返回 None）。
 
         02 文档 8.4 第 3 条：「具体怎么判定由**敲门侧**提供结果，聊天室只认这个结果、
@@ -1151,11 +1212,61 @@ class MaiKnockPlugin(_CHATROOM_BASE, MaiBotPlugin):
             return None
         return bool(effective.get("enabled", True))
 
+    def _chatroom_instance_root(self) -> Optional[Path]:
+        """从 ``ctx.paths.data_dir`` 反推**实例根**（它其实是插件数据目录）。
+
+        ⚠️ 2026-11-30 新 Bot 头像不显示的根因：把插件数据目录当实例根传给
+        ``load_bot_avatar`` ⇒ 去找 ``<data>/plugins/<id>/data/avatar/internal``
+        （不存在）。语音回读/错误扫描早就在用 ``instance_root_from_data_dir``，
+        这里统一走同一个 helper，推导不出来才退回旧值。
+        """
+        data_dir = getattr(getattr(self.ctx, "paths", None), "data_dir", None)
+        if data_dir is None:
+            return None
+        if mk_chatroom is None:
+            return Path(data_dir)
+        try:
+            root = mk_chatroom.errorscan.instance_root_from_data_dir(Path(data_dir))
+        except Exception:  # noqa: BLE001
+            root = None
+        return root or Path(data_dir)
+
+    def _chatroom_profile_signature(self) -> Optional[tuple]:
+        """本实例「头像文件 + bot_config.toml」的签名（路径, mtime_ns, size）。
+
+        心跳里比对这个签名：变了才重写账本 ⇒ 用户在宿主私聊窗口换头像/
+        改名后，聊天室 30s 内自动跟上（无需重启 Bot）。
+        """
+        root = self._chatroom_instance_root()
+        if root is None:
+            return None
+        sig_avatar = None
+        sig_cfg = None
+        if mk_chatroom is not None:
+            try:
+                avatar = mk_chatroom.botavatar.find_bot_avatar_path(root)
+                if avatar is not None:
+                    st = avatar.stat()
+                    sig_avatar = (str(avatar), st.st_mtime_ns, st.st_size)
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("[MaiKnock][聊天室] 头像签名跳过：%r", exc)
+            try:
+                if self._chatroom_workspace is not None:
+                    cfg = mk_chatroom.hostinfo.bot_config_path(
+                        self._chatroom_workspace, self._chatroom_self_directory
+                    )
+                    st = cfg.stat()
+                    sig_cfg = (str(cfg), st.st_mtime_ns, st.st_size)
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("[MaiKnock][聊天室] 配置签名跳过：%r", exc)
+        return sig_avatar, sig_cfg
+
     def _chatroom_on_heartbeat(self) -> None:
-        """网关心跳成功 ⇒ 在账本上打卡（只刷时间戳，不碰状态/头像）。
+        """网关心跳成功 ⇒ 打卡 + 检查本 Bot 资料有没有变。
 
         页面据此判活：某 Bot 太久没打卡 ⇒ 即使账本还写着 ready、registry 也写着
         running，也当成「失联/进程崩了」⇒ 回显禁用。这是「中途停止运行」的兜底。
+        另外：头像/配置签名变化时异步重写状态行（不阻塞保活循环）。
         """
         ledger = self._chatroom_ledger
         if ledger is None or not self._chatroom_bot_id:
@@ -1164,6 +1275,18 @@ class MaiKnockPlugin(_CHATROOM_BASE, MaiBotPlugin):
             ledger.touch_bot_status(self._chatroom_bot_id)
         except Exception as exc:  # noqa: BLE001
             logger.debug("[MaiKnock][聊天室] 心跳打卡失败（忽略）：%r", exc)
+        if self._chatroom_profile_sig is None:
+            # 第一次心跳：只记基线，正常启动时的自报已经写过一次了。
+            self._chatroom_profile_sig = self._chatroom_profile_signature()
+            return
+        sig = self._chatroom_profile_signature()
+        if sig is None or sig == self._chatroom_profile_sig:
+            return
+        task = self._chatroom_profile_report_task
+        if task is not None and not task.done():
+            return
+        logger.info("[MaiKnock][聊天室] 检测到本 Bot 资料变化，重写接入状态（头像/名字）")
+        self._chatroom_profile_report_task = asyncio.create_task(self._chatroom_report_status())
 
     async def _chatroom_on_connection_change(self, connected: bool, error: str) -> None:
         """网关连通性翻转时回调（连上 / 断开各一次）。
@@ -1197,16 +1320,34 @@ class MaiKnockPlugin(_CHATROOM_BASE, MaiBotPlugin):
             status = "gateway_off"
         elif style_fixed is False:
             status = "style_unfixed"
+        # ⚠️ registry 里的实例名可能被改名（WebUI 多 Bot 管理）：每次自报都重读，
+        #    别用启动时缓存的那一版（改名后账本里永久是旧名）。
+        try:
+            if mk_chatroom is not None and self._chatroom_workspace is not None:
+                for bot in mk_chatroom.hostinfo.read_bots(self._chatroom_workspace):
+                    if str(bot.get("bot_id") or "") == self._chatroom_bot_id:
+                        self._chatroom_bot_name = str(bot.get("name") or self._chatroom_bot_name)
+                        break
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("[MaiKnock][聊天室] 刷新实例名失败（用旧值）：%r", exc)
         # ⚠️ 读本实例的 Bot 专属头像（data/avatar/internal/webui_bot_*.png）⇒
         #    写进共享账本，让中控/页面能看到**别的 Bot** 的头像
         #    （头像 uuid 只存在设置它的浏览器 localStorage 里，无法从 bot_id 推导 URL）。
         avatar = ""
+        instance_root = self._chatroom_instance_root()
         try:
-            instance_root = getattr(getattr(self.ctx, "paths", None), "data_dir", None)
-            if instance_root is not None:
-                avatar = mk_chatroom.botavatar.load_bot_avatar(Path(instance_root)) or ""
+            if instance_root is not None and mk_chatroom is not None:
+                avatar = mk_chatroom.botavatar.load_bot_avatar(instance_root) or ""
         except Exception as exc:  # noqa: BLE001
-            logger.debug("[MaiKnock][聊天室] 读 Bot 头像失败（回落默认）：%r", exc)
+            logger.warning("[MaiKnock][聊天室] 读 Bot 头像失败（回落默认）：%r", exc)
+        if not avatar and instance_root is not None and mk_chatroom is not None:
+            # 静默失效守卫：文件在却读不出来，必须留痕，不能悄悄退回 🤖。
+            try:
+                found = mk_chatroom.botavatar.find_bot_avatar_path(instance_root)
+                if found is not None:
+                    logger.warning("[MaiKnock][聊天室] 头像文件存在但读不出，回落默认：%s", found)
+            except Exception:  # noqa: BLE001
+                pass
         try:
             ledger.set_bot_status(
                 self._chatroom_bot_id,
@@ -1219,6 +1360,8 @@ class MaiKnockPlugin(_CHATROOM_BASE, MaiBotPlugin):
             )
         except Exception as exc:  # noqa: BLE001
             logger.warning("[MaiKnock][聊天室] 写接入状态失败：%r", exc)
+        # 签名以「本次已成功读到的文件」为准；写账本失败也记，避免心跳反复重写。
+        self._chatroom_profile_sig = self._chatroom_profile_signature()
 
     def _check_version_consistency(self) -> None:
         """版本号一致性自检（审计 A-3）。
@@ -1270,7 +1413,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, MaiBotPlugin):
         通知时这份缓存**陈旧是永久的**（on_config_update 不触发）。早前
         「pydantic 归一化剥掉 blocks」的判断是错的，特此更正。
 
-        ⇒ F4 开关真值不能信宿主段：``_effective_style_guard`` 每次 gate 都
+        ⇒ F3 开关真值不能信宿主段：``_effective_style_guard`` 每次 gate 都
         以原始 config.toml 为准（mtime 缓存）。本方法只负责 ①预热缓存；
         ②旧格式迁移 warning 在加载时就打，不等第一条消息。
         """
@@ -1331,6 +1474,12 @@ class MaiKnockPlugin(_CHATROOM_BASE, MaiBotPlugin):
             except Exception as exc:  # noqa: BLE001
                 logger.warning("[MaiKnock][聊天室] 停投递循环时出错：%r", exc)
             self._chatroom_worker = None
+        # 按 Bot 清理的后台任务：热重载时取消，不留孤儿继续写宿主库
+        if self._chatroom is not None:
+            try:
+                await self._chatroom.cancel_cleanup_tasks()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[MaiKnock][聊天室] 取消清理任务时出错：%r", exc)
         if self._chatroom_gateway is not None:
             try:
                 await self._chatroom_gateway.close()
@@ -1370,8 +1519,15 @@ class MaiKnockPlugin(_CHATROOM_BASE, MaiBotPlugin):
     _BINDINGS_FILE = "bindings.json"
     _RUNTIME_FILE = "runtime_state.json"
     _LEGACY_FILE = "state.json"
-    # F2 虚构时间线状态（与绑定信息、运行时状态分开存，避免互相污染）
+    # F2 虚构时间线状态（与绑定信息、运行时状态分开存，避免互相污染）。
+    # 2026-11-30 用户拍板：时间线**按聊天流隔离**——
+    #   旧的单文件 timeline.json 是全局共享的，聊天室里拨的时间会漏进
+    #   宿主私聊/群聊（2026-11-27 私聊 9 轮 query_memory 空转事故的直接诱因）。
+    #   ⇒ 新状态一律写 timelines/tl_<sha256(session_id)[:12]>.json，一流一份；
+    #   ⇒ 旧文件不再读写，首次访问时改名留档（.pre-multistream.bak）后弃用。
     _TIMELINE_FILE = "timeline.json"
+    _TIMELINE_DIR = "timelines"
+    _TIMELINE_LEGACY_SUFFIX = ".pre-multistream.bak"
 
     def _ensure_data_dir(self) -> Path:
         """优先使用宿主统一持久化目录，回退到插件目录下 data/。"""
@@ -1450,30 +1606,142 @@ class MaiKnockPlugin(_CHATROOM_BASE, MaiBotPlugin):
     def _save_state(self, state: Dict[str, Any]) -> bool:
         return self._write_json(self._BINDINGS_FILE, state)
 
-    # ---- F2 虚构时间线：状态读写 ----
+    # ---- F2 虚构时间线：状态读写（按聊天流隔离，2026-11-30）----
 
-    def _load_timeline(self):
-        """读时间线状态。
+    @staticmethod
+    def _timeline_key(session_id: str) -> str:
+        """会话标识 → 状态文件键（sha256 前 12 位）。
 
-        模块不可用（timeline.py 加载失败）或数据损坏时返回 None ——
-        F2 降级，不影响插件的其余功能。
+        session_id 恒为宿主 md5（钩子 kwargs 与命令 stream_id 同一空间）；
+        再哈希一层是防特殊字符进文件名。空标识返回空串 ⇒ 该请求不碰任何
+        状态文件（宁可 F2 不生效，也不能串到别的流——隔离的失败方向必须安全）。
+        """
+        sid = str(session_id or "").strip()
+        if not sid:
+            return ""
+        return hashlib.sha256(sid.encode("utf-8")).hexdigest()[:12]
+
+    def _abandon_legacy_timeline(self) -> None:
+        """一次性把旧的全局 timeline.json 改名弃用（进程内只做一次）。
+
+        旧文件是「所有聊天流共用一份」时代的产物，里面装的多半是最后一次
+        拨的时间（比如 2026-11-27 那条 +12h 残留）——按流隔离后它不属于
+        任何流，读它等于把旧污染复活 ⇒ 改名留档、**永不迁移**。
+        """
+        if getattr(self, "_legacy_timeline_done", False):
+            return
+        self._legacy_timeline_done = True
+        try:
+            data_dir = self._ensure_data_dir_file()
+            if data_dir is None:
+                return
+            legacy = data_dir / self._TIMELINE_FILE
+            if legacy.exists():
+                backup = legacy.with_name(legacy.name + self._TIMELINE_LEGACY_SUFFIX)
+                os.replace(legacy, backup)
+                logger.info(
+                    "[MaiKnock] 旧全局时间线已弃用改名（按流隔离升级，不迁移）：%s -> %s",
+                    legacy.name, backup.name,
+                )
+        except Exception as exc:  # noqa: BLE001
+            # 改名失败只影响「旧文件还留在原地」——按流读写不会碰它，无害
+            logger.warning("[MaiKnock] 弃用旧全局时间线失败（不影响按流时间线）：%r", exc)
+
+    def _timeline_path_for(self, session_id: str) -> Optional[Path]:
+        """某个聊天流的时间线状态文件路径；空标识返回 None。"""
+        self._abandon_legacy_timeline()
+        key = self._timeline_key(session_id)
+        if not key:
+            return None
+        data_dir = self._ensure_data_dir_file()
+        if data_dir is None:
+            return None
+        return data_dir / self._TIMELINE_DIR / f"tl_{key}.json"
+
+    def _timeline_read(self, path: Path) -> Dict[str, Any]:
+        """读时间线 JSON（损坏留证、瞬时 IO 错误保文件——与 _load_json 同纪律）。"""
+        try:
+            if path.exists():
+                return json.loads(path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            logger.warning("[MaiKnock] 时间线状态损坏，已留证：%s：%s", path.name, exc)
+            self._quarantine_corrupt(path)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MaiKnock] 时间线状态读取失败（IO 错误，保留原文件）：%s", exc)
+        return {}
+
+    def _timeline_write(self, path: Path, data: Dict[str, Any]) -> bool:
+        """原子写时间线 JSON（tmp 带 PID + os.replace，与 _write_json 同纪律）。"""
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name(f"{path.stem}.{os.getpid()}.tmp")
+            tmp.write_text(
+                json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+            os.replace(tmp, path)
+            return True
+        except Exception as exc:  # noqa: BLE001
+            logger.error("[MaiKnock] 时间线状态写入失败：%s：%r", path.name, exc)
+            return False
+
+    def _load_timeline(self, session_id: str = ""):
+        """读**某个聊天流**的时间线状态。
+
+        - 该流没设过 ⇒ 默认态（mode=off，等价「未启用」）；
+        - timeline.py 模块不可用 ⇒ None（F2 整体降级，不影响插件其余功能）。
+        ⚠️ 不再读旧全局文件——隔离的本意就是「别的流拨的时间与我无关」。
         """
         if tl is None:
             return None
+        path = self._timeline_path_for(session_id)
+        if path is None:
+            return tl.TimelineState()
         try:
-            return tl.TimelineState.from_dict(self._load_json(self._TIMELINE_FILE))
+            return tl.TimelineState.from_dict(self._timeline_read(path))
         except Exception as exc:  # noqa: BLE001
             logger.warning("[MaiKnock] 时间线状态读取失败，按未启用处理：%r", exc)
             return None
 
-    def _save_timeline(self, state: Any) -> bool:
+    def _save_timeline(self, state: Any, session_id: str = "") -> bool:
+        """把状态写进**某个聊天流**的账本；流标识缺失 ⇒ 拒绝写（防串流）。"""
         if tl is None or state is None:
             return False
-        try:
-            return self._write_json(self._TIMELINE_FILE, state.to_dict())
-        except Exception as exc:  # noqa: BLE001
-            logger.error("[MaiKnock] 时间线状态写入失败：%r", exc)
+        path = self._timeline_path_for(session_id)
+        if path is None:
+            logger.error("[MaiKnock] 时间线写入被拒绝：聊天流标识为空（防串流）")
             return False
+        return self._timeline_write(path, state.to_dict())
+
+    def prune_runtime_sessions(self, session_ids) -> int:
+        """清掉 runtime_state.json 里按会话记的键（删房间/删角色时防孤儿数据）。
+
+        主动开口的冷却状态按「会话 id」记在 proactive_state.last_trigger /
+        last_trigger_manual 两个字典里；宿主会话删掉后这些键就是死数据
+        （2026-11-30 用户指出，实测文件里确有已删房间的残留键）。
+        只动这两个字典，全局计数（proactive_stats / daily_count）不碰。
+        返回清掉的键数；没有要清的就**不写盘**。
+        """
+        ids = {str(s or "").strip() for s in (session_ids or [])}
+        ids.discard("")
+        if not ids:
+            return 0
+        runtime = self._load_json(self._RUNTIME_FILE)
+        state = runtime.get("proactive_state")
+        if not isinstance(state, dict):
+            return 0
+        removed = 0
+        for field in ("last_trigger", "last_trigger_manual"):
+            bucket = state.get(field)
+            if not isinstance(bucket, dict):
+                continue
+            for key in list(bucket.keys()):
+                if str(key) in ids:
+                    bucket.pop(key, None)
+                    removed += 1
+        if removed:
+            self._write_json(self._RUNTIME_FILE, runtime)
+            logger.info("[MaiKnock] 已清理 runtime_state 中 %d 个已删会话的冷却键", removed)
+        return removed
 
     async def _send_text(self, text: str, stream_id: str) -> bool:
         """插件出站消息的**统一出口**（P9）。
@@ -1486,7 +1754,8 @@ class MaiKnockPlugin(_CHATROOM_BASE, MaiBotPlugin):
         `/mk now` 的「现实时间：2026-11-21 18:57:00」等命令输出**都会**
         进对话历史被麦麦看到 —— 逐个命令各写一遍必然有漏网的。
         """
-        state = self._load_timeline()
+        # 按流取状态（2026-11-30 隔离）：只按「这条消息要发去哪个流」的账本脱敏
+        state = self._load_timeline(stream_id)
         payload = text
         if tl is not None and state is not None:
             payload = tl.sanitize_output(state, text)
@@ -1680,7 +1949,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, MaiBotPlugin):
 
 
 
-    # ---- F3：/mk hi 手动触发主动开口（M3 最小闭环）----
+    # ---- F1（手动路径）：/mk hi 手动触发主动开口（M3 最小闭环）----
     # F1-2：proactive.trigger 只是"提交任务"（enqueue_proactive_task），
     #       模型自决是否开口——必须后台轮询 get_recent 回读确认。
     # F1-4：主动任务会塌缩成一轮、后到覆盖先到（reasoning_engine.py:1148），
@@ -2425,7 +2694,8 @@ class MaiKnockPlugin(_CHATROOM_BASE, MaiBotPlugin):
             return "时间线模块未就绪（timeline.py 加载失败），F2 不可用。详见插件日志。"
 
         now = time.time()
-        state = self._load_timeline()
+        # /mk 在哪个流敲，就只动哪个流的账本（2026-11-30 按流隔离）
+        state = self._load_timeline(stream_id)
         if state is None:
             state = tl.TimelineState()
 
@@ -2448,10 +2718,11 @@ class MaiKnockPlugin(_CHATROOM_BASE, MaiBotPlugin):
                 desc = tl.describe_state(new_state, now)
             except (OverflowError, OSError, ValueError, struct.error) as exc:
                 return f"操作已放弃：时间幅度超出可表示范围，状态未写入（{exc}）"
-            if not self._save_timeline(new_state):
+            if not self._save_timeline(new_state, stream_id):
                 return f"{action}失败：时间线状态写入失败（详见插件日志）"
             logger.info(
-                "[MaiKnock] 时间线变更：%s mode=%s offset=%.0fs hidden=[%s, %s] 剧情提示=%s",
+                "[MaiKnock] 时间线变更（流 %s）：%s mode=%s offset=%.0fs hidden=[%s, %s] 剧情提示=%s",
+                self._timeline_key(stream_id) or "（空）",
                 action, new_state.mode, new_state.offset_sec,
                 new_state.boundary_ts, new_state.hidden_until_ts,
                 "有" if new_state.narrative else "无",
@@ -2615,12 +2886,45 @@ class MaiKnockPlugin(_CHATROOM_BASE, MaiBotPlugin):
     #   replyer 侧：先遮蔽 → 再 relabel（遮蔽靠块边界，块边界靠未改写的 [HH:MM:SS]）
     # ------------------------------------------------------------------
 
-    def _f2_state_for(self):
-        """取当前时间线状态；不可用时返回 None（⇒ 本轮不改写）。"""
+    # 「查不到就编」防循环说明（2026-11-30 用户拍板：剧情时间线的定位是
+    # **主观旁白**，不是「必须找出这段时间相关记忆」的客观铁律——否则 planner
+    # 会为虚构时间反复 query_memory 空转，token 原地起飞）。
+    # ⚠️ 不用「编」字——宿主系统提示有「不编造过去的互动」，正面用词会打架；
+    #    用因果句（没发生⇒没记录⇒检索不到属正常）把「该做什么」说死。
+    # ⚠️ 不含绝对日期（R6-18）；每轮随声明/叙事一起注入（剥旧再注入，不堆积）。
+    F2_MEMORY_GUIDANCE = (
+        "剧情时间内还没发生的互动，不会有对应的记忆记录，检索不到属于正常情况。"
+        "找不到相关记忆时，直接顺着当前剧情把场景演下去即可，不必为此反复翻查记忆。"
+    )
+
+    def _f2_inject_memory_guidance(self, items, state):
+        """把「剧情提示词 + 防循环说明」注入 items 末尾（planner/replier 两钩子共用）。
+
+        2026-11-30 用户拍板「查不到就编」：
+        - 带叙事 ⇒ 叙事末尾拼 F2_MEMORY_GUIDANCE（一条 item 说完两件事）；
+        - 没带 ⇒ 单独注入一条说明（带魔数前缀 ⇒ inject_declaration 每轮剥旧，不堆积）。
+        """
+        narr = (getattr(state, "narrative", "") or "").strip()
+        if narr:
+            return mk_decl.inject_declaration(
+                items,
+                narr + "\n" + self.F2_MEMORY_GUIDANCE,
+                item_id="maiknock-timeline-narrative",
+                timestamp=self._f2_now_iso(),
+            )
+        return mk_decl.inject_declaration(
+            items,
+            f"{mk_decl.DECLARATION_MARKER}\n{self.F2_MEMORY_GUIDANCE}",
+            item_id="maiknock-timeline-guidance",
+            timestamp=self._f2_now_iso(),
+        )
+
+    def _f2_state_for(self, session_id: str = ""):
+        """取**某个聊天流**的时间线状态；不可用/未启用时返回 None（⇒ 本轮不改写）。"""
         if tl is None or mk_planner is None:
             return None
         try:
-            state = self._load_timeline()
+            state = self._load_timeline(session_id)
         except Exception as exc:  # noqa: BLE001
             logger.warning("[MaiKnock] 时间线状态读取失败，本轮不改写：%r", exc)
             return None
@@ -2764,7 +3068,16 @@ class MaiKnockPlugin(_CHATROOM_BASE, MaiBotPlugin):
         """
         if mk_planner is None or tl is None:
             return {"action": "continue"}
-        state = self._f2_state_for()
+        # 按流隔离（2026-11-30）：宿主把本请求的会话 id 放在 kwargs.session_id
+        # （chat_loop_service.py 传入，恒为 md5）。拿不到 ⇒ 跳过改写（宁可 F2 不
+        # 生效，也不能把别的流的时间套上来）；首次发生告警一次，便于发现口径变化。
+        session_id = str(kwargs.get("session_id") or "")
+        if not session_id and not getattr(self, "_f2_session_warned", False):
+            self._f2_session_warned = True
+            logger.warning(
+                "[MaiKnock] planner 钩子拿不到 session_id，F2 按流隔离不生效，本轮跳过改写"
+            )
+        state = self._f2_state_for(session_id)
         if state is None:
             return {"action": "continue"}
 
@@ -2828,15 +3141,8 @@ class MaiKnockPlugin(_CHATROOM_BASE, MaiBotPlugin):
                 item_id=self._f2_decl_item_id(),
                 timestamp=self._f2_now_iso(),
             )
-        # 剧情提示词（0.2.3）：/mk add|back|set 附带的叙事，每轮注入（与声明同理）
-        narr = (getattr(state, "narrative", "") or "").strip()
-        if narr:
-            final_items = mk_decl.inject_declaration(
-                final_items,
-                narr,
-                item_id="maiknock-timeline-narrative",
-                timestamp=self._f2_now_iso(),
-            )
+        # 剧情提示词（0.2.3）+「查不到就编」防循环说明（2026-11-30），共用注入器
+        final_items = self._f2_inject_memory_guidance(final_items, state)
 
         new_kwargs = dict(kwargs)
         new_kwargs["items"] = final_items
@@ -2858,7 +3164,9 @@ class MaiKnockPlugin(_CHATROOM_BASE, MaiBotPlugin):
         """
         if mk_blob is None or mk_matcher is None or tl is None:
             return {"action": "continue"}
-        state = self._f2_state_for()
+        # 按流隔离（2026-11-30）：先取会话 id 再取状态（原实现先取状态后取 id）
+        stream_id = str(kwargs.get("session_id") or "")
+        state = self._f2_state_for(stream_id)
         if state is None:
             return {"action": "continue"}
 
@@ -2866,7 +3174,6 @@ class MaiKnockPlugin(_CHATROOM_BASE, MaiBotPlugin):
         if not isinstance(items, list) or not items:
             return {"action": "continue"}
 
-        stream_id = str(kwargs.get("session_id") or "")
         reply_message_id = str(kwargs.get("reply_message_id") or "")
 
         # ---------- R-22b（复测更正报告 2026-11-22 15:00）----------
@@ -2977,22 +3284,15 @@ class MaiKnockPlugin(_CHATROOM_BASE, MaiBotPlugin):
                 item_id=self._f2_decl_item_id(),
                 timestamp=self._f2_now_iso(),
             )
-        # 剧情提示词（0.2.3）：同声明，replyer 侧也必须注入
-        narr = (getattr(state, "narrative", "") or "").strip()
-        if narr:
-            new_items = mk_decl.inject_declaration(
-                new_items,
-                narr,
-                item_id="maiknock-timeline-narrative",
-                timestamp=self._f2_now_iso(),
-            )
+        # 剧情提示词 +「查不到就编」防循环说明（2026-11-30），与 planner 侧共用注入器
+        new_items = self._f2_inject_memory_guidance(new_items, state)
 
         new_kwargs = dict(kwargs)
         new_kwargs["items"] = new_items
         return {"action": "continue", "modified_kwargs": new_kwargs}
 
     # ------------------------------------------------------------------
-    # F4 小说体风格守卫（规格 §3.1 / §3.3 / §3.7）
+    # F3 小说体风格守卫（规格 §3.1 / §3.3 / §3.7）
     #
     # 三段式契约：【】内心 / （）环境动作 / 裸文本口头语言。
     # 两个 hook（F2 的两个不动）：
@@ -3004,7 +3304,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, MaiBotPlugin):
     # ------------------------------------------------------------------
 
     async def _f4_gate(self, session_id: str) -> Optional[Dict[str, Any]]:
-        """F4 闸门：模块可用 + 配置启用 ⇒ 返回 [style_guard] 配置段；否则 None。
+        """F3 闸门：模块可用 + 配置启用 ⇒ 返回 [style_guard] 配置段；否则 None。
 
         0.3.3 起**对所有聊天全量生效**（PM 拍板：受管清单是「麦麦聊天室」插件的事，
         麦麦敲门不该管生效范围）——不再按 session 过滤。
@@ -3034,7 +3334,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, MaiBotPlugin):
         None = config.toml 缺失或不可 stat。读失败会缓存 ``(mtime, {})`` 避免刷屏，
         mtime 一变自然重试。
 
-        ⚠️ 本函数是 F4 开关真值的唯一来源（F-12）——任何读失败都意味着真值路径
+        ⚠️ 本函数是 F3 开关真值的唯一来源（F-12）——任何读失败都意味着真值路径
         走不通、症状与「宿主缓存陈旧」一模一样，**一律 error 级喊出来**（F-14），
         不允许静默回退宿主段。
         """
@@ -3076,7 +3376,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, MaiBotPlugin):
         return sg
 
     def _effective_style_guard(self, host_sg: Dict[str, Any]) -> Dict[str, Any]:
-        """合成 F4 开关真值——**原始 config.toml 优先，宿主段兜底**（F-12）。
+        """合成 F3 开关真值——**原始 config.toml 优先，宿主段兜底**（F-12）。
 
         优先级（0.2.3 回归轮拍板，同时闭合 F-10 / F-11 / F-12）：
           1. 原文写了新键（内心想法/动作环境）→ 以原文为准（用户亲手写的才是真相；
@@ -3132,7 +3432,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, MaiBotPlugin):
         order=HookOrder.NORMAL,
     )
     async def _hook_replier_style_contract(self, **kwargs):
-        """F4 请求前：向 items 末尾注入三段式契约（按开关动态生成，注入幂等）。"""
+        """F3 请求前：向 items 末尾注入三段式契约（按开关动态生成，注入幂等）。"""
         session_id = str(kwargs.get("session_id") or "")
         sg = await self._f4_gate(session_id)
         if sg is None:
@@ -3142,6 +3442,14 @@ class MaiKnockPlugin(_CHATROOM_BASE, MaiBotPlugin):
             return {"action": "continue"}
         inner_enabled, action_enabled = self._f4_blocks(sg)
         contract = mk_style_guard.build_contract(inner_enabled, action_enabled)
+        # ⚠️ 表情包被动能力（2026-11-30）：passive_replyer 下 reply 工具被隐藏，
+        #    Planner 会误以为「没有表情包功能」并写进发言指导，带偏整条回复。
+        #    这里在正文契约末尾补一句纠偏——只影响聊天室会话（_f4_gate 已判过）。
+        #    不承诺每句都发（扩展 description 与宿主 prompt 都有克制条款）。
+        contract = contract + (
+            "\n表情包是你的自然表达能力：想表达情绪时正常表达即可，"
+            "不要说『我没有表情包功能』『发不出去』这类话。"
+        )
         new_items = mk_style_guard.inject_contract(items, contract, timestamp=self._f2_now_iso())
         logger.info(
             "[MaiKnock][F4] 契约已注入 session=%s（inner=%s action=%s）",
@@ -3161,7 +3469,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, MaiBotPlugin):
         order=HookOrder.NORMAL,
     )
     async def _hook_replier_style_enforce(self, **kwargs):
-        """F4 响应后：①显式内心标记转换 → ②缺块判定（打回重生，上限 1 次）→ ③按开关删块。
+        """F3 响应后：①显式内心标记转换 → ②缺块判定（打回重生，上限 1 次）→ ③按开关删块。
 
         ⚠️ 改写与重生一个回合二选一（宿主先改写再判重生，同时返回语义错乱）；
         ⚠️ retry_count >= max_retries 时不再打回，接受当前回复（尽力保证，非数学保证）。
@@ -3261,7 +3569,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, MaiBotPlugin):
         return {"action": "continue"}
 
     # ------------------------------------------------------------------
-    # F5 功能 A 回复字数配置（软约束；无硬截断）
+    # F4 功能 A 回复字数配置（软约束；无硬截断）
     #
     # 只挂一个 hook：before_model_request 注入字数契约到 items 末尾。
     # 契约没有代码层截断，但上限措辞是硬性的——2026-11-26 用户拍板改口径：
@@ -3271,18 +3579,18 @@ class MaiKnockPlugin(_CHATROOM_BASE, MaiBotPlugin):
     # ⚠️ 返回协议一律 {"action":"continue","modified_kwargs":{...}}；
     #    before hook 必须复制**整份** kwargs 再改 items（只回 {"items":...} 会丢
     #    item_schema_version 等字段，宿主整包丢弃）。
-    # ⚠️ F4/F5 两个契约的 item_id 不同（style-guard-contract / reply-length-contract），
+    # ⚠️ F3/F4 两个契约的 item_id 不同（style-guard-contract / reply-length-contract），
     #    各自幂等注入、互不覆盖。
     # ------------------------------------------------------------------
 
     @HookHandler(
         "maisaka.replyer.before_model_request",
-        name="maiknock_reply_length",  # 字母序：r < s，排在 F4 的 maiknock_style_guard 之前；无依赖
+        name="maiknock_reply_length",  # 字母序：r < s，排在 F3 的 maiknock_style_guard 之前；无依赖
         mode=HookMode.BLOCKING,
         order=HookOrder.NORMAL,
     )
     async def _hook_reply_length_contract(self, **kwargs):
-        """F5 请求前：注入字数范围契约（软约束），让模型第一遍就写在范围内。"""
+        """F4 请求前：注入字数范围契约（软约束），让模型第一遍就写在范围内。"""
         if mk_reply_length is None:
             return {"action": "continue"}
         try:
@@ -3300,7 +3608,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, MaiBotPlugin):
             return {"action": "continue"}
 
         # 「自由」档：不注入任何字数契约，并清掉历史里可能残留的旧契约——
-        # 否则从别的档切过来时，旧字数要求还挂在上下文里，等于没切（F5 切档一致性）
+        # 否则从别的档切过来时，旧字数要求还挂在上下文里，等于没切（F4 切档一致性）
         if mk_reply_length.is_free(preset):
             cleaned = mk_reply_length.strip_contract(items)
             if len(cleaned) == len(items):
@@ -3360,11 +3668,18 @@ class MaiKnockPlugin(_CHATROOM_BASE, MaiBotPlugin):
         sessions = self._chatroom_room_sessions()
         if not sessions:
             return {"action": "continue"}
+        # ⚠️ 私聊 session 单独补进**守卫用的这份**（2026-11-30）：
+        #    不能塞进回读的 session→room map（会写错 room_id 让语音消失），
+        #    但分段守卫只认 session_id ⇒ 在这里合并是安全的。
+        private = list(getattr(self, "_chatroom_private_session_ids", []) or [])
+        guard_sessions = dict(sessions)
+        for sid in private:
+            guard_sessions.setdefault(sid, "")
         # ⚠️ **整包复制** —— 只回 {"enable_splitter": False} 会让其余 required 字段全丢
         #    ⇒ 宿主 ``reply.py:121`` 读到 None ⇒ ``_require_hook_bool`` 抛 TypeError
         #    ⇒ **整条回复报错**。详见 chatroom/splitter_guard.py 的注释。
         result = mk_chatroom.splitter_guard.build_hook_result(
-            kwargs, session_id, sessions.keys()
+            kwargs, session_id, guard_sessions.keys()
         )
         if result is None:
             return {"action": "continue"}

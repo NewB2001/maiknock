@@ -268,6 +268,16 @@ class ReplyCollector:
         #:    —— 不是「跨 loop 等不到」那种坑。
         self.rpc_idle = asyncio.Event()
         self.rpc_idle.set()
+        #: 文本回复（还没带语音）收下后，多盯几秒的会话 {session_id: (room_id, 截止时间)}。
+        #: TTS 语音与文本是同一条回复拆成的两条消息，语音那条晚几十毫秒才到；
+        #: 文本一收下就停读 ⇒ 语音被漏采，直到下一条消息触发重读才补上（还因
+        #: 300s 同文窗过期变成重复气泡，2026-12-01 实测）。见 poll() 门槛。
+        self._voice_pending: Dict[str, tuple] = {}
+
+    def _bot_member_ids(self) -> List[str]:
+        """这个 Bot 在账本里的所有 member_id（名义 id 可能不是 bot_<bot_id>，要反查）。"""
+        found = self._ledger.find_member_by_bot_id(self._bot_id)
+        return [found] if found else []
 
     @property
     def collected_count(self) -> int:
@@ -388,7 +398,20 @@ class ReplyCollector:
             self._log.warning("[聊天室] 查宽限期投递失败：%r", exc)
             grace = []
         if not pending and not grace:
-            return 0
+            # 清掉已过期的「多盯」会话（voice_pending）。既没有待收投递、也没有
+            # 多盯会话 ⇒ 不读群流（省 RPC + 防串流的硬门槛）。
+            now = time.time()
+            self._voice_pending = {
+                sid: entry
+                for sid, entry in self._voice_pending.items()
+                if entry[1] > now
+            }
+            if not self._voice_pending:
+                # ⚠️ 2026-11-30 曾试图加「裸图后多盯 90 秒」，结果门槛一开就把
+                #    6 小时内的老消息全翻出来、错配到别的幕/别的聊天流 ⇒ 已回滚。
+                #    这里的 30 秒例外只盯「刚收下文本回复」的那条流，且 message_id
+                #    去重兜底，不会把老消息重写进账本。
+                return 0
         # ⚠️ 活跃投递是本轮回读的最终依据：不能只依赖 room 表构造的 session map。
         #    私聊不建 room 表；群聊房间若被删/恢复滞后也可能暂时不在 map 中。
         #    两类都从待收投递直接派生 session，避免「Bot 已思考并回复、时间线却漏采」。
@@ -412,6 +435,9 @@ class ReplyCollector:
                 sid = session_id_for_group(group_id)
             if room_id:
                 sessions.setdefault(sid, room_id)
+        # 多盯会话（文本回复后 30 秒内还要接着读这条流，接住晚到的语音）
+        for sid, entry in list(self._voice_pending.items()):
+            sessions.setdefault(sid, entry[0])
         collected = 0
         for session_id, room_id in list(sessions.items()):
             fetched = await self._fetch(session_id)
@@ -458,6 +484,13 @@ class ReplyCollector:
                 message_id = str(message.get("message_id") or "")
                 if not message_id:
                     continue
+                # ⚠️ **持久双胞胎去重**（2026-12-01）：这条消息此前某轮已被判定为
+                #    「图片/语音双胞胎的分身」并入了别的行（merged_message 表）
+                #    ⇒ 永久跳过。没有这一步，开下一幕恢复扫描重读历史时，分身
+                #    已过时间窗 ⇒ 被当新消息再写一遍 ⇒ 上一幕的图片/语音原地
+                #    复制一份（实测：账本里同文同秒成对行、各挂一份语音）。
+                if await self._ledger.run(self._ledger.find_merged_message, message_id):
+                    continue
                 # ⚠️ **不在这里跳过已见过的**：归属规则改过之后要能**自愈**
                 # （ledger.append_message 对已存在的行会更新归属段）。
                 # 靠 ledger 的 message_id 去重，不会重复写内容。
@@ -498,22 +531,64 @@ class ReplyCollector:
                 #    的正常重复（2026-11-29 实测：同样的测试词隔 20 分钟再发，
                 #    语音曾被错挂到老消息上、新的一轮反而消失），照常自成一格。
                 if voice_uri and text:
-                    existing_id = await self._ledger.run(
+                    # ⚠️ **同一句话被宿主拆成两条消息的时间去重**（2026-11-30
+                    #    用户实测「语音原地克隆一份」）：两条 message_id 不同、
+                    #    正文和时刻相同，且共用同一个 voice_id。若 5 分钟内同文
+                    #    reply 已存在，**无论它挂没挂语音都不再新建消息**——
+                    #    普通文本回复无 voice_uri，不受影响（连发同一句仍各是一行）。
+                    dup_id = await self._ledger.run(
+                        self._ledger.find_recent_reply_id_by_content, room_id, text
+                    )
+                    # ⚠️ 找回来的是自己（先到的是语音这条、自己已挂语音成行）⇒
+                    #    不算「已存在」，转而去找同文、**还没挂语音**的那条文本行。
+                    if dup_id == message_id:
+                        dup_id = None
+                    existing_id = dup_id or await self._ledger.run(
                         self._ledger.find_recent_reply_id_for_voice, room_id, text
                     )
-                    if existing_id:
-                        voice_id = f"voice_{message_id}"
+                    # ⚠️ 兜底（2026-12-01）：语音被漏采到 300s 窗过期后再扫到，
+                    #    300s 窗口已失效 ⇒ 补挂不到文本行、语音原地复制一份。
+                    #    此时按「同文 + 同一秒 + 无语音」精确补挂（跨轮次秒级不同，
+                    #    不会误挂到新一轮的同文上）。
+                    if not existing_id:
+                        existing_id = await self._ledger.run(
+                            self._ledger.find_twin_text_reply,
+                            room_id, text, message_time(message),
+                        )
+                    if existing_id and existing_id != message_id:
+                        # ⚠️ 跳过的分身要**落库记下**（merged_message 表）：
+                        #    不记的话，开下一幕恢复扫描重读历史时它已过时间窗，
+                        #    会被当新消息再写一遍 ⇒ 语音原地复制一份（2026-12-01）。
                         await self._ledger.run(
-                            self._ledger.save_voice, voice_id, voice_uri
+                            self._ledger.record_merged_message, message_id, existing_id
                         )
-                        await self._ledger.run(
-                            self._ledger.attach_voice, existing_id, voice_id
-                        )
-                        self._log.info(
-                            "[聊天室] 语音已挂到同文回复（message=%s）",
-                            existing_id[:24],
-                        )
+                        dup_row = await self._ledger.run(self._ledger.get_message, existing_id)
+                        if dup_row and not dup_row.get("voice_id"):
+                            voice_id = f"voice_{message_id}"
+                            await self._ledger.run(
+                                self._ledger.save_voice, voice_id, voice_uri
+                            )
+                            await self._ledger.run(
+                                self._ledger.attach_voice, existing_id, voice_id
+                            )
+                            self._log.info(
+                                "[聊天室] 语音补到同文回复（message=%s），未新建重复气泡",
+                                existing_id[:24],
+                            )
+                        else:
+                            self._log.info(
+                                "[聊天室] 同文回复已带语音，跳过重复消息 %s", message_id[:24]
+                            )
                         continue
+                # ⚠️ **工具甩出的裸图不算「她回答完了」**（2026-11-30）：
+                #    画图工具会先发一条正文恰好 `[图片]`、没有描述的图，
+                #    然后 Bot 才看图说话、几十秒后补一段文字说明。
+                #    旧逻辑把这张图当回复 ⇒ 当场标 collected ⇒ 回读门槛关闭
+                #    ⇒ 后半句永远进不来（用户只看到图、看不到字）。
+                #    ⇒ 裸图照常写账本，但**不收口这张投递**，让门槛自然保持；
+                #    后面的文字回复才收口。全程不放宽扫描范围（防串流/重复）。
+                is_tool_image = text.strip() == "[图片]" and bool(emoji_data_uri(message))
+                sticker_data = emoji_data_uri(message)
                 segment_id = str((reply_delivery or {}).get("segment_id") or "")
                 if not segment_id:
                     # 没有对应的投递（可能是历史消息）⇒ 挂到房间的"未归属"段
@@ -527,7 +602,43 @@ class ReplyCollector:
                 # ⚠️ 表情包（2026-11-28）：kind 仍保持 "reply"（前端靠它判断 Bot
                 #    回了没 ⇒ 收尾判定不能坏），另加 emoji_data 让前端画图片而不是
                 #    「[表情包: 害羞,萌系]」这种给 LLM 看的情感标签。
-                sticker_data = emoji_data_uri(message)
+                # ⚠️ **同图去重**（2026-11-30 实测）：宿主把一次绘图发成两条 ——
+                #    工具先发裸图（`[图片]`），回复补充器再把同一张图作为附件发一次
+                #    （`[图片：描述]`，二进制 MD5 相同）。两条都收 ⇒ 页面两张一样的图。
+                #    ⇒ 带描述的这条到来时，若**同一段、同一发言人**近处已有同图，
+                #    只把描述补到那条上、不再新建气泡。
+                #    严格限定同段同人 + 二进制 MD5 比对（不靠时间近似，防串幕）。
+                if sticker_data and text.startswith("[图片：") and segment_id:
+                    try:
+                        import base64
+                        import hashlib as _hl
+                        _raw = base64.b64decode(sticker_data.split(",", 1)[1])
+                        _md5 = _hl.md5(_raw).hexdigest()
+                    except Exception:  # noqa: BLE001
+                        _md5 = ""
+                    if _md5:
+                        _after = time.strftime(
+                            "%Y-%m-%d %H:%M:%S",
+                            time.localtime(time.time() - 120.0),
+                        )
+                        same_id = await self._ledger.run(
+                            self._ledger.find_recent_same_image_reply,
+                            room_id, member_id, _md5, _after,
+                        )
+                        if same_id and same_id != message_id:
+                            await self._ledger.run(
+                                self._ledger.update_message_content, same_id, text
+                            )
+                            # ⚠️ 分身落库（同语音）：不记的话开下一幕扫描会把带描述
+                            #    的这条再写一遍 ⇒ 图片原地复制（2026-12-01 实测）。
+                            await self._ledger.run(
+                                self._ledger.record_merged_message, message_id, same_id
+                            )
+                            self._log.info(
+                                "[聊天室] 同一张图已存在（message=%s），只补描述不新建气泡",
+                                same_id[:24],
+                            )
+                            continue
                 written = await self._ledger.run(
                     self._ledger.append_message,
                     {
@@ -555,6 +666,13 @@ class ReplyCollector:
                     await self._ledger.run(
                         self._ledger.attach_voice, message_id, voice_id
                     )
+                elif text:
+                    # ⚠️ 文本回复（还没带语音）写好后，多盯 30 秒别停读
+                    #    （2026-12-01 实测）：TTS 语音与文本是同一条回复拆成的
+                    #    两条消息，语音那条晚几十毫秒才到。立刻停读 ⇒ 语音漏采，
+                    #    直到下一条消息触发重读才补上，此时 300s 同文窗已过
+                    #    ⇒ 语音原地复制一份、变重复气泡。
+                    self._voice_pending[session_id] = (room_id, time.time() + 30.0)
                 if written:
                     collected += 1
                     self._collected += 1
@@ -588,13 +706,14 @@ class ReplyCollector:
                     #    小樱没回，她的投递却被标 collected，雏田的下一波被提前放行）。
                     #    ⇒ 改成**只标这一条**（回复实际归属到哪条投递就标哪条）；
                     #    没回复的投递留在 delivered，由超时兜底。
-                    if reply_delivery_id:
+                    if reply_delivery_id and not is_tool_image:
                         await self._ledger.run(
                             self._ledger.mark_collected, reply_delivery_id
                         )
                         # ⚠️ **波次收口**（实测：串行阵型每过一个波次白等 150 秒）——
                         #    这个 Bot 开口了 ⇒ 它这一波其余没被单独回复的单一起收口，
                         #    别让它们熬满 150 秒超时才放行下一波。
+                        #    工具裸图**不算开口**：它只是中间步骤，真话还在后面。
                         _turn = str((reply_delivery or {}).get("turn_id") or "")
                         if _turn:
                             await self._ledger.run(
@@ -603,6 +722,11 @@ class ReplyCollector:
                                 int((reply_delivery or {}).get("wave") or 0),
                                 self._bot_id,
                             )
+                    elif is_tool_image:
+                        self._log.info(
+                            "[聊天室] 工具裸图已入账但不收口（等后续说明文字，message=%s）",
+                            message_id[:24],
+                        )
         # ⚠️ **超时兜底**：递出去一直不回的投递要标超时，否则波次门控会卡死整轮。
         try:
             await self._ledger.run(

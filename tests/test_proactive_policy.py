@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""MaiKnock F1 主动私聊策略的离线单测（``proactive_policy.py``）。
+"""MaiKnock F1 麦麦找你（被动）策略的离线单测（``proactive_policy.py``）。
 
 对应测试案例文档 §四 C 组 —— **这 28 条此前完全没有自动化覆盖**
 （抽签与免打扰判定原先内联在 ``plugin.py`` 的实例方法里，离线测不了；
