@@ -1,9 +1,9 @@
-# 麦麦聊天室 v0.4.0 配置示例
+# 麦麦聊天室 v0.5.0 配置示例
 # 复制本文件为 config.toml 后按需修改；config.toml 不会进入版本控制。
 
 [plugin]
 enabled = true                 # 总开关（由宿主读取：关掉后整个插件不加载）
-config_version = "0.4.0"       # 与 plugin.py 的 VERSION 保持一致，不要手改
+config_version = "0.5.0"       # 与 plugin.py 的 VERSION 保持一致，不要手改
 
 [reply_format]
 enabled = true        # 小说体格式：【】内心 →（动作/环境）→ 说话，对所有聊天生效

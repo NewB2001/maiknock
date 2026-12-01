@@ -268,7 +268,7 @@ _MK_BLOCK_START_RE = re.compile(r"(?m)^\[\d{2}:\d{2}:\d{2}\]")
 
 # 插件版本号唯一来源（审计 A-3）：Python 侧一律引用此常量；
 # _manifest.json / config.toml 无法引用，由 _check_version_consistency() 启动自检比对告警。
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 
 # ---------------------------------------------------------------------------
 # 虚构时间线：纯逻辑模块 timeline.py

@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "id": "maiknock.webui_companion",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "name": "麦麦聊天室",
   "description": "1、剧情时间线：用旁白掌控麦麦的「现在是哪一天」，像时光机一样推进或回退剧情；2、回复格式：小说体三段式，比人格配置更稳定；3、私人聊天室：多个 Bot 与你同台一个虚拟群，你写台词、她们接话，还能让麦麦在私聊里主动找你。",
   "plugin_type": "chat",
