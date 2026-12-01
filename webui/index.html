@@ -186,12 +186,15 @@
      标题行不再显示故障文字，只留一个可点的计数小圆点；
      这样周期性故障轮询不会顶掉「已添加/发送失败」这类操作反馈。 */
   .alert-bell {
+    /* 2026-12-02：故障气泡**脱离 flex 流**——旧版用 margin-left:auto 把自己
+       和后面的「停止本轮」一起顶到最右，用户明确要求停止按钮原地不动。
+       现在绝对定位钉在标题栏右端（按 margin-right 预留 8px），
+       气泡出现/消失都不改变停止按钮的位置。 */
+    position: absolute;
+    right: 8px;
+    top: 50%;
+    transform: translateY(-50%);
     flex: 0 0 auto;
-    align-self: center;
-    /* 推到标题行右端（故障提示文字通常是隐藏的⇒不能靠它占位），
-       并留一点右边距，别紧贴边框（2026-12-01 用户要求）。 */
-    margin-left: auto;
-    margin-right: 8px;
     min-width: 18px;
     height: 18px;
     padding: 0 5px;
@@ -322,7 +325,13 @@
 
   /* 聊天标题不可被长报错挤窄换行；空间优先由通知栏收缩并在自身省略。 */
   #stage-view > .panel-head,
-  #private-view > .panel-head { flex-wrap: nowrap; min-width: 0; }
+  #private-view > .panel-head {
+    flex-wrap: nowrap;
+    min-width: 0;
+    /* 2026-12-02：故障气泡绝对定位要相对**标题栏**居中，
+       不能相对 .stage（否则 top:50% 会掉到整个聊天区中间）。 */
+    position: relative;
+  }
   #stage-view > .panel-head > #stage-room-name,
   #private-view > .panel-head > #private-title,
   #stage-view > .panel-head > #time-machine-btn,
@@ -784,6 +793,8 @@
     object-fit: contain;
     border-radius: 8px;
   }
+  /* 2026-12-02：文字 + 表情包共存时，正文块与图之间留一点呼吸 */
+  .sticker-caption { margin-bottom: 6px; }
   /* 分片大图的加载/失败提示（2026-12-01）：图片还没拼回来时给一行文字，
      不再让空 <img> 或「[图片：…]」正文占着气泡。 */
   .media-hint {
@@ -3839,15 +3850,19 @@
     renderScope(scope);
   }
 
+  function closeTimeMachine() {
+    if (state.tmGroup) { state.tmGroup.hidden = true; }
+    if (state.tmPrivate) { state.tmPrivate.hidden = true; }
+    state.tmOpen = null;
+  }
+
   function toggleTimeMachine(scope) {
     var panel = scope === "private" ? state.tmPrivate : state.tmGroup;
     if (!panel || (scope !== "private" && !currentRoom())) { return; }
     if (state.tmOpen === scope) {
-      panel.hidden = true;
-      state.tmOpen = null;
+      closeTimeMachine();
     } else {
-      if (state.tmGroup) { state.tmGroup.hidden = true; }
-      if (state.tmPrivate) { state.tmPrivate.hidden = true; }
+      closeTimeMachine();
       panel.hidden = false;
       state.tmOpen = scope;
       loadStoryAnchor(panel, scope);   // 打开时读一次「当前剧情线」（按流隔离，2026-11-30）
@@ -4595,12 +4610,41 @@
     //    （160px 压缩 + 点图打开查看器放大，2026-11-29 对齐宿主私聊）。
     //    ⚠️ 大图（2026-11-29）：emoji_data 整串塞 JSON 会顶爆宿主 512 KiB
     //    单条上限 ⇒ 超阈值只带 emoji_ref + 分片数，resolveMedia 拼回后填充。
+    // ⚠️ 2026-12-02：文字 + 表情包**共存**。旧版是 if/else 二选一：有 emoji_data
+    //    就只画 <img>、整条 content 被丢掉 ⇒ 用户看到「只有表情包、没有文字」。
+    //    其实账本 content 一直有真台词（末尾带 [表情包: 标签] 的图注），只是没画。
+    //    现在：剥掉给 LLM 看的 [表情包: ...] 图注，剩下的正文照常显示，图挂下面。
+    //    版式对齐语音消息：文字气泡在上、媒体在下。
     var sticker = String(message.emoji_data || "");
     var stickerRef = String(message.emoji_ref || "");
+    var rawText = String(message.content || "");
+    // 剥掉「给 LLM 看的图注占位符」——图片本体在 emoji_data/ref 里，这些方括号
+    // 标记只是宿主/补充器塞进正文的图片描述（[图片]、[图片：一大段描述]、[图片×N]，
+    // 以及表情包 [表情包: 标签]），机械味浓、不该展示给用户。
+    // ⚠️ 只匹配**方括号 [] 的图注**，绝不碰角色小说体的【内心想法】/（舞台动作）——
+    //    那是麦麦角色扮演的正文，删了就是拆东墙（2026-12-02 用户明确）。
+    function stripImageCaption(text) {
+      return String(text || "")
+        .replace(/\[表情包[:：][^\]]*\]/g, "")
+        .replace(/\[图片[：:][^\]]*\]/g, "")
+        .replace(/\[图片[ ×xX]\d*\]/g, "")
+        .replace(/^\[图片\]$/gm, "")
+        .trim();
+    }
+    var bodyText = stripImageCaption(rawText);
     if (sticker.indexOf("data:image/") === 0 || stickerRef) {
       var isEmojiPic = String(message.emoji_kind || "") === "emoji"
-        || (!message.emoji_kind && String(message.content || "").indexOf("表情包") >= 0);
-      bubble.classList.add("is-sticker");
+        || (!message.emoji_kind && rawText.indexOf("表情包") >= 0);
+      var hasBody = !!bodyText;
+      // 纯表情包（没台词）才用透明气泡；有台词就保留正常气泡样式
+      if (!hasBody) { bubble.classList.add("is-sticker"); }
+      var caption = null;
+      if (hasBody) {
+        caption = document.createElement("div");
+        caption.className = "sticker-caption";
+        caption.textContent = bodyText;
+        bubble.appendChild(caption);
+      }
       var pic = document.createElement("img");
       pic.className = isEmojiPic ? "emoji-img" : "sticker-img";
       pic.alt = isEmojiPic ? "表情包" : "图片";
@@ -4613,9 +4657,18 @@
         loadChunkedImage(pic, bubble, message, stickerRef, message.emoji_chunks, isEmojiPic);
       }
       pic.addEventListener("error", function () {
-        bubble.innerHTML = "";
+        // 图挂了：只撤掉图、台词留着（旧版 innerHTML="" 会把台词一起清空）
+        if (pic.parentNode) { pic.parentNode.removeChild(pic); }
         bubble.classList.remove("is-sticker");
-        bubble.textContent = message.content;
+        // 图挂了才回退显示文本：同样剥掉图注占位符，别让机械的 [图片：…] 露出来
+        var fallbackText = stripImageCaption(rawText);
+        if (!hasBody && fallbackText) {
+          if (!caption) {
+            caption = document.createElement("div");
+            bubble.appendChild(caption);
+          }
+          caption.textContent = fallbackText;
+        }
       });
       // 只有图片进查看器；表情包不点开放大（2026-11-29）
       if (!isEmojiPic) {
@@ -6534,6 +6587,17 @@
   async function pollBotStatus() {
     try {
       var data = await enqueueQuery("bot_status");
+      // 2026-12-01：用户切了 mock/real ⇒ 后端状态/名单全变了，轮询逐字段纠偏不够，
+      // 直接重拉 bootstrap 全量刷新（否则私聊对象会一直停在切换前的红/绿状态）。
+      var mode = String((data && data.data_source) || "mock");
+      if (state.bootDataSource && mode !== state.bootDataSource) {
+        state.bootDataSource = mode;
+        // 走与「手动刷新私聊对象」同一条成熟路径：重拉 bootstrap + 更新名单/状态 + 重绘。
+        // 不再逐字段纠偏：模式切换时名单/状态全变了，逐字段会漏。
+        await refreshPrivatePeers();
+        return;
+      }
+      state.bootDataSource = mode;
       var fresh = (data && data.bots) || [];
       if (!fresh.length) { return; }
       var changed = false;
@@ -7425,6 +7489,9 @@
     // 「麦麦找你」配置浮层（2026-12-01）
     $("proactive-config-btn").onclick = function () {
       if (this.classList.contains("is-disabled")) { return; }
+      // 再点一次入口按钮 = 收起（2026-12-02 用户要求，和「点外面隐藏」并存）
+      var pop = $("proactive-pop");
+      if (pop && !pop.hidden) { closeProactivePop(); return; }
       openProactivePop();
     };
     $("proactive-pop-close").onclick = closeProactivePop;
@@ -7457,6 +7524,16 @@
     });
     document.addEventListener("keydown", function (event) {
       if (event.key === "Escape") { closeProactivePop(); }
+    });
+    // 时光机面板：点面板外任意位置隐藏（2026-12-02 用户要求，和入口按钮的开关并存）
+    document.addEventListener("click", function (event) {
+      if (!state.tmOpen) { return; }
+      var panel = state.tmOpen === "private" ? state.tmPrivate : state.tmGroup;
+      if (!panel || panel.hidden) { return; }
+      if (panel.contains(event.target)) { return; }
+      if (event.target.closest
+          && event.target.closest("#time-machine-btn, #time-machine-private-btn")) { return; }
+      closeTimeMachine();
     });
     document.addEventListener("click", function (event) {
       var pop = $("alert-pop");

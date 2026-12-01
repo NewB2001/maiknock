@@ -659,6 +659,11 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         self._chatroom_api_busy: int = 0
         # 聊天室后台初始化任务（on_load 不等它 ⇒ Runner 立刻 ready）
         self._chatroom_boot_task: Optional[asyncio.Task] = None
+        # 账本切换串行锁（2026-12-01 事故修复）：宿主每次配置变更会触发两次
+        # on_config_update（实测相隔 4ms），两次并发切账本 ⇒ 第二次 old.close()
+        # 把第一次刚打开的账本又关掉 ⇒ 投递 worker 拿着作废连接空转，消息
+        # 写进真库却投不出去。懒初始化避开 loop 绑定；进入时无 await 故原子。
+        self._chatroom_switch_lock: Optional[asyncio.Lock] = None
         # 投递 worker（领单 → 递话 → 回填状态，chatroom/worker.py）
         self._chatroom_worker = None
         # 错误扫描器（把宿主的 429 等硬错误变成用户看得见的提示，chatroom/errorscan.py）
@@ -743,6 +748,124 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         except Exception as exc:  # noqa: BLE001
             logger.warning("[MaiKnock][聊天室] 后台初始化失败：%r", exc)
 
+    async def _chatroom_stop_runtime(self) -> None:
+        """停掉聊天室的全部运行时组件（切到 mock 时用，复用卸载清理口径）。
+
+        ⚠️ 不停「主动扫描循环」（那是插件本体功能，跟聊天室数据源无关）。
+        """
+        if self._chatroom_error_task is not None:
+            self._chatroom_error_task.cancel()
+            self._chatroom_error_task = None
+        if self._chatroom_collector_task is not None:
+            self._chatroom_collector_task.cancel()
+            self._chatroom_collector_task = None
+        if self._chatroom_worker is not None:
+            try:
+                await self._chatroom_worker.stop()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[MaiKnock][聊天室] 停投递循环时出错：%r", exc)
+            self._chatroom_worker = None
+        if self._chatroom_gateway is not None:
+            try:
+                await self._chatroom_gateway.close()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[MaiKnock][聊天室] 关闭消息网关时出错：%r", exc)
+            self._chatroom_gateway = None
+        logger.info("[MaiKnock][聊天室] 运行时已停（网关/worker/回读/错误扫描）")
+
+    async def _chatroom_switch_ledger(self, cfg: Dict[str, Any], runtime: bool = True) -> None:
+        """按 data_source 切换账本（2026-12-01）。
+
+        - 切到 mock：**从真库克隆**一份到 chatroom_mock.db（覆盖旧 mock 库）⇒
+          mock 继承 real 的房间/角色/时间线，但写只落 mock 库；
+        - 切到 real：**删掉 mock 库**（含 WAL 伴生文件）⇒ 临时测试数据清空，
+          真库全程不碰。
+
+        切换后把 service 实例置空 ⇒ 下次组件调用重建并从新账本恢复内存态。
+        """
+        source = str(cfg.get("data_source") or "mock").strip().lower()
+        if source not in ("mock", "real"):
+            source = "mock"
+
+        # ⚠️⚠️ **整段串行化**（2026-12-01 事故根因）：宿主每次配置变更会连发
+        #    两次 on_config_update（实测间隔 4ms）。原来「先查 _chatroom_data_source
+        #    再 later 赋值」是两段式，两次协程都通过幂等检查 ⇒ 各自 close 旧账本
+        #    ⇒ 后一个把前一个刚 open 的账本又关掉 ⇒ 投递 worker 永久拿着
+        #    _conn=None 的账本，报「账本未打开」，消息写进真库却领不了单。
+        #    ⇒ 锁内**再查一次**才算数；且锁覆盖到 runtime 启停结束。
+        if self._chatroom_switch_lock is None:
+            self._chatroom_switch_lock = asyncio.Lock()
+        async with self._chatroom_switch_lock:
+            if getattr(self, "_chatroom_data_source", None) == source:
+                return                  # 锁内二次校验：模式没变 ⇒ 幂等跳过
+            await self._chatroom_switch_ledger_locked(cfg, source, runtime)
+
+    async def _chatroom_switch_ledger_locked(
+        self, cfg: Dict[str, Any], source: str, runtime: bool
+    ) -> None:
+        """切换的实际动作（调用方必须已持有 _chatroom_switch_lock）。"""
+        workspace = getattr(self, "_chatroom_workspace", None)
+        if workspace is None:
+            return
+        real_path = mk_chatroom.hostinfo.default_ledger_path(workspace)
+        mock_path = mk_chatroom.hostinfo.mock_ledger_path(
+            workspace, getattr(self, "_chatroom_bot_id", "")
+        )
+
+        # ⚠️ **顺序铁律（2026-12-01 事故）**：必须先停掉所有持有旧账本引用的
+        #    运行时组件（worker / collector / error watcher / 网关），再关旧账本。
+        #    否则 worker 的 run_forever 还在每 2s 用那个已被 close 的连接领单 ⇒
+        #    「账本未打开」刷屏，投递链永久断掉（真库有消息但麦麦收不到）。
+        await self._chatroom_stop_runtime()
+
+        # 关掉旧账本连接（Windows 上文件被占着就删不掉 ⇒ 必须先关）
+        old = getattr(self, "_chatroom_ledger", None)
+        if old is not None:
+            try:
+                old.close()
+            except Exception:  # noqa: BLE001
+                pass
+            self._chatroom_ledger = None
+
+        if source == "mock":
+            cloned = mk_chatroom.ledger.clone_ledger(real_path, mock_path)
+            logger.info(
+                "[MaiKnock][聊天室] 切到 mock：%s真库快照 → %s",
+                "已克隆 " if cloned else "真库不存在，建空库：", mock_path,
+            )
+            ledger_path = mock_path
+            readonly = False            # mock 库可写 —— 写落临时库，不碰真库
+        else:
+            mk_chatroom.ledger.remove_ledger_files(mock_path)
+            logger.info("[MaiKnock][聊天室] 切到 real：已清空 mock 库 %s", mock_path)
+            ledger_path = real_path
+            readonly = False
+
+        try:
+            ledger = mk_chatroom.ChatroomLedger(
+                ledger_path, bot_id=self._chatroom_bot_id, readonly=readonly
+            )
+            ledger.open()
+        except Exception as exc:  # noqa: BLE001
+            logger.error("[MaiKnock][聊天室] 打开账本失败（%s）：%r", ledger_path, exc)
+            return
+        self._chatroom_ledger = ledger
+        self._chatroom_data_source = source
+        # 内存态作废：下次组件调用重建 service ⇒ 从新账本读
+        self._chatroom = None
+        logger.info("[MaiKnock][聊天室] 账本已切换：data_source=%s 账本=%s", source, ledger_path)
+
+        # ⚠️ 运行时必须跟着模式走（2026-12-01 缺陷修复）：
+        #   real 靠网关 keepalive 的打卡回调刷新 bot_status.updated_at，
+        #   roster 才不会把 Bot 判成「心跳超时 ⇒ stopped」。只在插件加载时
+        #   启一次还不够 —— 配置窗口热切换时必须同步启停，否则切到 real 后
+        #   心跳永远不刷、全部 Bot 禁用（用户实测）。
+        if not runtime:
+            return                      # 首次 bootstrap：调用方会自己走 gateway bootstrap
+        if source == "real":
+            await self._chatroom_gateway_bootstrap(cfg)
+            logger.info("[MaiKnock][聊天室] 切 real：运行时已启动，等待网关心跳恢复")
+
     async def _chatroom_bootstrap(self) -> None:
         """定位工作区 → 认出我是哪个 Bot → 打开共享账本。"""
         if mk_chatroom is None:
@@ -778,17 +901,16 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             "[MaiKnock][聊天室] 配置：enabled=%s data_source=%s 账本=%s",
             cfg.get("enabled"), cfg.get("data_source"), ledger_path,
         )
-        try:
-            ledger = mk_chatroom.ChatroomLedger(ledger_path, bot_id=self._chatroom_bot_id)
-            ledger.open()
-        except Exception as exc:  # noqa: BLE001
-            logger.error("[MaiKnock][聊天室] 打开共享账本失败（%s）：%r", ledger_path, exc)
+        # 2026-12-01：按 data_source 选库 —— mock 克隆真库到临时库（可写），
+        # real 用真库；切换会重置 service 内存态。
+        await self._chatroom_switch_ledger(cfg, runtime=False)  # 后面 gateway_bootstrap 会启运行时
+        if getattr(self, "_chatroom_ledger", None) is None:
             return
-        self._chatroom_ledger = ledger
         logger.info(
-            "[MaiKnock][聊天室] 已就绪：我是 %s（bot_id=%s），账本=%s，工作区=%s",
+            "[MaiKnock][聊天室] 已就绪：我是 %s（bot_id=%s），data_source=%s，账本=%s，工作区=%s",
             self._chatroom_bot_name or "（未命名）", self._chatroom_bot_id[:12] or "（空）",
-            ledger_path, workspace,
+            getattr(self, "_chatroom_data_source", "?"),
+            getattr(getattr(self, "_chatroom_ledger", None), "path", ledger_path), workspace,
         )
         await self._chatroom_gateway_bootstrap(cfg)
 
@@ -1461,6 +1583,15 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             logger.warning("[MaiKnock] 配置变更后自校验未能完成：%r", exc)
         # F-10：config.toml 可能被改过（WebUI 保存 / 手编），重新检测旧格式接管
         self._detect_legacy_style_guard()
+        # 2026-12-01：配置窗口切 data_source ⇒ 立刻克隆/清空账本并重置内存态。
+        # 缓存刚清过，这里重读拿到最新值（不重读会拿旧模式，切换失效）。
+        try:
+            await self._chatroom_refresh_cfg_cache()
+            cfg = await self._chatroom_config()
+            if cfg.get("enabled") and getattr(self, "_chatroom_workspace", None) is not None:
+                await self._chatroom_switch_ledger(cfg)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MaiKnock][聊天室] 配置切换账本失败：%r", exc)
         # M2：配置变更可能启用/调整扫描循环；幂等确保它在跑（热重载后宿主可能重新推配置）
         self._ensure_scan_loop()
 
@@ -3017,8 +3148,57 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 "[MaiKnock] planner 钩子拿不到 session_id，时间线按流隔离不生效，本轮跳过改写"
             )
         state = self._f2_state_for(session_id)
+        # 2026-12-01 根治（聊天室群聊 wait 吞回复）：
+        # Planner 一边写"我该回答 X"的发言指导，一边调用 wait 工具 ⇒
+        # 宿主按"本轮只调工具"处理 ⇒ 那段指导**不会变成可见回复**，
+        # 前端只显示"已结束本轮，等待新消息"。实测连没有接力污染的干净提问
+        # 也会中招（Bot2 23:33:54 那条），所以必须在工具目录层根治。
+        # 2026-12-02 追加：聊天室**私聊**流同样中招（四条"发表情包"里两条
+        # Planner 只输出 wait({}) ⇒ delivery 无可见回复/超时）。私聊 session
+        # 单独放在 _chatroom_private_session_ids，之前只判虚拟群 session 集合
+        # ⇒ 漏网。这里把两者并起来；普通聊天/非聊天室私聊的 wait 语义原样保留。
+        chatroom_sessions = set(self._chatroom_session_ids())
+        chatroom_sessions.update(
+            getattr(self, "_chatroom_private_session_ids", []) or []
+        )
+        chatroom_stream = bool(session_id and session_id in chatroom_sessions)
+        filtered_tools: Optional[List[Any]] = None
+        tool_defs = kwargs.get("tool_definitions")
+        if isinstance(tool_defs, list):
+            kept_tools: List[Any] = []
+            for tool in tool_defs:
+                fn = tool.get("function") if isinstance(tool, dict) else None
+                if isinstance(fn, dict):
+                    name = str(fn.get("name") or "").strip()
+                else:
+                    name = str(tool.get("name") or "").strip() if isinstance(tool, dict) else ""
+                if chatroom_stream and name == "wait":
+                    continue
+                kept_tools.append(tool)
+            if state is not None and state.has_hidden_window() and mk_planner is not None:
+                kept_tools, tools_removed = mk_planner.filter_memory_tools(kept_tools)
+                if tools_removed:
+                    logger.info(
+                        "[MaiKnock] 已从工具目录摘除 %d 个记忆检索工具"
+                        "（query_memory/query_person_profile，R-22）",
+                        tools_removed,
+                    )
+            if len(kept_tools) != len(tool_defs):
+                filtered_tools = kept_tools
+                if chatroom_stream:
+                    logger.info(
+                        "[MaiKnock][聊天室] Planner 已摘除 wait"
+                        "（防发言指导被工具调用吞掉，session=%s）",
+                        session_id[:8],
+                    )
+
         if state is None:
-            return {"action": "continue"}
+            # 没有时间线状态也要做上面的工具过滤 —— 否则这段根治会"看状态脸色"。
+            if filtered_tools is None:
+                return {"action": "continue"}
+            only_tools = dict(kwargs)
+            only_tools["tool_definitions"] = filtered_tools
+            return {"action": "continue", "modified_kwargs": only_tools}
 
         items = kwargs.get("items")
         if not isinstance(items, list) or not items:
@@ -3055,19 +3235,6 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             )
         for w in res.warnings:
             logger.warning("[MaiKnock] planner 侧：%s", w)
-
-        # ---------- R-22（PM 2026-11-22 拍板）：摘除记忆检索类工具 ----------
-        # 有隐藏窗口时，从工具目录剔除 query_memory / query_person_profile ——
-        # 模型主动检索会把记忆库里的被藏时段内容经工具输出带回 prompt（第四条通道）。
-        # 工具调不到 ⇒ 没有输出 ⇒ 没有泄漏。hook 每轮都触发 ⇒ 每轮目录都被过滤。
-        filtered_tools = None
-        if state.has_hidden_window() and isinstance(kwargs.get("tool_definitions"), list):
-            filtered_tools, tools_removed = mk_planner.filter_memory_tools(kwargs["tool_definitions"])
-            if tools_removed:
-                logger.info(
-                    "[MaiKnock] 已从工具目录摘除 %d 个记忆检索工具（query_memory/query_person_profile，R-22）",
-                    tools_removed,
-                )
 
         # ---------- 叙事声明注入（机制 3 · R6-12：每轮注入到 items 末尾）----------
         # ⚠️ 必须在**遮蔽之后**注入 ⇒ 声明要活到最后（不被遮蔽、不被倒扫挤出）

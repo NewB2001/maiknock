@@ -29,6 +29,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
+import sqlite3
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -113,32 +114,99 @@ def image_mime_of_base64(encoded: str) -> str:
     return "image/webp"                    # 兜底：宿主缩略图默认 webp
 
 
-def emoji_data_uri(message: Dict[str, Any]) -> Optional[str]:
-    """从宿主消息里提取**表情包或图片**的 data URI（2026-11-28）。
+def _emoji_uri_by_hash(
+    image_hash: str, instance_root: Optional[Path] = None
+) -> Optional[str]:
+    """用宿主消息段里的 hash 回查图片库，把表情包原文件读成 data URI（2026-12-02）。
 
-    宿主把表情包/图片存成 ``is_emoji=1`` / ``is_picture=1``，
-    ``processed_plain_text`` 只有描述文字（给 LLM 看的），真正的图片在
-    ``raw_message`` 的 ``{"type":"emoji"|"image", "binary_data_base64":"..."}``
-    （``include_binary_data=True`` 时才有）。
+    宿主序列化 emoji 段时，只有组件内存里还留着二进制才会带
+    ``binary_data_base64``；reply_extension 新发的表情常常跟正文合成
+    **同一条普通消息**（``is_emoji=0``），二进制已被清空、只剩 hash。
+    这时按 hash 去宿主 ``data/MaiBot.db`` 的 ``images`` 表查 ``full_path``，
+    读原文件补齐 —— 跟 ``voice_data_uri()`` 用 hash 找语音是同一个套路。
 
-    ⚠️ 函数名保留 emoji_data_uri（历史兼容），但**同时认图片**。
-    返回 ``data:image/<type>;base64,...``；没有图片数据 ⇒ None。
+    只读打开（``mode=ro``），绝不写宿主库；查不到就返回 None（文字兜底）。
     """
-    if not (bool(message.get("is_emoji")) or bool(message.get("is_picture"))):
+    if not image_hash or not instance_root:
         return None
+    try:
+        root = Path(instance_root)
+        db_path: Optional[Path] = None
+        # 调用方可能把插件数据目录当实例根传进来（同 voice_data_uri 的坑），
+        # 往上最多 3 层找 data/MaiBot.db，也避免越过本实例读到别人的库。
+        for candidate in (root, *root.parents[:3]):
+            probe = candidate / "data" / "MaiBot.db"
+            if probe.is_file():
+                db_path = probe
+                break
+        if db_path is None:
+            return None
+        conn = sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)
+        try:
+            row = conn.execute(
+                "SELECT full_path FROM images WHERE image_hash = ? LIMIT 1",
+                (image_hash,),
+            ).fetchone()
+        finally:
+            conn.close()
+        if not row or not row[0]:
+            _log.info(
+                "[聊天室][表情回读] hash=%s 在宿主图片库没找到，本次只留文字",
+                image_hash[:8],
+            )
+            return None
+        rel = str(row[0])
+        path = Path(rel)
+        if not path.is_absolute():
+            path = db_path.parent.parent / rel
+        if not path.is_file():
+            _log.info(
+                "[聊天室][表情回读] hash=%s 的文件不存在：%s",
+                image_hash[:8], path,
+            )
+            return None
+        encoded = base64.b64encode(path.read_bytes()).decode("ascii")
+        if not encoded:
+            return None
+        _log.info("[聊天室][表情回读] hash=%s 已从宿主图片库补齐", image_hash[:8])
+        return f"data:{image_mime_of_base64(encoded)};base64,{encoded}"
+    except (OSError, sqlite3.Error, ValueError) as exc:
+        _log.debug(
+            "[聊天室][表情回读] hash=%s 读取失败：%s", image_hash[:8], exc
+        )
+        return None
+
+
+def emoji_data_uri(
+    message: Dict[str, Any], instance_root: Optional[Path] = None
+) -> Optional[str]:
+    """从宿主消息里提取**表情包或图片**的 data URI（2026-11-28 / 12-02 修）。
+
+    ⚠️ 2026-12-02：不再要求 ``is_emoji=1`` / ``is_picture=1`` —— 插件
+    reply_extension 附加的表情包会跟正文合成**同一条普通消息**
+    （实测 ``is_emoji=0``），旧门控直接 return None ⇒ 图永远进不了账本。
+    改成只看 ``raw_message`` 里有没有 emoji/image 段。
+
+    段里优先用 ``binary_data_base64``；只有 hash 时走 ``_emoji_uri_by_hash``
+    回宿主图片库找原文件。返回 ``data:image/<type>;base64,...``；
+    没有图片数据 ⇒ None（文字兜底）。
+    """
     raw = message.get("raw_message")
     if not isinstance(raw, list):
         return None
-    for component in raw:
-        if not isinstance(component, dict):
-            continue
-        if component.get("type") not in ("emoji", "image"):
-            continue
-        encoded = component.get("binary_data_base64")
-        if not isinstance(encoded, str) or not encoded:
-            continue
+    component = next(
+        (
+            c for c in raw
+            if isinstance(c, dict) and c.get("type") in ("emoji", "image")
+        ),
+        None,
+    )
+    if component is None:
+        return None
+    encoded = component.get("binary_data_base64")
+    if isinstance(encoded, str) and encoded:
         return f"data:{image_mime_of_base64(encoded)};base64,{encoded}"
-    return None
+    return _emoji_uri_by_hash(str(component.get("hash") or ""), instance_root)
 
 
 def voice_data_uri(message: Dict[str, Any], instance_root: Optional[Path] = None) -> Optional[str]:
@@ -587,8 +655,10 @@ class ReplyCollector:
                 #    ⇒ 后半句永远进不来（用户只看到图、看不到字）。
                 #    ⇒ 裸图照常写账本，但**不收口这张投递**，让门槛自然保持；
                 #    后面的文字回复才收口。全程不放宽扫描范围（防串流/重复）。
-                is_tool_image = text.strip() == "[图片]" and bool(emoji_data_uri(message))
-                sticker_data = emoji_data_uri(message)
+                is_tool_image = text.strip() == "[图片]" and bool(
+                    emoji_data_uri(message, self._instance_root)
+                )
+                sticker_data = emoji_data_uri(message, self._instance_root)
                 segment_id = str((reply_delivery or {}).get("segment_id") or "")
                 if not segment_id:
                     # 没有对应的投递（可能是历史消息）⇒ 挂到房间的"未归属"段
@@ -684,13 +754,20 @@ class ReplyCollector:
                     #    ⇒ 重复 poll 时 written=False ⇒ 不会重复接力）。
                     reply_delivery_id = str((reply_delivery or {}).get("delivery_id") or "")
                     turn_id = str((reply_delivery or {}).get("turn_id") or "")
-                    if turn_id:
+                    # 2026-12-01：只接力真台词。[图片]/[表情包]/[语音] 这类
+                    # 工具占位符没有语境价值，塞进后答 Bot 的正文只会污染 Planner。
+                    relay_text = str(text or "").strip()
+                    if (
+                        turn_id
+                        and relay_text
+                        and not relay_text.startswith(("[图片", "[表情包", "[语音"))
+                    ):
                         wave = int((reply_delivery or {}).get("wave") or 0)
                         relayed = await self._ledger.run(
                             self._ledger.relay_reply_to_later_waves,
                             turn_id,
                             wave,
-                            text,
+                            relay_text,
                             nickname or member_id,
                         )
                         if relayed:

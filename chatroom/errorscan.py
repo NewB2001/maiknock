@@ -650,7 +650,7 @@ def describe_report(report: Dict[str, Any], bot_name: str = "") -> str:
     ).lower() else "后台调用"
     report_time = str(report.get("last_seen") or report.get("created_at") or "").strip().replace("T", " ")[:19] or "时间未知"
     occurrences = max(1, int(report.get("occurrence_count") or 1))
-    recurrence = f"近 30 分钟累计 {occurrences} 次；最近发生：{report_time}"
+    recurrence = f"近 15 分钟累计 {occurrences} 次；最近发生：{report_time}"
     if kind == "overflow":
         return (
             f"{who} 故障摘要已达到容量上限；较旧的低频摘要已合并。"

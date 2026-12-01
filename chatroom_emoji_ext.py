@@ -32,9 +32,13 @@ from maibot_sdk import ReplyExtension
 _log = logging.getLogger("plugin.maiknock.webui_companion")
 
 EXT_DESCRIPTION = (
-    "在聊天室回复里自然地附带一张表情包。当你表达的情绪很明显、"
-    "或画面确实适合用表情回应时（开心、撒娇、害羞、惊讶、安慰等）可选；"
-    "仅在贴合时选用，不要每句话都发，不要为了热闹强行加。"
+    "这是聊天室可用的回复能力，不是需要通过 tool_search 查找的工具，"
+    "也不依赖 reply 或 attach_emoji 工具。想发表情包时，在发言指导中"
+    "写明使用 maiknock.webui_companion.chatroom_emoji，并给出 emotion 或 content。"
+    "当你表达的情绪很明显、或画面确实适合用表情回应时"
+    "（开心、撒娇、害羞、惊讶、安慰等）可选；仅在贴合时选用，"
+    "不要每句话都发，不要为了热闹强行加。"
+    "不要说“我没有表情包功能”“发不出去”。"
     "填写你想表达的情绪或想要的画面，插件会从你的表情库里挑一张最贴切的。"
 )
 
@@ -85,19 +89,46 @@ class ChatroomEmojiExtension:
             return {}
 
         # 走宿主现成的表情检索能力（用户 66 张素材就在里面）
+        # 2026-12-02：把 emotion + content 两个维度都传过去。宿主已改走语义匹配，
+        # 支持「情绪+画面」双维度取平均；只传一个会白白丢掉一半检索线索。
+        # description 保留为老参数名兜底（兼容尚未打宿主补丁的环境）。
         try:
             result = await self.ctx.call_capability(
-                "emoji.get_by_description", description=emotion or content
+                "emoji.get_by_description",
+                description=emotion or content,
+                emotion=emotion,
+                content=content,
             )
         except Exception as exc:  # noqa: BLE001 - 扩展失败不能拖垮整条回复
             _log.warning("[聊天室][表情扩展] 检索失败：%r", exc)
             return {}
-        if not isinstance(result, dict) or not result.get("success"):
-            _log.warning("[聊天室][表情扩展] 检索返回异常：%r", result)
+        # 2026-12-02：兼容两种返回形态 —— SDK 会按 _CAPABILITY_RESULT_KEYS
+        # 自动解包成裸 payload {"base64", "description", "emotion"}；老通道
+        # 仍可能返回 {"success": true, "emoji": {...}}。两种都接受。
+        # 日志只打结构摘要，绝不把 base64 写进去（一张图几十万字符）。
+        if not isinstance(result, dict) or not result:
+            _log.warning(
+                "[聊天室][表情扩展] 检索返回异常：空结果或非 dict（%s）",
+                type(result).__name__,
+            )
             return {}
-        emoji = result.get("emoji")
-        if not isinstance(emoji, dict):
-            _log.info("[聊天室][表情扩展] 没找到贴合的表情，本次不附加")
+        emoji: Any = result
+        if "success" in result or "emoji" in result:
+            if not result.get("success", True):
+                _log.warning(
+                    "[聊天室][表情扩展] 检索失败：%s",
+                    str(result.get("message") or result.get("error") or "")[:120],
+                )
+                return {}
+            wrapped = result.get("emoji")
+            emoji = wrapped if isinstance(wrapped, dict) else {}
+        if not isinstance(emoji, dict) or not emoji.get("base64"):
+            _log.info(
+                "[聊天室][表情扩展] 没找到贴合的表情，本次不附加（返回键：%s）",
+                ",".join(sorted(str(k) for k in emoji.keys()))
+                if isinstance(emoji, dict)
+                else type(emoji).__name__,
+            )
             return {}
         encoded = str(emoji.get("base64") or "")
         if not encoded:

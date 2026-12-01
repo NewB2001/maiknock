@@ -160,6 +160,19 @@ def default_ledger_path(workspace_root: Path) -> str:
     return str(Path(workspace_root) / "maichat" / "chatroom.db")
 
 
+def mock_ledger_path(workspace_root: Path, bot_id: str = "") -> str:
+    """mock 演示库的路径：与真库同目录、按 Bot 隔离。
+
+    2026-12-01：mock 从真库**克隆**一份到这个文件，写操作只落 mock 库；
+    切回 real 时删掉它。真库全程不被 mock 碰。
+
+    ⚠️ 必须按 bot_id 分开：多个 Bot 进程各有自己的 service 内存态，
+    共用一个 mock 库会互相覆盖（实测：一号建的房间被二号写的出厂数据冲掉）。
+    """
+    suffix = ("_" + str(bot_id or "")[:8]) if bot_id else ""
+    return str(Path(workspace_root) / "maichat" / f"chatroom_mock{suffix}.db")
+
+
 def read_webui_port(workspace_root: Path, default: int = 8001) -> int:
     """读宿主 WebUI 的端口（maim 网关挂在同一个端口上）。
 

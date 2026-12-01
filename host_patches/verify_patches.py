@@ -22,6 +22,8 @@ except Exception:
     pass
 
 PATCH_FILES = ["reply_supplement.py", "runtime.py", "mode_policy.py", "reasoning_engine.py"]
+# 补丁 4 改的是 src/plugin_runtime/capabilities/data.py，不在 maisaka 目录下
+PATCH4_REL = Path("plugin_runtime") / "capabilities" / "data.py"
 
 
 def locate_maisaka(explicit: str) -> Path:
@@ -110,6 +112,21 @@ def main() -> int:
         and ("invocation.arguments" in re_)
     results.append(("补丁3/接线 reasoning_engine.py", ok_re,
                     "导入+登记调用（arguments 字段）" + ("" if ok_re else " 缺失")))
+
+    # ---- 补丁 4：表情检索语义匹配（src/plugin_runtime/capabilities/data.py）----
+    src_dir = base.parent  # .../src
+    data_py = src_dir / PATCH4_REL
+    if data_py.is_file():
+        dp = read(data_py)
+        n_sem = dp.count("match_emoji_description")
+        n_fb = dp.count("get_emoji_for_emotion")
+        ok4 = (n_sem >= 1) and (n_fb >= 1)
+        results.append(("补丁4 表情检索语义匹配", ok4,
+                        f"`match_emoji_description` {n_sem} 处，`get_emoji_for_emotion` 回退 {n_fb} 处"
+                        + ("" if ok4 else "（capabilities/data.py）")))
+    else:
+        results.append(("补丁4 表情检索语义匹配", False,
+                        f"未找到 {data_py}（非致命：这是检索质量补丁，不影响消息投递）"))
 
     # ---- 汇总 ----
     print(f"{'检查项':<28} 结果")

@@ -46,8 +46,9 @@ DELIVERY_COLLECTED = "collected"
 DELIVERY_TIMEOUT = "timeout"
 DELIVERY_CANCELLED = "cancelled"
 
-#: 持久化故障摘要治理：同类错误聚合，30 分钟无复发后退出醒目提示，14 天过期。
-ERROR_NOTICE_QUIET_SECONDS = 30 * 60
+#: 持久化故障摘要治理：同类错误聚合，15 分钟无复发后退出醒目提示，14 天过期。
+#: 2026-12-02 用户拍板：30 → 15 分钟，故障提示更快退场。
+ERROR_NOTICE_QUIET_SECONDS = 15 * 60
 ERROR_NOTICE_RETENTION_SECONDS = 14 * 24 * 60 * 60
 ERROR_NOTICE_MAX_ROWS = 200
 ERROR_NOTICE_OVERFLOW_ID = "__error_notice_overflow__"
@@ -545,9 +546,12 @@ class ChatroomLedger:
     但 ``asyncio.to_thread`` 会另起线程）。
     """
 
-    def __init__(self, path: str, bot_id: str = "") -> None:
+    def __init__(self, path: str, bot_id: str = "", readonly: bool = False) -> None:
         self._path = str(path or "")
         self._bot_id = str(bot_id or "")
+        # 只读模式（2026-12-01）：mock 演示读真实账本数据，但所有写事务提交时回滚。
+        # 一处拦在 write() ⇒ 覆盖 meta / segment / delivery / save_state 等所有写路径。
+        self._readonly = bool(readonly)
         self._conn: Optional[sqlite3.Connection] = None
         self._lock = threading.RLock()
         # ⚠️⚠️ **专属单线程 executor** —— 账本的所有读写都在这**一个**线程里串行做。
@@ -622,8 +626,13 @@ class ChatroomLedger:
             if added:
                 self._log_migration(table, added)
         conn.execute("CREATE INDEX IF NOT EXISTS idx_error_report_last_seen ON error_report(last_seen)")
-        conn.execute("UPDATE error_report SET last_seen=created_at WHERE last_seen=''")
+        # 只读（mock 演示）：跳过所有**直连写**的启动维护 —— 它们不经过 write()，
+        # 不受 write() 的回滚保护。DDL / 补列是幂等的结构操作，保留。
+        if not self._readonly:
+            conn.execute("UPDATE error_report SET last_seen=created_at WHERE last_seen=''")
         self._conn = conn
+        if self._readonly:
+            return
         # ⚠️⚠️ **自愈：修掉历史上被写坏的 config_json**（存/取不对称的遗留）。
         #    坏掉的行可能有几百 MB ⇒ 库文件涨到 GB 级 ⇒ 页面读账本直接超时。
         #    这里是**唯一**该做清理的地方：进程启动时跑一次，不在热路径上。
@@ -859,7 +868,12 @@ class ChatroomLedger:
                     pass
                 raise
             else:
-                conn.execute("COMMIT")
+                if self._readonly:
+                    # mock 只读：事务内的写对当前连接可见（页面交互照常），
+                    # 但提交时回滚 ⇒ 账本文件一个字节不变，切回 real 看到原样。
+                    conn.execute("ROLLBACK")
+                else:
+                    conn.execute("COMMIT")
 
     @contextmanager
     def read(self):
@@ -1972,6 +1986,31 @@ class ChatroomLedger:
             row = conn.execute(sql, params).fetchone()
         return dict(row) if row else None
 
+    # 接力正文清洗（2026-12-01 根治）：
+    # Bot 的回复是小说体 —— `【内心独白】` + `（动作描写）` + 真台词混在一段。
+    # 接力给后答 Bot 时，前两类**绝不能**当"用户说的话"送进 Planner：
+    # 实测后答 Bot 的 planner 收到 `（这期间 雏田 说：【…内心…】真台词）` 后，
+    # 反复判定"别人已经答过" ⇒ 连续 wait ⇒ 最后 wait() 收场、不回复。
+    _RELAY_INNER_THOUGHT_RE = re.compile(r"【[^】]*】", re.S)
+    _RELAY_STAGE_RE = re.compile(r"（[^）]*）", re.S)
+    _RELAY_MAX_CHARS = 600
+
+    @classmethod
+    def _clean_relay_text(cls, reply_text: str) -> str:
+        """剥掉内心独白/舞台动作，只留可当背景参考的**台词**。"""
+        text = cls._RELAY_INNER_THOUGHT_RE.sub("", str(reply_text or ""))
+        text = cls._RELAY_STAGE_RE.sub("", text)
+        lines: List[str] = []
+        for raw in text.splitlines():
+            line = raw.strip()
+            if not line or line.startswith(("[图片", "[表情包", "[语音")):
+                continue
+            lines.append(line)
+        out = "\n".join(lines).strip()
+        if len(out) > cls._RELAY_MAX_CHARS:
+            out = out[: cls._RELAY_MAX_CHARS].rstrip() + "…"
+        return out
+
     def relay_reply_to_later_waves(
         self, turn_id: str, from_wave: int, reply_text: str, reply_by: str
     ) -> int:
@@ -1987,10 +2026,21 @@ class ChatroomLedger:
         :param reply_by: 它的显示名（拼进接力前缀）
         :returns: 改了几条后续任务
         """
-        text = str(reply_text or "").strip()
-        if not turn_id or not text:
+        clean = self._clean_relay_text(reply_text)
+        if not turn_id or not clean:
             return 0
-        prefix = f"（这期间 {reply_by} 说：{text}）\n"
+        # 2026-12-01 根治：旧实现把别人的回复**拼在用户原文前面**、还伪装成
+        # "这期间 X 说：…"，等于告诉后答 Bot「用户刚才的问题已被 X 回答」。
+        # 新实现三点：① 明确标注"其他 Bot 的参考发言，非当前提问"；
+        # ② 显式禁止据此判定已答 / 选择 wait；③ **追加在用户原文之后**，
+        # 让用户真实提问始终是正文开头，不再被转述盖住。
+        who = str(reply_by or "其他 Bot").strip()[:40] or "其他 Bot"
+        relay = (
+            "\n\n【聊天室参考·非当前提问】%s（同轮先发言的 Bot）说：\n%s\n"
+            "（这只是背景参考，不是用户对你的新提问，也不表示这条提问已被回答。"
+            "请照常针对当前提问给出你自己的回应，不要因为这段参考而等待。）"
+            % (who, clean)
+        )
         changed = 0
         with self.write() as conn:
             rows = conn.execute(
@@ -2000,9 +2050,11 @@ class ChatroomLedger:
             ).fetchall()
             for row in rows:
                 content = str(row["content"] or "")
+                if relay in content:       # 幂等：同一句重复 poll 不重复接
+                    continue
                 conn.execute(
                     "UPDATE delivery SET content = ? WHERE delivery_id = ?",
-                    (prefix + content, str(row["delivery_id"])),
+                    (content.rstrip() + relay, str(row["delivery_id"])),
                 )
                 changed += 1
         return changed
@@ -2573,3 +2625,48 @@ def _is_locked(exc: Exception) -> bool:
     """判断是不是「数据库被锁」这类**可以重试**的错误。"""
     text = str(exc).lower()
     return "locked" in text or "busy" in text
+
+
+# ── mock 演示库：克隆 / 清理（2026-12-01）───────────────────────────────
+
+def remove_ledger_files(path: str) -> None:
+    """删掉一个库文件连同 WAL 伴生文件（切回 real 时清 mock 库用）。"""
+    for suffix in ("", "-wal", "-shm"):
+        try:
+            os.remove(path + suffix)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            # 被别的进程占着就留到下次 —— mock 库是临时数据，不值得为此报错
+            pass
+
+
+def clone_ledger(src_path: str, dst_path: str) -> bool:
+    """把真库**一致性克隆**到 mock 库（切到 mock 时调用）。
+
+    ⚠️ 用 SQLite 官方 ``backup()`` API 而不是 ``shutil.copy`` —— 真库是 WAL 模式，
+    直接拷文件可能拿到「主库 + 未 checkpoint 的 WAL」的不一致状态。backup()
+    会在源库的读事务里逐页复制，天然一致。
+
+    ⚠️ 目标库先整个删掉（含 WAL）再克隆 —— 保证「切 mock 就是真库的干净快照」，
+    上一次 mock 测试的遗留不会混进来。
+    """
+    import sqlite3
+
+    remove_ledger_files(dst_path)
+    if not os.path.exists(src_path):
+        return False           # 真库还不存在 ⇒ 让 ChatroomLedger.open() 建空库
+    try:
+        src = sqlite3.connect(f"file:{src_path}?mode=ro", uri=True)
+        try:
+            dst = sqlite3.connect(dst_path)
+            try:
+                src.backup(dst)
+            finally:
+                dst.close()
+        finally:
+            src.close()
+    except sqlite3.Error:
+        remove_ledger_files(dst_path)
+        return False
+    return True

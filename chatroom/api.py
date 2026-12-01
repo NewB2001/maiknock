@@ -69,9 +69,14 @@ class ChatroomApiMixin:
                 pass
         self._chatroom_api_busy = getattr(self, "_chatroom_api_busy", 0) + 1
         try:
-            result = await getattr(self._svc(), name)(*args, **kwargs)
+            svc = self._svc()
+            # 2026-12-01：service 刚构造时 _rooms 还是出厂假数据；若此时来写操作，
+            # persist_state 会把假房间落进 mock 库（实测串台）。写前先确保已从账本恢复。
+            if not getattr(svc, "_state_restored", False):
+                await svc.restore_state()
+            result = await getattr(svc, name)(*args, **kwargs)
             if name in self._MUTATING and isinstance(result, dict) and result.get("ok"):
-                await self._svc().persist_state()
+                await svc.persist_state()
             return result
         finally:
             self._chatroom_api_busy = max(0, getattr(self, "_chatroom_api_busy", 1) - 1)
@@ -141,7 +146,7 @@ class ChatroomApiMixin:
 
     @API("shell_errors", description="读取最近仍在复现的上游故障摘要", version="1")
     async def shell_errors(self, limit: int = 200) -> Dict[str, Any]:
-        """读取最近 30 分钟有复现的聚合故障；旧摘要由 TTL 自动清理。"""
+        """读取最近 15 分钟有复现的聚合故障；旧摘要由 TTL 自动清理。"""
         return {"errors": await self._svc_call("_chatroom_errors", limit=limit)}
 
     @API("shell_private_threads", description="读取私聊线程列表（懒加载）", version="1")
