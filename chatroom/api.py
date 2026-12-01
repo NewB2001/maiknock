@@ -1,13 +1,13 @@
 # -*- coding: utf-8 -*-
-"""麦麦聊天室 · WebUI API 层（30 个接口，转发给 ChatroomService）。
+"""麦麦聊天室 · WebUI API 层（转发给 ChatroomService）。
 
 ⚠️ 这层**只做转发**：签名与 @API 装饰器与壳阶段**逐字一致**
    （含默认值与类型标注）⇒ 页面（webui/index.html）一个字节都不用改。
 ⚠️ 混入类（mixin）而不是直接写在插件类里：
-   * 聊天室的接口面全部关在子包里，plugin.py 不被 18 个方法撑爆；
+   * 聊天室的接口面全部关在子包里，plugin.py 不被一堆方法撑爆；
    * 宿主用 `dir(instance)` 收集组件（maibot_sdk/components.py:788），
      **MRO 上的方法都会被收进去** ⇒ 混入类一样能被 WebUI 调用；
-   * 子包加载失败时，plugin.py 会换成桩类 ⇒ **敲门本体照常工作**。
+   * 子包加载失败时，plugin.py 会换成桩类 ⇒ **内核本体照常工作**。
 """
 from __future__ import annotations
 
@@ -34,6 +34,7 @@ class ChatroomApiMixin:
         "shell_create_member", "shell_update_member",
         "shell_add_my_role", "shell_delete_my_role", "shell_reorder_my_roles",
         "shell_add_peer", "shell_delete_peer",
+        "shell_proactive_config_save",
     }
 
     async def _svc_call(self, name: str, *args, **kwargs):
@@ -218,6 +219,16 @@ class ChatroomApiMixin:
         —— 不然房间里会留一个查不到人的悬空成员。
         """
         return await self._svc_call("shell_delete_my_role", member_id)
+
+    @API("shell_proactive_config_get", description="读取「麦麦找你」聊天室私聊配置（总开关+配对白名单）", version="1")
+    async def shell_proactive_config_get(self) -> Dict[str, Any]:
+        """读「麦麦找你」配置：总开关 + 配对白名单（每对含频率/免打扰时段）。"""
+        return await self._svc_call("shell_proactive_config_get", )
+
+    @API("shell_proactive_config_save", description="保存「麦麦找你」聊天室私聊配置（总开关+配对白名单）", version="1")
+    async def shell_proactive_config_save(self, config_json: str = "") -> Dict[str, Any]:
+        """保存「麦麦找你」配置；``config_json`` = 页面序列化后的 JSON 字符串。"""
+        return await self._svc_call("shell_proactive_config_save", config_json=config_json)
 
     @API("shell_create_room", description="新建剧本房间（假数据）", version="1")
     async def shell_create_room(self, name: str) -> Dict[str, Any]:

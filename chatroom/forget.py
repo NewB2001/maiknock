@@ -11,6 +11,9 @@
    `UPDATE is_deleted=1, deleted_at=..., deletion_reason=...`。
    宿主检索层有 69 处 `is_deleted` 过滤（FTS / BM25 / episode / fact），
    软删后即检索不到；这是宿主 `memory_delete_admin` 自己在用的机制。
+   ⚠️ 2026-12-01 补：除别名 LIKE 外必须按 `source LIKE 'person_fact:<pid>%'`
+   兜底 —— 画像事实段落大量是「他喜欢吃拉面」这种**不含人名**的第三人称，
+   别名匹配必漏（备份库 14 行 person_fact 全中招）。
 2. **画像层**（`person_identities`/`person_identity_aliases`/`person_profile_snapshots`/
    `person_profile_overrides`/`person_profile_alias_overrides`/
    `person_profile_refresh_queue`/`person_profile_active_persons`）——**物理删**：
@@ -19,6 +22,11 @@
    ⚠️ 宿主每收到消息都会 `Person.register_person()` 重建名片（know_times=1），
    但重建的是**全新档案**（不继承旧昵称/know_counts）⇒ 只要记忆层已清，
    重建出来就是失忆的陌生人，效果=彻底遗忘。
+4. **fact 账本 + episodes + 残渣**（2026-12-01 补，堵串台主通道）：
+   `fact_claims`/`fact_evidence`/`fact_transitions` 物理删（无 is_deleted）；
+   `episodes`/`episode_paragraphs`/`episode_rebuild_sources`/`external_memory_refs`
+   连带清。同账号重建角色时 person_id 相同 ⇒ 残留 active claim 会被画像重建
+   当「未确认事实」灌回新画像，这就是串台。删不干净不如不删。
 
 **幂等**：全部用 `UPDATE ... WHERE is_deleted=0` / `DELETE WHERE ...`，
 重复执行是空操作（0 行），不报错 ⇒ 两个 Bot 实例都触发也无害。
@@ -70,6 +78,8 @@ SESSION_SCOPED_TABLES = (
     ("tool_records", "session_id"),
     ("statistics_message_hourly", "chat_id"),
     ("high_frequency_terms", "chat_id"),
+    ("statistics_usage_hourly", "session_id"),
+    ("maisaka_monitor_events", "session_id"),
 )
 
 #: 删除原因（写进 deletion_reason，方便事后审计）
@@ -87,10 +97,17 @@ def _columns(conn: sqlite3.Connection, name: str) -> set:
     return {str(row[1]) for row in conn.execute(f'PRAGMA table_info("{name}")')}
 
 
+def _placeholders(items: Sequence[str]) -> str:
+    return ",".join(["?"] * len(items))
+
+
 def _soft_delete_content(
-    conn: sqlite3.Connection, aliases: Sequence[str], reason: str
+    conn: sqlite3.Connection,
+    aliases: Sequence[str],
+    reason: str,
+    person_id: str = "",
 ) -> Dict[str, int]:
-    """内容层软删：按所有别名匹配（含共现段落——用户拍板不怕牵连）。
+    """内容层软删：别名匹配 + person_fact source 兜底（含共现段落）。
 
     - paragraphs: `content LIKE '%别名%'` OR `source LIKE 'person_fact:<pid>%'`
     - entities:   `name IN (别名...)`
@@ -100,57 +117,306 @@ def _soft_delete_content(
     counts: Dict[str, int] = {}
     now = time.time()
     names = [str(a) for a in aliases if str(a).strip()]
-    if not names:
+    person_id = str(person_id or "").strip()
+    if not names and not person_id:
         return counts
-    like_clauses = " OR ".join(["content LIKE ?"] * len(names))
-    like_args = [f"%{name}%" for name in names]
-    exact_marks = ",".join(["?"] * len(names))
 
     if _table_exists(conn, "paragraphs"):
         cols = _columns(conn, "paragraphs")
         if {"is_deleted", "deleted_at"} <= cols:
-            # 共现段落一并删：content 命中任一别名即可（不怕牵连别人）
+            where_parts: List[str] = []
+            para_args: List[Any] = []
+            if names:
+                # 共现段落一并删：content 命中任一别名即可（不怕牵连别人）
+                like_clauses = " OR ".join(["content LIKE ?"] * len(names))
+                where_parts.append(f"({like_clauses})")
+                para_args.extend(f"%{name}%" for name in names)
+            if person_id:
+                # ⚠️ 画像事实大量是「他喜欢吃拉面」这种不含人名的段落，别名匹配必漏。
+                #    文档早就承诺按 source 兜底，2026-12-01 补上真实现。
+                where_parts.append("source LIKE ?")
+                para_args.append(f"person_fact:{person_id}%")
             sql = (
                 f"UPDATE paragraphs SET is_deleted=1, deleted_at=?, "
                 f"deletion_reason=? WHERE (is_deleted IS NULL OR is_deleted=0) "
-                f"AND ({like_clauses})"
+                f"AND ({' OR '.join(where_parts)})"
             )
-            cur = conn.execute(sql, [now, reason] + like_args)
+            cur = conn.execute(sql, [now, reason] + para_args)
             counts["paragraphs"] = int(cur.rowcount or 0)
         else:
             raise ValueError("paragraphs 缺 is_deleted/deleted_at 字段（宿主升级？）")
 
-    if _table_exists(conn, "entities"):
-        cols = _columns(conn, "entities")
-        if {"is_deleted", "deleted_at"} <= cols:
-            cur = conn.execute(
-                f"UPDATE entities SET is_deleted=1, deleted_at=? "
-                f"WHERE (is_deleted IS NULL OR is_deleted=0) AND name IN ({exact_marks})",
-                [now] + names,
-            )
-            counts["entities"] = int(cur.rowcount or 0)
+    if names:
+        exact_marks = _placeholders(names)
+        like_clauses_rel = " OR ".join(["subject LIKE ?"] * len(names))
+        like_clauses_obj = " OR ".join(["object LIKE ?"] * len(names))
+        like_args = [f"%{name}%" for name in names]
 
-    if _table_exists(conn, "relations"):
-        cols = _columns(conn, "relations")
-        if "is_deleted" in cols:
-            subj = " OR ".join(["subject LIKE ?"] * len(names))
-            obj = " OR ".join(["object LIKE ?"] * len(names))
+        if _table_exists(conn, "entities"):
+            cols = _columns(conn, "entities")
+            if {"is_deleted", "deleted_at"} <= cols:
+                cur = conn.execute(
+                    f"UPDATE entities SET is_deleted=1, deleted_at=? "
+                    f"WHERE (is_deleted IS NULL OR is_deleted=0) AND name IN ({exact_marks})",
+                    [now] + names,
+                )
+                counts["entities"] = int(cur.rowcount or 0)
+
+        if _table_exists(conn, "relations"):
+            cols = _columns(conn, "relations")
+            if "is_deleted" in cols:
+                cur = conn.execute(
+                    f"UPDATE relations SET is_deleted=1, deleted_at=? "
+                    f"WHERE (is_deleted IS NULL OR is_deleted=0) AND (({like_clauses_rel}) OR ({like_clauses_obj}))",
+                    [now] + like_args + like_args,
+                )
+                counts["relations"] = int(cur.rowcount or 0)
+            elif "is_inactive" in cols:
+                # 老版本宿主只有 is_inactive，语义等价（检索不认它但是软标记）
+                cur = conn.execute(
+                    f"UPDATE relations SET is_inactive=1, inactive_since=? "
+                    f"WHERE COALESCE(is_inactive,0)=0 AND (({like_clauses_rel}) OR ({like_clauses_obj}))",
+                    [now] + like_args + like_args,
+                )
+                counts["relations"] = int(cur.rowcount or 0)
+    return counts
+
+
+def purge_fact_episode_residue(
+    conn: sqlite3.Connection,
+    *,
+    person_ids: Sequence[str] = (),
+    session_ids: Sequence[str] = (),
+    reason: str = DELETE_REASON,
+) -> Dict[str, int]:
+    """清 fact 账本 + episodes + 残渣表（彻底遗忘 / 出厂重置共用）。
+
+    顺序：软删 person_fact 段落 → 收集 claim_id → 删 evidence/transitions/claims
+    → 删 episodes 及关联 → 清 rebuild/external 残渣。全部幂等，缺表跳过。
+    """
+    counts: Dict[str, int] = {}
+    pids = [str(p).strip() for p in person_ids if str(p).strip()]
+    sids = [str(s).strip() for s in session_ids if str(s).strip()]
+    now = time.time()
+    claim_ids: List[str] = []
+    seen: set = set()
+
+    def _add_claims(rows) -> None:
+        for row in rows:
+            cid = str(row[0] or "")
+            if cid and cid not in seen:
+                seen.add(cid)
+                claim_ids.append(cid)
+
+    # ① person_fact 段落（source 精确前缀，别名匹配覆盖不到）
+    if pids and _table_exists(conn, "paragraphs"):
+        cols = _columns(conn, "paragraphs")
+        if {"is_deleted", "deleted_at"} <= cols:
+            clause = " OR ".join(["source LIKE ?"] * len(pids))
             cur = conn.execute(
-                f"UPDATE relations SET is_deleted=1, deleted_at=? "
-                f"WHERE (is_deleted IS NULL OR is_deleted=0) AND (({subj}) OR ({obj}))",
-                [now] + like_args + like_args,
+                f"UPDATE paragraphs SET is_deleted=1, deleted_at=?, deletion_reason=? "
+                f"WHERE (is_deleted IS NULL OR is_deleted=0) AND ({clause})",
+                [now, reason] + [f"person_fact:{p}%" for p in pids],
             )
-            counts["relations"] = int(cur.rowcount or 0)
-        elif "is_inactive" in cols:
-            # 老版本宿主只有 is_inactive，语义等价（检索不认它但是软标记）
-            subj = " OR ".join(["subject LIKE ?"] * len(names))
-            obj = " OR ".join(["object LIKE ?"] * len(names))
+            counts["person_fact_paragraphs"] = int(cur.rowcount or 0)
+
+    # ①b 会话关联段落：覆盖 internal/owner 这类「非 webui 但事实在聊天室学到」的情况。
+    #    只按 external_memory_refs（metadata 含 chat_id）的 paragraph_hash 精确删，
+    #    不整段抹掉该人物的所有 person_fact —— 真 QQ 私聊里学到的事实不受影响。
+    session_linked_pids: List[str] = []
+    if sids and _table_exists(conn, "external_memory_refs"):
+        meta_parts = []
+        meta_args: List[Any] = []
+        for sid in sids:
+            meta_parts.append("metadata_json LIKE ?")
+            meta_args.append(f'%"chat_id": "{sid}"%')
+            meta_parts.append("metadata_json LIKE ?")
+            meta_args.append(f'%"chat_id":"{sid}"%')
+        rows = conn.execute(
+            f"SELECT external_id, paragraph_hash FROM external_memory_refs "
+            f"WHERE ({' OR '.join(meta_parts)})",
+            meta_args,
+        ).fetchall()
+        if rows and _table_exists(conn, "paragraphs"):
+            cols = _columns(conn, "paragraphs")
+            if {"is_deleted", "deleted_at"} <= cols:
+                for row in rows:
+                    phash = str(row[1] or "")
+                    eid = str(row[0] or "")
+                    if phash:
+                        cur = conn.execute(
+                            "UPDATE paragraphs SET is_deleted=1, deleted_at=?, deletion_reason=? "
+                            "WHERE hash=? AND (is_deleted IS NULL OR is_deleted=0)",
+                            (now, reason, phash),
+                        )
+                        counts["session_linked_paragraphs"] = int(
+                            counts.get("session_linked_paragraphs", 0) + (cur.rowcount or 0)
+                        )
+                        # 直接按 paragraph_hash 收 claim，不依赖 deletion_reason 一致
+                        if _table_exists(conn, "fact_evidence"):
+                            for crow in conn.execute(
+                                "SELECT DISTINCT claim_id FROM fact_evidence "
+                                "WHERE evidence_id=?",
+                                (phash,),
+                            ):
+                                cid = str(crow[0] or "")
+                                if cid and cid not in seen:
+                                    seen.add(cid)
+                                    claim_ids.append(cid)
+                    # person_fact:<pid>:... → 记下 pid，供 rebuild 残渣清理
+                    if eid.startswith("person_fact:"):
+                        parts = eid.split(":")
+                        if len(parts) >= 2 and parts[1]:
+                            session_linked_pids.append(parts[1])
+        # rebuild 队列按会话关联人物清（只清队列，不整人物删）
+        if session_linked_pids and _table_exists(conn, "episode_rebuild_sources"):
+            for pid in dict.fromkeys(session_linked_pids):
+                cur = conn.execute(
+                    "DELETE FROM episode_rebuild_sources WHERE source LIKE ?",
+                    (f"person_fact:{pid}%",),
+                )
+                counts["episode_rebuild_sources"] = int(
+                    counts.get("episode_rebuild_sources", 0) + (cur.rowcount or 0)
+                )
+
+    # ② 收集要删的 claim_id（person/chat scope + 证据指向本轮已软删段落）
+    if _table_exists(conn, "fact_claims"):
+        if pids:
+            _add_claims(conn.execute(
+                f"SELECT claim_id FROM fact_claims WHERE scope_type='person' "
+                f"AND scope_id IN ({_placeholders(pids)})",
+                pids,
+            ))
+        if sids:
+            _add_claims(conn.execute(
+                f"SELECT claim_id FROM fact_claims WHERE scope_type='chat' "
+                f"AND scope_id IN ({_placeholders(sids)})",
+                sids,
+            ))
+    if _table_exists(conn, "fact_evidence"):
+        # 证据指向本轮已软删段落（含别名软删的共现段落）
+        if _table_exists(conn, "paragraphs"):
+            _add_claims(conn.execute(
+                "SELECT DISTINCT fe.claim_id FROM fact_evidence fe "
+                "JOIN paragraphs p ON p.hash = fe.evidence_id "
+                "WHERE fe.evidence_type='paragraph' AND p.is_deleted=1 "
+                "AND p.deletion_reason=?",
+                (reason,),
+            ))
+        for pid in pids:
+            _add_claims(conn.execute(
+                "SELECT DISTINCT claim_id FROM fact_evidence "
+                "WHERE evidence_id LIKE ?",
+                (f"person_fact:{pid}%",),
+            ))
+        for sid in sids:
+            _add_claims(conn.execute(
+                "SELECT DISTINCT claim_id FROM fact_evidence WHERE evidence_id LIKE ?",
+                (f"%{sid}%",),
+            ))
+
+    # ③ fact 账本物理删（无 is_deleted 字段）；evidence 有 CASCADE 但显式删更稳
+    #    （SQLite 默认 foreign_keys=OFF，CASCADE 不一定触发）
+    if claim_ids:
+        ph = _placeholders(claim_ids)
+        if _table_exists(conn, "fact_evidence"):
             cur = conn.execute(
-                f"UPDATE relations SET is_inactive=1, inactive_since=? "
-                f"WHERE COALESCE(is_inactive,0)=0 AND (({subj}) OR ({obj}))",
-                [now] + like_args + like_args,
+                f"DELETE FROM fact_evidence WHERE claim_id IN ({ph})", claim_ids
             )
-            counts["relations"] = int(cur.rowcount or 0)
+            counts["fact_evidence"] = int(cur.rowcount or 0)
+        if _table_exists(conn, "fact_transitions"):
+            cur = conn.execute(
+                f"DELETE FROM fact_transitions WHERE old_claim_id IN ({ph}) "
+                f"OR new_claim_id IN ({ph})",
+                claim_ids + claim_ids,
+            )
+            counts["fact_transitions"] = int(cur.rowcount or 0)
+        if _table_exists(conn, "fact_claims"):
+            cur = conn.execute(
+                f"DELETE FROM fact_claims WHERE claim_id IN ({ph})", claim_ids
+            )
+            counts["fact_claims"] = int(cur.rowcount or 0)
+
+    # ④ episodes（source 命中会话/person_fact，或关联段落本轮已软删）
+    if _table_exists(conn, "episodes"):
+        where_parts = []
+        ep_args: List[Any] = []
+        if sids:
+            where_parts.append(" OR ".join(["source LIKE ?"] * len(sids)))
+            ep_args.extend(f"%:{s}%" for s in sids)
+        if pids:
+            where_parts.append(" OR ".join(["source LIKE ?"] * len(pids)))
+            ep_args.extend(f"person_fact:{p}%" for p in pids)
+        if _table_exists(conn, "episode_paragraphs") and _table_exists(conn, "paragraphs"):
+            where_parts.append(
+                "episode_id IN (SELECT ep.episode_id FROM episode_paragraphs ep "
+                "JOIN paragraphs p ON p.hash=ep.paragraph_hash "
+                "WHERE p.is_deleted=1 AND p.deletion_reason=?)"
+            )
+            ep_args.append(reason)
+        if where_parts:
+            cur = conn.execute(
+                f"DELETE FROM episodes WHERE {' OR '.join(where_parts)}", ep_args
+            )
+            counts["episodes"] = int(cur.rowcount or 0)
+        if _table_exists(conn, "episode_paragraphs"):
+            cur = conn.execute(
+                "DELETE FROM episode_paragraphs WHERE episode_id NOT IN "
+                "(SELECT episode_id FROM episodes)"
+            )
+            counts["episode_paragraphs"] = int(cur.rowcount or 0)
+
+    # ⑤ 残渣表
+    if _table_exists(conn, "episode_rebuild_sources"):
+        where_parts = []
+        rb_args: List[Any] = []
+        if sids:
+            where_parts.append(" OR ".join(["source LIKE ?"] * len(sids)))
+            rb_args.extend(f"%:{s}%" for s in sids)
+        if pids:
+            where_parts.append(" OR ".join(["source LIKE ?"] * len(pids)))
+            rb_args.extend(f"person_fact:{p}%" for p in pids)
+        if where_parts:
+            cur = conn.execute(
+                f"DELETE FROM episode_rebuild_sources WHERE {' OR '.join(where_parts)}",
+                rb_args,
+            )
+            counts["episode_rebuild_sources"] = int(cur.rowcount or 0)
+
+    if _table_exists(conn, "external_memory_refs"):
+        where_parts = []
+        ex_args: List[Any] = []
+        if pids:
+            where_parts.append(" OR ".join(["external_id LIKE ?"] * len(pids)))
+            ex_args.extend(f"person_fact:{p}%" for p in pids)
+            where_parts.append(" OR ".join(["metadata_json LIKE ?"] * len(pids)))
+            ex_args.extend(f'%"person_id": "{p}"%' for p in pids)
+        if sids:
+            where_parts.append(" OR ".join(["metadata_json LIKE ?"] * len(sids)))
+            ex_args.extend(f'%"chat_id": "{s}"%' for s in sids)
+        if _table_exists(conn, "paragraphs"):
+            where_parts.append(
+                "paragraph_hash IN (SELECT hash FROM paragraphs "
+                "WHERE is_deleted=1 AND deletion_reason=?)"
+            )
+            ex_args.append(reason)
+        if where_parts:
+            cur = conn.execute(
+                f"DELETE FROM external_memory_refs WHERE {' OR '.join(where_parts)}",
+                ex_args,
+            )
+            counts["external_memory_refs"] = int(cur.rowcount or 0)
+
+    # person_entity_links：当前 schema 可能不存在，防御性清理
+    if pids and _table_exists(conn, "person_entity_links"):
+        cols = _columns(conn, "person_entity_links")
+        if "person_id" in cols:
+            cur = conn.execute(
+                f"DELETE FROM person_entity_links WHERE person_id IN ({_placeholders(pids)})",
+                pids,
+            )
+            counts["person_entity_links"] = int(cur.rowcount or 0)
+
     return counts
 
 
@@ -247,12 +513,20 @@ def forget_account(
             result["errors"].append(f"打开库失败 {path}: {exc}")
             return None
 
-    # ① 长期记忆库：内容层软删 + 画像层物理删
+    # ① 长期记忆库：内容层软删 + 画像层物理删 + fact/episode/残渣
     conn = _open(memory_db, result)
     if conn is not None:
         try:
-            result["counts"]["memory"] = _soft_delete_content(conn, aliases, reason)
+            result["counts"]["memory"] = _soft_delete_content(
+                conn, aliases, reason, person_id=person_id
+            )
             result["counts"]["profile"] = _delete_profile(conn, person_id)
+            result["counts"]["fact_episode"] = purge_fact_episode_residue(
+                conn,
+                person_ids=[person_id] if person_id else (),
+                session_ids=[session_id] if session_id else (),
+                reason=reason,
+            )
             if dry_run:
                 conn.rollback()
             else:

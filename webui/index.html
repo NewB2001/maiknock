@@ -235,6 +235,91 @@
   .alert-pop-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 9px; }
   .alert-pop-foot .muted { opacity: .65; }
 
+  /* ── 「麦麦找你」配置浮层（2026-12-01）──────────────────────────────
+     骨架对齐 .alert-pop（fixed / 可滚动 / 可放表单），配色用中性主题。 */
+  .proactive-open-btn { flex: 0 0 auto; }
+  .proactive-open-btn.is-disabled { opacity: .5; cursor: not-allowed; }
+  .proactive-pop {
+    position: fixed;
+    z-index: 70;
+    min-width: 280px;
+    width: min(440px, calc(100vw - 24px));
+    max-height: 76vh;
+    overflow: auto;
+    padding: 10px 12px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    /* 左侧红色强调条（对齐「引用消息气泡」的左侧紫条，换成红色更醒目） */
+    border-left: 3px solid var(--danger, #e05c5c);
+    background: var(--surface);
+    color: var(--fg);
+    font-size: 12px;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, .45);
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+  }
+  .proactive-body { display: flex; flex-direction: column; gap: 10px; }
+  .proactive-sub { color: var(--muted); font-size: 11px; }
+  /* 总开关：微红底 + 红边框，一眼看出是「统管所有配对」的总闸 */
+  .proactive-master {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 8px;
+    border-radius: 6px;
+    background: rgba(224, 92, 92, .12);
+    border: 1px solid rgba(224, 92, 92, .35);
+    cursor: pointer;
+    font-size: 12px;
+  }
+  .proactive-master.is-on { background: rgba(224, 92, 92, .22); }
+  .proactive-master-label { font-size: 12px; }
+  #proactive-pairs { display: flex; flex-direction: column; gap: 8px; }
+  .proactive-pair {
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .proactive-pair.is-disabled { opacity: .6; }
+  .proactive-pair-head { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 11px; }
+  .proactive-pair-remove { margin-left: auto; }
+  .proactive-pair-head .proactive-pair-expand { font-size: 20px; line-height: 1; padding: 0 4px; }
+  .proactive-pair-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-weight: 400;
+    font-size: 11px;
+    color: var(--muted);
+    cursor: pointer;
+  }
+  .proactive-field { display: flex; flex-direction: column; gap: 2px; }
+  .proactive-field > label { color: var(--muted); font-size: 11px; }
+  .proactive-field select,
+  .proactive-field input {
+    background: var(--soft);
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    color: var(--fg);
+    padding: 4px 6px;
+    font-size: 12px;
+    width: 100%;
+  }
+  .proactive-freq-row { display: flex; gap: 8px; }
+  .proactive-freq-row .proactive-field { flex: 1; }
+  .proactive-quiet-head { display: flex; align-items: center; justify-content: flex-start; gap: 8px; }
+  .proactive-quiet-list { display: flex; flex-direction: column; gap: 4px; }
+  .proactive-quiet-row { display: flex; align-items: center; gap: 6px; }
+  .proactive-quiet-select {
+    background: var(--soft); border: 1px solid var(--border); border-radius: 5px;
+    color: var(--fg); padding: 4px 6px; font-size: 12px; width: 88px;
+  }
+  .proactive-add-pair { align-self: flex-start; }
+
   /* 聊天标题不可被长报错挤窄换行；空间优先由通知栏收缩并在自身省略。 */
   #stage-view > .panel-head,
   #private-view > .panel-head { flex-wrap: nowrap; min-width: 0; }
@@ -440,7 +525,8 @@
 
   .member-text { flex: 1; min-width: 0; }
   .member-name { font-size: 13px; }
-  .member-name.is-editable { cursor: text; text-decoration: underline dotted var(--border); }
+  /* 2026-12-01：名字宽度贴合文字 —— 原来块级撑满 member-text，「双击改名字」提示范围远超名字本身 */
+  .member-name.is-editable { display: inline-block; max-width: 100%; cursor: text; text-decoration: underline dotted var(--border); }
   .member-name.is-editable:hover { color: var(--primary); }
   .member-sub { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
@@ -598,6 +684,10 @@
   .beat-divider::before { order: 1; }
   .beat-divider .beat-label { order: 2; }
   .beat-divider::after { order: 3; }
+
+  /* 分隔符的日期后缀（2026-12-01）：「第 3 幕（2026/12/1）」里的日期
+     比幕号淡一档 —— 补的是时间信息，不该抢「第 N 幕」的主视觉。 */
+  .beat-divider .beat-date { opacity: .72; }
   .beat-divider .beat-jump { order: 4; }
 
   .beat-divider::before, .beat-divider::after {
@@ -694,6 +784,17 @@
     object-fit: contain;
     border-radius: 8px;
   }
+  /* 分片大图的加载/失败提示（2026-12-01）：图片还没拼回来时给一行文字，
+     不再让空 <img> 或「[图片：…]」正文占着气泡。 */
+  .media-hint {
+    display: block;
+    font-size: 12px;
+    line-height: 1.6;
+    color: var(--muted);
+    padding: 4px 2px;
+    cursor: default;
+  }
+  .media-hint.is-retry { color: var(--danger); cursor: pointer; }
   /* 图片查看器（2026-11-29）：对齐宿主私聊的点图放大（dashboard 的
      Dialog：bg-black/95 遮罩 + 「保存图片」左上 + × 右上 + 大图 object-contain
      居中，滚轮缩放/拖动平移/双击还原，ESC 或点遮罩关闭）。缩略图仍限 160px
@@ -975,6 +1076,10 @@
   /* Bot 不可用（2026-11-28）：所属聊天窗口 + 剧本窗口整块禁用（半透明 + 不可交互）。
      ⚠️ 聊天窗口也禁 —— 用户明确要求「直到恢复正常」才可再用。 */
   .stage.is-unavailable, .composer.is-unavailable { pointer-events: none; opacity: .45; }
+  /* 剧本窗口没「我的角色」（2026-12-01）：容器保留 hover 才能显示 title「没可用角色」，
+     只禁内部控件（同私聊发送窗的写法）。 */
+  #composer.is-unavailable { pointer-events: auto; cursor: not-allowed; opacity: .45; }
+  #composer.is-unavailable > * { pointer-events: none; }
   /* 无房间时整块禁用「群员」窗口（2026-12-01）：
      容器保留 pointer-events 以便悬浮显示 title 提示「请先创建房间」，只禁内部控件。 */
   #panel-members.is-disabled { cursor: not-allowed; opacity: .5; }
@@ -1126,6 +1231,8 @@
     margin: 0 12px 10px;
     padding: 10px 12px;
     border: 1px solid var(--border);
+    /* 左侧红条：和「麦麦找你」浮层同一套强调色（2026-12-01 用户要求） */
+    border-left: 3px solid var(--danger, #e05c5c);
     border-radius: 12px;
     background: var(--soft);
   }
@@ -1487,11 +1594,13 @@
 
       <!-- 私聊：没有「房间」这回事，直接列宿主的受管 Bot（默认全部展示，无需增删）-->
       <section class="panel" id="panel-private" hidden>
-        <div class="panel-head">
+        <div class="panel-head" title="这里的 Bot 角色来自麦麦的「机器人管理 → 受管 Bot」名单。想添加或删除 Bot 角色，请到那里操作。">
           <span>私聊对象</span>
           <span class="muted" id="private-peer-count"></span>
           <button class="icon-btn refresh-peers-btn" type="button" id="refresh-peers-btn"
                   title="重新拉取宿主的受管 Bot 名单（当前为一次性加载，不自动刷新）">刷新</button>
+          <button class="maibot-button maibot-button-secondary proactive-open-btn" type="button" id="proactive-config-btn"
+                  title="配置「麦麦找你」：哪个 Bot 在聊天室私聊里主动找哪个角色">麦麦找你</button>
         </div>
         <ul class="memberlist" id="private-peers"></ul>
       </section>
@@ -1585,8 +1694,7 @@
         <div class="composer-foot">
           <button class="maibot-button maibot-button-primary" type="button" id="submit-private">发送消息</button>
           <span class="spacer"></span>
-          <button class="maibot-button maibot-button-secondary" type="button" id="attach-images"
-                  title="选好图后随消息一起发；图1、图2… 按选择顺序编号">
+          <button class="maibot-button maibot-button-secondary" type="button" id="attach-images">
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor"
                  stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M16 5h6"></path>
@@ -1595,7 +1703,7 @@
               <path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"></path>
               <circle cx="9" cy="9" r="2"></circle>
             </svg>
-            <span>发送图片</span>
+            <span>选择图片</span>
           </button>
           <input type="file" id="attach-input" accept="image/*" multiple hidden>
         </div>
@@ -1641,6 +1749,28 @@
     <span class="muted">只是后台摘要，不影响聊天收发。</span>
     <button class="maibot-button maibot-button-secondary" type="button" id="alert-dismiss"
             title="本页不再提示当前这批故障；刷新页面后会重新出现（故障本身仍记录在账本里）">全部忽略（本页）</button>
+  </div>
+</div>
+
+<!-- 「麦麦找你」配置浮层（2026-12-01）：入口在「私聊对象」面板标题行 -->
+<div class="proactive-pop" id="proactive-pop" hidden role="dialog" aria-label="麦麦找你">
+  <div class="alert-pop-head">
+    <span>麦麦找你</span>
+    <button class="icon-btn" type="button" id="proactive-pop-close" title="关闭">✕</button>
+  </div>
+  <div class="proactive-body">
+    <div class="proactive-sub">让麦麦在聊天室私聊里主动来找你</div>
+    <label class="proactive-master" id="proactive-master">
+      <input type="checkbox" id="proactive-master-check" />
+      <span class="proactive-master-label" id="proactive-master-label">开启所有配对</span>
+    </label>
+    <div class="proactive-sub">谁找谁（没配对的不会触发，每一对独立配置）</div>
+    <div id="proactive-pairs"></div>
+    <button class="maibot-button proactive-add-pair" type="button" id="proactive-add-pair">＋ 添加一对</button>
+  </div>
+  <div class="alert-pop-foot">
+    <button class="maibot-button maibot-button-secondary" type="button" id="proactive-cancel">取消</button>
+    <button class="maibot-button" type="button" id="proactive-save">保存</button>
   </div>
 </div>
 
@@ -1757,10 +1887,17 @@
       var el = $(id);
       if (el) { el.classList.toggle("is-unavailable", isPeerUnavailable(state.currentPeerId)); }
     });
-    ["stage-view", "composer"].forEach(function (id) {
-      var el = $(id);
-      if (el) { el.classList.toggle("is-unavailable", roomHasUnavailableBot()); }
+    var stageView = $("stage-view");
+    if (stageView) { stageView.classList.toggle("is-unavailable", roomHasUnavailableBot()); }
+    // 2026-12-01 用户要求：当前房间没有「我的角色」（以群员窗口为准）⇒ 整个剧本窗口禁用
+    var noStageRole = hasRoom && !roomMembers(currentRoom()).some(function (m) {
+      return m.kind === "user_role";
     });
+    var composerEl = $("composer");
+    if (composerEl) {
+      composerEl.classList.toggle("is-unavailable", roomHasUnavailableBot() || noStageRole);
+      composerEl.title = noStageRole ? "没可用角色" : "";
+    }
     var timeMachineButton = $("time-machine-btn");
     if (timeMachineButton) { timeMachineButton.disabled = !hasRoom; }
     var membersPanel = $("panel-members");
@@ -1841,6 +1978,8 @@
     if (!allMyRoles().some(function (m) { return m.member_id === state.privateSpeaker; })) {
       state.privateSpeaker = allMyRoles().length ? allMyRoles()[0].member_id : "";
     }
+    // 分隔符的日期跟「时光机」同口径（2026-12-01）：换成新的一对就换时间线
+    ensureStoryOffset("private", true);
     renderPrivatePeers();
     renderMyRoles();
     renderPrivate();
@@ -1866,6 +2005,15 @@
     var d = new Date();
     function pad(n) { return n < 10 ? "0" + n : "" + n; }
     return pad(d.getHours()) + ":" + pad(d.getMinutes());
+  }
+
+  // 完整时刻（2026-12-01）：与账本/宿主的 created_at 同口径
+  // （``YYYY-MM-DD HH:MM:SS``），分隔符的日期后缀要用。
+  function nowStamp() {
+    var d = new Date();
+    function pad(n) { return n < 10 ? "0" + n : "" + n; }
+    return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate())
+      + " " + pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds());
   }
 
   /* ── 房间 ─────────────────────────────────────────────── */
@@ -1924,8 +2072,8 @@
   //    ⇒ 直接用可复制的弹窗，保证用户一定拿得到内容。
   async function exportRoom(room) {
     try {
-      var md = await window.maibot.query("export_room", { room_id: room.room_id, fmt: "markdown" });
-      var js = await window.maibot.query("export_room", { room_id: room.room_id, fmt: "json" });
+      var md = await enqueueQuery("export_room", { room_id: room.room_id, fmt: "markdown" });
+      var js = await enqueueQuery("export_room", { room_id: room.room_id, fmt: "json" });
       showExportModal(room, (md && md.content) || "", (js && js.content) || "", (md && md.messages) || 0);
     } catch (error) {
       showError("导出失败：" + (error && error.message ? error.message : error));
@@ -1998,7 +2146,7 @@
   }
 
   async function refreshRoomsAfterDeleteMiss(roomId) {
-    var data = await window.maibot.query("bootstrap");
+    var data = await enqueueQuery("bootstrap");
     if (!data || !Array.isArray(data.rooms)) {
       throw new Error("房间列表数据格式异常");
     }
@@ -2082,6 +2230,8 @@
 
   function switchRoom(roomId) {
     state.currentRoomId = roomId;
+    // 分隔符的日期跟「时光机」同口径（2026-12-01）：切房间就换一条时间线
+    ensureStoryOffset("group", true);
     // ⚠️ **按房间懒加载时间线**：全部房间的完整正文一次塞进 bootstrap
     //    会超过宿主的 API 上限（512 KiB，实测报「JSON 超过 512 KiB」）。
     loadRoomTimeline(roomId);
@@ -2408,7 +2558,7 @@
     }
     if (member.status === "style_unfixed") {
       return "名单层：Bot 运行中；握手层：maim 网关已连通 → 可以接入。\n"
-        + "风格层：说话风格还没按麦麦敲门的要求固化 → 建议先在敲门侧固化风格再接入（不拦你）";
+        + "风格层：说话风格还没按内核侧的要求固化 → 建议先在内核侧固化风格再接入（不拦你）";
     }
     return "名单层：Bot 已停止 → 先在机器人管理里启动它";
   }
@@ -2479,27 +2629,44 @@
     row.appendChild(addButton);
 
     function fill() {
-      var chosen = kindSelect.value;
       var room = currentRoom();
       var hasRoom = !!room;
       var inRoom = {};
       (room && room.member_ids ? room.member_ids : []).forEach(function (id) { inRoom[id] = true; });
-      kindSelect.disabled = !hasRoom;
-      memberSelect.disabled = !hasRoom;
-      addButton.disabled = !hasRoom;
+
+      // 2026-12-01 用户要求：当前房间下「我的角色」全加完 ⇒ 自动切「麦麦Bot」；
+      // 连 Bot 也加完/全不可用 ⇒ 整个添加组件禁用。恢复走同一条重算路径。
+      function freeOf(kind) {
+        var upstream = kind === "user_role" ? state.myRoles : state.peers;
+        return (upstream || []).filter(function (member) {
+          if (!member || member.kind !== kind || inRoom[member.member_id]) { return false; }
+          if (kind !== "bot") { return true; }
+          // Bot：自身状态 + 受管名单/成员池快照，任一明确不可用就不列
+          if (member.status && !botAvailable(member.status)) { return false; }
+          return !isPeerUnavailable(member.member_id);
+        });
+      }
+      var freeByKind = { user_role: freeOf("user_role"), bot: freeOf("bot") };
+      var chosen = kindSelect.value;
+      if (hasRoom && !freeByKind[chosen].length) {
+        var other = chosen === "user_role" ? "bot" : "user_role";
+        if (freeByKind[other].length) { chosen = other; kindSelect.value = other; }
+      }
+      var free = freeByKind[chosen] || [];
+      var anyFree = freeByKind.user_role.length || freeByKind.bot.length;
+      kindSelect.disabled = !hasRoom || !anyFree;
+      memberSelect.disabled = !hasRoom || !free.length;
+      addButton.disabled = !hasRoom || !free.length;
       memberSelect.innerHTML = "";
-      // 上游名单：我的角色 + 私聊对象（与 replace 候选同一套来源）
-      var upstream = chosen === "user_role" ? state.myRoles : state.peers;
-      var candidates = upstream.filter(function (member) { return member.kind === chosen; });
-      // 只列还没进房间的；无候选可加时保留一个说明项并禁用添加按钮。
-      var free = candidates.filter(function (member) { return !inRoom[member.member_id]; });
-      if (!free.length) {
+      if (!hasRoom || !free.length) {
         var done = document.createElement("option");
         done.value = "";
-        done.textContent = "都已添加";
+        // 区分「没得加」和「Bot 全不可用」，别让用户以为名单丢了
+        var botLeftBehind = (state.peers || []).some(function (m) {
+          return m && m.kind === "bot" && !inRoom[m.member_id];
+        });
+        done.textContent = !hasRoom ? "无房间" : (botLeftBehind ? "全部不可用" : "都已添加");
         memberSelect.appendChild(done);
-        memberSelect.disabled = true;
-        addButton.disabled = true;
         return;
       }
       free.forEach(function (member) {
@@ -2698,17 +2865,9 @@
 
   // 勾了人时才给一句顺序反馈；一个都没勾时不显示任何字（面板标题已经说了「不勾选=随机接话」）
   function updateTurnHint() {
-    var timing = state.timing || {};
-    if (state.speakerOrder.length) {
-      var names = state.speakerOrder.map(function (id) {
-        var member = memberById(id);
-        return member ? member.display_name : id;
-      });
-      $("turn-hint").textContent =
-        names.join(" → ") + "（约 " + (timing.named_seconds || 0.3) + "s 一人）";
-    } else {
-      $("turn-hint").textContent = "";
-    }
+    // 2026-12-01 用户要求：接话顺序的提示（名字 + 约 0.3s 一人）整句删除。
+    // 保留函数与调用点，直接置空，其他流程不用改。
+    $("turn-hint").textContent = "";
   }
 
   /* ── 剧本（结构化行）──────────────────────────────────── */
@@ -2915,7 +3074,7 @@
     var imgBtn = document.createElement("button");
     imgBtn.type = "button";
     imgBtn.className = "icon-btn row-img-btn";
-    imgBtn.title = "插入图片（随这一行发出；图N 按剧本全局顺序编号）";
+    imgBtn.title = "添加图片";
     imgBtn.innerHTML = '<svg viewBox="0 0 24 24" width="12" height="12" fill="none"'
       + ' stroke="currentColor" stroke-width="2" stroke-linecap="round"'
       + ' stroke-linejoin="round" aria-hidden="true">'
@@ -3058,6 +3217,7 @@
     buildAddRow("my-role-add-row", "create", "user_role", function (args) {
       myRoleAction("add_my_role", args);
     });
+    updateProactiveEntryBtn();
   }
 
   function myRoleRow(member, index, roles) {
@@ -3065,10 +3225,13 @@
     // ⚠️ 点整行 = 选这个角色作为「当前操作的角色」（2026-11-30：跟私聊对象一样点谁选谁）
     var selected = member.member_id === state.privateSpeaker;
     if (selected) { li.className = "is-current"; }
-    li.title = selected ? "当前正在用这个角色私聊" : "点一下用这个角色私聊";
+    // 悬浮提示只对「点了真会切换」的行出现：已选中行没有切换动作，别再提示
+    li.title = selected ? "" : "点一下切到这个私聊";
     li.onclick = function () {
       if (state.privateSpeaker === member.member_id) { return; }
       state.privateSpeaker = member.member_id;
+      // 分隔符的日期跟「时光机」同口径（2026-12-01）：换角色 = 换一条私聊时间线
+      ensureStoryOffset("private", true);
       renderMyRoles();
       renderPrivatePeers();
       renderPrivate();
@@ -3176,6 +3339,8 @@
       var at = allMyRoles().findIndex(function (m) { return m.member_id === memberId; });
       var neighbor = remaining[Math.max(0, Math.min(at, remaining.length - 1))];
       state.privateSpeaker = neighbor ? neighbor.member_id : "";
+      // 分隔符的日期跟「时光机」同口径（2026-12-01）：角色换了 ⇒ 重新取偏移
+      ensureStoryOffset("private", true);
     }
     // ⚠️ 彻底遗忘不可恢复（2026-11-27 用户拍板）：删角色 = 舞台撤走 + 宿主记忆清空，
     //    没有归档、没有恢复入口。确认文案必须说清，别让用户以为能反悔。
@@ -3193,7 +3358,7 @@
           //    还是删之前的快照 —— 用户得手动 F5 才对。
           state.privateTimeline = {};
           state.privateThreads = [];
-          window.maibot.query("bootstrap").then(function (fresh) {
+          enqueueQuery("bootstrap").then(function (fresh) {
             state.peers = fresh.peers || state.peers;
             state.myRoles = fresh.my_roles || state.myRoles;
             state.managedBots = fresh.managed_bots || state.managedBots;
@@ -3285,7 +3450,7 @@
   async function loadPrivateThreads() {
     // 拉私聊线程列表；失败时不影响群聊
     try {
-      var data = await window.maibot.query("private_threads");
+      var data = await enqueueQuery("private_threads");
       var fresh = (data && data.private_threads) || [];
       // ⚠️ 数据没变就别重绘（2026-12-01）：重绘会重建正在播的 <audio>，
       //    把私聊语音进度打断、归零。
@@ -3306,7 +3471,7 @@
   async function loadRoomTimeline(roomId) {
     // 拉某个房间的时间线；失败时保留旧内容，不打断界面
     try {
-      var data = await window.maibot.query("timeline", { room_id: roomId });
+      var data = await enqueueQuery("timeline", { room_id: roomId });
       var segments = (data && data.segments) || [];
       // ⚠️ 数据没变就别重绘（2026-12-01）：重绘会重建正在播的 <audio>，
       //    把语音进度打断、归零（2s/8s 轮询都会触发）。
@@ -3338,6 +3503,9 @@
       seq: segment.seq,
       kind: segment.kind || "normal",
       voided: !!segment.voided,
+      // 分隔符的日期后缀要用（2026-12-01）：漏了它，私聊线程的「第 N 幕」
+      // 就只剩幕号（后端 list_timeline 每条段都带 created_at）。
+      created_at: segment.created_at || "",
       skip: segment.skip || null,
       messages: (segment.messages || []).map(function (message) { return Object.assign({}, message); })
     };
@@ -3649,6 +3817,9 @@
       seq: nextSeq(segments),
       kind: "plot",
       voided: false,
+      // 分隔符的日期后缀（2026-12-01）：本地段也要带时刻，否则「第 N 幕」
+      // 刷新后才有日期、点完当刻没有，闪一下很难看。
+      created_at: nowStamp(),
       skip: { number: amount, unit: unit },
       messages: []
     };
@@ -3696,7 +3867,7 @@
         if (state.currentPeerId) { params.peer_member_id = state.currentPeerId; }
         if (state.privateSpeaker) { params.my_member_id = state.privateSpeaker; }
       }
-      var data = await window.maibot.query("story_now", params);
+      var data = await enqueueQuery("story_now", params);
       panel.anchorTs = data && data.story_ts ? Number(data.story_ts) : 0;
       panel.anchorNode.textContent = data && data.story_now
         ? "当前剧情线：" + data.story_now
@@ -3705,6 +3876,51 @@
       panel.anchorNode.textContent = "当前剧情线：（读不到）";
     }
   }
+  // ── 正在播的语音跨重绘保活（2026-12-01）───────────────────────────
+  // 背景：新消息到达 / 轮询会重建整条时间线（box.innerHTML=""），正在播的
+  // <audio> 被销毁 ⇒ 进度归零、被打断。这里在重建前把「还在播」的整条
+  // .voice-bar 摘下来（脱离 DOM 不影响播放，引用还在就继续响），重建后按
+  // message_id 原位放回；消息若已不在新时间线里（切房间/被删/作废）则停掉。
+  var preservedVoiceBars = {};   // message_id -> 还在播的 .voice-bar
+
+  function preservePlayingVoices(box) {
+    // 防御：清掉上一轮残留（正常情况下 preserve/restore 成对，这里不该有）
+    Object.keys(preservedVoiceBars).forEach(function (key) {
+      var old = preservedVoiceBars[key];
+      var a = old && old.querySelector("audio[data-mk-voice]");
+      if (a) { try { a.pause(); } catch (err) { /* 已停 */ } }
+      delete preservedVoiceBars[key];
+    });
+    if (!box) { return; }
+    var audios = box.querySelectorAll("audio[data-mk-voice]");
+    for (var i = 0; i < audios.length; i += 1) {
+      var audio = audios[i];
+      if (audio.paused || audio.ended) { continue; }
+      var bar = audio.closest(".voice-bar");
+      if (!bar) { continue; }
+      var key = bar.getAttribute("data-mk-msg") || "";
+      if (!key) { continue; }
+      if (bar.parentNode) { bar.parentNode.removeChild(bar); }
+      preservedVoiceBars[key] = bar;
+    }
+  }
+
+  function restorePlayingVoices(box) {
+    Object.keys(preservedVoiceBars).forEach(function (key) {
+      var kept = preservedVoiceBars[key];
+      delete preservedVoiceBars[key];
+      if (!kept) { return; }
+      var target = box.querySelector('.voice-bar[data-mk-msg="' + key + '"]');
+      if (target && target !== kept) {
+        target.parentNode.replaceChild(kept, target);
+      } else {
+        // 这条消息已不在新时间线里（切房间/删除/作废）⇒ 停掉，别当幽灵继续放
+        var a = kept.querySelector("audio[data-mk-voice]");
+        if (a) { try { a.pause(); } catch (err) { /* 已停 */ } }
+      }
+    });
+  }
+
   function renderTimeline(keepScroll) {
     var box = $("timeline");
     var convChanged = resetScrollForConversation(box, String(state.currentRoomId || ""));
@@ -3718,6 +3934,7 @@
     var st = boxScrollState(box);
     var hiddenNow = document.hidden || !box.clientHeight;
     if (!hiddenNow && !convChanged && st.visible) { snapshotScroll(box); }
+    preservePlayingVoices(box);
     box.innerHTML = "";
     var room = currentRoom();
     // 顶栏标题直接显示房间名，不加「群聊 ·」前缀（视图本身已经说明了当前模式）
@@ -3729,6 +3946,7 @@
       none.className = "empty";
       none.textContent = "无可用聊天，请先创建房间。";
       box.appendChild(none);
+      restorePlayingVoices(box);
       return;
     }
 
@@ -3739,6 +3957,7 @@
       empty.textContent = "这个房间还没有台词。写一幕「选角色 + 台词」，点「发送消息」试试。";
       box.appendChild(empty);
       renderTruncateBubble("group");   // 重绘后恢复「回到此处」确认气泡（轮询兜底会重绘）
+      restorePlayingVoices(box);
       return;
     }
     segments.forEach(function (segment, index) {
@@ -3747,6 +3966,7 @@
     if (hiddenNow) { st.pending = true; }
     else { applyScrollAfterRender(box, keepScroll); }
     renderTruncateBubble("group");     // ⚠️ 任何重绘都要恢复气泡：8s 低频拉时间线会冲掉它
+    restorePlayingVoices(box);
   }
 
   // 一段的 DOM：分隔线 + 这段的所有消息
@@ -3761,7 +3981,96 @@
     return wrap;
   }
 
+  // 分隔符的日期后缀（2026-12-01 改）：用户要「第 3 幕（2026/12/1）」——
+  // 一眼看出这一幕发生在哪一天，而不是只看到幕号。
+  // ⚠️ 2026-12-01 二改：日期改为**剧情时间**（时光机里那句「当前剧情线」的
+  //    年月日），不再是段的真实创建日 —— 时光机跳到「三天后」，日期就该是
+  //    三天后。故事时刻 = 段的 created_at + 当前时间线偏移（后端 offset_sec，
+  //    由 shell_story_now 现算；跟 relabel 对模型说的同一套口径）。
+  //    拿不到偏移（时间线没启用/查询失败）就退回现实日期，不编日期。
+  var storyOffsets = {};        // scopeKey → { offset: 秒, fetchedAt: 毫秒 }
+  var storyOffsetPending = {};
+  var STORY_OFFSET_TTL_MS = 20 * 1000;
+
+  function storyScopeKey(scope) {
+    if (scope === "private") {
+      return "private:" + (state.currentPeerId || "") + "::" + (state.privateSpeaker || "");
+    }
+    return "group:" + (state.currentRoomId || "");
+  }
+
+  function storyOffsetOf(scope) {
+    var hit = storyOffsets[storyScopeKey(scope)];
+    return hit ? hit.offset : null;
+  }
+
+  // 拉一次当前聊天流的剧情偏移（按流隔离：房间 / 私聊对象 + 我方角色）。
+  // TTL 内复用缓存：真实模式每 2s/8s 重绘一次 ⇒ 最多 20s 查一次，不刷爆桥。
+  function ensureStoryOffset(scope, force) {
+    var key = storyScopeKey(scope);
+    var params = {};
+    if (scope === "private") {
+      if (!state.currentPeerId) { return Promise.resolve(null); }
+      params.peer_member_id = state.currentPeerId;
+      if (state.privateSpeaker) { params.my_member_id = state.privateSpeaker; }
+    } else {
+      if (!state.currentRoomId) { return Promise.resolve(null); }
+      params.room_id = state.currentRoomId;
+    }
+    var hit = storyOffsets[key];
+    if (!force && hit && Date.now() - hit.fetchedAt < STORY_OFFSET_TTL_MS) {
+      return Promise.resolve(hit);
+    }
+    if (storyOffsetPending[key]) { return storyOffsetPending[key]; }
+    var task = enqueueQuery("story_now", params).then(function (data) {
+      delete storyOffsetPending[key];
+      var storyTs = data && data.ok ? Number(data.story_ts) || 0 : 0;
+      if (!storyTs) { return null; }
+      var offset = storyTs - Date.now() / 1000;
+      var changed = !hit || Math.abs(hit.offset - offset) > 1;
+      storyOffsets[key] = { offset: offset, fetchedAt: Date.now() };
+      // 偏移变了（刚用时光机跳了几天）⇒ 立刻重画一次；首屏渲染前不动
+      // （state.ready 在 boot 的首次渲染之后才置 true）。
+      if (changed && state.ready && storyScopeKey(scope) === key) {
+        renderScope(scope, true);
+      }
+      return storyOffsets[key];
+    }, function () {
+      delete storyOffsetPending[key];
+      return null;
+    });
+    storyOffsetPending[key] = task;
+    return task;
+  }
+
+  function storyDate(raw, offset) {
+    var m = String(raw || "").match(
+      /(\d{4})\D(\d{1,2})\D(\d{1,2})(?:\D+(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?/
+    );
+    if (!m) { return ""; }
+    var ts = new Date(
+      +m[1], +m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0), +(m[6] || 0)
+    ).getTime();
+    if (offset !== null) { ts += offset * 1000; }
+    var d = new Date(ts);
+    return d.getFullYear() + "/" + (d.getMonth() + 1) + "/" + d.getDate();
+  }
+
+  function segmentDate(segment, scope) {
+    var offset = storyOffsetOf(scope);
+    var date = storyDate(segment && segment.created_at, offset);
+    if (date) { return date; }
+    var messages = (segment && segment.messages) || [];
+    for (var i = 0; i < messages.length; i += 1) {
+      date = storyDate(messages[i] && messages[i].created_at, offset);
+      if (date) { return date; }
+    }
+    return "";
+  }
+
   function segmentDivider(segment, index, scope) {
+    // 剧情日期要用当前流的偏移（缓存 20s，一次查询管很多次重绘）
+    ensureStoryOffset(scope);
     var div = document.createElement("div");
     div.className = "beat-divider"
       + (segment.kind === "plot" ? " is-plot" : "")
@@ -3769,9 +4078,22 @@
 
     var label = document.createElement("span");
     label.className = "beat-label";
-    label.textContent = "第 " + segment.seq + " 幕";
-    if (segment.kind === "plot") { label.textContent += " · 剧情"; }
-    if (segment.voided) { label.textContent += "（已作废）"; }
+    // ⚠️ 用 appendChild 拼，不能先 textContent 再 += —— 后者会把已经加进去的
+    //    日期节点整段清掉（textContent 赋值 = 清空所有子节点）。
+    label.appendChild(document.createTextNode("第 " + segment.seq + " 幕"));
+    var beatDate = segmentDate(segment, scope);
+    if (beatDate) {
+      var dateTag = document.createElement("span");
+      dateTag.className = "beat-date";
+      dateTag.textContent = "（" + beatDate + "）";
+      label.appendChild(dateTag);
+    }
+    if (segment.kind === "plot") {
+      label.appendChild(document.createTextNode(" · 剧情"));
+    }
+    if (segment.voided) {
+      label.appendChild(document.createTextNode("（已作废）"));
+    }
     div.appendChild(label);
 
     if (segment.skip) {
@@ -3865,11 +4187,13 @@
   // 而且整段代码没有任何地方调用（真正在用的是 segmentDivider）——
   // 属于死代码，已删，免得以后有人误调它直接炸 ReferenceError。
 
-  // ⚠️ 大负载查询**串行队列**（2026-11-29 二修/三修）：宿主 WebUI 桥对同一插件
+  // ⚠️ 页面→宿主的**全量串行队列**（2026-12-01 二修）：宿主 WebUI 桥对同一插件
   //    只放行 2 个并发请求（桥 pending>=2 抛「Two requests are already
-  //    running」、网关 _inflight>=2 回 429）⇒ 全量重绘（切窗口/8s 轮询）
-  //    时 N 个查询并发挤兑，只有 2 个挤进去，其余全挂。
-  //    ⇒ 语音取用与大媒体分片取用排**同一条队**串行发，永远只占 1 个并发名额。
+  //    running」、网关 _inflight>=2 回 429）。
+  //    原来只有语音/大媒体分片走这条队，bootstrap / timeline / private_threads /
+  //    errors / bot_status 仍是直达 ⇒ 图片分片的请求在页面刚打开时抢不到槽位，
+  //    被拒后气泡退回 `[图片：…]` 文本，要等下一次时间线变化才重绘。
+  //    ⇒ 现在**所有**页面查询都走这一条队，任一时刻最多 1 个在途请求。
   function enqueueQuery(name, args) {
     var queue = window.__maiknockVoiceQueue || (window.__maiknockVoiceQueue = Promise.resolve());
     var task = queue.then(function () {
@@ -3918,6 +4242,60 @@
     });
     pending[ref] = task;
     return task;
+  }
+
+  // ⚠️ 分片大图的重试与占位（2026-12-01）：页面刚打开时 boot() 会并行拉
+  //    timeline / private_threads，和图片分片抢宿主桥的并发槽 ⇒ 分片被拒。
+  //    旧逻辑被拒后直接把气泡改成 message.content（[图片：…]）且**不再重试**，
+  //    要等下一次时间线变化才重绘。这里退避重试 3 次；仍失败给一个可点提示。
+  function loadChunkedImage(pic, bubble, message, ref, chunks, isEmojiPic) {
+    var cache = window.__maiknockMediaCache || (window.__maiknockMediaCache = {});
+    if (cache[ref]) {
+      pic.__fullUri = cache[ref];
+      pic.src = cache[ref];
+      return;
+    }
+    var attempt = 0;
+    var hint = null;
+
+    function ensureHint() {
+      if (hint) { return; }
+      hint = document.createElement("span");
+      hint.className = "media-hint";
+      hint.textContent = "图片加载中…";
+      bubble.appendChild(hint);
+    }
+
+    function showRetry() {
+      if (!hint) { return; }
+      hint.classList.add("is-retry");
+      hint.textContent = "图片加载失败，点此重试";
+      hint.title = String(message.content || "");
+      hint.onclick = function () {
+        hint.classList.remove("is-retry");
+        hint.textContent = "图片加载中…";
+        attempt = 0;
+        tryLoad();
+      };
+    }
+
+    function tryLoad() {
+      attempt += 1;
+      ensureHint();
+      resolveMedia(ref, chunks).then(function (uri) {
+        if (!pic.isConnected) { return; }
+        pic.__fullUri = uri;
+        pic.src = uri;
+        pic.alt = isEmojiPic ? "表情包" : "图片";
+        if (hint) { hint.remove(); hint = null; }
+      }, function () {
+        if (!pic.isConnected) { return; }
+        if (attempt < 3) { setTimeout(tryLoad, attempt * 600); }
+        else { showRetry(); }
+      });
+    }
+
+    tryLoad();
   }
 
   // ⚠️ 图片查看器（2026-11-29）：对齐宿主私聊的点图放大。单例 DOM，首次
@@ -4231,17 +4609,8 @@
         pic.src = sticker;
         pic.__fullUri = sticker;
       } else {
-        // 大图分片取用：先占位，拼回后填充（失败回落文本，同 error 路径）
-        resolveMedia(stickerRef, message.emoji_chunks).then(function (uri) {
-          if (!pic.isConnected) { return; }
-          pic.__fullUri = uri;
-          pic.src = uri;
-        }, function () {
-          if (!pic.isConnected) { return; }
-          bubble.innerHTML = "";
-          bubble.classList.remove("is-sticker");
-          bubble.textContent = message.content;
-        });
+        // 大图分片取用：先占位，拼回后填充（失败自动退避重试，见 loadChunkedImage）
+        loadChunkedImage(pic, bubble, message, stickerRef, message.emoji_chunks, isEmojiPic);
       }
       pic.addEventListener("error", function () {
         bubble.innerHTML = "";
@@ -4287,6 +4656,7 @@
 
       var bar = document.createElement("div");
       bar.className = "voice-bar";
+      bar.setAttribute("data-mk-msg", String(message.message_id || ""));  // 跨重绘保活用
 
       // —— 播放/暂停键（描边三角/双竖线，18px，同宿主图标体量）——
       var ICON_PLAY = '<svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M5 3.5v11l9-5.5z"/></svg>';
@@ -4741,6 +5111,7 @@
     var st = boxScrollState(box);
     var hiddenNow = document.hidden || !box.clientHeight;
     if (!hiddenNow && !convChanged && st.visible) { snapshotScroll(box); }
+    preservePlayingVoices(box);
     box.innerHTML = "";
     // 标题按「对方 × 我方角色」拼，跟有没有线程无关。
     // 对方从受管 Bot / 成员池里找（私聊列表的数据源），不再依赖 state.peers。
@@ -4778,6 +5149,7 @@
           : "还没有私聊线程。");
       box.appendChild(empty2);
       renderTruncateBubble("private");  // 同群聊：重绘后恢复确认气泡
+      restorePlayingVoices(box);
       return;
     }
     segments.forEach(function (segment, index) {
@@ -4786,6 +5158,7 @@
     if (hiddenNow) { st.pending = true; }
     else { applyScrollAfterRender(box, keepScroll); }
     renderTruncateBubble("private");    // ⚠️ 任何重绘都要恢复气泡
+    restorePlayingVoices(box);
   }
 
   // 「最近和当前操作角色聊过」的时间：取该线程最后一条消息的 time（HH:MM），
@@ -4816,7 +5189,7 @@
     var keepPeerId = state.currentPeerId;
     var keepSpeakerId = state.privateSpeaker;
     try {
-      var data = await window.maibot.query("bootstrap");
+      var data = await enqueueQuery("bootstrap");
       if (data.member_pool) { state.memberPool = data.member_pool; }
       if (data.my_roles) { state.myRoles = data.my_roles; }
       if (data.managed_bots) { state.managedBots = data.managed_bots; }
@@ -4886,8 +5259,10 @@
       var li = document.createElement("li");
       var unavailable = !botAvailable(peer.status);
       li.className = unavailable ? "is-unavailable" : "is-clickable";
-      if (peer.member_id === currentPeer) { li.className += " is-current"; }
-      li.title = unavailable ? "当前角色不可用" : "点一下切到这个私聊";
+      var isCurrent = peer.member_id === currentPeer;
+      if (isCurrent) { li.className += " is-current"; }
+      // 悬浮提示只对「点了真会切换」的行出现：已选中的行没有切换动作，别再提示
+      li.title = unavailable ? "当前角色不可用" : (isCurrent ? "" : "点一下切到这个私聊");
 
       var avatar = document.createElement("div");
       avatar.className = "avatar is-bot";
@@ -4925,6 +5300,7 @@
       box.appendChild(li);
     });
     updateWindowDisabled();   // 私聊对象列表变化后同步「聊天 + 消息发送」窗口禁用态
+    updateProactiveEntryBtn();  // 「麦麦找你」入口按钮跟着「有没有可用 Bot」联动
   }
 
   /* ── 提交一幕（群聊）──────────────────────────────────── */
@@ -5084,6 +5460,9 @@
       seq: nextSeq(segments),
       kind: "normal",
       voided: false,
+      // 分隔符的日期后缀（2026-12-01）：本地段先自带时刻，等账本回读再换成
+      // 后端那条段自己的 created_at（两者同口径，日期不会跳）。
+      created_at: nowStamp(),
       messages: []
     };
     insertSegment(segments, segment);
@@ -5589,6 +5968,8 @@
       seq: nextSeq(segments),
       kind: "normal",
       voided: false,
+      // 分隔符的日期后缀（2026-12-01）：私聊本地段同样先带时刻。
+      created_at: nowStamp(),
       messages: []
     };
     insertSegment(segments, segment);
@@ -6140,7 +6521,7 @@
 
   async function pollErrors() {
     try {
-      var data = await window.maibot.query("errors");
+      var data = await enqueueQuery("errors");
       state.errors = (data && data.errors) || [];
       renderErrorNotice();
     } catch (error) {
@@ -6152,7 +6533,7 @@
   // ⚠️ 只在**真的变了**才重绘 —— 避免每隔 8 秒冲掉用户在聊天窗口的滚动位置。
   async function pollBotStatus() {
     try {
-      var data = await window.maibot.query("bot_status");
+      var data = await enqueueQuery("bot_status");
       var fresh = (data && data.bots) || [];
       if (!fresh.length) { return; }
       var changed = false;
@@ -6383,7 +6764,7 @@
 
   function startCleanup(memberId, displayName) {
     showError("");
-    window.maibot.query("cleanup_status", {}).catch(function () {}); // 预热（无害）
+    enqueueQuery("cleanup_status", {}).catch(function () {}); // 预热（无害）
     window.maibot.action("cleanup_preview", { member_id: memberId }).then(function (preview) {
       var failure = businessError(preview);
       if (failure) { showError("预检失败：" + failure); return; }
@@ -6412,7 +6793,7 @@
         var ticks = 0;
         cleanupTimer = setInterval(function () {
           ticks += 1;
-          window.maibot.query("cleanup_status", { task_id: taskId }).then(function (status) {
+          enqueueQuery("cleanup_status", { task_id: taskId }).then(function (status) {
             var err = businessError(status);
             if (err) { closeCleanup(); showError("查询清理状态失败：" + err); return; }
             if (status.state === "done" || status.state === "failed") {
@@ -6426,7 +6807,7 @@
               );
               // 名单可能变了（重置后 Bot 退出房间但保留在候选池）⇒ 重拉 bootstrap
               // 刷新 state.peers / state.rooms，否则添加下拉还是旧数据。
-              window.maibot.query("bootstrap").then(function (fresh) {
+              enqueueQuery("bootstrap").then(function (fresh) {
                 state.peers = fresh.peers || state.peers;
                 state.rooms = fresh.rooms || state.rooms;
                 state.managedBots = fresh.managed_bots || state.managedBots;
@@ -6485,6 +6866,509 @@
 
   /* ── 启动 ─────────────────────────────────────────────── */
 
+  /* ── 「麦麦找你」配置浮层（2026-12-01）────────────────────────────── */
+
+  // 私聊对象里「可用」的 Bot（顺序与左栏「私聊对象」一致：最近聊过的在前，其余按名字）
+  function proactiveAvailableBots() {
+    var bots = (state.managedBots || []).map(function (managed) {
+      var full = memberById(managed.peer_member_id) || {};
+      return {
+        member_id: managed.peer_member_id,
+        label: full.display_name || managed.peer_name || managed.bot_name || "未命名 Bot",
+        status: managed.status || full.status || "",
+        last: lastChatTime(managed.peer_member_id),
+      };
+    });
+    // 不可用的 Bot（被关闭 / 出 bug）不进下拉、也不参与默认配对
+    bots = bots.filter(function (b) { return botAvailable(b.status); });
+    bots.sort(function (a, b) {
+      if (a.last !== b.last) {
+        if (!a.last) { return 1; }
+        if (!b.last) { return -1; }
+        return a.last < b.last ? 1 : -1;
+      }
+      return String(a.label).localeCompare(String(b.label), "zh-CN");
+    });
+    return bots;
+  }
+
+  function proactiveBotOptions() {
+    return proactiveAvailableBots().map(function (b) {
+      return { value: b.member_id, label: b.label };
+    });
+  }
+
+  function proactivePairKey(botId, roleId) {
+    return String(botId || "") + "\u0000" + String(roleId || "");
+  }
+
+  // 「添加一对」的默认值 = 第一个还没被占用的（可用 Bot × 我的角色）组合：
+  // 先沿同一个 Bot 换下一个角色；该 Bot 的所有角色都用完了再换下一个 Bot、从第一个角色起。
+  function proactiveNextFreePair() {
+    var bots = proactiveAvailableBots();
+    var roles = proactiveRoleOptions();
+    var used = {};
+    ((state.proactiveDraft && state.proactiveDraft.pairs) || []).forEach(function (p) {
+      if (p.bot_member_id && p.role_member_id) {
+        used[proactivePairKey(p.bot_member_id, p.role_member_id)] = true;
+      }
+    });
+    for (var i = 0; i < bots.length; i += 1) {
+      for (var j = 0; j < roles.length; j += 1) {
+        if (!used[proactivePairKey(bots[i].member_id, roles[j].value)]) {
+          return { bot_member_id: bots[i].member_id, role_member_id: roles[j].value };
+        }
+      }
+    }
+    return null;
+  }
+
+  // 其它配对已经占用的组合：同一角色下占用的 Bot、同一 Bot 下占用的角色
+  // ⇒ 下拉里把这些选项置灰，杜绝出现两个相同的配对栏。
+  function proactiveTakenFor(pair) {
+    var bots = {};
+    var roles = {};
+    ((state.proactiveDraft && state.proactiveDraft.pairs) || []).forEach(function (other) {
+      if (other === pair) { return; }
+      if (String(other.role_member_id) === String(pair.role_member_id)) {
+        bots[String(other.bot_member_id)] = true;
+      }
+      if (String(other.bot_member_id) === String(pair.bot_member_id)) {
+        roles[String(other.role_member_id)] = true;
+      }
+    });
+    return { bots: bots, roles: roles };
+  }
+
+  function updateProactiveAddBtn() {
+    var btn = $("proactive-add-pair");
+    if (!btn) { return; }
+    var full = !proactiveNextFreePair();
+    btn.disabled = full;
+    btn.title = full
+      ? "所有可用的「Bot × 我的角色」组合都已有配对；删掉一个配对即可继续添加"
+      : "";
+  }
+
+  // 「麦麦找你」入口按钮：没有可用 Bot 或没有我的角色时禁用（tooltip 说明原因）
+  var PROACTIVE_ENTRY_TITLE = "配置「麦麦找你」：哪个 Bot 在聊天室私聊里主动找哪个角色";
+
+  function updateProactiveEntryBtn() {
+    var btn = $("proactive-config-btn");
+    if (!btn) { return; }
+    var empty = !proactiveAvailableBots().length || !proactiveRoleOptions().length;
+    btn.classList.toggle("is-disabled", empty);
+    btn.setAttribute("aria-disabled", empty ? "true" : "false");
+    btn.title = empty ? "没可用角色" : PROACTIVE_ENTRY_TITLE;
+  }
+
+  function proactiveRoleOptions() {
+    return (state.myRoles || []).map(function (m) {
+      return { value: m.member_id, label: m.display_name || m.member_id };
+    });
+  }
+
+  function proactiveMakeSelect(options, selected, placeholder, disabledSet) {
+    var sel = document.createElement("select");
+    if (placeholder) {
+      var ph = document.createElement("option");
+      ph.value = "";
+      ph.textContent = placeholder;
+      sel.appendChild(ph);
+    }
+    options.forEach(function (o) {
+      var opt = document.createElement("option");
+      opt.value = o.value;
+      opt.textContent = o.label;
+      // 已经被别的配对占用的组合置灰（当前选中的这一项除外）
+      if (disabledSet && disabledSet[String(o.value)] && o.value !== selected) {
+        opt.disabled = true;
+      }
+      if (o.value === selected) { opt.selected = true; }
+      sel.appendChild(opt);
+    });
+    // 已保存的值若不在当前候选里（角色/Bot 被删了）⇒ 补一个占位选项，别丢数据
+    if (selected && !options.some(function (o) { return o.value === selected; })) {
+      var gone = document.createElement("option");
+      gone.value = selected;
+      gone.textContent = "（已失效）";
+      gone.selected = true;
+      sel.appendChild(gone);
+    }
+    return sel;
+  }
+
+  function proactiveHourSelect(selected) {
+    var sel = document.createElement("select");
+    sel.className = "proactive-quiet-select";
+    var hours = [];
+    for (var h = 0; h < 24; h += 1) {
+      hours.push((h < 10 ? "0" + h : "" + h) + ":00");
+    }
+    // 老数据若不是整点，也补一个占位选项，避免丢值
+    if (selected && hours.indexOf(selected) < 0) { hours.push(selected); }
+    hours.forEach(function (v) {
+      var opt = document.createElement("option");
+      opt.value = v;
+      opt.textContent = v;
+      if (v === selected) { opt.selected = true; }
+      sel.appendChild(opt);
+    });
+    return sel;
+  }
+
+  function proactiveQuietRow(span) {
+    var row = document.createElement("div");
+    row.className = "proactive-quiet-row";
+    var start = proactiveHourSelect(span && span.start ? span.start : "01:00");
+    row.appendChild(start);
+    var dash = document.createElement("span");
+    dash.className = "muted";
+    dash.textContent = "–";
+    row.appendChild(dash);
+    var end = proactiveHourSelect(span && span.end ? span.end : "08:00");
+    row.appendChild(end);
+    var del = document.createElement("button");
+    del.type = "button";
+    del.className = "icon-btn";
+    del.textContent = "✕";
+    del.title = "删除该时段";
+    row.appendChild(del);
+    return { row: row, start: start, end: end, del: del };
+  }
+
+  // 折叠状态缓存：优先落 localStorage —— 宿主切走插件页再回来会重建 iframe，
+  // 只放内存里的话回来就全展开了（用户反馈）。隐私模式/沙箱禁存储则退回内存。
+  var proactiveCollapsed = (function () {
+    try {
+      return JSON.parse(localStorage.getItem("maiknock_proactive_collapsed") || "{}") || {};
+    } catch (e) {
+      return {};
+    }
+  })();
+
+  function saveProactiveCollapsed() {
+    try {
+      localStorage.setItem("maiknock_proactive_collapsed", JSON.stringify(proactiveCollapsed));
+    } catch (e) { /* 忽略：退回内存态 */ }
+  }
+
+  function proactivePairBlock(pair, index) {
+    var block = document.createElement("div");
+    block.className = "proactive-pair";
+    // 稳定 id：折叠状态按 id 缓存；新增对先在本地生成一个（保存时后端照收）
+    if (!pair.id) {
+      pair.id = "p_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 7);
+    }
+
+    var head = document.createElement("div");
+    head.className = "proactive-pair-head";
+    var title = document.createElement("span");
+    title.textContent = "配对 " + (index + 1);
+    head.appendChild(title);
+
+    // 已被其它配对占用的组合（同一角色下的 Bot、同一 Bot 下的角色）⇒ 下拉置灰
+    var taken = proactiveTakenFor(pair);
+
+    // 每对独立开关：勾选=启用这一对，标签显示要执行的动作（停用/启用）
+    var toggleLabel = document.createElement("label");
+    toggleLabel.className = "proactive-pair-toggle";
+    var toggle = document.createElement("input");
+    toggle.type = "checkbox";
+    toggle.checked = pair.enabled !== false;
+    var toggleText = document.createElement("span");
+    toggleText.textContent = toggle.checked ? "停用" : "启用";
+    toggleLabel.appendChild(toggle);
+    toggleLabel.appendChild(toggleText);
+    head.appendChild(toggleLabel);
+
+    // 展开/收缩：状态按 pair.id 缓存，重绘或切窗口回来不会自动展开
+    var body = document.createElement("div");
+    body.className = "proactive-pair-body";
+    var collapsed = !!proactiveCollapsed[pair.id];
+    body.hidden = collapsed;
+    var expand = document.createElement("button");
+    expand.type = "button";
+    expand.className = "icon-btn proactive-pair-expand";
+    expand.textContent = collapsed ? "▸" : "▾";
+    expand.title = collapsed ? "展开这一对" : "收缩这一对";
+    expand.onclick = function (event) {
+      event.stopPropagation();
+      collapsed = !collapsed;
+      proactiveCollapsed[pair.id] = collapsed;
+      saveProactiveCollapsed();
+      body.hidden = collapsed;
+      expand.textContent = collapsed ? "▸" : "▾";
+      expand.title = collapsed ? "展开这一对" : "收缩这一对";
+    };
+    head.appendChild(expand);
+
+    var remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "icon-btn proactive-pair-remove";
+    remove.textContent = "✕";
+    remove.title = "删除这一对";
+    head.appendChild(remove);
+    block.appendChild(head);
+    block.appendChild(body);
+    if (pair.enabled === false) { block.classList.add("is-disabled"); }
+    toggle.onchange = function () {
+      pair.enabled = toggle.checked;
+      toggleText.textContent = toggle.checked ? "停用" : "启用";
+      block.classList.toggle("is-disabled", !toggle.checked);
+    };
+
+    // 1. 私聊对象（Bot）——放最上面（主动方在上，读起来才是「麦麦找我」）
+    var botField = document.createElement("div");
+    botField.className = "proactive-field";
+    var botLabel = document.createElement("label");
+    botLabel.textContent = "私聊对象";
+    botField.appendChild(botLabel);
+    var botSel = proactiveMakeSelect(proactiveBotOptions(), pair.bot_member_id, "（选一个 Bot）", taken.bots);
+    botField.appendChild(botSel);
+    body.appendChild(botField);
+
+    // 2. 我的角色
+    var roleField = document.createElement("div");
+    roleField.className = "proactive-field";
+    var roleLabel = document.createElement("label");
+    roleLabel.textContent = "我的角色";
+    roleField.appendChild(roleLabel);
+    var roleSel = proactiveMakeSelect(proactiveRoleOptions(), pair.role_member_id, "（选一个角色）", taken.roles);
+    roleField.appendChild(roleSel);
+    body.appendChild(roleField);
+
+    // 3. 频率（每对独立）
+    var freqLabel = document.createElement("span");
+    freqLabel.className = "muted";
+    freqLabel.textContent = "主动私聊的频率";
+    body.appendChild(freqLabel);
+    var freqRow = document.createElement("div");
+    freqRow.className = "proactive-freq-row";
+    var silenceField = document.createElement("div");
+    silenceField.className = "proactive-field";
+    var silenceLabel = document.createElement("label");
+    silenceLabel.textContent = "冷场（分钟）";
+    silenceField.appendChild(silenceLabel);
+    var silenceInput = document.createElement("input");
+    silenceInput.type = "text";
+    silenceInput.inputMode = "numeric";
+    silenceInput.value = pair.silence_min;
+    silenceInput.oninput = function () { var c = silenceInput.value.replace(/[^0-9]/g, ""); if (c !== silenceInput.value) { silenceInput.value = c; } };
+    silenceField.appendChild(silenceInput);
+    freqRow.appendChild(silenceField);
+    var dailyField = document.createElement("div");
+    dailyField.className = "proactive-field";
+    var dailyLabel = document.createElement("label");
+    dailyLabel.textContent = "每天最多（次）";
+    dailyField.appendChild(dailyLabel);
+    var dailyInput = document.createElement("input");
+    dailyInput.type = "text";
+    dailyInput.inputMode = "numeric";
+    dailyInput.value = pair.daily_max;
+    dailyInput.oninput = function () { var c = dailyInput.value.replace(/[^0-9]/g, ""); if (c !== dailyInput.value) { dailyInput.value = c; } };
+    dailyField.appendChild(dailyInput);
+    freqRow.appendChild(dailyField);
+    body.appendChild(freqRow);
+
+    // 4. 免打扰时段（每对可多段）
+    var quietHead = document.createElement("div");
+    quietHead.className = "proactive-quiet-head";
+    var quietLabel = document.createElement("span");
+    quietLabel.className = "muted";
+    quietLabel.textContent = "免打扰时段";
+    quietHead.appendChild(quietLabel);
+    var quietAdd = document.createElement("button");
+    quietAdd.type = "button";
+    quietAdd.className = "icon-btn";
+    quietAdd.textContent = "＋ 添加";
+    quietHead.appendChild(quietAdd);
+    body.appendChild(quietHead);
+    var quietBox = document.createElement("div");
+    quietBox.className = "proactive-quiet-list";
+    body.appendChild(quietBox);
+
+    function syncQuiet() {
+      var spans = [];
+      quietBox.querySelectorAll(".proactive-quiet-row").forEach(function (r) {
+        var selects = r.querySelectorAll("select");
+        var s = (selects[0].value || "").trim();
+        var e = (selects[1].value || "").trim();
+        if (s || e) { spans.push({ start: s, end: e }); }
+      });
+      pair.quiet = spans;
+    }
+    function appendQuietRow(span) {
+      var q = proactiveQuietRow(span);
+      q.del.onclick = function (event) {
+        event.stopPropagation();
+        q.row.remove();
+        syncQuiet();
+        if (!quietBox.children.length) { renderQuietEmpty(); }
+      };
+      q.start.onchange = syncQuiet;
+      q.end.onchange = syncQuiet;
+      quietBox.appendChild(q.row);
+    }
+    function renderQuietEmpty() {
+      if (quietBox.children.length) { return; }
+      var empty = document.createElement("div");
+      empty.className = "muted";
+      empty.textContent = "（不设时段 = 随时都可以找）";
+      quietBox.appendChild(empty);
+    }
+    (pair.quiet || []).forEach(function (span) { appendQuietRow(span); });
+    renderQuietEmpty();
+    quietAdd.onclick = function () {
+      var empty = quietBox.querySelector(":scope > .muted");
+      if (empty) { empty.remove(); }
+      appendQuietRow(null);
+      syncQuiet();
+    };
+
+    // 双向绑定到 draft
+    botSel.onchange = function () {
+      pair.bot_member_id = botSel.value;
+      renderProactivePairs();   // 重算「已被占用的组合」，并把新增/释放的选项刷新出来
+    };
+    roleSel.onchange = function () {
+      pair.role_member_id = roleSel.value;
+      renderProactivePairs();
+    };
+    silenceInput.onchange = function () { pair.silence_min = parseInt(silenceInput.value, 10) || 60; };
+    dailyInput.onchange = function () { pair.daily_max = parseInt(dailyInput.value, 10) || 5; };
+    remove.onclick = function (event) {
+      event.stopPropagation();
+      askConfirm(
+        "删除「配对 " + (index + 1) + "」？",
+        "删除后这一对就不再有「麦麦找你」；点「保存」后才真正生效。",
+        function () {
+          var i = state.proactiveDraft.pairs.indexOf(pair);
+          if (i >= 0) { state.proactiveDraft.pairs.splice(i, 1); }
+          delete proactiveCollapsed[pair.id];
+          saveProactiveCollapsed();
+          renderProactivePairs();
+        }
+      );
+    };
+
+    return block;
+  }
+
+  function renderProactivePairs() {
+    var box = $("proactive-pairs");
+    if (!box) { return; }
+    box.innerHTML = "";
+    var pairs = (state.proactiveDraft && state.proactiveDraft.pairs) || [];
+    pairs.forEach(function (pair, i) {
+      box.appendChild(proactivePairBlock(pair, i));
+    });
+    if (!pairs.length) {
+      var empty = document.createElement("div");
+      empty.className = "muted";
+      empty.textContent = "还没有配对——没配对的流不会触发。";
+      box.appendChild(empty);
+    }
+    updateProactiveAddBtn();
+  }
+
+  function syncProactiveMaster() {
+    var on = !!(state.proactiveDraft && state.proactiveDraft.enabled);
+    var row = $("proactive-master");
+    var check = $("proactive-master-check");
+    var label = $("proactive-master-label");
+    if (row) { row.classList.toggle("is-on", on); }
+    if (check) { check.checked = on; }
+    if (label) { label.textContent = on ? "关闭所有配对" : "开启所有配对"; }
+  }
+
+  function openProactivePop() {
+    enqueueQuery("proactive_config").then(function (data) {
+      var cfg = (data && data.config) || { enabled: false, pairs: [] };
+      // 同一组关系（Bot × 我的角色）只保留一个配对栏：老数据里的重复项在加载时去掉
+      var seen = {};
+      var pairs = [];
+      (cfg.pairs || []).forEach(function (p) {
+        var botId = p.bot_member_id || "";
+        var roleId = p.role_member_id || "";
+        if (botId && roleId) {
+          var key = proactivePairKey(botId, roleId);
+          if (seen[key]) { return; }
+          seen[key] = true;
+        }
+        pairs.push({
+          id: p.id || "",
+          enabled: p.enabled !== false,
+          bot_member_id: botId,
+          role_member_id: roleId,
+          silence_min: p.silence_min || 60,
+          silence_max: p.silence_max || 90,
+          daily_max: p.daily_max || 5,
+          quiet: (p.quiet || []).map(function (s) { return { start: s.start || "", end: s.end || "" }; }),
+        });
+      });
+      state.proactiveDraft = { enabled: !!cfg.enabled, pairs: pairs };
+      syncProactiveMaster();
+      renderProactivePairs();
+      $("proactive-pop").hidden = false;
+    }, function () {
+      showPrivateError("读「麦麦找你」配置失败");
+    });
+  }
+
+  function closeProactivePop() {
+    var pop = $("proactive-pop");
+    if (pop) { pop.hidden = true; }
+  }
+
+  function addProactivePair() {
+    if (!state.proactiveDraft) { state.proactiveDraft = { enabled: false, pairs: [] }; }
+    // 默认值 = 第一个还没被占用的（可用 Bot × 我的角色）组合；都占满了就不加
+    var next = proactiveNextFreePair();
+    if (!next) { updateProactiveAddBtn(); return; }
+    state.proactiveDraft.pairs.push({
+      id: "",
+      enabled: true,
+      bot_member_id: next.bot_member_id,
+      role_member_id: next.role_member_id,
+      silence_min: 60,
+      silence_max: 90,
+      daily_max: 5,
+      quiet: [],
+    });
+    renderProactivePairs();
+  }
+
+  function saveProactiveConfig() {
+    var enabled = !!(state.proactiveDraft && state.proactiveDraft.enabled);
+    var pairs = (state.proactiveDraft && state.proactiveDraft.pairs) || [];
+    var cfg = {
+      enabled: enabled,
+      pairs: pairs.map(function (p) {
+        return {
+          id: p.id,
+          enabled: p.enabled !== false,
+          bot_member_id: p.bot_member_id,
+          role_member_id: p.role_member_id,
+          silence_min: p.silence_min || 60,
+          silence_max: p.silence_max || 90,
+          daily_max: p.daily_max || 5,
+          quiet: p.quiet || [],
+        };
+      }),
+    };
+    window.maibot.action("save_proactive_config", { config_json: JSON.stringify(cfg) }).then(function (result) {
+      if (result && result.success) {
+        closeProactivePop();
+        setNotice($("private-script-error"), "ok", "「麦麦找你」配置已保存");
+      } else {
+        showPrivateError("保存失败：" + ((result && result.error) || "未知错误"));
+      }
+    }, function (err) {
+      showPrivateError("保存失败：" + (err && err.message ? err.message : err));
+    });
+  }
+
   function bindEvents() {
     initConfirm();
     initCleanup();
@@ -6537,6 +7421,43 @@
     });
     $("alert-pop-close").onclick = closeAlertPop;
     $("alert-dismiss").onclick = dismissErrorsForPage;
+
+    // 「麦麦找你」配置浮层（2026-12-01）
+    $("proactive-config-btn").onclick = function () {
+      if (this.classList.contains("is-disabled")) { return; }
+      openProactivePop();
+    };
+    $("proactive-pop-close").onclick = closeProactivePop;
+    $("proactive-cancel").onclick = closeProactivePop;
+    $("proactive-add-pair").onclick = addProactivePair;
+    $("proactive-save").onclick = saveProactiveConfig;
+    $("proactive-master-check").onchange = function () {
+      if (!state.proactiveDraft) { return; }
+      var on = $("proactive-master-check").checked;
+      state.proactiveDraft.enabled = on;
+      // 总开关联动所有配对：要么全开，要么全关
+      (state.proactiveDraft.pairs || []).forEach(function (pair) { pair.enabled = on; });
+      syncProactiveMaster();
+      renderProactivePairs();
+    };
+    document.addEventListener("click", function (event) {
+      var pop = $("proactive-pop");
+      if (!pop || pop.hidden) { return; }
+      // 删除确认框开着的时候不关弹窗
+      var overlay = $("confirm-overlay");
+      if (overlay && !overlay.hidden) { return; }
+      // 确认框里的按钮点完会先 closeConfirm()（overlay.hidden 变 true），
+      // 但点击事件仍会冒到这里 ⇒ 按「事件源是否在确认框内」再挡一次
+      if (event.target.closest && event.target.closest("#confirm-overlay")) { return; }
+      // 删除按钮点完会把自己从 DOM 摘掉 ⇒ target 已脱离文档，不算「点了外面」
+      if (!document.contains(event.target)) { return; }
+      if (pop.contains(event.target)) { return; }
+      if (event.target.closest && event.target.closest("#proactive-config-btn")) { return; }
+      closeProactivePop();
+    });
+    document.addEventListener("keydown", function (event) {
+      if (event.key === "Escape") { closeProactivePop(); }
+    });
     document.addEventListener("click", function (event) {
       var pop = $("alert-pop");
       if (!pop || pop.hidden) { return; }
@@ -6566,7 +7487,7 @@
     bindEvents();
     installScrollRestore();   // 隐藏期间渲染过的窗口，重新可见时恢复滚动位置
     try {
-      var data = await window.maibot.query("bootstrap");
+      var data = await enqueueQuery("bootstrap");
       state.version = data.version || "";
       state.notice = data.notice || "";
       // 真/假模式：real ⇒ 「回到此处」要真的写账本；shell ⇒ 纯前端本地作废
@@ -6596,6 +7517,11 @@
       state.currentPeerId = state.managedBots.length
         ? state.managedBots[0].peer_member_id
         : (state.privateThreads.length ? state.privateThreads[0].peer_member_id : null);
+
+      // 分隔符的日期跟「时光机」同口径（2026-12-01）：首屏就把两条流的剧情偏移
+      // 取回来，别先闪一下现实日期。查询失败只是没偏移（退回现实日期），不挡启动。
+      await ensureStoryOffset("group");
+      await ensureStoryOffset("private");
 
       // 时光机：群聊、私聊各一个面板（共用同一套逻辑）
       state.tmGroup = buildTimeMachine("group", "tm-slot-group");
@@ -6642,6 +7568,8 @@
       renderStageBars();
       updateSubmitButtons();
       renderErrorNotice();
+      // 首屏渲染完成：之后偏移变化（时光机跳跃）才允许由 ensureStoryOffset 触发重画
+      state.ready = true;
       // 当前房间的时间线按需拉（bootstrap 只带第一个房间）
       if (state.currentRoomId) { loadRoomTimeline(state.currentRoomId); }
       // 私聊线程也懒加载（bootstrap 不带）

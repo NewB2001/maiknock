@@ -1,9 +1,8 @@
 # -*- coding: utf-8 -*-
 """麦麦聊天室 · 中控服务（聊天室的业务逻辑）。
 
-⚠️ **本阶段（S1 合并骨架）只做演示**：所有数据来自 mock_data，
-   不连接任何 Bot、不递话、不收话。真实数据源在 S2 之后接上，
-   届时本模块按 ``data_source`` 分流（mock / real）。
+⚠️ **按 ``data_source`` 分流**：mock = 只演演示假数据（不连 Bot）；
+   real = 真递话、真收话。两条路径都已落地，默认 mock（出厂安全）。
 
 无宿主导入（除类型标注）=> 可离线单测。
 """
@@ -52,6 +51,10 @@ from .hostinfo import bot_working_dir, default_ledger_path, read_bot_config, rea
 from .identity import (
     DEFAULT_PLATFORM, account_of, session_id_for_group,
     session_id_for_private, virtual_group_id,
+)
+from .ledger import (
+    PROACTIVE_CONFIG_KEY, default_proactive_config,
+    parse_proactive_config, serialize_proactive_config,
 )
 from .roster import build_roster, is_selectable
 from . import export as export_mod, formation, forget, narrator
@@ -173,7 +176,7 @@ class ChatroomService:
     ) -> str:
         """把「房间」或「私聊（对方 × 我方角色）」翻译成宿主 session_id。
 
-        时光机锚点（shell_story_now）用：F2 时间线 2026-11-30 起按聊天流隔离，
+        时光机锚点（shell_story_now）用：时间线 2026-11-30 起按聊天流隔离，
         页面要知道「当前开的这个窗口」对应哪本账。口径与投递侧完全一致：
         - 群聊（虚拟群）：``session_id_for_group(virtual_group_id(room_id))``
         - 私聊：按**我方角色**账号算 ``session_id_for_private(account, platform)``
@@ -228,6 +231,11 @@ class ChatroomService:
         账本里还没有 ⇒ 把当前的出厂假数据**迁进去**（第一次 real 模式时的快照）。
         返回 True = 从账本恢复了；False = 用出厂数据并已写入账本。
         """
+        # 纯离线 mock（2026-12-01）：演示模式只认内存里的出厂数据。
+        # 真模式留下的账本状态（大苏打房间、真 Bot 状态）一旦被读回来，
+        # 页面就会出现「假时间线 + 真房间/真状态」串台 ⇒ 用户看到的「错乱」。
+        if await self._data_source() != "real":
+            return False
         ledger = self._ledger()
         if ledger is None:
             return False
@@ -301,6 +309,10 @@ class ChatroomService:
 
         ⚠️ **写操作挪到线程里**（同步 SQLite 写跨进程抢锁会阻塞事件循环）。
         """
+        # 纯离线 mock（2026-12-01）：删/建房间等改动只留在内存里，
+        # 绝不写进账本 —— 切回 real 时不会看到演示操作留下的脏数据。
+        if await self._data_source() != "real":
+            return
         import asyncio as _asyncio
         ledger = self._ledger()
         if ledger is None:
@@ -902,6 +914,35 @@ class ChatroomService:
         """「我的角色」= 我自己演的角色，全局一份、有顺序。"""
         return {"my_roles": self._my_role_list()}
 
+    async def shell_proactive_config_get(self) -> Dict[str, Any]:
+        """读取「麦麦找你」聊天室私聊配置（总开关 + 配对白名单）。"""
+        ledger = self._ledger()
+        if ledger is None:
+            return {"ok": False, "error": "共享账本没开，读不了「麦麦找你」配置",
+                    "config": default_proactive_config()}
+        try:
+            cfg = parse_proactive_config(ledger.get_meta(PROACTIVE_CONFIG_KEY))
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": f"读「麦麦找你」配置失败：{exc}",
+                    "config": default_proactive_config()}
+        return {"ok": True, "config": cfg}
+
+    async def shell_proactive_config_save(self, config_json: str = "") -> Dict[str, Any]:
+        """保存「麦麦找你」聊天室私聊配置（总开关 + 配对白名单）。
+
+        ``config_json`` = 页面序列化后的 JSON 字符串；服务端重新解析并做
+        归一化（非法对/非法时段/越界数值都回落安全默认），再写进 meta 表。
+        """
+        ledger = self._ledger()
+        if ledger is None:
+            return {"ok": False, "error": "共享账本没开，存不了「麦麦找你」配置"}
+        cfg = parse_proactive_config(config_json or "")
+        try:
+            ledger.set_meta(PROACTIVE_CONFIG_KEY, serialize_proactive_config(cfg))
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": f"写「麦麦找你」配置失败：{exc}"}
+        return {"ok": True, "config": cfg}
+
     async def shell_add_my_role(
         self,
         display_name: str,
@@ -1155,6 +1196,8 @@ class ChatroomService:
 
     async def shell_cleanup_preview(self, member_id: str) -> Dict[str, Any]:
         """只读预检：展示「将要删什么」，不写任何数据。"""
+        if await self._data_source() != "real":
+            return {"ok": False, "error": "演示模式不碰真实数据"}
         target_check = self._cleanup_member(member_id)
         if not target_check.get("ok"):
             return target_check
@@ -1196,6 +1239,8 @@ class ChatroomService:
         """
         if not confirm:
             return {"ok": False, "error": "需要二次确认（confirm=true）才能清理"}
+        if await self._data_source() != "real":
+            return {"ok": False, "error": "演示模式不碰真实数据"}
         target_check = self._cleanup_member(member_id)
         if not target_check.get("ok"):
             return target_check
@@ -1402,7 +1447,10 @@ class ChatroomService:
         # ①-b 私聊数据：物理删该角色名下所有私聊线程（群聊数据不碰）。
         #     ⚠️ 失败不静默：报错到前端提示栏，但名单已经删了 ⇒ 必须让用户知道数据没清干净。
         private_purge: Dict[str, Any] = {"ok": True, "skipped": True}
-        if ledger is not None:
+        # 纯离线 mock（2026-12-01）：角色只是舞台上的假人，
+        # 账本私聊线程与宿主记忆库都不许碰。
+        source = await self._data_source()
+        if source == "real" and ledger is not None:
             try:
                 private_purge = {
                     "ok": True, "skipped": False,
@@ -1427,7 +1475,7 @@ class ChatroomService:
 
         # ② 宿主层：彻底遗忘（遍历所有 Bot 实例的两张库）
         forget_report: Dict[str, Any] = {"ok": True, "skipped": True}
-        if account:
+        if source == "real" and account:
             forget_report = await self._forget_account(account, platform, display_name)
 
         return {
@@ -1661,6 +1709,12 @@ class ChatroomService:
         ledger = self._ledger()
         narration_sent = 0
         purged: Dict[str, int] = {}
+        # 三份报告必须在 real 分支**之外**初始化（2026-12-01 修复）：
+        # mock 模式不进真模式分支，原实现下面 return 时读未定义变量 ⇒
+        # 删房间直接 UnboundLocalError，页面一直报「删除失败」。
+        host_report: Dict[str, Any] = {"ok": True, "skipped": True}
+        memory_report: Dict[str, Any] = {"ok": True, "skipped": True}
+        timeline_report: Dict[str, Any] = {"ok": True, "skipped": True}
         if await self._data_source() == "real" and ledger is not None:
             # 只查一行就够：避免把大型聊天记录读进服务层；作废内容也算发生过剧情，
             # 因为它们仍代表这个房间曾经真实开过聊。
@@ -1683,9 +1737,6 @@ class ChatroomService:
             # 下次聊天她还会提起老房间剧情（用户实测撞到）。
             # 顺序：**先清记忆再发旁白、删账本** —— 旁白是"此后是过往"的新起点，
             # 不能让清记忆把旁白刚播下的种子也一起抹掉。
-            host_report: Dict[str, Any] = {"ok": True, "skipped": True}
-            memory_report: Dict[str, Any] = {"ok": True, "skipped": True}
-            timeline_report: Dict[str, Any] = {"ok": True, "skipped": True}
             if has_chat_history:
                 sid = session_id_for_group(virtual_group_id(room_id))
                 workspace = self._workspace()
@@ -2327,11 +2378,14 @@ class ChatroomService:
         ⚠️ **按房间懒加载**：一次把全部房间的完整正文塞进 bootstrap 会超过
         宿主的 API 上限（512 KiB，实测踩过）。
         """
-        ledger = self._ledger()
+        # 纯离线 mock（2026-12-01）：先读账本会把真模式剧情带进演示页，
+        # 和出厂预置的假时间线混在一起 ⇒ 演示模式下账本一律不读。
+        source = await self._data_source()
+        ledger = self._ledger() if source == "real" else None
         segments: List[Dict[str, Any]] = []
         if ledger is not None:
             segments = await self._alread(ledger.list_timeline, room_id) or []
-        if not segments and await self._data_source() != "real":
+        if not segments and source != "real":
             # mock 演示：账本里还没有 ⇒ 用出厂预置的（real 模式空就空，不喂演示数据）
             for seg in (self._seeded_timeline() or {}).get(room_id, []) or []:
                 segments.append(
@@ -2339,7 +2393,9 @@ class ChatroomService:
                         "seq": seg.get("seq"),
                         "kind": seg.get("kind") or "normal",
                         "voided": bool(seg.get("voided")),
-                        "created_at": "",
+                        # 分隔符的日期后缀（2026-12-01）：演示段也带时刻，
+                        # 否则 mock 演示里的「第 N 幕」永远没有日期。
+                        "created_at": seg.get("created_at") or "",
                         "messages": seg.get("messages") or [],
                     }
                 )
@@ -2372,6 +2428,9 @@ class ChatroomService:
 
     async def _chatroom_errors(self, limit: int = 200) -> List[Dict[str, Any]]:
         """取最近 30 分钟仍在复现的聚合故障摘要。"""
+        # 纯离线 mock：不把真模式留下的故障报告带进演示页。
+        if await self._data_source() != "real":
+            return []
         ledger = self._ledger()
         if ledger is None:
             return []

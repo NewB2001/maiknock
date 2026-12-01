@@ -1,13 +1,13 @@
 # -*- coding: utf-8 -*-
-"""MaiKnock F4 消息分段管理 —— 功能 A「回复字数配置」纯逻辑模块（无 IO、无宿主依赖，可离线单测）。
+"""MaiKnock 回复格式 · 消息分段管理 —— 功能 A「回复字数配置」纯逻辑模块（无 IO、无宿主依赖，可离线单测）。
 
 **本期只做软约束**：把字数范围写成一条中文契约，请求前注入 items 末尾，
 让模型第一遍就按范围写。没有硬截断（用户拍板：字数上限是「尽量约等于」不是「死规矩」）。
 
 字数口径（固定，不暴露给用户）【2026-11-26 用户拍板改口径】：
   - 按**全文**算，`【】`内心 / `（）`动作**也算在内**——旧口径只算台词，
-    导致"合同合规、用户看着 300+ 字"（F4 形同虚设的根因）；
-  - 上限措辞从「尽量」升级为**硬性**，并带仲裁条款：与 F3 三段式冲突时
+    导致"合同合规、用户看着 300+ 字"（字数形同虚设的根因）；
+  - 上限措辞从「尽量」升级为**硬性**，并带仲裁条款：与三段式冲突时
     少写一轮【】（）也要守住上限（否则模型会服从更具体的格式要求）；
   - 下限仍用「尽量」——硬性下限会逼模型硬凑字数；
   - 配置窗口是**一个中文下拉档位**（简短/适中/详细/自由），前三个档位自带一对字数范围，
@@ -26,7 +26,7 @@ from typing import Any, Dict, List, Tuple
 #: 字数契约 item 的类型（与 style_guard / declaration 同构，UserMessageItem 最容易被模型当上下文读）
 CONTRACT_ITEM_TYPE = "UserMessageItem"
 
-#: 契约 item 的固定 id（幂等替换的判定键）——**必须与 F3 的 maiknock-style-guard-contract 不同**
+#: 契约 item 的固定 id（幂等替换的判定键）——**必须与 maiknock-style-guard-contract 不同**
 CONTRACT_ITEM_ID = "maiknock-reply-length-contract"
 
 #: 自由档：不注入任何字数契约，麦麦完全自由发挥（配置窗口的第四个选项）
@@ -85,7 +85,7 @@ def build_contract(min_chars: int, max_chars: int) -> str:
 
     措辞要点：
       - 明确算的是**全文**（含【】（）），与用户在界面上数到的字数一致；
-      - 上限写「硬性」并带仲裁条款：与 F3 三段式冲突时，少写一轮【】（）也要守住上限；
+      - 上限写「硬性」并带仲裁条款：与三段式冲突时，少写一轮【】（）也要守住上限；
       - 下限用「尽量」——硬性下限会逼模型硬凑字数；
       - 尾部保留「自然表达优先」，防止为凑字数而啰嗦。
     """
@@ -128,7 +128,7 @@ def _is_contract_item(item: Any) -> bool:
 
 
 def strip_contract(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """移除 items 里所有 F4 字数契约 item（自由档用：清残留，避免切档后旧约束还挂着）。"""
+    """移除 items 里所有字数契约 item（自由档用：清残留，避免切档后旧约束还挂着）。"""
     return [it for it in items if not _is_contract_item(it)]
 
 
@@ -140,7 +140,7 @@ def inject_contract(
 ) -> List[Dict[str, Any]]:
     """把字数契约注入到 items 末尾；先移除已有契约 item（幂等），再追加。
 
-    ⚠️ 与 F3 的契约各自独立：两者判定键不同（item_id 不同），互不覆盖。
+    ⚠️ 与小说体的契约各自独立：两者判定键不同（item_id 不同），互不覆盖。
     """
     base = strip_contract(items)
     base.append(build_contract_item(contract_text, timestamp=timestamp))

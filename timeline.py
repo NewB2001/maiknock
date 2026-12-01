@@ -49,7 +49,7 @@ try:
     )
     _DATE_FORMS_READY = True
 except Exception:  # noqa: BLE001
-    # date_forms.py 缺失时降级为本文件内的等价定义（保持 F2 可用，不炸插件）
+    # date_forms.py 缺失时降级为本文件内的等价定义（保持时间线可用，不炸插件）
     _DATE_FORMS_READY = False
     _DECLARATION_RELATIVE = re.compile(
         r"(?:最近|过去|前|近)\s*\d+\s*(?:天|日|小时|分钟|周|个月)")
@@ -307,7 +307,7 @@ def apply_narrative(state: TimelineState, narrative: str) -> TimelineState:
 
     - 带文字 ⇒ 设为本次叙事（**替换**旧叙事——上一段的剧情提示不应无限期生效）；
     - 不带 ⇒ 清空（「让麦麦自由发挥」）。
-    - 正文自动带魔数前缀（R2 强制放行纪律 + F3 strip 自识别）；
+    - 正文自动带魔数前缀（R2 强制放行纪律 + strip 自识别）；
     - **写盘前断言无绝对日期**（R6-18）——含日期直接抛 ValueError，
       调用方（plugin.py）把异常转成给用户的「操作已放弃」文案，状态不落盘。
     """

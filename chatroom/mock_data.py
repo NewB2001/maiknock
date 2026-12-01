@@ -244,7 +244,19 @@ def _build_segment(
                 "time": _clock(offset),
             }
         )
-    return {"seq": seq, "kind": kind, "voided": False, "messages": messages}
+    # 分隔符「第 N 幕（YYYY/M/D）」用（2026-12-01）：演示数据不落盘，
+    # 段时刻按段内第一行的相对偏移现算（与消息上的 HH:MM 同一套基准）。
+    first_offset = rows[0][3] if rows else 0.0
+    created_at = time.strftime(
+        "%Y-%m-%d %H:%M:%S", time.localtime(time.time() + first_offset)
+    )
+    return {
+        "seq": seq,
+        "kind": kind,
+        "voided": False,
+        "created_at": created_at,
+        "messages": messages,
+    }
 
 ROOMS: List[Dict[str, Any]] = [
     {

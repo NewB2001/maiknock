@@ -27,9 +27,11 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import threading
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
@@ -56,6 +58,103 @@ NARRATOR_MEMBER_ID = str(NARRATOR["member_id"])
 #: 名单用途（上游的两张表）
 LIST_MY_ROLES = "my_roles"
 LIST_PEERS = "peers"
+
+#: 「麦麦找你」聊天室私聊配置的 meta 键（值 = JSON：{enabled, pairs:[...]}）
+PROACTIVE_CONFIG_KEY = "proactive_chatroom_config"
+
+# ---------------------------------------------------------------------------
+# 「麦麦找你」聊天室私聊配置（纯函数：默认值 / 解析 / 序列化，无 IO 可离线单测）
+#
+# 形状（meta 表 value）：
+#   {"enabled": false, "pairs": [
+#     {"id": "<uuid>", "bot_member_id": "bot_x", "role_member_id": "role_y",
+#      "silence_min": 60, "silence_max": 90, "daily_max": 5,
+#      "quiet": [{"start": "01:00", "end": "08:00"}]}
+#   ]}
+# 免打扰语义沿用旧 QuietSpanConfig：start==end 无效；start>end 跨天。
+# ---------------------------------------------------------------------------
+
+_HHMM_RE = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
+
+
+def _clamp_int(value: Any, lo: int, hi: int, default: int) -> int:
+    try:
+        v = int(value)
+    except (TypeError, ValueError):
+        return default
+    return lo if v < lo else (hi if v > hi else v)
+
+
+def _norm_hhmm(value: Any) -> str:
+    """HH:MM 字符串；非法返回空串（调用方按「无效时段」跳过）。"""
+    text = str(value or "").strip()
+    return text if _HHMM_RE.match(text) else ""
+
+
+def default_proactive_config() -> Dict[str, Any]:
+    """默认配置：总开关关、白名单空。"""
+    return {"enabled": False, "pairs": []}
+
+
+def parse_proactive_config(text: str) -> Dict[str, Any]:
+    """解析 meta 里的配置 JSON；任何非法/缺字段都回落到安全默认值，不抛异常。"""
+    cfg = default_proactive_config()
+    if not text:
+        return cfg
+    try:
+        raw = json.loads(text)
+    except (ValueError, TypeError):
+        return cfg
+    if not isinstance(raw, dict):
+        return cfg
+    cfg["enabled"] = bool(raw.get("enabled", False))
+    raw_pairs = raw.get("pairs")
+    if not isinstance(raw_pairs, list):
+        return cfg
+    pairs: List[Dict[str, Any]] = []
+    _seen_pairs: set = set()
+    for item in raw_pairs:
+        if not isinstance(item, dict):
+            continue
+        bot = str(item.get("bot_member_id") or "").strip()
+        role = str(item.get("role_member_id") or "").strip()
+        if not bot or not role:
+            continue
+        # 同一组「Bot × 我的角色」只保留一个配对：否则扫描会对同一条私聊流重复触发
+        if (bot, role) in _seen_pairs:
+            continue
+        _seen_pairs.add((bot, role))
+        quiet: List[Dict[str, str]] = []
+        raw_quiet = item.get("quiet")
+        if isinstance(raw_quiet, list):
+            for span in raw_quiet:
+                if not isinstance(span, dict):
+                    continue
+                start = _norm_hhmm(span.get("start"))
+                end = _norm_hhmm(span.get("end"))
+                if start and end:
+                    quiet.append({"start": start, "end": end})
+        pairs.append(
+            {
+                "id": str(item.get("id") or "").strip() or uuid.uuid4().hex,
+                # 每对独立开关（老配置没这个字段 ⇒ 默认启用，行为与旧版一致）
+                "enabled": bool(item.get("enabled", True)),
+                "bot_member_id": bot,
+                "role_member_id": role,
+                "silence_min": _clamp_int(item.get("silence_min"), 5, 1440, 60),
+                "silence_max": _clamp_int(item.get("silence_max"), 5, 1440, 90),
+                "daily_max": _clamp_int(item.get("daily_max"), 1, 50, 5),
+                "quiet": quiet,
+            }
+        )
+    cfg["pairs"] = pairs
+    return cfg
+
+
+def serialize_proactive_config(cfg: Dict[str, Any]) -> str:
+    """把配置字典序列化成 meta 里存的 JSON 字符串。"""
+    return json.dumps(cfg, ensure_ascii=False)
+
 
 #: 撞锁重试：次数 + 退避（毫秒）
 _RETRY_TIMES = 3

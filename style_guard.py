@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""MaiKnock F3 小说体风格守卫 —— 纯逻辑模块（无 IO、无宿主依赖，可离线单测）。
+"""MaiKnock 小说体风格守卫 —— 纯逻辑模块（无 IO、无宿主依赖，可离线单测）。
 
 三段式契约：`【】`内心／`（）`环境动作／裸文本口头语言（规格 §1.1）。
 
@@ -127,7 +127,7 @@ def _cleanup(text: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# F4 功能 B 段落间空行（插件被动技能，所有字数档位生效）
+# 功能 B 段落间空行（插件被动技能，所有字数档位生效）
 # ---------------------------------------------------------------------------
 
 #: 句末标点（全关档的段起点锚点）；连续标点（……）算一个句尾
@@ -309,8 +309,8 @@ def inject_contract(
 ) -> List[Dict[str, Any]]:
     """把契约注入到 items 末尾；先移除已有契约 item（幂等），再追加。
 
-    ⚠️ 本 handler 排在 F2（`maiknock_replier_timeline`）**之后**执行
-    （handler 名字母序，hook_dispatcher.py:358-364），F2 的 strip_declarations
+    ⚠️ 本 handler 排在（`maiknock_replier_timeline`）**之后**执行
+    （handler 名字母序，hook_dispatcher.py:358-364），时间线的 strip_declarations
     不会碰本 item（两者判定键不同：魔数前缀 vs meta.item_id）。
     """
     base = [it for it in items if not _is_contract_item(it)]

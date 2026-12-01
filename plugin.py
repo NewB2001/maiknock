@@ -1,21 +1,21 @@
 # -*- coding: utf-8 -*-
-"""麦麦敲门 MaiKnock —— WebUI 原生私聊伴侣插件。
+"""麦麦聊天室 —— WebUI 原生私聊伴侣插件。
 
 功能规划：
-- F1 麦麦找你（被动）：静默超时后让麦麦主动开口（官方 maisaka.proactive.trigger 能力）
-- F2 剧情时间线：/mk now|add|back|set 四命令，钩子改写注入给模型的「当前时间」与相对时间标注
-- F1 麦麦找你（主动）：/mk hi 立即让麦麦开口
+- 麦麦找你（被动，聊天室私聊内部）：配对白名单内的流冷场超时后主动开口（官方 maisaka.proactive.trigger 能力）
+- 剧情时间线：/mk now|add|back|set 四命令，钩子改写注入给模型的「当前时间」与相对时间标注
+- 麦麦找你（主动）：/mk hi 立即让麦麦开口
 
 版本号单一来源：见下方 VERSION 常量（审计 A-3：此前版本号散落 6 处手动编辑——
 文档串 / config_version / 加载日志 / help / _manifest.json / config.toml，极易漂移）。
 _manifest.json 与 config.toml 无法引用 Python 常量，改由启动自检
 _check_version_consistency() 比对并告警。
 
-0.4.0（2026-11-24 已发布）：F4 消息分段管理 —— 回复字数配置 + 段落间空行。
+0.4.0（2026-11-24 已发布）：回复格式 · 消息分段管理 —— 回复字数配置 + 段落间空行。
     ⚠️ 版本号只在发布时前进，开发期小修小改不涨号（PM 2026-11-23 拍板）。
-    0.4.0 由 PM 拍板定版（2026-11-24）：F4 是面向用户的新功能（新配置项 + 新行为），
+    0.4.0 由 PM 拍板定版（2026-11-24）：消息分段是面向用户的新功能（新配置项 + 新行为），
     按「体量/性质超补丁号 ⇒ 涨号」的既有判据（0.3.0 同判据）升 minor。
-    本版本含 F4 两条新行为：
+    本版本含消息分段两条新行为：
     - 功能 A 回复字数配置（新纯逻辑模块 reply_length.py + 配置节 [reply_length] 的
       「回复篇幅」下拉）：简短（60-200字）/ 适中（100-400字）/ 详细（150-600字）/ 自由，
       四档；字数下限恒为 60（用户铁律）；「自由」= 只放开字数，小说体格式、内心/动作
@@ -28,9 +28,9 @@ _check_version_consistency() 比对并告警。
 
 0.3.0（2026-11-24 已发布）：0.2.2 之后的**所有**变更统一累积在本版本。
     ⚠️ 版本号只在发布时前进，开发期小修小改不涨号（PM 2026-11-23 拍板）。
-    0.3.0 由 PM 测试收尾时拍板改定（2026-11-24：F2 命令面大改 + F3 开关真值
+    0.3.0 由 PM 测试收尾时拍板改定（2026-11-24：命令面大改 + 开关真值
     新机制 + 两个新逻辑模块，体量远超补丁号，测试方建议采纳）。
-    本版本 F2 命令面大改（PM 拍板：用户是来娱乐的，只留四条时间线命令）：
+    本版本命令面大改（PM 拍板：用户是来娱乐的，只留四条时间线命令）：
     - 四命令：/mk now=查看剧情时间（唯一入口）/ /mk add 3d [剧情提示词] /
       /mk back 10h [剧情提示词] / /mk set 2026-11-25 09:00 [剧情提示词]。
       剧情提示词走 TimelineState.narrative，
@@ -52,7 +52,7 @@ _check_version_consistency() 比对并告警。
        「启用关闭→两开关自动隐藏/置灰」的联动 UI；运行时 enabled=false 时守卫
        整体跳过（两开关天然失效），语义等价，用文案补足依赖关系。
 
-0.3.3 变更要点（2026-11-23，PM 三条拍板：抽签网格化 + 免打扰多时段 + F3 全量生效）：
+0.3.3 变更要点（2026-11-23，PM 三条拍板：抽签网格化 + 免打扰多时段 + 全量生效）：
 - 抽签以 **2 分钟为步长**（偶数分钟）：与扫描节奏同网格（扫描 tick=120s），用户对 1~2 分钟
   误差无感，避免无谓的秒级粒度。⚠️ 语义澄清（PM 误以为每 2 分钟重抽）：goal 仍是**一次
   抽签落盘复用**——抽中 76 就在第 76 分钟找；没回复则触发后清空重抽。「再随机一次」
@@ -62,12 +62,12 @@ _check_version_consistency() 比对并告警。
   编辑器支持添加/删除/拖拽排序（plugin-config JS 的 dnd-kit sortable 已查证）。
   语义：空清单=无免打扰；开始==结束=该段无效；开始>结束=跨天（如 22:00~06:00）。
 - **删除 style_guard.scope / managed_group_ids**（PM：受管清单是「麦麦聊天室」插件的事，
-  且未开发，不该出现在麦麦敲门；麦麦敲门默认影响所有聊天）。_f4_gate 简化为
+  且未开发，不该出现在内核侧；内核默认影响所有聊天）。_f4_gate 简化为
   模块可用+enabled ⇒ 全量生效；风格守卫不再有受管对照表命令。
   style_guard.managed_session/compute_session_id 保留未删（宿主升级回归对照仍有价值）。
 - 回滚备份：backups/maiknock-v033-quiet-spans-20261123/
 
-0.3.2 变更要点（2026-11-23，主动私聊节奏人性化 + F3 开关中文化，PM 四条拍板）：
+0.3.2 变更要点（2026-11-23，主动私聊节奏人性化 + 开关中文化，PM 四条拍板）：
 - 静默阈值改**随机区间**：silence_threshold_minutes(最早,60) + 新增 silence_threshold_max_minutes(最晚,90)。
   每次冷场在区间内抽一个「本次目标」（落盘 pstate.silence_goal_sec 复用，避免每轮重抽导致
   触发时刻分布偏向早端）；触发成功后清空重抽。不再有「60 分钟准点找」的机械感。
@@ -79,7 +79,7 @@ _check_version_consistency() 比对并告警。
 - **删除 hi_cooldown_minutes（/mk hi 冷却）**：PM 拍板「手动技能不该有冷却，我不会给自己刷屏」。
   防叠触发靠 pending 锁位 + 回读窗口（原有）；_do_proactive_trigger 的 cooldown_sec 参数保留，
   两个调用方现均传 0。
-- F3 开关中文化 + 扁平化：[style_guard.blocks] inner_enabled/action_enabled →
+- 开关中文化 + 扁平化：[style_guard.blocks] inner_enabled/action_enabled →
   [style_guard] 直属中文字段 `内心想法` / `动作环境`（TOML/Python/pydantic 均支持中文标识符；
   SDK extra="ignore" ⇒ 旧 blocks 节被忽略）。_f4_blocks 读新键、兼容回退旧 blocks.inner_enabled；
   _cmd_styleguard 同步。UI 不再出现英文 key 与嵌套类型行。
@@ -95,15 +95,15 @@ _check_version_consistency() 比对并告警。
   plugin-config 前端确认遵守）；所有 label/description/节 docstring 重写为大白话
 - PluginConfigBase extra="ignore"（maibot_sdk/config.py:51）⇒ 旧 config.toml 残留键被忽略不报错
 
-0.3.0 变更要点（2026-11-23，F3 小说体风格守卫 —— 规格经外部技术评审 + 逐条复核）：
+0.3.0 变更要点（2026-11-23，小说体风格守卫 —— 规格经外部技术评审 + 逐条复核）：
 - 新增纯逻辑模块 style_guard.py（无 IO、无宿主依赖，可离线单测 tests/test_style_guard.py）：
   三段式契约生成（四种开关组合）、块扫描、显式内心标记转换（（内心：…）→【内心：…】，
   迁移主路径）、缺块判定、按开关删块（空正文保护）、会话识别（md5 公式镜像宿主
   utils_session.py:8-42）
-- 挂两个新 hook（F2 的两个不动）：
+- 挂两个新 hook（两个不动）：
   * before_model_request 第二个 handler，名 `maiknock_style_guard` —— ⚠️ 同 mode/order
     下按 handler 名字母序执行（hook_dispatcher.py:358-364），r < s ⇒ 排在
-    `maiknock_replier_timeline` 之后，F2 的 strip_declarations 不会碰 F3 的 item；
+    `maiknock_replier_timeline` 之后，时间线的 strip_declarations 不会碰风格守卫的 item；
     **改名即翻车**
   * after_response，名 `maiknock_style_guard_after`（⚠️ 不可与 before 同名：宿主组件表
     full_name 全局唯一，同名时 after 覆盖 before 注册条目 → 契约注入静默失效）：
@@ -111,7 +111,7 @@ _check_version_consistency() 比对并告警。
     格式问题 → {"response": 改写文本}。⚠️ 返回协议必须是
     {"action": "continue", "modified_kwargs": {...}}（hook_dispatcher.py:548/619-621
     只认 modified_kwargs，裸 dict 被静默丢弃——评审 P0-2）
-- 配置段 [style_guard]（config.get_plugin 读取，禁用 ctx.config.get——F1 踩过的坑）：
+- 配置段 [style_guard]（config.get_plugin 读取，禁用 ctx.config.get——早期踩过的坑）：
   enabled / scope（bound_only|bound_and_webui_group，不设 all）/ managed_group_ids /
   blocks.inner_enabled / blocks.action_enabled / format.inner_markers / format.max_retries
 - 新命令风格守卫对照表（公式算出的 hash 并排打印，供宿主升级回归；已于 0.2.3 随 scope 功能删除）
@@ -165,12 +165,12 @@ _check_version_consistency() 比对并告警。
 - on_unload 取消未完成回读任务（热重载防孤儿化）
 - 0.1.3 = M3 最小闭环（/mk hi 手动触发主动开口）：
 - /mk hi：调用 maisaka.proactive.trigger 让麦麦立刻主动开口（支持 <话头> 参数）
-  - F1-2：触发不保证开口——后台轮询回读 get_recent 确认她是否真开口；
+  - 触发不保证开口——后台轮询回读 get_recent 确认她是否真开口；
     未响应记入 runtime_state 计数。0.2.3 起回读结果**只写插件日志**，
     不再往聊天流发「【MaiKnock 回读】…」消息（PM 2026-11-24：那种系统日志腔
     会进对话历史被麦麦学舌，暴露插件存在）
-  - F1-4（最小版）：per-stream 冷却 + pending 锁位，防止连环触发互相覆盖
-  （将来 F1 定时器与 /mk hi 共用同一组锁位）
+  - 最小版锁位：per-stream 冷却 + pending 锁位，防止连环触发互相覆盖
+  （将来麦麦找你定时器与 /mk hi 共用同一组锁位）
 - 0.1.2 = M1.6 评审修复 + 附录 C（N-1/N-2）：
 - B-1 config_model 已挂载（WebUI 配置页 + config.toml 生成）
 - B-2 移除宿主从不调用的 on_enable/on_disable，初始化挪进 on_load（保留惰性初始化兜底热重载）
@@ -180,7 +180,7 @@ _check_version_consistency() 比对并告警。
 - B-7 移除与硬编码 pattern 脱节的 command_prefix 配置项
 - B-8 移除冗余的 get_config_reload_subscriptions 覆写
 - N-1（评审 C.1）命令消息过滤助手：get_recent 拉回后排除 is_command/is_notify，
-  否则 /mk 命令会把 F1 静默计时器归零（diag 已集成验证）
+  否则 /mk 命令会把麦麦找你静默计时器归零（diag 已集成验证）
 - N-2（评审 C.2）状态存储拆分 bindings.json / runtime_state.json + 原子写（tmp+os.replace），
   兼容迁移旧 state.json
 """
@@ -271,7 +271,7 @@ _MK_BLOCK_START_RE = re.compile(r"(?m)^\[\d{2}:\d{2}:\d{2}\]")
 VERSION = "0.4.0"
 
 # ---------------------------------------------------------------------------
-# F2 虚构时间线：纯逻辑模块 timeline.py
+# 虚构时间线：纯逻辑模块 timeline.py
 #
 # 为什么单独成文件：timeline.py 是**无 IO、无宿主依赖**的纯函数集，
 # 可以离线单测（temp/mk_timeline_test.py），不必启动麦麦就能验算时间轴。
@@ -322,12 +322,12 @@ try:  # pragma: no cover - 加载失败只降级，不阻断插件其余功能
     # timeline.py 用了 `from __future__ import annotations`（注解全是字符串），
     # dataclasses 处理字符串注解时会回查 `sys.modules.get(cls.__module__).__dict__`
     # —— 没注册的话会抛 AttributeError("'NoneType' object has no attribute '__dict__'")。
-    # （19:23 实测踩过：插件能加载，但 F2 整体不可用）
+    # （19:23 实测踩过：插件能加载，但时间线整体不可用）
     _sys.modules["maiknock_timeline"] = tl
     _timeline_spec.loader.exec_module(tl)
 except Exception as _tl_exc:  # noqa: BLE001
     tl = None
-    logger.error("[MaiKnock] 时间线模块 timeline.py 加载失败，F2 功能不可用：%r", _tl_exc)
+    logger.error("[MaiKnock] 时间线模块 timeline.py 加载失败，时间线功能不可用：%r", _tl_exc)
 
 # ⚠️ **R6-29：形态表降级必须可见，不能静默**
 # `timeline.py` 顶部对 `from date_forms import ...` 做了 try/except 降级
@@ -343,7 +343,7 @@ if tl is not None and not getattr(tl, "_DATE_FORMS_READY", False):
 
 
 # ---------------------------------------------------------------------------
-# F2 第②步：匹配层与两侧处理器
+# 第②步：匹配层与两侧处理器
 #
 # 三个模块都是**无 IO、无宿主依赖**的纯逻辑模块（可离线单测）：
 # - `matcher.py`        ：把 replyer 侧 blob 的对话块对齐到真实消息（R6-30 / R6-31 / P21 / P22）
@@ -390,12 +390,12 @@ except Exception as _mk_exc:  # noqa: BLE001
     mk_carriers = None
     logger.error(
         "[MaiKnock] 第②步模块（matcher / blob_processor / planner_processor / declaration / carriers）加载失败，"
-        "F2 时间线改写不可用：%r",
+        "时间线改写不可用：%r",
         _mk_exc,
     )
 
 # ---------------------------------------------------------------------------
-# F3 小说体风格守卫：纯逻辑模块 style_guard.py（无 IO、无宿主依赖，可离线单测）
+# 小说体风格守卫：纯逻辑模块 style_guard.py（无 IO、无宿主依赖，可离线单测）
 #
 # ⚠️ 必须按文件路径加载（裸 `import style_guard` 会 ImportError，踩坑 66：
 #    宿主把插件**父目录**加进 sys.path，不是插件目录本身）。
@@ -403,24 +403,24 @@ except Exception as _mk_exc:  # noqa: BLE001
 #    静默降级是本项目历史上最贵的坑。
 # ---------------------------------------------------------------------------
 mk_style_guard = None
-try:  # pragma: no cover - 加载失败只降级 F3，不阻断插件其余功能
+try:  # pragma: no cover - 加载失败只降级风格守卫，不阻断插件其余功能
     mk_style_guard = _load_sibling("style_guard", "style_guard.py")
 except Exception as _sg_exc:  # noqa: BLE001
     mk_style_guard = None
-    logger.error("[MaiKnock] F4 风格守卫模块 style_guard.py 加载失败，F4 功能不可用：%r", _sg_exc)
+    logger.error("[MaiKnock] 风格守卫模块 style_guard.py 加载失败，风格守卫功能不可用：%r", _sg_exc)
 
-# F4 功能 A 字数配置：纯逻辑模块 reply_length.py（全文口径+硬上限措辞，无代码截断）
+# 功能 A 字数配置：纯逻辑模块 reply_length.py（全文口径+硬上限措辞，无代码截断）
 # ⚠️ 按文件路径加载（裸 import 会 ImportError，踩坑 66）；R6-29：加载失败必须可见
 mk_reply_length = None
-try:  # pragma: no cover - 加载失败只降级 F4，不阻断插件其余功能
+try:  # pragma: no cover - 加载失败只降级字数配置，不阻断插件其余功能
     mk_reply_length = _load_sibling("reply_length", "reply_length.py")
 except Exception as _rl_exc:  # noqa: BLE001
     mk_reply_length = None
-    logger.error("[MaiKnock] F5 字数模块 reply_length.py 加载失败，F5 功能不可用：%r", _rl_exc)
+    logger.error("[MaiKnock] 字数模块 reply_length.py 加载失败，字数功能不可用：%r", _rl_exc)
 
 
 # ---------------------------------------------------------------------------
-# 纯逻辑模块：proactive_policy.py（F1 策略）+ commands.py（命令参数解析）
+# 纯逻辑模块：proactive_policy.py（麦麦找你策略）+ commands.py（命令参数解析）
 #
 # 0.2.3 测试报告建议 ⑤：这两个模块原先**内联在下面的实例方法里**，离线测不了
 # （要 import 整个 plugin.py 就得把 maibot_sdk 一起桩起来）。
@@ -436,7 +436,7 @@ try:  # pragma: no cover - 加载失败只降级这两块纯逻辑，不阻断�
     mk_proactive_policy = _load_sibling("proactive_policy", "proactive_policy.py")
 except Exception as _pp_exc:  # noqa: BLE001
     mk_proactive_policy = None
-    logger.error("[MaiKnock] 纯逻辑模块 proactive_policy.py 加载失败，F1 策略判定不可用：%r", _pp_exc)
+    logger.error("[MaiKnock] 纯逻辑模块 proactive_policy.py 加载失败，策略判定不可用：%r", _pp_exc)
 try:  # pragma: no cover
     mk_commands = _load_sibling("commands", "commands.py")
 except Exception as _cmd_exc:  # noqa: BLE001
@@ -453,8 +453,8 @@ except Exception as _cmd_exc:  # noqa: BLE001
 #    裸 `import chatroom` 会 ImportError（踩坑 66）。
 # ⚠️ **先注册进 sys.modules 再 exec** —— 否则包内相对 import 找不到自己。
 # ⚠️ R6-29 纪律：加载失败必须可见（独立 error 日志），不许静默降级。
-# ⚠️ 失败时的降级策略：**换成桩基类**，插件照常加载、敲门功能不受影响；
-#    只是聊天室的 30 个接口不存在（页面上会报「插件无组件: shell_xxx」，
+# ⚠️ 失败时的降级策略：**换成桩基类**，插件照常加载、内核功能不受影响；
+#    只是聊天室的 WebUI 接口不存在（页面上会报「插件无组件: shell_xxx」，
 #    原因明确）——**绝不让聊天室的加载失败把整个插件拖下水**。
 # ---------------------------------------------------------------------------
 
@@ -484,7 +484,7 @@ class _ChatroomStub:
 
     只提供 ``__init__`` 透传，**不提供任何 API** ⇒ 宿主收集组件时
     不会收进聊天室的接口，页面调用会得到明确的「插件无组件」错误，
-    而敲门本体照常工作。
+    而内核本体照常工作。
     """
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
@@ -499,81 +499,35 @@ except Exception as _cr_exc:  # noqa: BLE001
     mk_chatroom = None
     _CHATROOM_BASE = _ChatroomStub
     logger.error(
-        "[MaiKnock] 聊天室子包 chatroom/ 加载失败，聊天室功能不可用（敲门本体不受影响）：%r",
+        "[MaiKnock] 聊天室子包 chatroom/ 加载失败，聊天室功能不可用（内核本体不受影响）：%r",
         _cr_exc,
     )
 
 
 # ---------------------------------------------------------------------------
 # 配置模型（自动生成 config.toml 与 WebUI 配置页）
-# 注意：__ui_label__ 仅在嵌套的 PluginConfigBase 子类上生效；
+# 注意：__ui_label__ 在顶层和嵌套的 PluginConfigBase 子类上都会生效（宿主读 getattr）；
 # config_version 必须位于 [plugin] 节内（宿主强制约定 runner_main.py）。
 # ---------------------------------------------------------------------------
 
 
 class PluginSection(PluginConfigBase):
-    """麦麦敲门的总开关。"""
+    """麦麦聊天室的总开关。"""
 
     __ui_label__ = "插件设置"
 
     enabled: bool = Field(
         default=True, description="关掉后整个插件不会加载（此项由宿主读取，不是插件内部开关）",
-        json_schema_extra={"label": "启用麦麦敲门"})
+        json_schema_extra={"label": "启用麦麦聊天室"})
     config_version: str = Field(
         default=VERSION, description="配置结构版本（宿主要求保留此项，无需修改）",
         json_schema_extra={"label": "配置版本", "hidden": True})
 
 
-class QuietSpanConfig(PluginConfigBase):
-    """一个免打扰时段。开始==结束 = 该段无效；开始>结束 = 跨天（如 22:00~06:00）。"""
+class ReplyFormatConfig(PluginConfigBase):
+    """让麦麦的回复固定成三段式，就像这样：【他今天好像不太开心……】（把刚倒的水轻轻推到鸣人手边）先喝点水吧。并控制一条回复的篇幅。"""
 
-    __ui_label__ = "免打扰时段"
-
-    开始: Literal[
-        "00:00", "01:00", "02:00", "03:00", "04:00", "05:00",
-        "06:00", "07:00", "08:00", "09:00", "10:00", "11:00",
-        "12:00", "13:00", "14:00", "15:00", "16:00", "17:00",
-        "18:00", "19:00", "20:00", "21:00", "22:00", "23:00",
-    ] = Field(default="01:00", json_schema_extra={"label": "开始"})
-    结束: Literal[
-        "00:00", "01:00", "02:00", "03:00", "04:00", "05:00",
-        "06:00", "07:00", "08:00", "09:00", "10:00", "11:00",
-        "12:00", "13:00", "14:00", "15:00", "16:00", "17:00",
-        "18:00", "19:00", "20:00", "21:00", "22:00", "23:00",
-    ] = Field(default="08:00", json_schema_extra={"label": "结束"})
-
-
-class ProactiveConfig(PluginConfigBase):
-    """太久没聊天时，麦麦会主动发消息来找你。"""
-
-    __ui_label__ = "麦麦主动找你聊天"
-
-    enabled: bool = Field(
-        default=False, description="打开后，冷场时间一到，她就可能主动发消息来找你",
-        json_schema_extra={"label": "开启主动找你"})
-    silence_threshold_minutes: int = Field(
-        default=60, ge=5, le=1440,
-        description="冷场区间的最早值：比如 60 = 至少一小时没说话她才可能来找你。"
-        "实际来找你的时刻在「最早」和「最晚」之间随机挑一个，不会准点出现",
-        json_schema_extra={"label": "冷场多久之后来找你·最早（分钟）"})
-    silence_threshold_max_minutes: int = Field(
-        default=90, ge=5, le=1440,
-        description="冷场区间的最晚值：比如 90 = 最晚一个半小时内一定来找你。"
-        "设成和「最早」一样大就退回固定时刻",
-        json_schema_extra={"label": "冷场多久之后来找你·最晚（分钟）"})
-    daily_max: int = Field(
-        default=5, ge=1, le=50, description="一天之内，她最多主动来找你几次",
-        json_schema_extra={"label": "每天最多主动几次"})
-    免打扰时段: List[QuietSpanConfig] = Field(
-        default_factory=lambda: [QuietSpanConfig()],
-        description="可添加多条。开始==结束 = 该段无效；开始>结束 = 跨天（如 22:00~06:00）",
-        json_schema_extra={"label": "免打扰时段（麦麦在这段时间内不会找你）", "max_items": 12})
-
-
-class StyleGuardConfig(PluginConfigBase):
-    """让麦麦的回复固定成三段式，就像这样：【他今天好像不太开心……】（把刚倒的水轻轻推到鸣人手边）先喝点水吧。"""
-
-    __ui_label__ = "小说体说话格式"
+    __ui_label__ = "回复格式"
 
     enabled: bool = Field(
         default=True,
@@ -590,12 +544,6 @@ class StyleGuardConfig(PluginConfigBase):
         description="只在「启用小说体格式」打开时生效。开：每条回复都带（动作或环境描写）（没有就让她重说一遍）；"
         "关：回复里永远不会出现（）内容",
         json_schema_extra={"label": "动作/环境（）"})
-
-
-class ReplyLengthConfig(PluginConfigBase):
-    """控制麦麦一条回复的篇幅"""
-
-    __ui_label__ = "回复字数"
 
     # ⚠️ 配置窗口只有一个中文下拉档位——档位自带字数范围，从源头防呆：
     #    用户选不到「最大 < 最小」，不需要任何数值输入校验（0.3.3 用户拍板）
@@ -616,11 +564,11 @@ class ReplyLengthConfig(PluginConfigBase):
 class ChatroomConfig(PluginConfigBase):
     """麦麦聊天室：多个 Bot 与你同台一个虚拟群，你写台词、她们接话。"""
 
-    __ui_label__ = "麦麦聊天室"
+    __ui_label__ = "私人聊天室"
 
     enabled: bool = Field(
         default=False,
-        description="打开后聊天室功能才启用。关掉 = 插件只剩「麦麦敲门」那部分，行为跟没装聊天室一样。",
+        description="打开后聊天室功能才启用。关掉 = 插件只剩「时间线/回复格式」那部分，行为跟没装聊天室一样。",
         json_schema_extra={"label": "启用麦麦聊天室"})
     data_source: Literal["mock", "real"] = Field(
         default="mock",
@@ -634,17 +582,15 @@ class ChatroomConfig(PluginConfigBase):
 
 
 class MaiknockConfig(PluginConfigBase):
-    """麦麦敲门插件总配置。"""
+    """麦麦聊天室插件总配置。"""
 
-    __ui_label__ = "麦麦敲门"
+    __ui_label__ = "麦麦聊天室"
 
     plugin: PluginSection = Field(default_factory=PluginSection, description="插件开关")
-    proactive: ProactiveConfig = Field(default_factory=ProactiveConfig, description="麦麦主动找你聊天")
 
-    style_guard: StyleGuardConfig = Field(default_factory=StyleGuardConfig, description="小说体说话格式")
-    reply_length: ReplyLengthConfig = Field(default_factory=ReplyLengthConfig, description="回复字数")
+    reply_format: ReplyFormatConfig = Field(default_factory=ReplyFormatConfig, description="回复格式")
 
-    chatroom: ChatroomConfig = Field(default_factory=ChatroomConfig, description="麦麦聊天室")
+    chatroom: ChatroomConfig = Field(default_factory=ChatroomConfig, description="私人聊天室")
 
 
 # ---------------------------------------------------------------------------
@@ -653,12 +599,12 @@ class MaiknockConfig(PluginConfigBase):
 
 
 class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
-    """麦麦敲门 + 麦麦聊天室。
+    """麦麦聊天室（含时间线 / 回复格式 / 私聊）。
 
     ⚠️ **基类顺序有意义**：`_CHATROOM_BASE`（聊天室的 API 混入类）在前、
        `MaiBotPlugin` 在后 ⇒
        * 宿主用 `dir(instance)` 收集组件（maibot_sdk/components.py:788），
-         **MRO 上的方法都会被收进去** ⇒ 聊天室的 18 个接口照样能被 WebUI 调用；
+         **MRO 上的方法都会被收进去** ⇒ 聊天室的接口照样能被 WebUI 调用；
        * 子包加载失败时 `_CHATROOM_BASE` 退化成 `_ChatroomStub` ⇒ 插件照常加载。
     """
     # B-1：挂载配置模型，宿主据此生成 config.toml 与 WebUI 配置页
@@ -667,7 +613,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
     def __init__(self) -> None:
         super().__init__()
         self._data_file: Optional[Path] = None
-        # F1-4 最小版锁位：per-stream 上次触发时刻 + 等待回读中的流
+        # 最小版锁位：per-stream 上次触发时刻 + 等待回读中的流
         # 注意：内存态在热重载时会清零——冷却的权威数据在 runtime_state.json
         # （proactive_state 段），每次触发前从盘上读，写穿回盘（审计 13:24 第 16 条）
         self._proactive_last_trigger: Dict[str, float] = {}
@@ -691,7 +637,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         self._config_invalid: bool = False
         # F-12（0.2.3 回归轮 2026-11-24 实测·P1）：宿主 config.get_plugin 返回的是
         # 它自己读文件后的**缓存段**（保留未知键、缺失新键不填默认值），且宿主
-        # watchfiles 丢变更通知时缓存陈旧是永久的 ⇒ F3 开关真值一律以原始
+        # watchfiles 丢变更通知时缓存陈旧是永久的 ⇒ 开关真值一律以原始
         # config.toml 为准（_effective_style_guard）。这里缓存原始文件的
         # (mtime, [style_guard] 段)，mtime 没变就复用，变了才重读
         self._f4_raw_cache: Optional[Tuple[float, Dict[str, Any]]] = None
@@ -746,7 +692,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         except Exception as exc:  # noqa: BLE001
             logger.warning("[MaiKnock] 加载时配置自校验未能完成：%r", exc)
         # F-10/F-12：预热原始 config.toml 缓存并提前告警旧格式——
-        # F3 开关真值每次 gate 都以原始文件为准（_effective_style_guard），
+        # 开关真值每次 gate 都以原始文件为准（_effective_style_guard），
         # 这里只是让迁移 warning 在加载时就打出来，不等第一条消息
         self._detect_legacy_style_guard()
         self._ensure_scan_loop()
@@ -767,7 +713,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
     # ------------------------------------------------------------------
     # 麦麦聊天室 · 启动准备
     #
-    # ⚠️ **任何一步失败都只记日志、不抛异常** —— 聊天室不可用不该把敲门带下水。
+    # ⚠️ **任何一步失败都只记日志、不抛异常** —— 聊天室不可用不该把内核带下水。
     # ⚠️ 账本在**加载时就打开并建表**：路径不对、权限不够、目录不存在这类问题
     #    应当在日志里当场暴露，而不是等到 S5 递话时才发现。
     # ------------------------------------------------------------------
@@ -854,7 +800,14 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         （凭据隔离）。别的 Bot 的状态由它们各自的实例写进共享账本。
 
         ⚠️ 聊天室总开关关着时**不连**（保持出厂状态什么都不碰）。
+        ⚠️ 纯离线 mock（2026-12-01）：`data_source=mock` 时整体不连网关、不启
+           投递/回读/错误扫描 —— 账本里真模式遗留的任务不会再递给麦麦烧 LLM。
         """
+        if str(cfg.get("data_source") or "mock").strip().lower() != "real":
+            logger.info(
+                "[MaiKnock][聊天室] 离线演示模式：不连消息网关、不启投递/回读/错误扫描"
+            )
+            return
         if not bool(cfg.get("enabled")):
             logger.info("[MaiKnock][聊天室] 总开关未开，不连消息网关（出厂状态）")
             return
@@ -1189,13 +1142,13 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         self._chatroom_cfg_cache = cfg if isinstance(cfg, dict) else {}
 
     async def _chatroom_style_fixed(self) -> Optional[bool]:
-        """本 Bot 的说话风格是否已按敲门侧固化。
+        """本 Bot 的说话风格是否已按内核侧固化。
 
-        **判定口径**：F3 小说体格式守卫在生效（``style_guard.enabled = true``）
+        **判定口径**：小说体格式守卫在生效（``reply_format.enabled = true``，旧 ``style_guard`` 仅兜底）
         ⇒ 风格已固化；关掉 ⇒ 未固化；读不到 ⇒ 不知道（返回 None）。
 
-        02 文档 8.4 第 3 条：「具体怎么判定由**敲门侧**提供结果，聊天室只认这个结果、
-        不关心实现」—— 这里就是敲门侧，判定口径由本插件自己给。
+        02 文档 8.4 第 3 条：「具体怎么判定由**内核侧**提供结果，聊天室只认这个结果、
+        不关心实现」—— 这里就是内核侧，判定口径由本插件自己给。
         """
         try:
             raw = await self._plugin_config()
@@ -1203,7 +1156,9 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             return None
         if not isinstance(raw, dict):
             return None
-        cfg = raw.get("style_guard")
+        cfg = raw.get("reply_format")
+        if not isinstance(cfg, dict):
+            cfg = raw.get("style_guard")  # 兼容合并前的旧配置节
         if not isinstance(cfg, dict):
             return None
         try:
@@ -1413,7 +1368,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         通知时这份缓存**陈旧是永久的**（on_config_update 不触发）。早前
         「pydantic 归一化剥掉 blocks」的判断是错的，特此更正。
 
-        ⇒ F3 开关真值不能信宿主段：``_effective_style_guard`` 每次 gate 都
+        ⇒ 开关真值不能信宿主段：``_effective_style_guard`` 每次 gate 都
         以原始 config.toml 为准（mtime 缓存）。本方法只负责 ①预热缓存；
         ②旧格式迁移 warning 在加载时就打，不等第一条消息。
         """
@@ -1511,7 +1466,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
 
     # ---- 数据存取（N-2：拆文件 + 原子写）----
     # bindings.json     —— 低频写（敲任意 /mk 命令时自动绑定），绑定信息
-    # runtime_state.json —— 高频写（F1 扫描循环的每日计数/上次触发时间，M2 启用）
+    # runtime_state.json —— 高频写（麦麦找你扫描循环的每日计数/上次触发时间，M2 启用）
     # 两者均为原子写（tmp + os.replace），并发或崩溃不会损坏 JSON。
     # 注意：data_dir 不含 bot 维度（build_plugin_paths 用 project_root），多 bot 同跑会共享。
     # 当前按单 bot 使用；多 bot 命名空间待 M2 确定可靠的 bot 标识后再引入。
@@ -1519,7 +1474,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
     _BINDINGS_FILE = "bindings.json"
     _RUNTIME_FILE = "runtime_state.json"
     _LEGACY_FILE = "state.json"
-    # F2 虚构时间线状态（与绑定信息、运行时状态分开存，避免互相污染）。
+    # 虚构时间线状态（与绑定信息、运行时状态分开存，避免互相污染）。
     # 2026-11-30 用户拍板：时间线**按聊天流隔离**——
     #   旧的单文件 timeline.json 是全局共享的，聊天室里拨的时间会漏进
     #   宿主私聊/群聊（2026-11-27 私聊 9 轮 query_memory 空转事故的直接诱因）。
@@ -1606,7 +1561,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
     def _save_state(self, state: Dict[str, Any]) -> bool:
         return self._write_json(self._BINDINGS_FILE, state)
 
-    # ---- F2 虚构时间线：状态读写（按聊天流隔离，2026-11-30）----
+    # ---- 虚构时间线：状态读写（按聊天流隔离，2026-11-30）----
 
     @staticmethod
     def _timeline_key(session_id: str) -> str:
@@ -1614,7 +1569,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
 
         session_id 恒为宿主 md5（钩子 kwargs 与命令 stream_id 同一空间）；
         再哈希一层是防特殊字符进文件名。空标识返回空串 ⇒ 该请求不碰任何
-        状态文件（宁可 F2 不生效，也不能串到别的流——隔离的失败方向必须安全）。
+        状态文件（宁可不生效，也不能串到别的流——隔离的失败方向必须安全）。
         """
         sid = str(session_id or "").strip()
         if not sid:
@@ -1688,7 +1643,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         """读**某个聊天流**的时间线状态。
 
         - 该流没设过 ⇒ 默认态（mode=off，等价「未启用」）；
-        - timeline.py 模块不可用 ⇒ None（F2 整体降级，不影响插件其余功能）。
+        - timeline.py 模块不可用 ⇒ None（时间线整体降级，不影响插件其余功能）。
         ⚠️ 不再读旧全局文件——隔离的本意就是「别的流拨的时间与我无关」。
         """
         if tl is None:
@@ -1771,7 +1726,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
 
     @Command(
         "mk",
-        description="麦麦敲门：now 查看剧情时间线 / add 推进 / back 回退 / set 设定 / hi 让麦麦开口",
+        description="麦麦聊天室：now 查看剧情时间线 / add 推进 / back 回退 / set 设定 / hi 让麦麦开口",
         pattern=r"^/mk\b",
     )
     async def handle_mk(self, **kwargs: Any):
@@ -1787,19 +1742,9 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         if idx > 0:
             text = text[idx:]
 
-        # 自动绑定（0.2.3）：私聊里敲任何 /mk 命令 ⇒ 该流自动成为「麦麦主动找你」的目标，
-        # 不再有手动绑定命令（PM 2026-11-23 拍板：能删的命令就删）。
-        # 校验失败（拿不到私聊清单/不是私聊流）一律静默跳过，绝不挡命令。
-        # ⚠️ 时光机群发的命令（g1_narrator* —— 群聊旁白按房间独立账号，
-        #    每个账号都带 g1_narrator 前缀）不参与绑定——它是虚拟群，不是私聊。
-        bind_note = ""
         parts = text.split(maxsplit=2)  # ["/mk", 子命令, 其余]
         sub = parts[1].lower() if len(parts) >= 2 else ""
         rest = parts[2].strip() if len(parts) >= 3 else ""
-        # ⚠️ now 是纯读取：跳过 auto_bind（不写 bindings.json）
-        _is_now = sub == "now"
-        if not str(user_id or "").startswith("g1_narrator") and not _is_now:
-            bind_note = await self._auto_bind(stream_id, platform, user_id)
 
         if sub == "hi":
             reply = await self._cmd_hi(rest, stream_id, user_id)
@@ -1807,7 +1752,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             reply = await self._cmd_timeline(sub, rest, stream_id, user_id)
         else:
             reply = (
-                "麦麦敲门命令：\n"
+                "麦麦聊天室命令：\n"
                 "/mk now —— 看麦麦理解中的剧情时间\n"
                 "/mk add 3d 这三天我们去了海边 —— 剧情时间推进 3 天（建议附带剧情提示）\n"
                 "/mk back 10h 夜深之后 —— 剧情时间回到 10 小时前（建议附带剧情提示）\n"
@@ -1823,9 +1768,6 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         # ⚠️ 群聊旁白按房间独立账号（g1_narrator_room_<房间id>）⇒ 用前缀识别，
         #    精确等于会漏判，回执会顶着 Bot 名片进聊天流（踩过）。
         from_chatroom_narrator = str(user_id or "").startswith("g1_narrator")
-
-        if bind_note and not from_chatroom_narrator:
-            reply = bind_note + "\n" + reply
 
         # 回复统一带【MaiKnock】前缀（审计 13:24 第 15 条加固）：回读排除规则
         # 「startswith('【MaiKnock')」因此对所有插件回复完备——否则回读窗口内
@@ -1855,7 +1797,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             return True, "", True
 
         # B-4：回复经 ctx.send.text 系统直发（不过 LLM），命令本身拦截不进聊天管线
-        # F2/P9：改走 _send_text 统一出口，回退生效时对正文做绝对日期脱敏
+        # P9：改走 _send_text 统一出口，回退生效时对正文做绝对日期脱敏
         delivered = False
         if stream_id:
             delivered = await self._send_text(reply, stream_id)
@@ -1866,42 +1808,10 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
 
     # ---- 子命令实现 ----
 
-    async def _auto_bind(self, stream_id: str, platform: str, user_id: str) -> str:
-        """私聊里敲 /mk ⇒ 自动绑定该流为「麦麦主动找你」的目标（替代原手动绑定命令）。
-
-        返回给用户看的提示（未新绑定返回空串）。任何失败都静默跳过：
-        绑定只是 F1 的目标记录，绝不能挡住娱乐命令。
-        """
-        if not stream_id or not platform:
-            return ""
-        state = self._load_state()
-        if str(state.get("bound_stream_id") or "") == stream_id:
-            return ""
-        try:
-            res = await self.ctx.call_capability("chat.get_private_streams", platform=platform)
-            streams = (res or {}).get("streams") if isinstance(res, dict) else None
-            private_ids = {
-                str(s.get("stream_id") or s.get("session_id") or "")
-                for s in (streams or []) if isinstance(s, dict)
-            }
-            if stream_id not in private_ids:
-                return ""  # 群聊等非私聊流：不绑定也不提示（T-F03 口径）
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("[MaiKnock] 自动绑定校验失败，跳过（platform=%s）：%r", platform, exc)
-            return ""
-        state["bound_stream_id"] = stream_id
-        state["bound_platform"] = platform
-        state["bound_user_id"] = user_id
-        state["bound_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
-        self._save_state(state)
-        logger.info("[MaiKnock] 自动绑定聊天流：%s (platform=%s user=%s)", stream_id, platform, user_id)
-        return "（已把本窗口设为「麦麦主动找你」的目标）"
-
-
-    # ---- N-1：消息过滤助手（F1 静默判定的前置件）----
+    # ---- N-1：消息过滤助手（麦麦找你静默判定的前置件）----
     # 命令消息（is_command=True，含 /mk 自身）与通知（is_notify=True）都会入库，
     # get_recent 无法在服务端过滤——必须拉回后自行排除，
-    # 否则每次敲 /mk 都会把静默计时器归零，F1 永远不触发（评审 C.1）。
+    # 否则每次敲 /mk 都会把静默计时器归零，麦麦找你永远不触发（评审 C.1）。
     # 注意 SDK 封装 get_recent 默认 limit=10，必须显式给足。
 
     async def _get_real_user_messages(
@@ -1910,7 +1820,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         """拉取最近消息，排除命令/通知/麦麦自己的消息，只留用户真实发言。
 
         评审 C.1（N-1）：命令消息（含 /mk 自身）会入库且 get_recent 无服务端过滤参数，
-        不排除的话每次敲 /mk 都会把 F1 静默计时器归零。
+        不排除的话每次敲 /mk 都会把麦麦找你静默计时器归零。
         注意：SDK 封装 get_recent 默认 limit=10（宿主默认 100），必须显式给足；
         返回值为裸 list，is_command/is_notify 在消息顶层。
 
@@ -1949,10 +1859,10 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
 
 
 
-    # ---- F1（手动路径）：/mk hi 手动触发主动开口（M3 最小闭环）----
-    # F1-2：proactive.trigger 只是"提交任务"（enqueue_proactive_task），
+    # ---- 麦麦找你（手动路径）：/mk hi 手动触发主动开口（M3 最小闭环）----
+    # proactive.trigger 只是"提交任务"（enqueue_proactive_task），
     #       模型自决是否开口——必须后台轮询 get_recent 回读确认。
-    # F1-4：主动任务会塌缩成一轮、后到覆盖先到（reasoning_engine.py:1148），
+    # 主动任务会塌缩成一轮、后到覆盖先到（reasoning_engine.py:1148），
     #       用 per-stream 冷却 + pending 锁位防连环触发互相覆盖。
 
     _CONFIG_FAIL_ERROR_THRESHOLD = 3
@@ -2112,7 +2022,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         """触发主动开口的公共链路：冷却检查 → trigger → 写锁位 → 回读。
 
         /mk hi 与 M2 扫描循环共用（审计 13:24 第 16 条：锁位权威数据落盘，防热重载清零；
-        F1-4：与 /mk hi 共用同一组锁位防任务塌缩）。返回 (ok, msg)：
+        与 /mk hi 共用同一组锁位防任务塌缩）。返回 (ok, msg)：
         ok=False 时 msg 是拒绝/失败原因，ok=True 时 msg 是「触发成功」反馈文本。
 
         manual=True（/mk hi 手动）与 manual=False（扫描自动）**分开计数**
@@ -2130,12 +2040,9 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             last_effective = float(manual_map.get(target, 0.0))
         else:
             per_stream = dict(pstate.get("last_trigger") or {})
-            # 全局冷却层（审计 13:24「跨流互斥复核」）：防打扰是用户级不是流级——
-            # 麦麦在流 A、流 B 同时开口在体验上是同一件事，跨流共享同一冷却
-            last_effective = max(
-                float(per_stream.get(target, 0.0)),
-                float(pstate.get("last_trigger_global", 0.0)),
-            )
+            # 2026-12-01 定稿：去掉跨流全局预算 last_trigger_global —— 各聊天室私聊流
+            # 独立判定冷却（用户能按配对自控 token，共享预算会让多条配对只剩一条活跃）。
+            last_effective = float(per_stream.get(target, 0.0))
         if now - last_effective < cooldown_sec:
             remain = int(cooldown_sec - (now - last_effective))
             return False, f"触发被冷却拦截：距上次主动触发还需约 {remain} 秒（防连环轰炸）"
@@ -2155,7 +2062,6 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         else:
             per_stream[target] = now
             pstate["last_trigger"] = per_stream
-            pstate["last_trigger_global"] = now
         self._proactive_last_trigger[target] = now
         self._proactive_pending[target] = now
         self._write_json(self._RUNTIME_FILE, runtime)
@@ -2215,14 +2121,11 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             if abs(float(per_stream.get(target, 0.0)) - stamp) < 1e-6:
                 per_stream.pop(target, None)
                 pstate["last_trigger"] = per_stream
-            if abs(float(pstate.get("last_trigger_global", 0.0)) - stamp) < 1e-6:
-                pstate.pop("last_trigger_global", None)
         self._write_json(self._RUNTIME_FILE, runtime)
         logger.info("[MaiKnock] 触发失败，已回滚锁位（stream=%s manual=%s）", target, manual)
 
     async def _cmd_hi(self, rest: str, stream_id: str, user_id_hint: str = "") -> str:
-        state = self._load_state()
-        target = stream_id or str(state.get("bound_stream_id") or "")
+        target = stream_id
         if not target:
             return "触发失败：找不到目标聊天流。请在 WebUI 私聊窗口里执行 /mk hi"
 
@@ -2240,7 +2143,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         # 防叠触发靠 pending 锁位 + 回读窗口（_do_proactive_trigger 原有）。
         # cooldown_sec 传 0：手动锁位 last_trigger_manual 仍落盘（用于重置静默计时）。
         topic = rest.strip()
-        # F1-2：intent 写成明确指令而非情境描述
+        # intent 写成明确指令而非情境描述
         intent = "请现在主动向用户发起一条消息：自然地打个招呼并开启一个新话题。"
         if topic:
             intent += f"话头：{topic}"
@@ -2258,7 +2161,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         return head + "\n她是否真的开口由她自己决定——如果等了一会儿还没动静，再敲一次 /mk hi 就行。"
 
     async def _readback_proactive_result(self, target: str, trigger_ts: float, exclude_texts: set) -> None:
-        """F1-2 触发后回读：轮询 get_recent 看麦麦是否真产出了新消息。"""
+        """触发后回读：轮询 get_recent 看麦麦是否真产出了新消息。"""
         poll = await self._cfg_int("proactive.readback_poll_seconds", 20)
         timeout = await self._cfg_int("proactive.readback_timeout_seconds", 240)
         deadline = time.time() + timeout
@@ -2302,7 +2205,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             if self._proactive_pending.get(target) == trigger_ts:
                 self._proactive_pending.pop(target, None)
 
-        # 未响应计数落盘（F1-2：未响应记一次，供将来 F1 自我降频使用）
+        # 未响应计数落盘（未响应记一次，供将来麦麦找你自我降频使用）
         # 并发说明（审计 13:24 第 17 条）：_load_json/_write_json 是同步函数且两者之间
         # 无 await——单事件循环内不会被其他协程插队，read-modify-write 当前实际安全；
         # 若将来改成异步 IO 或多进程，必须先改 append-only 或文件锁
@@ -2320,7 +2223,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         # 是麦麦账号发出的消息，会进对话历史——她翻自己的历史时把这种系统日志腔
         # 学舌出来，暴露插件存在。回读结果只写插件日志（上面 logger.info）。
 
-    # ---- F1：M2 扫描循环（静默超时自动触发主动开口）----
+    # ---- 麦麦找你：M2 扫描循环（静默超时自动触发主动开口）----
     # 自检清单（审计 13:47，技术事实与踩坑.md:100-116）关键点落地：
     # ① SDK get_recent 只暴露 limit 不暴露 hours → 静默判定用大 limit 找最后一条真实用户消息
     # ② 禁止时段跨天处理（start > end 时 start<=now<=end 恒假，深夜防骚扰会失效）
@@ -2352,7 +2255,11 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         logger.info("[MaiKnock] 扫描循环已启动")
 
     async def _scan_loop(self) -> None:
-        """M2 扫描循环：周期检查静默超时，触发麦麦主动开口。"""
+        """M2 扫描循环：周期检查配对白名单，触发麦麦在聊天室私聊里主动开口。
+
+        ⚠️ 2026-12-01：目标从「bound_stream_id 一条」改为「遍历配对白名单」，
+        总开关/白名单判定放在 _scan_once 里（每轮读 meta，账本未就绪就跳过）。
+        """
         while True:
             interval = await self._cfg_int("proactive.scan_interval_seconds", 120)
             try:
@@ -2361,8 +2268,6 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 logger.info("[MaiKnock] 扫描循环已停止")
                 raise
             try:
-                if not await self._cfg_bool("proactive.enabled", False):
-                    continue
                 await self._scan_once()
             except asyncio.CancelledError:
                 raise
@@ -2389,79 +2294,117 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         self._scan_last_silence_bucket = bucket
         logger.info("[MaiKnock] 当前静默 %.0f 分钟", minutes)
 
-    async def _scan_once(self) -> None:
-        """单轮扫描：静默判定 + 防骚扰四件套，满足则触发主动开口。"""
-        state = self._load_state()
-        target = str(state.get("bound_stream_id") or "")
-        if not target:
-            self._scan_log_skip("未绑定聊天流（用户在私聊里敲任意 /mk 命令即可自动绑定）")
-            return  # 未绑定，静默等待用户敲任意 /mk 命令触发自动绑定
+    async def _chatroom_proactive_config(self) -> Dict[str, Any]:
+        """读「麦麦找你」聊天室私聊配置（meta JSON）；账本未就绪/读失败回落默认（关+空白名单）。"""
+        if mk_chatroom is None:
+            return mk_chatroom.ledger.default_proactive_config()
+        ledger = self._chatroom_ledger
+        if ledger is None:
+            return mk_chatroom.ledger.default_proactive_config()
+        try:
+            text = await ledger.run(ledger.get_meta, mk_chatroom.ledger.PROACTIVE_CONFIG_KEY)
+            return mk_chatroom.ledger.parse_proactive_config(str(text or ""))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MaiKnock] 读「麦麦找你」配置失败：%r", exc)
+            return mk_chatroom.ledger.default_proactive_config()
 
-        now = time.time()
-        # 1. 禁止时段（跨天处理）
-        if await self._in_quiet_hours(now):
-            self._scan_log_skip("处于禁止时段")
+    async def _chatroom_member_map(self) -> Dict[str, Dict[str, Any]]:
+        """member_id → member（含 account/platform/bot_id），供配对解析用。"""
+        ledger = self._chatroom_ledger
+        if ledger is None:
+            return {}
+        try:
+            members = await ledger.run(ledger.list_members)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MaiKnock] 读聊天室成员表失败：%r", exc)
+            return {}
+        return {str(m.get("member_id") or ""): m for m in members if isinstance(m, dict)}
+
+    async def _scan_once(self) -> None:
+        """单轮扫描：遍历配对白名单，对每条聊天室私聊流独立判定并触发。"""
+        cfg = await self._chatroom_proactive_config()
+        if not cfg.get("enabled"):
+            self._scan_log_skip("聊天室私聊主动找你未开启（总开关关）")
             return
-        # 2. pending 锁位（有回读未结束就跳过，防任务塌缩）
+        pairs = [
+            p for p in (cfg.get("pairs") or [])
+            if isinstance(p, dict) and p.get("enabled", True)
+        ]
+        if not pairs:
+            self._scan_log_skip("配对白名单为空（没配过的流零 token 消耗）")
+            return
+        members = await self._chatroom_member_map()
+        if not members:
+            self._scan_log_skip("聊天室成员表未就绪（账本未开或为空）")
+            return
+        now = time.time()
+        for pair in pairs:
+            await self._scan_one_pair(pair, members, now)
+
+    async def _scan_one_pair(
+        self, pair: Dict[str, Any], members: Dict[str, Dict[str, Any]], now: float
+    ) -> None:
+        """对一条配对做完整判定与触发（每流独立：静默/免打扰/每日上限/锁位）。"""
+        # 只处理「对方 Bot = 我自己」的配对：每个实例只替自己开口
+        bot = members.get(str(pair.get("bot_member_id") or ""))
+        if not bot or str(bot.get("bot_id") or "") != str(self._chatroom_bot_id or ""):
+            return
+        role = members.get(str(pair.get("role_member_id") or ""))
+        if not role:
+            return
+        account = str(role.get("account") or "").strip()
+        if not account:
+            return
+        target = mk_chatroom.session_id_for_private(
+            account, str(role.get("platform") or "webui")
+        )
+        if not target:
+            return
+
+        # 1. 免打扰时段（每对独立）
+        spans = pair.get("quiet") if isinstance(pair.get("quiet"), list) else []
+        if self._in_quiet_hours(spans, now):
+            self._scan_log_skip(f"配对 {pair.get('bot_member_id')}×{pair.get('role_member_id')} 处于免打扰时段")
+            return
+        # 2. pending 锁位（回读未结束就跳过，防任务塌缩）
         if target in self._proactive_pending:
             self._scan_log_skip("上一笔主动触发仍在等待麦麦响应")
             return
-        # 3. 上次自动触发时刻（0.3.2 起删除固定 min_interval 冷却——PM 认定与冷场区间
-        #    冗余且生硬。防骚扰改由第 5 步的「触发后冷场计时重置」承担；
-        #    锁位本身保留，用于压缩静默时长）
+        # 3. 上次自动触发（per-stream，无跨流全局预算）
         runtime = self._load_json(self._RUNTIME_FILE)
         pstate = runtime.get("proactive_state", {})
-        last_effective = max(
-            float(pstate.get("last_trigger", {}).get(target, 0.0)),
-            float(pstate.get("last_trigger_global", 0.0)),
-        )
-        # 4. 每日上限（落盘按天重置）
-        if await self._daily_quota_exceeded():
+        last_effective = float((pstate.get("last_trigger") or {}).get(target, 0.0))
+        # 4. 每日上限（每对独立）
+        daily_max = int(pair.get("daily_max") or 5)
+        if await self._daily_quota_exceeded(target, daily_max):
             self._scan_log_skip("今日主动开口次数已达上限")
             return
-        # 5. 静默时长判定（0.3.2：随机区间——每次冷场在 [最早, 最晚] 内抽一个「本次目标」）
-        min_sec = await self._cfg_int("proactive.silence_threshold_minutes", 60) * 60
-        max_sec = await self._cfg_int("proactive.silence_threshold_max_minutes", 90) * 60
+        # 5. 静默时长判定（每对独立冷场区间）
+        min_sec = int(pair.get("silence_min") or 60) * 60
+        max_sec = int(pair.get("silence_max") or 90) * 60
         if max_sec < min_sec:  # 用户把最晚设得比最早还小：兜底收敛，别让区间倒挂
             max_sec = min_sec
-        silence = await self._silence_duration_seconds(target)
+        silence = await self._silence_duration_seconds(target, int(pair.get("silence_min") or 60))
         if silence is None:
-            # ⚠️ 这里的提前 return 在下面的 manual 重置**之前**（16:50 审计指出）：
-            # → 「从来没说过话、只靠 /mk hi 手动触发过」的用户**永远不会**被自动扫描触发。
-            # 这与 B-3 的语义一致（从未说过话 = 不主动打扰），**不是 bug**，
-            # 但别让后来人看到「手动触发了却不触发自动」以为前后不一致。
+            # 「从未说过话 = 不主动打扰」（B-3 语义），且 3.3 验证：session 未建立时
+            # trigger 会报「未找到已存在的聊天流」⇒ 没有真实发言的流直接跳过。
             self._scan_log_skip("该流从未有过用户真实发言（不主动打扰）")
             return
         # 手动触发计入「用户互动」→ 重置静默计时（PM 16:05 拍板，决策 4）
-        # 语义依据：N-1 把 /mk hi 当命令排除 → 不算「用户说话」→ 计时不重置；
-        # 但手动打招呼在语义上就是一次用户互动。现状自相矛盾：命令不算发言、
-        # 手动触发又不影响计时 → 自动扫描仍认为「他三小时没理我了」→ 立刻又来找，
-        # 用户 2 分钟内收到两条主动消息。修正后「所有形式的用户互动都重置静默
-        # 计时」这个模型才自洽。
-        # 取 min = 取最近的那次互动；max(0.0, ...) 防时钟回拨/未来时间戳出负数。
-        # ⚠️ 只影响「静默计时」，**不**动触发锁位与 daily_count——
-        # 决策 4 的四条全部保留（手动不消耗自动额度、不写自动锁位）。
         manual_ts = float((pstate.get("last_trigger_manual") or {}).get(target, 0.0))
         if manual_ts > 0:
             silence = min(silence, max(0.0, now - manual_ts))
-        # 触发后冷场重置（0.3.2，替代原 min_interval 冷却——删固定冷却后防连环骚扰
-        # 的**唯一屏障**，不可删）：距上次自动触发越近，有效静默越短。
-        # 她刚找过你（无论你回没回），都要重新等满一个随机冷场区间。
+        # 触发后冷场重置（0.3.2：替代原 min_interval 冷却，防连环骚扰的唯一屏障）
         if last_effective > 0:
             silence = min(silence, max(0.0, now - last_effective))
         self._scan_log_silence(silence / 60)
-        # 随机目标抽签（0.3.2 / 0.3.3 修正）：「这次要等到多久」在 [min, max] 内随机。
-        # 语义（PM 0.3.3 确认）：**一次抽签、落盘复用**——抽中 76 就在第 76 分钟找；
-        # 没回复则触发后清空重抽（见下方触发成功分支）。扫描 tick 只是每 2 分钟
-        # 看一眼表，不是重抽。0.3.3 起抽签以 **2 分钟为步长**（偶数分钟）：
-        # 与扫描节奏同网格，秒级粒度无意义。
-        # 若每轮重抽，silence 刚过 min 就每 tick 都有概率命中小区间值，触发时刻
-        # 会系统性偏向早端。读-改-写之间无 await（原子段，A-1 同款纪律）。
+        # 随机目标抽签（per-stream；一次抽签、落盘复用）
         fresh = self._load_json(self._RUNTIME_FILE)
         fpstate = fresh.setdefault("proactive_state", {})
-        goal_raw = fpstate.get("silence_goal_sec")
+        goals = fpstate.get("silence_goal_sec")
+        goals = goals if isinstance(goals, dict) else {}
+        goal_raw = goals.get(target)
         goal = float(goal_raw) if isinstance(goal_raw, (int, float)) else None
-        # 抽签/越界重抽的判定在纯逻辑模块里（proactive_policy.py，可离线单测）
         if mk_proactive_policy is not None:
             need_draw = not mk_proactive_policy.goal_in_range(goal, min_sec, max_sec)
             draw = lambda: mk_proactive_policy.draw_silence_goal(min_sec, max_sec)  # noqa: E731
@@ -2470,7 +2413,8 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             draw = lambda: (min_sec // 60 + random.randrange(0, (max_sec - min_sec) // 60 + 1, 2)) * 60  # noqa: E731
         if need_draw:
             goal = draw()
-            fpstate["silence_goal_sec"] = goal
+            goals[target] = goal
+            fpstate["silence_goal_sec"] = goals
             self._write_json(self._RUNTIME_FILE, fresh)
         if silence < goal:
             self._scan_log_skip(
@@ -2484,12 +2428,16 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             target, intent, "MaiKnock M2 静默扫描", 0, set()
         )
         if ok:
-            self._bump_daily_count()
+            self._bump_daily_count(target)
             # 清空随机目标，下次触发重新抽签——不清的话每次都等到同一时长，随机性失效。
             # ⚠️ 必须重新读盘再写：_do_proactive_trigger 刚写过锁位，
             # 用旧快照写盘会把锁位覆盖回旧值（A-1 同款坑）
             fresh = self._load_json(self._RUNTIME_FILE)
-            fresh.setdefault("proactive_state", {})["silence_goal_sec"] = None
+            fp = fresh.setdefault("proactive_state", {})
+            goals = fp.get("silence_goal_sec")
+            if isinstance(goals, dict):
+                goals.pop(target, None)
+                fp["silence_goal_sec"] = goals
             self._write_json(self._RUNTIME_FILE, fresh)
             self._scan_last_reason = ""  # 重置跳过原因状态，便于下一轮状态变化被记录
             logger.info(
@@ -2499,26 +2447,21 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         else:
             logger.warning("[MaiKnock] M2 静默扫描触发被拦：%s", msg)
 
-    async def _in_quiet_hours(self, now: float) -> bool:
-        """免打扰时段判定（0.3.3：多区间列表，每段「开始/结束」双联整点下拉）。
+    def _in_quiet_hours(self, spans: Any, now: float) -> bool:
+        """免打扰时段判定（每对独立；spans = [{"start":"01:00","end":"08:00"}, ...]）。
 
         - 空清单 = 没有免打扰时段；
-        - 开始 == 结束 = 空区间，该段跳过；
-        - 开始 > 结束 = 跨天（如 22:00~06:00）；
-        - 段配置非法（解析失败）→ 打一次去重告警并跳过该段（T-E01 同款：非法静默禁用）。
+        - start == end = 空区间，该段跳过；
+        - start < end = 常规区间（左闭右开）；
+        - start > end = 跨天（如 22:00~06:00）；
+        - 段配置非法（解析失败）→ 打一次去重告警并跳过该段。
         """
-        try:
-            cfg = await self._plugin_config()
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("[MaiKnock] 配置读取失败，本轮免打扰判定按「无时段」处理：%r", exc)
-            return False
-        pro = cfg.get("proactive") if isinstance(cfg, dict) else None
-        spans = pro.get("免打扰时段") if isinstance(pro, dict) else None
         if not isinstance(spans, list) or not spans:
             return False
-        # 非法段告警（去重一次）——判定本身在纯逻辑模块里（可离线单测）
+        # 统一成纯逻辑模块的「开始/结束」键（复用已离线单测的判定）
+        cn = [{"开始": s.get("start"), "结束": s.get("end")} for s in spans if isinstance(s, dict)]
         if mk_proactive_policy is not None:
-            bad = mk_proactive_policy.invalid_spans(spans)
+            bad = mk_proactive_policy.invalid_spans(cn)
             if bad and not getattr(self, "_quiet_hours_warned", False):
                 self._quiet_hours_warned = True
                 span = bad[0]
@@ -2526,29 +2469,21 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                     "[MaiKnock] 免打扰时段配置非法（%r~%r），该段已被静默跳过，请重新选择整点",
                     span.get("开始"), span.get("结束"),
                 )
-            return mk_proactive_policy.in_quiet_hours(spans, mk_proactive_policy.local_minutes(now))
+            return mk_proactive_policy.in_quiet_hours(cn, mk_proactive_policy.local_minutes(now))
         # 纯逻辑模块加载失败 ⇒ 退回内联同逻辑（行为一致，不静默降级）
         lt = time.localtime(now)
         minutes = lt.tm_hour * 60 + lt.tm_min
-        for span in spans:
-            if not isinstance(span, dict):
-                continue
+        for span in cn:
             s = self._parse_hhmm(str(span.get("开始") or ""))
             e = self._parse_hhmm(str(span.get("结束") or ""))
             if s is None or e is None:
-                if not getattr(self, "_quiet_hours_warned", False):
-                    self._quiet_hours_warned = True
-                    logger.warning(
-                        "[MaiKnock] 免打扰时段配置非法（%r~%r），该段已被静默跳过，请重新选择整点",
-                        span.get("开始"), span.get("结束"),
-                    )
                 continue
             if s == e:
-                continue  # 空区间（下拉选了同一个整点）
+                continue  # 空区间
             if s < e:
                 if s <= minutes < e:
                     return True
-            else:  # 跨天：now >= s（当晚）或 now < e（次日凌晨）
+            else:  # 跨天
                 if minutes >= s or minutes < e:
                     return True
         return False
@@ -2574,24 +2509,28 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         except (TypeError, ValueError):
             return None
 
-    async def _daily_quota_exceeded(self) -> bool:
-        """每日上限判定：落盘按天重置（日期 key），热重载不丢。"""
-        daily_max = await self._cfg_int("proactive.daily_max", 5)
+    async def _daily_quota_exceeded(self, target: str, daily_max: int) -> bool:
+        """每日上限判定（per-stream：按「日期 → {流 → 次数}」落盘，热重载不丢）。"""
         today = time.strftime("%Y-%m-%d")
         runtime = self._load_json(self._RUNTIME_FILE)
         daily = runtime.get("daily_count", {})
-        used = int(daily.get(today, 0))
+        day = daily.get(today)
+        used = int(day.get(target, 0)) if isinstance(day, dict) else 0
         return used >= daily_max
 
-    def _bump_daily_count(self) -> None:
-        """每日计数 +1（触发成功后调用；单扫描任务串行，无并发写者）。"""
+    def _bump_daily_count(self, target: str) -> None:
+        """每日计数 +1（per-stream；触发成功后调用；单扫描任务串行，无并发写者）。"""
         today = time.strftime("%Y-%m-%d")
         runtime = self._load_json(self._RUNTIME_FILE)
         daily = runtime.setdefault("daily_count", {})
-        daily[today] = int(daily.get(today, 0)) + 1
+        day = daily.get(today)
+        if not isinstance(day, dict):
+            day = {}
+            daily[today] = day
+        day[target] = int(day.get(target, 0)) + 1
         self._write_json(self._RUNTIME_FILE, runtime)
 
-    async def _silence_duration_seconds(self, stream_id: str) -> Optional[float]:
+    async def _silence_duration_seconds(self, stream_id: str, threshold_minutes: int) -> Optional[float]:
         """静默时长：最后一条真实用户消息距现在的秒数；无用户消息返回 None。
 
         审计 A-2：必须显式给 hours 突破宿主的 24h 默认窗口——否则用户沉默超 24h 时
@@ -2601,9 +2540,9 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         判定「用户沉默多久」需要拿到「最后一次发言」，而那条发言可能就在窗口之外。
         阈值 60 分钟 → 窗口 2 小时 → 用户沉默 3 小时（已超阈值）反而取不到那条消息 →
         判定失败退回。故窗口取「阈值窗口」与「回溯上限」的较大者，默认回溯 720 小时
-        （30 天），二者解耦。
+        （30 天），二者解耦。``threshold_minutes`` 由配对自己的冷场最早值决定。
         """
-        threshold = await self._cfg_int("proactive.silence_threshold_minutes", 60)
+        threshold = int(threshold_minutes) if threshold_minutes else 60
         lookback = await self._cfg_int("proactive.silence_lookback_hours", 720)
         hours = max((threshold + 59) // 60 + 1, lookback)
         real = await self._get_real_user_messages(stream_id, limit=200, hours=hours)
@@ -2632,7 +2571,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             return None
         return max(0.0, time.time() - ts)
 
-    # ---- F2 虚构时间线（命令侧） ----
+    # ---- 虚构时间线（命令侧） ----
 
     @staticmethod
     def _parse_duration(text: str) -> Optional[float]:
@@ -2678,7 +2617,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
 
 
     async def _cmd_timeline(self, sub: str, rest: str, stream_id: str = "", user_id_hint: str = "") -> str:
-        """F2 剧情时间线四命令：now 查看 / add 推进 / back 回退 / set 设定。
+        """剧情时间线四命令：now 查看 / add 推进 / back 回退 / set 设定。
 
         - ``/mk now``                          查看麦麦理解中的剧情时间（唯一入口）
         - ``/mk add 3d 这三天我们…``            剧情时间推进 3 天
@@ -2691,7 +2630,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         （并清掉上一次的提示词，不无限期生效）。
         """
         if tl is None:
-            return "时间线模块未就绪（timeline.py 加载失败），F2 不可用。详见插件日志。"
+            return "时间线模块未就绪（timeline.py 加载失败），时间线不可用。详见插件日志。"
 
         now = time.time()
         # /mk 在哪个流敲，就只动哪个流的账本（2026-11-30 按流隔离）
@@ -2753,7 +2692,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                     f"话头：{prompt}"
                 )
                 ok, msg = await self._do_proactive_trigger(
-                    stream_id, intent, "MaiKnock F2 剧情提示词触发", 0, set(), manual=True
+                    stream_id, intent, "MaiKnock 剧情提示词触发", 0, set(), manual=True
                 )
                 if not ok:
                     logger.warning("[MaiKnock] 剧情提示词主动开口失败：%s", msg)
@@ -2876,7 +2815,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         return ts, (parts[1].strip() if len(parts) > 1 else "")
 
     # ------------------------------------------------------------------
-    # F2 第②步：A + G 合流 —— 挂两个 hook
+    # 第②步：A + G 合流 —— 挂两个 hook
     #
     # ⚠️ **只订这两个**：`maisaka.replyer.before_request` 的 HookSpec 里
     # **没有 `items` 字段**（R6-2）⇒ 工具结果改不了 ⇒ 本期不订。
@@ -3069,13 +3008,13 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         if mk_planner is None or tl is None:
             return {"action": "continue"}
         # 按流隔离（2026-11-30）：宿主把本请求的会话 id 放在 kwargs.session_id
-        # （chat_loop_service.py 传入，恒为 md5）。拿不到 ⇒ 跳过改写（宁可 F2 不
+        # （chat_loop_service.py 传入，恒为 md5）。拿不到 ⇒ 跳过改写（宁可不
         # 生效，也不能把别的流的时间套上来）；首次发生告警一次，便于发现口径变化。
         session_id = str(kwargs.get("session_id") or "")
         if not session_id and not getattr(self, "_f2_session_warned", False):
             self._f2_session_warned = True
             logger.warning(
-                "[MaiKnock] planner 钩子拿不到 session_id，F2 按流隔离不生效，本轮跳过改写"
+                "[MaiKnock] planner 钩子拿不到 session_id，时间线按流隔离不生效，本轮跳过改写"
             )
         state = self._f2_state_for(session_id)
         if state is None:
@@ -3292,10 +3231,10 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         return {"action": "continue", "modified_kwargs": new_kwargs}
 
     # ------------------------------------------------------------------
-    # F3 小说体风格守卫（规格 §3.1 / §3.3 / §3.7）
+    # 小说体风格守卫（规格 §3.1 / §3.3 / §3.7）
     #
     # 三段式契约：【】内心 / （）环境动作 / 裸文本口头语言。
-    # 两个 hook（F2 的两个不动）：
+    # 两个 hook（时间线的两个不动）：
     #   * before_model_request —— 注入契约（本 handler 名必须按字母序排在
     #     `maiknock_replier_timeline` 之后：r < s；改名即翻车，见模块头 0.3.0 说明）
     #   * after_response —— 缺块打回重生（插件侧上限 1 次）/ 格式问题代码改写
@@ -3304,21 +3243,23 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
     # ------------------------------------------------------------------
 
     async def _f4_gate(self, session_id: str) -> Optional[Dict[str, Any]]:
-        """F3 闸门：模块可用 + 配置启用 ⇒ 返回 [style_guard] 配置段；否则 None。
+        """闸门：模块可用 + 配置启用 ⇒ 返回 [style_guard] 配置段；否则 None。
 
         0.3.3 起**对所有聊天全量生效**（PM 拍板：受管清单是「麦麦聊天室」插件的事，
-        麦麦敲门不该管生效范围）——不再按 session 过滤。
+        内核不该管生效范围）——不再按 session 过滤。
         ⚠️ 配置只走 _plugin_config()（内部 config.get_plugin）——禁用 ctx.config.get，
-        那读的是宿主全局主配置（F1 踩过的坑，plugin.py:778-797）。
+        那读的是宿主全局主配置（早期踩过的坑，plugin.py:778-797）。
         """
         if mk_style_guard is None:
             return None
         try:
             cfg = await self._plugin_config()
         except Exception as exc:  # noqa: BLE001
-            logger.warning("[MaiKnock][F4] 配置读取失败，本轮守卫不生效：%r", exc)
+            logger.warning("[MaiKnock] 配置读取失败，本轮守卫不生效：%r", exc)
             return None
-        sg = cfg.get("style_guard") if isinstance(cfg, dict) else None
+        sg = cfg.get("reply_format") if isinstance(cfg, dict) else None
+        if not isinstance(sg, dict):
+            sg = cfg.get("style_guard") if isinstance(cfg, dict) else None  # 兼容合并前的旧配置节
         if not isinstance(sg, dict) or not bool(sg.get("enabled", True)):
             return None
         # F-12（0.2.3 回归轮坐实·P1）：宿主段可能陈旧且永不刷新（watchfiles 丢
@@ -3328,13 +3269,15 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         return self._effective_style_guard(sg)
 
     def _raw_style_guard(self) -> Optional[Dict[str, Any]]:
-        """读原始 config.toml 的 [style_guard] 段（mtime 指纹缓存，F-12 真值来源）。
+        """读原始 config.toml 的 [reply_format] 段（mtime 指纹缓存，F-12 真值来源）。
 
-        返回值语义：dict = 文件里的 [style_guard]（可能为空 dict = 段不存在/解析失败）；
+        旧版 [style_guard] 段作为兜底，保证合并配置节前写的配置仍生效。
+
+        返回值语义：dict = 文件里的 [reply_format]（可能为空 dict = 段不存在/解析失败）；
         None = config.toml 缺失或不可 stat。读失败会缓存 ``(mtime, {})`` 避免刷屏，
         mtime 一变自然重试。
 
-        ⚠️ 本函数是 F3 开关真值的唯一来源（F-12）——任何读失败都意味着真值路径
+        ⚠️ 本函数是开关真值的唯一来源（F-12）——任何读失败都意味着真值路径
         走不通、症状与「宿主缓存陈旧」一模一样，**一律 error 级喊出来**（F-14），
         不允许静默回退宿主段。
         """
@@ -3352,7 +3295,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             # 走不通，必须 error 级提示，不允许被 except 链静默吞掉
             logger.error(
                 "[MaiKnock] 无可用 TOML 解析器（需 Python 3.11+ 的 tomllib，或 pip 安装 tomli），"
-                "F4 开关真值回退宿主段——请尽快补齐解析器"
+                "开关真值回退宿主段——请尽快补齐解析器"
             )
             self._f4_raw_cache = (mtime, {})
             return {}
@@ -3363,20 +3306,22 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             return None
         except Exception as exc:  # noqa: BLE001
             logger.error(
-                "[MaiKnock] 读取原始 config.toml 失败，F4 开关真值回退宿主段（症状"
+                "[MaiKnock] 读取原始 config.toml 失败，开关真值回退宿主段（症状"
                 "与宿主缓存陈旧相同，务必排查）：%r",
                 exc,
             )
             self._f4_raw_cache = (mtime, {})
             return {}
-        sg = raw.get("style_guard")
+        sg = raw.get("reply_format")
+        if not isinstance(sg, dict):
+            sg = raw.get("style_guard")  # 兼容合并前的旧配置节
         if not isinstance(sg, dict):
             sg = {}
         self._f4_raw_cache = (mtime, sg)
         return sg
 
     def _effective_style_guard(self, host_sg: Dict[str, Any]) -> Dict[str, Any]:
-        """合成 F3 开关真值——**原始 config.toml 优先，宿主段兜底**（F-12）。
+        """合成开关真值——**原始 config.toml 优先，宿主段兜底**（F-12）。
 
         优先级（0.2.3 回归轮拍板，同时闭合 F-10 / F-11 / F-12）：
           1. 原文写了新键（内心想法/动作环境）→ 以原文为准（用户亲手写的才是真相；
@@ -3432,7 +3377,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         order=HookOrder.NORMAL,
     )
     async def _hook_replier_style_contract(self, **kwargs):
-        """F3 请求前：向 items 末尾注入三段式契约（按开关动态生成，注入幂等）。"""
+        """请求前：向 items 末尾注入三段式契约（按开关动态生成，注入幂等）。"""
         session_id = str(kwargs.get("session_id") or "")
         sg = await self._f4_gate(session_id)
         if sg is None:
@@ -3444,7 +3389,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         contract = mk_style_guard.build_contract(inner_enabled, action_enabled)
         # ⚠️ 表情包被动能力（2026-11-30）：passive_replyer 下 reply 工具被隐藏，
         #    Planner 会误以为「没有表情包功能」并写进发言指导，带偏整条回复。
-        #    这里在正文契约末尾补一句纠偏——只影响聊天室会话（_f4_gate 已判过）。
+        #    这里在正文契约末尾补一句纠偏——对所有聊天流生效（内核全量生效，不按会话过滤）。
         #    不承诺每句都发（扩展 description 与宿主 prompt 都有克制条款）。
         contract = contract + (
             "\n表情包是你的自然表达能力：想表达情绪时正常表达即可，"
@@ -3452,7 +3397,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         )
         new_items = mk_style_guard.inject_contract(items, contract, timestamp=self._f2_now_iso())
         logger.info(
-            "[MaiKnock][F4] 契约已注入 session=%s（inner=%s action=%s）",
+            "[MaiKnock] 契约已注入 session=%s（inner=%s action=%s）",
             session_id[:12] or "（空）", inner_enabled, action_enabled,
         )
         # ⚠️ 必须复制整份 kwargs 再改 items——只回 {"items": ...} 会丢
@@ -3469,7 +3414,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         order=HookOrder.NORMAL,
     )
     async def _hook_replier_style_enforce(self, **kwargs):
-        """F3 响应后：①显式内心标记转换 → ②缺块判定（打回重生，上限 1 次）→ ③按开关删块。
+        """响应后：①显式内心标记转换 → ②缺块判定（打回重生，上限 1 次）→ ③按开关删块。
 
         ⚠️ 改写与重生一个回合二选一（宿主先改写再判重生，同时返回语义错乱）；
         ⚠️ retry_count >= max_retries 时不再打回，接受当前回复（尽力保证，非数学保证）。
@@ -3527,7 +3472,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         if result.retry_reason:
             if retry_count >= max_retries:
                 logger.info(
-                    "[MaiKnock][F4] 缺块（%s）但已达插件侧重生上限（retry_count=%s max=%s），放行当前回复",
+                    "[MaiKnock] 缺块（%s）但已达插件侧重生上限（retry_count=%s max=%s），放行当前回复",
                     result.matched_rule, retry_count, max_retries,
                 )
                 # 放行也要过第④步换行规整（被动技能：所有路径都生效）
@@ -3537,7 +3482,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                     return {"action": "continue", "modified_kwargs": {"response": settled}}
                 return {"action": "continue"}
             logger.info(
-                "[MaiKnock][F4] 缺块打回重生：%s（session=%s retry_count=%s）",
+                "[MaiKnock] 缺块打回重生：%s（session=%s retry_count=%s）",
                 result.matched_rule, session_id[:12] or "（空）", retry_count,
             )
             return {"action": "continue", "modified_kwargs": {
@@ -3564,12 +3509,12 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 parts.append("空正文保护生效（保留原文）")
             if settled != final:
                 parts.append("段落空行规整")
-            logger.info("[MaiKnock][F4] 已改写回复：%s", "；".join(parts) or "（微调）")
+            logger.info("[MaiKnock] 已改写回复：%s", "；".join(parts) or "（微调）")
             return {"action": "continue", "modified_kwargs": {"response": settled}}
         return {"action": "continue"}
 
     # ------------------------------------------------------------------
-    # F4 功能 A 回复字数配置（软约束；无硬截断）
+    # 功能 A 回复字数配置（软约束；无硬截断）
     #
     # 只挂一个 hook：before_model_request 注入字数契约到 items 末尾。
     # 契约没有代码层截断，但上限措辞是硬性的——2026-11-26 用户拍板改口径：
@@ -3579,26 +3524,28 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
     # ⚠️ 返回协议一律 {"action":"continue","modified_kwargs":{...}}；
     #    before hook 必须复制**整份** kwargs 再改 items（只回 {"items":...} 会丢
     #    item_schema_version 等字段，宿主整包丢弃）。
-    # ⚠️ F3/F4 两个契约的 item_id 不同（style-guard-contract / reply-length-contract），
+    # ⚠️ 小说体/字数两个契约的 item_id 不同（style-guard-contract / reply-length-contract），
     #    各自幂等注入、互不覆盖。
     # ------------------------------------------------------------------
 
     @HookHandler(
         "maisaka.replyer.before_model_request",
-        name="maiknock_reply_length",  # 字母序：r < s，排在 F3 的 maiknock_style_guard 之前；无依赖
+        name="maiknock_reply_length",  # 字母序：r < s，排在 maiknock_style_guard 之前；无依赖
         mode=HookMode.BLOCKING,
         order=HookOrder.NORMAL,
     )
     async def _hook_reply_length_contract(self, **kwargs):
-        """F4 请求前：注入字数范围契约（软约束），让模型第一遍就写在范围内。"""
+        """字数请求前：注入字数范围契约（软约束），让模型第一遍就写在范围内。"""
         if mk_reply_length is None:
             return {"action": "continue"}
         try:
             cfg = await self._plugin_config()
         except Exception as exc:  # noqa: BLE001
-            logger.warning("[MaiKnock][F5] 配置读取失败，本轮字数约束不生效：%r", exc)
+            logger.warning("[MaiKnock] 配置读取失败，本轮字数约束不生效：%r", exc)
             return {"action": "continue"}
-        rl = cfg.get("reply_length") if isinstance(cfg, dict) else None
+        rl = cfg.get("reply_format") if isinstance(cfg, dict) else None
+        if not isinstance(rl, dict):
+            rl = cfg.get("reply_length") if isinstance(cfg, dict) else None  # 兼容合并前的旧配置节
         if not isinstance(rl, dict):
             rl = {}
         # 手改 config.toml 可能留下旧版两个数字键（0.3.1）——兼容读取，但以档位为准
@@ -3608,14 +3555,14 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             return {"action": "continue"}
 
         # 「自由」档：不注入任何字数契约，并清掉历史里可能残留的旧契约——
-        # 否则从别的档切过来时，旧字数要求还挂在上下文里，等于没切（F4 切档一致性）
+        # 否则从别的档切过来时，旧字数要求还挂在上下文里，等于没切（切档一致性）
         if mk_reply_length.is_free(preset):
             cleaned = mk_reply_length.strip_contract(items)
             if len(cleaned) == len(items):
                 return {"action": "continue"}
             new_kwargs = dict(kwargs)
             new_kwargs["items"] = cleaned
-            logger.info("[MaiKnock][F5] 自由档：已清除 %s 条历史字数契约", len(items) - len(cleaned))
+            logger.info("[MaiKnock] 自由档：已清除 %s 条历史字数契约", len(items) - len(cleaned))
             return {"action": "continue", "modified_kwargs": new_kwargs}
 
         lo, hi = mk_reply_length.limits_from_preset(preset)
@@ -3623,7 +3570,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         new_items = mk_reply_length.inject_contract(items, contract, timestamp=self._f2_now_iso())
         new_kwargs = dict(kwargs)
         new_kwargs["items"] = new_items
-        logger.info("[MaiKnock][F5] 字数契约已注入：档位=%s，要求 %s-%s 字", preset, lo, hi)
+        logger.info("[MaiKnock] 字数契约已注入：档位=%s，要求 %s-%s 字", preset, lo, hi)
         return {"action": "continue", "modified_kwargs": new_kwargs}
 
     # ------------------------------------------------------------------

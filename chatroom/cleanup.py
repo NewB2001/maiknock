@@ -7,9 +7,10 @@
   不是「按房间清一个 Bot」那种会留尾巴的粒度。
 - **房间时间线不拆**：我方角色的台词、旁白、其他 Bot 的发言一律保留 —— 删了
   会把房间的时间线打断，连累别的 Bot（用户明确要求「别误伤」）。
-- **按会话精确清记忆**：只软删聊天室 session 的段落 / 摘要 / Episode / checkpoint，
-  不动人物画像 / 实体关系 / 向量文件 —— portrait 可能来自真实 QQ 群，删了是误伤；
-  实体关系没有 session 键，只有「无人引用」的孤儿才软删。
+- **按会话精确清记忆**：软删聊天室 session 的段落 / 摘要 / Episode / checkpoint；
+  **2026-12-01 起按「出厂重置」升级**：聊天室人物（platform=webui）画像、fact 账本、
+  episodes、person_fact 段落一并清 —— 串台主通道就是残留 claim 被画像重建灌回。
+  真实 QQ 群友（platform=qq 等）画像/事实仍不动，按 person_id 精确区分。
 - **不跨 Bot 清记忆**：只清**目标 Bot 自己工作目录**下的主库 / 记忆库；
   别的 Bot 记得它说过什么属于别的 Bot 的记忆，动它就算误伤（报告里如实提示）。
 - **备份先行**：三个库全部用 sqlite backup API 在线备份成功才动手；
@@ -25,6 +26,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import sqlite3
 import time
@@ -34,14 +36,16 @@ from http.cookiejar import CookieJar
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set
 
+from .forget import purge_fact_episode_residue
+
 _log = logging.getLogger("plugin.maiknock.webui_companion")
 
 DELETE_REASON = "chatroom:cleanup_bot"
 
 #: 记忆库里要软删的内容层表（都是宿主检索认 is_deleted 的表）
 MEMORY_CONTENT_TABLES = ("paragraphs", "entities", "relations")
-#: 画像层不动（可能来自真实群聊，按 session 无法区分）
-#: person_identities / person_identity_aliases / person_profile_* —— 有意不清
+#: 画像层：聊天室人物（platform=webui）清，真实群友（qq 等）不动。
+#: 2026-12-01 起「重置数据」= 出厂重置 —— 残留 claim 是串台主通道。
 
 #: 宿主 DELETE /api/chat/sessions/{sid} **覆盖不到**的表 —— 只在补刀阶段删。
 #: 其余表（mai_messages / chat_sessions / tool_records / expressions /
@@ -62,7 +66,7 @@ HOST_SESSION_TABLES = (
     ("chat_sessions", "session_id"),
 )
 
-#: F2 剧情时间线：按 Bot 实例存的插件状态（ctx.paths.data_dir 下）。
+#: 剧情时间线：按 Bot 实例存的插件状态（ctx.paths.data_dir 下）。
 #: 「重置数据」必须连它一起清 —— 否则删完聊天记录后虚构时间仍在，
 #: query_memory 会继续查未来空窗并空转（2026-11-30 补丁 10 的触发条件）。
 #: 2026-11-30 按流隔离：timelines/ 下一流一文件（tl_<hash>.json）；
@@ -676,14 +680,97 @@ def purge_sessions_direct(main_db: Path, sessions: Sequence[str]) -> Dict[str, A
     return out
 
 
+def _collect_chatroom_person_ids(conn: sqlite3.Connection, sessions: Sequence[str]) -> List[str]:
+    """收集「聊天室人物」person_id：webui 平台 + 无主孤儿（删角色漏下的残留）。
+
+    真实 QQ 群友（person_identities.platform=qq 等）**不进这个列表**，画像/事实保留。
+    孤儿 = person_fact/claim 里出现、但 person_identities 已没有对应行 —— 典型的
+    「删角色只清画像、fact 留下」串台源，出厂重置必须一并抹掉。
+    """
+    known: Set[str] = set()
+    webui: List[str] = []
+    if _table_exists(conn, "person_identities"):
+        for row in conn.execute("SELECT person_id, platform FROM person_identities"):
+            pid = str(row[0] or "")
+            if not pid:
+                continue
+            known.add(pid)
+            if str(row[1] or "").lower() == "webui":
+                webui.append(pid)
+
+    found: Set[str] = set(webui)
+    if _table_exists(conn, "paragraphs"):
+        for row in conn.execute(
+            "SELECT DISTINCT source FROM paragraphs WHERE source LIKE 'person_fact:%'"
+        ):
+            parts = str(row[0] or "").split(":")
+            if len(parts) >= 2 and parts[1]:
+                found.add(parts[1])
+    if _table_exists(conn, "fact_claims"):
+        for row in conn.execute(
+            "SELECT DISTINCT scope_id FROM fact_claims WHERE scope_type='person'"
+        ):
+            if row[0]:
+                found.add(str(row[0]))
+    if _table_exists(conn, "external_memory_refs") and sessions:
+        ph = ",".join(["?"] * len(sessions))
+        for row in conn.execute(
+            f"SELECT metadata_json FROM external_memory_refs WHERE metadata_json IS NOT NULL"
+        ):
+            meta = str(row[0] or "")
+            if any(f'"chat_id": "{s}"' in meta or f'"chat_id":"{s}"' in meta for s in sessions):
+                m = re.search(r'"person_id"\s*:\s*"([^"]+)"', meta)
+                if m:
+                    found.add(m.group(1))
+
+    # 孤儿 = 不在 person_identities 里的残留（真实群友都有身份行，不会进来）
+    result = list(webui)
+    for pid in sorted(found):
+        if pid not in known and pid not in result:
+            result.append(pid)
+    return result
+
+
+def _purge_webui_profiles(conn: sqlite3.Connection, person_ids: Sequence[str]) -> Dict[str, int]:
+    """物理删聊天室人物画像（platform=webui / 孤儿 pid）。真群友不动。"""
+    counts: Dict[str, int] = {}
+    pids = [str(p).strip() for p in person_ids if str(p).strip()]
+    if not pids:
+        return counts
+    ph = ",".join(["?"] * len(pids))
+    for table in (
+        "person_identity_aliases",
+        "person_profile_snapshots",
+        "person_profile_overrides",
+        "person_profile_alias_overrides",
+        "person_profile_refresh_queue",
+        "person_profile_active_persons",
+        "person_identities",
+    ):
+        if not _table_exists(conn, table):
+            continue
+        cols = _columns(conn, table)
+        if "person_id" not in cols:
+            continue
+        cur = conn.execute(f'DELETE FROM "{table}" WHERE person_id IN ({ph})', pids)
+        counts[table] = int(cur.rowcount or 0)
+    return counts
+
+
 def _purge_memory_db(
     memory_db: Path, sessions: Sequence[str], *, dry_run: bool = False
 ) -> Dict[str, Any]:
-    """按会话软删记忆内容；孤儿实体/关系一并软删。画像层不动。"""
+    """出厂重置记忆库：会话内容 + 聊天室人物画像/fact/episode 全清。
+
+    2026-12-01 用户拍板：「重置数据」= 麦麦忘记聊天室的所有事情（无论人还是房间）。
+    真实 QQ 群友（person_identities.platform != webui）的画像与事实仍保留。
+    """
     out: Dict[str, Any] = {"ok": True, "counts": {}, "errors": [], "warnings": []}
-    if not memory_db.is_file() or not sessions:
+    if not memory_db.is_file():
         return out
-    ph_s = _placeholders(sessions)
+    if not sessions and not memory_db.is_file():
+        return out
+    ph_s = _placeholders(sessions) if sessions else "''"
     like_args = [f"%:{s}%" for s in sessions]
     try:
         conn = _connect(memory_db, readonly=False, timeout=10.0)
@@ -697,7 +784,7 @@ def _purge_memory_db(
 
         # ① 会话摘要段落：source 里带 session_id（chat_summary:<sid>）
         source_clause = " OR ".join(["source LIKE ?" for _ in sessions])
-        if _table_exists(conn, "paragraphs"):
+        if sessions and _table_exists(conn, "paragraphs"):
             cur = conn.execute(
                 f"UPDATE paragraphs SET is_deleted=1, deleted_at=?, deletion_reason=? "
                 f"WHERE (is_deleted IS NULL OR is_deleted=0) AND ({source_clause})",
@@ -733,12 +820,29 @@ def _purge_memory_db(
         # ③ 摘要 checkpoint / Episode（无软删列，物理删；仅命中本会话）
         for table, where, args in (
             ("chat_summary_checkpoints", f"chat_id IN ({ph_s})", list(sessions)),
-            ("episodes", source_clause, like_args),
+            ("episodes", source_clause if sessions else "0", like_args),
         ):
-            if not _table_exists(conn, table):
+            if not sessions or not _table_exists(conn, table):
                 continue
             cur = conn.execute(f"DELETE FROM {table} WHERE {where}", args)
             out["counts"][f"{table}_deleted"] = int(cur.rowcount or 0)
+
+        # ④ 出厂重置：聊天室人物 + 孤儿 pid 的 person_fact / fact 账本 / episodes / 残渣
+        person_ids = _collect_chatroom_person_ids(conn, sessions)
+        out["counts"]["chatroom_persons"] = len(person_ids)
+        residue = purge_fact_episode_residue(
+            conn,
+            person_ids=person_ids,
+            session_ids=list(sessions),
+            reason=DELETE_REASON,
+        )
+        for key, value in residue.items():
+            out["counts"][key] = value
+
+        # ⑤ 聊天室人物画像物理删（真群友 platform!=webui 不在列表里）
+        profiles = _purge_webui_profiles(conn, person_ids)
+        for key, value in profiles.items():
+            out["counts"][f"profile.{key}"] = value
 
         conn.commit()
     except sqlite3.Error as exc:
@@ -752,6 +856,9 @@ def _purge_memory_db(
     )
     out["warnings"].append(
         "其他 Bot 工作目录下的记忆未改动：那是它们各自的记忆，按 Bot 清会误伤真实群聊内容。"
+    )
+    out["warnings"].append(
+        "真实 QQ 群友画像/事实保留：只有聊天室人物（webui/孤儿）按出厂重置清掉。"
     )
     return out
 
@@ -793,7 +900,7 @@ def execute_cleanup(
         report["warnings"].append("dry_run：已完成备份，未删任何数据")
         return report
 
-    # ③ 剧情时间线（F2）状态：备份后写回默认态。它是按实例存的插件文件，
+    # ③ 剧情时间线状态：备份后写回默认态。它是按实例存的插件文件，
     #    不在任何数据库里；不清的话删完聊天记录后虚构时间仍会生效。
     timeline_result = reset_timeline(bot_work_dir, backup_dir)
     report["timeline"] = timeline_result
