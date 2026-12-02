@@ -615,6 +615,13 @@ class MemoryCrossConfig(PluginConfigBase):
                     "18→5 约 3.6 倍 token 开销。越小越费 token，别一上来就个位数。"
                     "⚠️ 修改后需重启 Bot 才会生效。",
         json_schema_extra={"label": "聊天摘要写回阈值"})
+    heuristic_memory_recall_window_size: int = Field(
+        default=20, ge=1, le=1000,
+        description="生成「当前聊天印象」时回看本流最近多少条消息（宿主原值 20）。"
+                    "这是目标流能否自然拉起跨流记忆的窗口门槛：调小能更快触发、更省 token，"
+                    "但印象上下文变短，召回质量可能下降；答非所问时先调回 20 复测。"
+                    "⚠️ 修改后需重启 Bot 才会生效。",
+        json_schema_extra={"label": "召回印象窗口"})
 
 
 class MaiknockConfig(PluginConfigBase):
@@ -1712,7 +1719,16 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         ("heuristic_memory_group_to_private_enabled", True),
         ("heuristic_memory_private_to_group_enabled", True),
         ("chat_summary_writeback_message_threshold", False),
+        ("heuristic_memory_recall_window_size", False),
     )
+    # 各字段在宿主 config 里的缺省值（宿主缺该行时回显用；阈值宿主原值 36，窗口原值 20）
+    _MEMORY_CROSS_DEFAULTS = {
+        "heuristic_memory_cross_chat_enabled": True,
+        "heuristic_memory_group_to_private_enabled": True,
+        "heuristic_memory_private_to_group_enabled": True,
+        "chat_summary_writeback_message_threshold": 36,
+        "heuristic_memory_recall_window_size": 20,
+    }
 
     @staticmethod
     def _replace_toml_value(text: str, key: str, value: Any, as_bool: bool) -> Tuple[str, bool]:
@@ -1759,7 +1775,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
 
         integration = (host_data.get("a_memorix") or {}).get("integration") or {}
         host_vals = {
-            key: integration.get(key, True if as_bool else 18)
+            key: integration.get(key, self._MEMORY_CROSS_DEFAULTS[key])
             for key, as_bool in self._MEMORY_CROSS_FIELDS
         }
 
@@ -1787,6 +1803,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         g2p = bool(mc.get("heuristic_memory_group_to_private_enabled", True))
         p2g = bool(mc.get("heuristic_memory_private_to_group_enabled", True))
         threshold = int(mc.get("chat_summary_writeback_message_threshold", 18) or 18)
+        recall_window = int(mc.get("heuristic_memory_recall_window_size", 20) or 20)
         old_master = bool(host_vals["heuristic_memory_cross_chat_enabled"])
         if not master:
             g2p = p2g = False
@@ -1797,6 +1814,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             "heuristic_memory_group_to_private_enabled": g2p,
             "heuristic_memory_private_to_group_enabled": p2g,
             "chat_summary_writeback_message_threshold": threshold,
+            "heuristic_memory_recall_window_size": recall_window,
         }
 
         new_host_text = host_text

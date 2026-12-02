@@ -11,6 +11,7 @@
 """
 import argparse
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -24,6 +25,36 @@ except Exception:
 PATCH_FILES = ["reply_supplement.py", "runtime.py", "mode_policy.py", "reasoning_engine.py"]
 # 补丁 4 改的是 src/plugin_runtime/capabilities/data.py，不在 maisaka 目录下
 PATCH4_REL = Path("plugin_runtime") / "capabilities" / "data.py"
+# 补丁 5 改 5 个文件：3 个 prompt + 2 个 py，路径都相对 src\
+PATCH5_RELS = [
+    Path("_resources") / "prompts" / "zh-CN" / "main" / "memory" / "a_memorix_chat_summary.prompt",
+    Path("_resources") / "prompts" / "zh-CN" / "instructions" / "memory" / "planner_memory_group.prompt",
+    Path("_resources") / "prompts" / "zh-CN" / "main" / "planner" / "focus" / "planner_focus.prompt",
+    Path("A_memorix") / "core" / "utils" / "person_profile_service.py",
+    Path("services") / "person_fact_verifier.py",
+]
+PATCH5_MARKERS = [
+    "13. 例外：当前聊天流为麦麦聊天室",          # 摘要提示词：RP 窄例外
+    "相通组授权的记忆可以在当前群聊中使用",       # 群聊记忆提示词
+    "相通组授权的记忆可以关联",                   # 焦点提示词
+    "麦麦聊天室里用户角色明确设定的剧情事实也归这里",  # 画像分类提示词
+    'story_chat = platform == "webui" and group_id.startswith("webui_virtual_group_")',  # 事实校验
+]
+
+# 占位符基线（1.4.9 实测）。宿主升级若改了注入符名，这里的对比会报警：
+# 我们直接改的是 C 盘内置 prompt，走不到宿主「自定义模板 vs 默认模板」的参数校验，
+# 也不会触发 load_prompt 的 outdated 回退，只能靠这里盯。
+PROMPT_PLACEHOLDER_BASELINE = {
+    PATCH5_RELS[0]: {
+        "bot_name", "chat_history", "identity_catalog", "image_evidence_catalog",
+        "personality_context", "previous_summary_context",
+    },
+    PATCH5_RELS[1]: set(),
+    PATCH5_RELS[2]: {
+        "behavior_style", "bot_name", "personality", "query_memory_rule", "subagent_rule",
+    },
+}
+_PLACEHOLDER_RE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
 
 def locate_maisaka(explicit: str) -> Path:
@@ -113,6 +144,14 @@ def main() -> int:
     results.append(("补丁3/接线 reasoning_engine.py", ok_re,
                     "导入+登记调用（arguments 字段）" + ("" if ok_re else " 缺失")))
 
+    # ---- 补丁 6：表情复读修复（与补丁 1/2 同一个 reply_supplement.py）----
+    n_dedup = rs.count("bot_emoji_hashes")
+    n_method = rs.count("_unique_emoji_entries")
+    ok6 = (n_dedup >= 4) and (n_method >= 2)
+    results.append(("补丁6 表情复读修复", ok6,
+                    f"`bot_emoji_hashes` {n_dedup} 处（≥4），`_unique_emoji_entries` {n_method} 处（≥2）"
+                    + ("" if ok6 else "（reply_supplement.py）")))
+
     # ---- 补丁 4：表情检索语义匹配（src/plugin_runtime/capabilities/data.py）----
     src_dir = base.parent  # .../src
     data_py = src_dir / PATCH4_REL
@@ -127,6 +166,51 @@ def main() -> int:
     else:
         results.append(("补丁4 表情检索语义匹配", False,
                         f"未找到 {data_py}（非致命：这是检索质量补丁，不影响消息投递）"))
+
+    # ---- 补丁 5：跨流记忆剧情事实写回（共用 src_dir）----
+    for rel, marker in zip(PATCH5_RELS, PATCH5_MARKERS):
+        p5 = src_dir / rel
+        if not p5.is_file():
+            results.append(("补丁5 " + rel.name, False, f"未找到 {p5}"))
+            continue
+        text = read(p5)
+        ok5 = marker in text
+        results.append(("补丁5 " + rel.name, ok5,
+                        f"锚点 `{marker[:24]}` " + ("命中" if ok5 else "缺失")))
+
+    # ---- 注入符基线：官方若增删占位符，这里报警 ----
+    drift: list[str] = []
+    for rel, baseline in PROMPT_PLACEHOLDER_BASELINE.items():
+        p = src_dir / rel
+        if not p.is_file():
+            continue
+        current = set(_PLACEHOLDER_RE.findall(read(p)))
+        added = sorted(current - baseline)
+        removed = sorted(baseline - current)
+        if added or removed:
+            parts = []
+            if added:
+                parts.append("新增 " + ", ".join(added))
+            if removed:
+                parts.append("消失 " + ", ".join(removed))
+            drift.append(f"{rel.name}: " + "; ".join(parts))
+    results.append((
+        "注入符基线未漂移", not drift,
+        "3 个 prompt 的占位符与 1.4.9 基线一致" if not drift
+        else "官方模板已变更，请核对补丁锚点 → " + " | ".join(drift),
+    ))
+
+    # ---- 补丁5 判定口径：禁止「纯闲聊式 RP 仍排除」这类会关掉例外的措辞 ----
+    summary_prompt = src_dir / PATCH5_RELS[0]
+    sp_text = read(summary_prompt) if summary_prompt.is_file() else ""
+    has_content_rule = "判定看内容不看形式" in sp_text and "三条判据" in sp_text
+    has_killer = "纯闲聊式角色扮演仍排除" in sp_text
+    results.append((
+        "补丁5 判定口径正确", has_content_rule and not has_killer,
+        "内容判据在、自杀式排除语无" if has_content_rule and not has_killer
+        else f"内容判据={'有' if has_content_rule else '缺'}，"
+             f"「纯闲聊式角色扮演仍排除」={'仍残留！' if has_killer else '无'}",
+    ))
 
     # ---- 汇总 ----
     print(f"{'检查项':<28} 结果")

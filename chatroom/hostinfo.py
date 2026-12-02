@@ -6,7 +6,7 @@
 `chat.*` / `message.*` 能力也都是 current-bot scoped。
 但聊天室必须知道「**我是哪个 Bot**」——投递任务按 bot_id 分发、各 Bot 只领自己的单。
 
-**怎么找到**：宿主是**一个进程管所有 Bot**（`maibot-control.bat` 跑
+**怎么找到**：宿主是**一个进程管所有 Bot**（桌面「麦麦控制.bat」跑
 ``run --directory <workspace>``），工作区根下有 ``host/registry.sqlite3``，
 其 ``bots`` 表记着每个 Bot 的 ``bot_id`` 与它的工作目录（``directory``）：
 

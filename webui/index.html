@@ -52,6 +52,12 @@
     padding: var(--gap);
   }
 
+  /* 2026-12-02 用户拍板：mock 模式给整个聊天室窗口加一圈红边，一眼区分真假数据。
+     用 inset box-shadow 而不是 border/outline —— 不占布局、不挤内容、不会被 iframe 裁掉。 */
+  body.is-mock #app {
+    box-shadow: inset 0 0 0 2px var(--danger);
+  }
+
   /* ── 顶栏 ─────────────────────────────────────────────── */
   .topbar {
     display: flex;
@@ -2147,6 +2153,13 @@
     overlay.appendChild(panel);
     overlay.onclick = function (event) { if (event.target === overlay && overlay.parentNode) { overlay.parentNode.removeChild(overlay); } };
     document.body.appendChild(overlay);
+  }
+
+  // 2026-12-02：mock 模式红边。模式信号有两路：bootstrap 的 stage（shell=mock）
+  // 和 bot_status 的 data_source（切模式后轮询会更新），统一在这里落到 body class。
+  function applyMockFrame(mode) {
+    var source = String(mode || state.bootDataSource || state.stage || "mock");
+    document.body.classList.toggle("is-mock", source !== "real");
   }
 
   function copyTo(area, btn) {
@@ -6656,12 +6669,14 @@
       var mode = String((data && data.data_source) || "mock");
       if (state.bootDataSource && mode !== state.bootDataSource) {
         state.bootDataSource = mode;
+        applyMockFrame(mode);
         // 走与「手动刷新私聊对象」同一条成熟路径：重拉 bootstrap + 更新名单/状态 + 重绘。
         // 不再逐字段纠偏：模式切换时名单/状态全变了，逐字段会漏。
         await refreshPrivatePeers();
         return;
       }
       state.bootDataSource = mode;
+      applyMockFrame(mode);
       var fresh = (data && data.bots) || [];
       if (!fresh.length) { return; }
       var changed = false;
@@ -7633,6 +7648,7 @@
       state.notice = data.notice || "";
       // 真/假模式：real ⇒ 「回到此处」要真的写账本；shell ⇒ 纯前端本地作废
       state.stage = data.stage || "shell";
+      applyMockFrame(state.stage === "real" ? "real" : "mock");
       state.timing = data.timing || {};
       state.memberPool = data.member_pool || [];
       state.myRoles = data.my_roles || [];

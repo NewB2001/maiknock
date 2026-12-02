@@ -1,0 +1,13 @@
+# CodeBuddy 项目规则
+
+## 备份文件统一外置（铁律）
+
+1. **禁止在 `plugins/maiknock/` 源码目录内生成任何 `*.bak*` 备份文件**——包括 `xxx.py.bak-before-阶段-时间`、`xxx.py.pre_阶段_日期.bak` 等所有变体。
+2. **改文件前需要留快照时，一律写到**：`E:\Softw\MaiBot\backups\maiknock\<YYYY-MM-DD>\<原相对路径>\`
+   - 例：改 `chatroom/service.py` → `E:\Softw\MaiBot\backups\maiknock\2026-12-02\chatroom\service.py.bak-before-某改动-20261202_2013`
+   - 目标目录不存在就建，保持原相对路径层级（根目录 / `chatroom/` / `webui/`），避免平铺混乱。
+3. **优先不用手工备份**：git 已跟踪全部代码，改动前 `git status` 确认干净；回滚用 `git checkout -- <file>` 或 `git stash`，比散落的 bak 更可靠。
+4. **临时脚本/调试产物同理**：`_t_*.py`、`_harness.html` 之外的临时文件、归档 zip 一律放 `backups/maiknock/` 或系统临时目录，不丢源码根目录。
+5. **提交代码时**：只 `git add -u` 或显式指定文件，**绝不 `git add -A`**。`.gitignore` 已挡 `*.bak*`，但不依赖它兜底——提交前 `git status` 自检无 `??` 杂物。
+
+> 例外：`plugin.py` 运行时自动写的 `.bak-memory-cross-*` 属于插件行为（改宿主配置时的保险），不受本规则约束；但它也应写到 `backups/` 而非源码目录，改动该逻辑前先与用户确认。

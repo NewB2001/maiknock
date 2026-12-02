@@ -34,3 +34,4 @@ heuristic_memory_cross_chat_enabled = true        # 总闸：关掉时下面两�
 heuristic_memory_group_to_private_enabled = true  # 私聊想起群聊记忆（总闸开才生效）
 heuristic_memory_private_to_group_enabled = true  # 群聊想起私聊记忆（总闸开才生效）
 chat_summary_writeback_message_threshold = 18     # 攒多少条消息写回一次摘要（宿主原值 36）；调小=更快进记忆但更费 token
+heuristic_memory_recall_window_size = 20           # 生成聊天印象时回看本流最近多少条消息（宿主原值 20）；调小=更快触发/省 token，但印象变短

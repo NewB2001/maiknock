@@ -509,7 +509,10 @@ class ReplyCollector:
         collected = 0
         for session_id, room_id in list(sessions.items()):
             fetched = await self._fetch(session_id)
-            self._log.info(
+            # ⚠️ 回读每 2 秒一轮、门槛开着时会对**所有房间**都打这条日志
+            #    （实测 2 条/2 秒、几千条/小时，把控制台刷爆）。真正的新回复
+            #    下面另有「收到回复」INFO；这里降为 DEBUG，只留给排障用。
+            self._log.debug(
                 "[聊天室] 回读 %s：取到 %d 条（room=%s）",
                 session_id[:12], len(fetched), room_id,
             )

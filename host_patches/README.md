@@ -1,12 +1,82 @@
-# MaiKnock 聊天室必备宿主补丁
+# MaiKnock 宿主补丁手册（唯一真相源）
 
-**适用版本：MaiBot 1.4.9（仅此版本）** ｜ 补丁数：4 ｜ 涉及文件：5 个
+**适用版本：MaiBot 1.4.9（仅此版本）** ｜ 补丁数：6 ｜ 涉及文件：10 个
 
-## 给人看的说明（可跳过）
+> 本文件是宿主补丁的**唯一台账 + 唯一作业单**。桌面《麦麦注意事项-宿主补丁.md》已瘦身为指针，不再维护第二份内容。
+> 升级纪律、在册表、体检命令、撤销动作、给 AI 的作业单，全在这一份里。
+
+---
+
+## 一、总览（台账）
+
+**一句话规则**：MaiBot 不升级。确需升级 = 主动决策 → 体检 → 按本手册逐条重打 → 启动、重启、F5。
+
+### 版本
+
+| 项 | 值 |
+|---|---|
+| 锁定版本 | **MaiBot 1.4.9** |
+| 在册补丁 | **1 / 2 / 3 / 4 / 5 / 6**（本目录内编号） |
+| 对应全局台账号 | 2 / 7 / 10 / 11 / 12 / 9 |
+| 舍弃 / 退役 | 全局 5（重试事件不回放）、6（停止即广播空闲）已弃用；全局 1 / 3 / 3b / 4 官方已修复退役（详情见 `补丁详情\宿主补丁\`） |
+
+### 升级纪律
+
+1. 禁止 `uv tool upgrade maibot` 与 WebUI 更新按钮；升级必须停宿主后执行 `uv tool install maibot==<版本> --reinstall`。
+2. 升级前后体检（见下），按本手册逐条重打，再启动一次、重启、F5。
+3. 升级会清空 venv：停宿主后手动补装依赖
+   `uv pip install --python "%USERPROFILE%\AppData\Roaming\uv\tools\maibot\Scripts\python.exe" "av>=14,<17" "silk-python>=0.2.8,<0.3"`。
+4. **uv 硬链接坑**：site-packages 与 `%LOCALAPPDATA%\uv\cache\archive-v0\` 是硬链接，直接编辑源码会连缓存一起改。`uv tool install --reinstall` 不保证恢复纯净原版；回滚靠补丁文档的反向替换，或 `uv cache clean maibot` 后重装。
+
+### 在册补丁
+
+| # | 补丁 | 文件 | 解决的问题 | 上游状态 |
+|---|---|---|---|---|
+| 1 | 补充器剥离工具声明 | `src\maisaka\reply_supplement.py` | 补充器误调工具导致整条回复失败 | 未修复，同病根 [#2376](https://github.com/Mai-with-u/MaiBot/issues/2376) |
+| 2 | 资源清单与 schema 同构 | `src\maisaka\reply_supplement.py` | `indices` 引发整轮 ValidationError | 未修复（1.4.8 起自带） |
+| 3 | 连续相同工具调用熔断 | `src\maisaka\runtime.py` / `mode_policy.py` / `reasoning_engine.py` | 同参数空结果循环至 16 轮后静默丢消息 | 未修复，[#2564](https://github.com/Mai-with-u/MaiBot/issues/2564) |
+| 4 | 表情检索走语义匹配 | `src\plugin_runtime\capabilities\data.py` | 按描述找表情相似度常年 0.0000，0 分仍随机硬选 | 已提交，[#2571](https://github.com/Mai-with-u/MaiBot/issues/2571) |
+| 5 | 跨流记忆剧情事实写回 | 3 个 prompt + `person_profile_service.py` + `person_fact_verifier.py` | 宿主摘要提示词排除角色扮演 → 跨流记忆完全不生效 | 已提交，[#2578](https://github.com/Mai-with-u/MaiBot/issues/2578) |
+| 6 | 表情复读修复 | `src\maisaka\reply_supplement.py` | 反复引用 Bot 自己刚发的表情 | 未修复，[#2544](https://github.com/Mai-with-u/MaiBot/issues/2544) |
+
+### 体检命令（一键）
+
+```bash
+cd E:\Softw\MaiBot\plugins\maiknock\host_patches
+python verify_patches.py
+```
+
+预期 **15 项全 `[OK]`**，退出码 0：宿主版本 + 补丁 1 + 补丁 2 + 补丁 3 三项接线 + 补丁 6 + 补丁 4 + 补丁 5 五项 + 注入符基线 + 判定口径。
+
+### 撤销
+
+| # | 撤销动作 | 代价 |
+|---|---|---|
+| 1 | 删 `build_request()` 里的 `copy_with(tool_options=None, tool_choice="none")` | 恢复误调工具丢回复 |
+| 2 | 还原 `inventory()` 展开逻辑 | 重现 `indices` ValidationError |
+| 3 | 用 `补丁详情\宿主补丁\11302033\backup\1.4.9\` 的三个 `.py` 覆盖后重启 | 回到静默丢消息 |
+| 4 | 用 `data.py.bak_emoji_20261202_035822` 覆盖 `data.py` 后重启 | 回到编辑距离 0 分随机发错图 |
+| 5 | 按 `patches\补丁5-跨流记忆剧情事实写回.md` 逐段反向替换后重启 | 跨流记忆再次失效 |
+| 6 | 删 `bot_emoji_hashes` 字段、还原 `capture()` / `inventory()` / `_unique_emoji_entries()`，或用备份覆盖 | 回到只发同一张表情 |
+
+### 详情文档
+
+| # | 执行文档（本目录，可执行） | 背景文档（桌面 `补丁详情\`，七节体例） |
+|---|---|---|
+| 1 | `patches\补丁1-补充器剥离工具声明.md` | `补丁详情\宿主补丁\补丁2-补充器剥离工具声明.md` |
+| 2 | `patches\补丁2-资源清单与schema同构.md` | `补丁详情\宿主补丁\补丁7-补充器资源清单与schema同构.md` |
+| 3 | `patches\补丁3-连续相同工具调用熔断.md` | `补丁详情\宿主补丁\补丁10-连续相同工具调用熔断.md` |
+| 4 | `patches\补丁4-表情检索语义匹配.md` | `补丁详情\宿主补丁\补丁11-表情描述检索用编辑距离匹配中文.md` |
+| 5 | `patches\补丁5-跨流记忆剧情事实写回.md` | `补丁详情\宿主补丁\说明-补丁文件出处与重要性.md` |
+| 6 | `patches\补丁6-表情复读修复.md` | `补丁详情\宿主补丁\补丁9-表情复读修复.md` |
+
+---
+
+## 二、给人看的说明（可跳过）
 
 聊天室（F6 私人聊天室）让多个麦麦角色持续对话，对宿主的消息链路要求很高。上游 MaiBot 1.4.9 有三个缺陷恰好都打在「消息能不能发出来」这条必经之路上——各自的后果都是**整条回复被丢弃，或者悄无声息地丢掉**，在聊天室里的表现就是：某个角色明明该说话，却永远不说话，也不报错。
 
-本目录的前三个补丁就是修这三个缺陷的。它们只改宿主安装目录里的 Python 源文件，不碰数据库、不碰配置、不碰人设。另有几个宿主补丁只影响 UI 显示（角标残留、状态条、表情去重），不会丢消息，不随聊天室发布，打了更好、不打也能用。补丁 4 是检索质量补丁（表情选图），不丢消息，但聊天室表情扩展依赖它才能选对图。
+本目录的补丁 1、2、3 就是修这三个缺陷的。它们只改宿主安装目录里的 Python 源文件，不碰数据库、不碰配置、不碰人设。补丁 4 是检索质量补丁（表情选图），不丢消息，但聊天室表情扩展依赖它才能选对图。补丁 5 是**跨流记忆必备**补丁：不打的话跨流记忆功能完全不生效（相通组、开关、阈值全开也没用），但不影响消息投递。补丁 6 是表情复读修复，影响聊天室体验但不丢消息。
 
 **用法**：把整个 `host_patches/` 目录交给任何 AI 助手，说一句：
 
@@ -14,15 +84,15 @@
 
 ---
 
-## 给 AI 执行者的作业单
+## 三、给 AI 执行者的作业单
 
-你要做的是：在用户的 MaiBot 1.4.9 安装源码里，按顺序打上 4 个补丁（每个补丁一份独立文档，在 `patches/` 下），然后验证、汇报。
+你要做的是：在用户的 MaiBot 1.4.9 安装源码里，按顺序打上 6 个补丁（每个补丁一份独立文档，在 `patches/` 下），然后验证、汇报。
 
 ### 铁律（违反任何一条就立即停下向用户汇报）
 
 1. **只适用 MaiBot 1.4.9**。版本不对就不打——文档里的代码块锚点只在 1.4.9 上验证过，别的版本盲改有风险。
 2. **动手前确认 MaiBot 已完全停止**（进程退出、不再回消息）。改完不重启等于没打，改着改着用户又启动会出混乱。
-3. **动手前先备份**要改的文件，备份放到 site-packages **外面**（建议 `%USERPROFILE%\maiknock_patch_backup_<日期>\`）。
+3. **动手前先备份**要改的文件，备份放到 site-packages **和 uv cache 之外**（建议 `%USERPROFILE%\maiknock_patch_backup_<日期>\`）。
 4. **代码块逐字复制**：old 块应该在目标文件里恰好出现一次，找不到、找到多次、或内容对不上，都说明基线和预期不符——停下汇报，不要凭相似猜测去改。
 5. **保持 UTF-8 编码（无 BOM）、保持原有缩进**。这些文件含中文注释，编码错了会直接语法错误。
 6. 只改各补丁文档指明的位置。**不要顺手格式化、不要"优化"其他代码、不要升级或降级 MaiBot。**
@@ -49,24 +119,31 @@ uv 工具方式安装的默认路径（最常见）：
 ### 第 1 步：确认已停机 + 备份
 
 1. 问用户一句「麦麦现在停了吗」，确认 MaiBot 进程已退出。
-2. 备份下面 5 个文件到 site-packages 之外的目录（补丁 1、2 只改第 1 个，补丁 3 改第 2–4 个，补丁 4 改第 5 个，全备最省事）：
+2. 备份下面 10 个物理文件到 site-packages 与 uv cache 之外的目录（补丁 1/2/6 共用第 1 个，全备最省事）：
 
 | # | 文件 | 被哪个补丁改 |
 |---|---|---|
-| 1 | `src\maisaka\reply_supplement.py` | 补丁 1、补丁 2 |
+| 1 | `src\maisaka\reply_supplement.py` | 补丁 1、2、6 |
 | 2 | `src\maisaka\runtime.py` | 补丁 3 |
 | 3 | `src\maisaka\mode_policy.py` | 补丁 3 |
 | 4 | `src\maisaka\reasoning_engine.py` | 补丁 3 |
 | 5 | `src\plugin_runtime\capabilities\data.py` | 补丁 4 |
+| 6 | `src\_resources\prompts\zh-CN\main\memory\a_memorix_chat_summary.prompt` | 补丁 5 |
+| 7 | `src\_resources\prompts\zh-CN\instructions\memory\planner_memory_group.prompt` | 补丁 5 |
+| 8 | `src\_resources\prompts\zh-CN\main\planner\focus\planner_focus.prompt` | 补丁 5 |
+| 9 | `src\A_memorix\core\utils\person_profile_service.py` | 补丁 5 |
+| 10 | `src\services\person_fact_verifier.py` | 补丁 5 |
 
 ### 第 2 步：按顺序打补丁
 
-按 **补丁 1 → 补丁 2 → 补丁 3** 的顺序（1、2 改同一个文件，先后不影响，但固定顺序便于汇报）。每个补丁的文档自包含，里面有精确的「找到这段 → 替换为这段」操作和打完即验的命令：
+按 **补丁 1 → 补丁 2 → 补丁 3 → 补丁 6 → 补丁 4 → 补丁 5** 的顺序。**补丁 6 必须在补丁 2 之后**——它的 `inventory()` 锚点依赖补丁 2 打完后的形态。每个补丁的文档自包含，里面有精确的「找到这段 → 替换为这段」操作和打完即验的命令：
 
 - `patches/补丁1-补充器剥离工具声明.md`
 - `patches/补丁2-资源清单与schema同构.md`
 - `patches/补丁3-连续相同工具调用熔断.md`
-- `patches/补丁4-表情检索语义匹配.md`（改的是 `src\plugin_runtime\capabilities\data.py`，不在 maisaka 目录下；检索质量补丁，不丢消息）
+- `patches/补丁6-表情复读修复.md`（与补丁 1/2 同一个文件，务必在补丁 2 之后）
+- `patches/补丁4-表情检索语义匹配.md`
+- `patches/补丁5-跨流记忆剧情事实写回.md`（改 3 个 prompt + 2 个 py；⚠️ 判定口径必须按文档写，不可改回「纯闲聊式 RP 仍排除」）
 
 如果某个补丁的锚点找不到，先跑一遍 `verify_patches.py`——很可能这个补丁已经打过了（跳过即可）。
 
@@ -78,7 +155,7 @@ uv 工具方式安装的默认路径（最常见）：
    python verify_patches.py
    ```
 
-   预期输出 7 项全部 `[OK]`（宿主版本 + 补丁 1/2 + 补丁 3 三项接线 + 补丁 4）。如果路径不是默认安装位置，把 maisaka 目录作为参数传入：`python verify_patches.py "D:\某处\src\maisaka"`（补丁 4 会从 maisaka 的上一级 `src\` 自动找 `plugin_runtime\capabilities\data.py`）。
+   预期 **15 项全部 `[OK]`**。如果路径不是默认安装位置，把 maisaka 目录作为参数传入：`python verify_patches.py "D:\某处\src\maisaka"`。
 
 2. 让用户启动 MaiBot，确认启动无 Traceback。
 3. 正常聊一句，能收到回复。
@@ -94,7 +171,7 @@ uv 工具方式安装的默认路径（最常见）：
 
 ### 回滚
 
-停止 MaiBot → 用第 1 步的备份覆盖回原位置 → 启动。四个补丁相互独立，也可以只回滚其中一个对应的文件改动。
+停止 MaiBot → 用第 1 步的备份覆盖回原位置 → 启动。六个补丁相互独立（补丁 6 依赖补丁 2 的形态），也可以只回滚其中一个对应的文件改动。
 
 ### 汇报格式
 
@@ -104,7 +181,7 @@ uv 工具方式安装的默认路径（最常见）：
 
 ## 附 1：纯净 1.4.9 基线 sha256（可选核对）
 
-锚点对不上时，可以用哈希确认文件是不是纯净 1.4.9（哈希不一致不代表不能打，以锚点为准，但请在汇报里说明）：
+锚点对不上时，可以用哈希确认文件是不是纯净 1.4.9（哈希不一致不代表不能打，以锚点为准，但请在汇报里说明）。本机 uv cache 已被硬链接污染，这些哈希只能从官方源重新下载核对：
 
 | 文件 | sha256（纯净 1.4.9） |
 |---|---|
@@ -113,13 +190,17 @@ uv 工具方式安装的默认路径（最常见）：
 | `mode_policy.py` | `315e4b8ce645ad3f2f2389ff948a81de6295b8afc4f98f3fd153b4d4976cb12a` |
 | `reasoning_engine.py` | `dd52aadae2fc0cd85d52ae4a8826c2c40cccada4097ea607db2eafee6d56cb4f` |
 
-## 附 2：补丁对照表
+## 附 2：补丁 5 的配置侧配套（不打则跨流记忆完全不生效）
 
-| 发布号 | 名称 | 涉及文件 | MaiKnock 台账编号 | 上游状态 |
-|---|---|---|---|---|
-| 补丁 1 | 补充器剥离工具声明 | `reply_supplement.py` | 2 | 同病根 issue [#2376](https://github.com/Mai-with-u/MaiBot/issues/2376) 官方修过一版，但 1.4.9 实测仍复现 |
-| 补丁 2 | 资源清单与 schema 同构 | `reply_supplement.py` | 7 | 未修复（1.4.8 起自带） |
-| 补丁 3 | 连续相同工具调用熔断 | `runtime.py` `mode_policy.py` `reasoning_engine.py` | 10 | issue [#2564](https://github.com/Mai-with-u/MaiBot/issues/2564) |
-| 补丁 4 | 表情检索走语义匹配 | `plugin_runtime/capabilities/data.py` | 11 | 已由用户自行提交上游 issue（2026-12-02） |
+补丁 5 只解决「写什么」。以下配置决定「何时跑、范围多大」，必须同时满足：
 
-台账里另有若干 UI 类补丁，不丢消息、不随聊天室发布。`diff/` 目录存有「纯净 1.4.9 → 打完补丁后」的参考 diff（行号基于纯净文件，仅供 AI 比对参考；**打补丁请以 `patches/` 文档的查找替换为准**，不要直接套 diff）。宿主升级后补丁会被覆盖，需要按本目录重打；新版本是否还需要这些补丁，先看上表上游 issue 是否已修复关闭。
+| 配置项 | 文件 | 值 |
+|---|---|---|
+| `heuristic_memory_cross_chat_enabled` 等三开关 | `E:\Softw\MaiBot\config\bot_config.toml` + 插件 `config.toml` 的 `[memory_cross]` | 全 `true` |
+| `chat_summary_writeback_message_threshold` | 同上两处 | 9（可按需调） |
+| `heuristic_memory_recall_window_size` | 宿主 `bot_config.toml` | 10（可按需调；调回 20 召回质量更高但更费消息） |
+| 相通组 `麦麦聊天室-跨流` | WebUI 相通组页，`[maiknock-managed]` 标签 | enabled、`memory` 能力、成员覆盖所有测试流 |
+
+## 附 3：diff 目录
+
+`diff/` 存有「纯净 1.4.9 → 打完补丁后」的参考 diff（行号基于纯净文件，仅供 AI 比对参考；**打补丁请以 `patches/` 文档的查找替换为准**，不要直接套 diff）。宿主升级后补丁会被覆盖，按本目录重打；新版本是否还需要这些补丁，先看总览表的上游 issue 是否已修复关闭。
