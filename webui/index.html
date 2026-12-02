@@ -4002,6 +4002,29 @@
     wrap.className = "segment" + (segment.voided ? " is-voided" : "")
       + (segment.kind === "plot" ? " is-plot" : "");
     wrap.appendChild(segmentDivider(segment, index, scope));
+    // ⚠️ 2026-12-02 用户拍板：时光机剧情段**永远一个气泡**（像第 4 幕那样），
+    //    不再「每个换行一个气泡」。账本里仍是一条输入一行消息（投递 /mk 命令
+    //    也照旧逐条），只在渲染时把本段旁白消息用 \n 拼成一条 —— 气泡 CSS
+    //    已是 white-space:pre-wrap，多行自然在同一个泡里换行。
+    //    非剧情段（普通台词 / Bot 回复）一律不动。
+    if (segment.kind === "plot") {
+      var plotMessages = (segment.messages || []).filter(function (m) {
+        return m && (m.kind === "narrator" || m.speaker_kind === "narrator"
+          || String(m.speaker_member_id || "") === "narrator");
+      });
+      if (plotMessages.length > 1) {
+        var first = plotMessages[0];
+        var merged = Object.assign({}, first, {
+          content: plotMessages.map(function (m) { return String(m.content || ""); }).join("\n")
+        });
+        // 普通的非旁白消息（理论上剧情段没有）照旧逐条画在合并泡后面
+        (segment.messages || []).forEach(function (message) {
+          if (plotMessages.indexOf(message) < 0) { appendMessageRow(wrap, message); }
+        });
+        appendMessageRow(wrap, merged);
+        return wrap;
+      }
+    }
     (segment.messages || []).forEach(function (message) {
       appendMessageRow(wrap, message);
     });
@@ -4126,7 +4149,13 @@
     if (segment.skip) {
       var skip = document.createElement("span");
       skip.className = "beat-skip";
-      skip.textContent = "⏳ +" + segment.skip.number + " " + segment.skip.unit;
+      // ⚠️ 2026-12-02 用户拍板：没选时间（number 缺失 / NaN / ≤0）时只显示
+      //    「⏳」，不再露出 NaN 这种术语；有有效数值才拼「+N 单位」。
+      var amount = Number(segment.skip.number);
+      var unit = String(segment.skip.unit || "").trim();
+      skip.textContent = (amount > 0 && isFinite(amount))
+        ? ("⏳ +" + segment.skip.number + (unit ? " " + unit : ""))
+        : "⏳";
       div.appendChild(skip);
     }
 
@@ -6273,11 +6302,11 @@
     box.innerHTML = "";
     state.elapsedNode = null;
     if (turn) {
-      // ⚠️ 2026-11-27 用户拍板精简：群聊状态条正常只留「策略 + 已等待」，
-      //    seed / 顺序 / 说明（「已递话，等麦麦接话……」）都撤掉。
-      //    seed 与顺序仍完整存在账本 turn 表里，排障照样能查，只是不占界面。
+      // ⚠️ 2026-12-02 用户拍板：群聊状态条连「策略」也不显示（单 Bot 时
+      //    随机阵型恒为并行，显示它只会误导；效果与串行相同）。
+      //    strategy_label / seed / 顺序仍完整存在 plan 与账本 turn 表里，
+      //    排障照样能查，只是不占界面。
       //    「沉默」项保留：FR-09 要求沉默只在调试面板体现，不进时间线。
-      addState(box, "策略", turn.strategy_label);
       state.elapsedNode = addState(box, "已等待",
         (turn.final_elapsed !== undefined ? turn.final_elapsed : 0).toFixed(1) + "s");
       if (turn.silenced && turn.silenced.length) {

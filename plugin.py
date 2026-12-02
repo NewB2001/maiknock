@@ -581,6 +581,42 @@ class ChatroomConfig(PluginConfigBase):
     # 旧配置里残留的 [chatroom.collect|splitter|delivery|ledger_path|api_key] 由 extra="ignore" 静默丢弃。
 
 
+class MemoryCrossConfig(PluginConfigBase):
+    """跨流记忆：让麦麦能想起别的聊天流说过的话。⚠️ 改完需重启 Bot 才生效。"""
+
+    __ui_label__ = "跨流记忆"
+
+    # 宿主前端不支持 depends_on（见本文件 0.3.4 注释），联动放在后端保存时做：
+    # 总闸关 ⇒ 后两个强制关；总闸从关翻到开 ⇒ 后两个自动全开（之后允许单独关）。
+    # 这里用 description 把依赖关系写清楚，避免用户配出无效组合。
+    heuristic_memory_cross_chat_enabled: bool = Field(
+        default=True,
+        description="⚠️ 总闸：允许从一个聊天流召回另一个聊天流的近期内容。"
+                    "关掉时下面两个开关会被强制关闭（即使打开也不生效）；"
+                    "从关翻到开时下面两个会自动全部打开，之后可单独关掉。"
+                    "⚠️ 修改后需重启 Bot 才会生效。",
+        json_schema_extra={"label": "允许跨聊天流拉起记忆"})
+    heuristic_memory_group_to_private_enabled: bool = Field(
+        default=True,
+        description="私聊时能不能想起群聊里聊过的内容。"
+                    "只在「允许跨聊天流拉起记忆」打开时生效；总闸关闭时会被强制关闭。"
+                    "⚠️ 修改后需重启 Bot 才会生效。",
+        json_schema_extra={"label": "私聊拉起群聊记忆"})
+    heuristic_memory_private_to_group_enabled: bool = Field(
+        default=True,
+        description="群聊时能不能想起私聊里聊过的内容。"
+                    "只在「允许跨聊天流拉起记忆」打开时生效；总闸关闭时会被强制关闭。"
+                    "⚠️ 修改后需重启 Bot 才会生效。",
+        json_schema_extra={"label": "群聊拉起私聊记忆"})
+    chat_summary_writeback_message_threshold: int = Field(
+        default=18, ge=1, le=1000,
+        description="攒够多少条消息才把聊天内容写成长期记忆（默认 18，宿主原值 36）。"
+                    "调小能让刚说的话更快被别的流想起；但每次写回都会额外调用一次 LLM 生成摘要，"
+                    "18→5 约 3.6 倍 token 开销。越小越费 token，别一上来就个位数。"
+                    "⚠️ 修改后需重启 Bot 才会生效。",
+        json_schema_extra={"label": "聊天摘要写回阈值"})
+
+
 class MaiknockConfig(PluginConfigBase):
     """麦麦聊天室插件总配置。"""
 
@@ -591,6 +627,8 @@ class MaiknockConfig(PluginConfigBase):
     reply_format: ReplyFormatConfig = Field(default_factory=ReplyFormatConfig, description="回复格式")
 
     chatroom: ChatroomConfig = Field(default_factory=ChatroomConfig, description="私人聊天室")
+
+    memory_cross: MemoryCrossConfig = Field(default_factory=MemoryCrossConfig, description="跨流记忆")
 
 
 # ---------------------------------------------------------------------------
@@ -682,6 +720,10 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         # 心跳里比对，变了才重写账本 ⇒ 在宿主私聊窗口换头像/改名字后自动刷新（免重启）。
         self._chatroom_profile_sig: Optional[tuple] = None
         self._chatroom_profile_report_task: Optional[asyncio.Task] = None
+        # 相通组自动轮询（2026-12-02）：账本是所有 Bot 共享的，但相通组每个 Bot
+        # 各自一份 ⇒ Bot2 建角色后 Bot1 无从感知。低频比对成员签名，变了才同步。
+        self._chatroom_sg_poll_task: Optional[asyncio.Task] = None
+        self._chatroom_sg_sig: Optional[tuple] = None
 
     # ---- 生命周期（B-2：宿主只调用 on_load/on_unload/on_config_update）----
 
@@ -689,6 +731,14 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         self._data_file = self._ensure_data_dir()
         logger.info("[MaiKnock] 插件加载：v%s，数据目录：%s", VERSION, self._data_file)
         self._check_version_consistency()
+        # 跨流记忆：首次加载即把宿主 bot_config.toml 现状回显到插件 config.toml，
+        # 配置窗口才会渲染「跨流记忆」这一组（宿主按 config.toml 已有分组渲染）。
+        # ⚠️ 必须在 on_load 做 —— on_config_update 只有 WebUI 保存时才触发，
+        #    等用户点保存就永远看不到这组配置（鸡生蛋）。
+        try:
+            self._sync_memory_cross_config({})
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MaiKnock][跨流记忆] 启动回显失败：%r", exc)
         # C-2：加载即体检——用插件自己的模型校验一遍读到的配置，
         # 让「配置非法」这件事在插件侧也留一条带字段名的日志（宿主日志有，插件侧原本零日志）
         try:
@@ -747,12 +797,83 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             return
         except Exception as exc:  # noqa: BLE001
             logger.warning("[MaiKnock][聊天室] 后台初始化失败：%r", exc)
+            return
+        # 2026-12-02：启动时为「已有的」角色/房间静默补建宿主聊天流（跨流记忆前置件）。
+        # 只补建、不删流；失败只记日志，绝不影响聊天室其余初始化。
+        if mk_chatroom is not None:
+            try:
+                svc = self._svc()
+                if svc is not None:
+                    await svc.restore_state()
+                    await svc.ensure_host_chat_streams()
+                    # 流齐后同步相通组（总闸在 sync_sharing_group 内读）。
+                    # retry=3：Bot 的 WebUI 通道比插件晚就绪（实测 1.5 秒），
+                    # 503 时等 2/4/8 秒重试，不直连写库（会被宿主快照覆盖）。
+                    await svc.sync_sharing_group(retry_on_not_ready=3)
+                    # 启动后记录基线签名，并起轮询：其他 Bot 改共享账本时本 Bot 自动跟上。
+                    self._chatroom_sg_sig = self._chatroom_sg_members_signature()
+                    if self._chatroom_sg_poll_task is None:
+                        self._chatroom_sg_poll_task = asyncio.create_task(
+                            self._chatroom_sg_poll_loop()
+                        )
+            except asyncio.CancelledError:
+                return
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[MaiKnock][聊天室][自动建流/相通组] 启动补齐失败：%r", exc)
+
+    def _chatroom_sg_members_signature(self) -> Optional[tuple]:
+        """共享账本里「角色账号 + 房间 id」的稳定签名（只读内存缓存，零 IO）。"""
+        svc = self._svc()
+        if svc is None:
+            return None
+        try:
+            roles = tuple(sorted(
+                str((m or {}).get("account") or "")
+                for m in svc._member_pool()
+                if str((m or {}).get("kind") or "") == "user_role"
+            ))
+            rooms = tuple(sorted(
+                str((r or {}).get("room_id") or "") for r in svc._rooms
+            ))
+            return roles, rooms
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("[聊天室][相通组] 读成员签名失败：%r", exc)
+            return None
+
+    async def _chatroom_sg_poll_loop(self) -> None:
+        """定期比对共享账本成员签名，变了才同步本 Bot 的相通组。
+
+        ⚠️ 账本共享（`maichat/chatroom.db`）、相通组每 Bot 独立 ⇒ 没有这个循环时，
+        Bot2 建的角色要等 Bot1 自己有操作（变更钩子）才会进 Bot1 的组。
+        10 秒一次 + 签名未变不调用接口 ⇒ 平时零开销；失败只记日志，静默重试。
+        """
+        while True:
+            try:
+                await asyncio.sleep(10.0)
+                sg_sig = self._chatroom_sg_members_signature()
+                if sg_sig is None or sg_sig == self._chatroom_sg_sig:
+                    continue
+                svc = self._svc()
+                if svc is None:
+                    continue
+                report = await svc.sync_sharing_group()
+                if report.get("ok"):
+                    self._chatroom_sg_sig = sg_sig
+                    logger.debug("[聊天室][相通组] 账本成员变化已同步：%s", report.get("action"))
+            except asyncio.CancelledError:
+                return
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[聊天室][相通组] 轮询异常：%r", exc)
 
     async def _chatroom_stop_runtime(self) -> None:
         """停掉聊天室的全部运行时组件（切到 mock 时用，复用卸载清理口径）。
 
         ⚠️ 不停「主动扫描循环」（那是插件本体功能，跟聊天室数据源无关）。
         """
+        if self._chatroom_sg_poll_task is not None:
+            self._chatroom_sg_poll_task.cancel()
+            self._chatroom_sg_poll_task = None
+        self._chatroom_sg_sig = None   # 引用一起清，避免重启后基线是旧的（吸取 error_watcher 教训）
         if self._chatroom_error_task is not None:
             self._chatroom_error_task.cancel()
             self._chatroom_error_task = None
@@ -1555,6 +1676,10 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             except Exception as exc:  # noqa: BLE001
                 logger.warning("[MaiKnock][聊天室] 关闭共享账本时出错：%r", exc)
             self._chatroom_ledger = None
+        if self._chatroom_sg_poll_task is not None:
+            self._chatroom_sg_poll_task.cancel()
+            self._chatroom_sg_poll_task = None
+        self._chatroom_sg_sig = None   # 引用一起清，避免重启后基线是旧的（吸取 error_watcher 教训）
         if self._chatroom_error_task is not None:
             self._chatroom_error_task.cancel()
             self._chatroom_error_task = None
@@ -1581,6 +1706,123 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             self._chatroom_gateway = None
         logger.info("[MaiKnock] 已卸载")
 
+    # ---- 跨流记忆：配置窗口 → 宿主 bot_config.toml（逐行替换，不重写整份）----
+    _MEMORY_CROSS_FIELDS = (
+        ("heuristic_memory_cross_chat_enabled", True),
+        ("heuristic_memory_group_to_private_enabled", True),
+        ("heuristic_memory_private_to_group_enabled", True),
+        ("chat_summary_writeback_message_threshold", False),
+    )
+
+    @staticmethod
+    def _replace_toml_value(text: str, key: str, value: Any, as_bool: bool) -> Tuple[str, bool]:
+        """只替换 ``key = 旧值`` 的值部分，保留行尾注释与其余所有内容。"""
+        token = ("true" if bool(value) else "false") if as_bool else str(int(value))
+        pattern = re.compile(rf"(?m)^([ \t]*{re.escape(key)}[ \t]*=[ \t]*)([^\s#]+)([ \t]*(?:#.*)?)$")
+
+        def _sub(m: "re.Match[str]") -> str:
+            if m.group(2) == token:
+                return m.group(0)
+            return m.group(1) + token + m.group(3)
+
+        return pattern.sub(_sub, text), pattern.search(text) is not None
+
+    def _sync_memory_cross_config(self, cfg: Dict[str, Any]) -> None:
+        """配置窗口保存后写回本 Bot 的 bot_config.toml，并同步插件 config.toml 保证回显一致。
+
+        三条硬规矩：
+        1. 只替换四个目标行，绝不重写整份 TOML（里面有 API Key / 模型配置）；
+        2. 写前备份，值没变就不写；
+        3. 总闸关 ⇒ 后两个强制关；总闸从关翻到开 ⇒ 后两个自动全开（之后允许单独关）。
+
+        首次（插件 config.toml 尚无 [memory_cross] 段）以宿主现状为准回显 ——
+        不会把用户手改的宿主配置冲掉。
+        """
+        root = self._chatroom_instance_root()
+        if root is None:
+            logger.debug("[MaiKnock][跨流记忆] 无法定位本 Bot 实例根，跳过写回")
+            return
+        try:
+            # 实例根下就是本 Bot 自己的 config/bot_config.toml（多 Bot 天然隔离）
+            host_cfg = root / "config" / "bot_config.toml"
+            plugin_cfg_path = Path(__file__).parent / "config.toml"
+            if not host_cfg.is_file():
+                logger.warning("[MaiKnock][跨流记忆] 找不到 %s，跳过写回", host_cfg)
+                return
+            host_text = host_cfg.read_text(encoding="utf-8")
+            host_data = tomllib.loads(host_text) if tomllib else {}
+            plugin_text = plugin_cfg_path.read_text(encoding="utf-8") if plugin_cfg_path.is_file() else ""
+            plugin_data = tomllib.loads(plugin_text) if plugin_text and tomllib else {}
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MaiKnock][跨流记忆] 读取配置失败，跳过写回：%r", exc)
+            return
+
+        integration = (host_data.get("a_memorix") or {}).get("integration") or {}
+        host_vals = {
+            key: integration.get(key, True if as_bool else 18)
+            for key, as_bool in self._MEMORY_CROSS_FIELDS
+        }
+
+        if "memory_cross" not in plugin_data:
+            # 首次运行：以宿主 bot_config.toml 现状为准，回显到插件 config.toml
+            lines = [
+                (f"{key} = {'true' if bool(host_vals[key]) else 'false'}") if as_bool
+                else (f"{key} = {int(host_vals[key])}")
+                for key, as_bool in self._MEMORY_CROSS_FIELDS
+            ]
+            new_plugin_text = plugin_text.rstrip() + "\n\n[memory_cross]\n" + "\n".join(lines) + "\n"
+            try:
+                plugin_cfg_path.write_text(new_plugin_text, encoding="utf-8")
+                self._config_cache = None
+                logger.info("[MaiKnock][跨流记忆] 首次回显：已按 bot_config.toml 现状写入 config.toml")
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[MaiKnock][跨流记忆] 首次回显写入失败：%r", exc)
+            return
+
+        mc = cfg.get("memory_cross") if isinstance(cfg, dict) else None
+        if not isinstance(mc, dict):
+            logger.debug("[MaiKnock][跨流记忆] 配置里没有 memory_cross 分组，跳过写回")
+            return
+        master = bool(mc.get("heuristic_memory_cross_chat_enabled", True))
+        g2p = bool(mc.get("heuristic_memory_group_to_private_enabled", True))
+        p2g = bool(mc.get("heuristic_memory_private_to_group_enabled", True))
+        threshold = int(mc.get("chat_summary_writeback_message_threshold", 18) or 18)
+        old_master = bool(host_vals["heuristic_memory_cross_chat_enabled"])
+        if not master:
+            g2p = p2g = False
+        elif not old_master:
+            g2p = p2g = True
+        final = {
+            "heuristic_memory_cross_chat_enabled": master,
+            "heuristic_memory_group_to_private_enabled": g2p,
+            "heuristic_memory_private_to_group_enabled": p2g,
+            "chat_summary_writeback_message_threshold": threshold,
+        }
+
+        new_host_text = host_text
+        new_plugin_text = plugin_text
+        for key, as_bool in self._MEMORY_CROSS_FIELDS:
+            new_host_text, _ = self._replace_toml_value(new_host_text, key, final[key], as_bool)
+            new_plugin_text, _ = self._replace_toml_value(new_plugin_text, key, final[key], as_bool)
+        if new_host_text == host_text and new_plugin_text == plugin_text:
+            return
+
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+        for path, old, new in (
+            (host_cfg, host_text, new_host_text),
+            (plugin_cfg_path, plugin_text, new_plugin_text),
+        ):
+            if new == old:
+                continue
+            try:
+                backup = path.with_name(path.name + f".bak-memory-cross-{stamp}")
+                backup.write_bytes(path.read_bytes())
+                path.write_text(new, encoding="utf-8")
+                logger.info("[MaiKnock][跨流记忆] 已写回 %s（备份 %s）", path.name, backup.name)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[MaiKnock][跨流记忆] 写回 %s 失败：%r", path.name, exc)
+        self._config_cache = None
+
     async def on_config_update(self, scope: str, config_data: Dict[str, Any], version: str) -> None:
         """B-3：宿主以 3 个位置参数调用（runner_main.py:2640-2645）。"""
         logger.info("[MaiKnock] 配置已更新：scope=%s version=%s", scope, version)
@@ -1597,6 +1839,11 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             self._validate_config_self(raw_cfg)
         except Exception as exc:  # noqa: BLE001
             logger.warning("[MaiKnock] 配置变更后自校验未能完成：%r", exc)
+        # 跨流记忆：配置窗口保存 ⇒ 联动后写回宿主 bot_config.toml（失败只记日志，不影响插件）
+        try:
+            self._sync_memory_cross_config(raw_cfg)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MaiKnock][跨流记忆] 配置写回失败：%r", exc)
         # F-10：config.toml 可能被改过（WebUI 保存 / 手编），重新检测旧格式接管
         self._detect_legacy_style_guard()
         # 2026-12-01：配置窗口切 data_source ⇒ 立刻克隆/清空账本并重置内存态。

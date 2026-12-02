@@ -198,6 +198,167 @@ class ChatroomService:
                 )
         return ""
 
+    # ---- 自动相通组（2026-12-02：跨流记忆的范围层）------------------------------
+    #
+    # 配置开关只是"许可"，相通组才是"范围"：宿主的记忆检索只在同一相通组的
+    # 成员流之间共享。插件代建并维护一个固定组，用户零操作。
+    async def _memory_cross_master(self) -> bool:
+        """总闸 heuristic_memory_cross_chat_enabled（读插件配置，默认开）。"""
+        try:
+            raw = await self._plugin._plugin_config()
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[聊天室][相通组] 读总闸失败，按开启处理：%r", exc)
+            return True
+        mc = (raw or {}).get("memory_cross") if isinstance(raw, dict) else None
+        if not isinstance(mc, dict):
+            return True
+        return bool(mc.get("heuristic_memory_cross_chat_enabled", True))
+
+    def _host_stream_ids(self) -> List[str]:
+        """账本里所有角色/房间对应的宿主 session_id（与自动建流同口径）。"""
+        ids: List[str] = []
+        for member in self._member_pool():
+            if str(member.get("kind") or "") != "user_role":
+                continue
+            account = str(member.get("account") or "")
+            if account:
+                ids.append(session_id_for_private(
+                    account, str(member.get("platform") or DEFAULT_PLATFORM)
+                ))
+        for room in self._rooms:
+            ids.append(session_id_for_group(virtual_group_id(str(room.get("room_id") or ""))))
+        return ids
+
+    async def sync_sharing_group(self, retry_on_not_ready: int = 0) -> Dict[str, Any]:
+        """按当前角色/房间，把宿主相通组同步到位（幂等、失败不影响主流程）。
+
+        ⚠️ ``retry_on_not_ready`` 只给**启动引导**传（默认 0）：Bot 刚起来时插件
+        比它自己的 WebUI 通道先就绪（实测早 1.5 秒），此时 proxy 返回 503
+        「此 Bot 未运行或尚未就绪」。相通组有内存快照，**不能直连数据库补写**
+        （会被宿主定时保存覆盖），唯一正确解是**等接口可用再试**。
+        重试间隔 2/4/8 秒；只对 503 重试，其他错误立刻返回。
+        变更钩子（用户操作）保持 0 次——那时 Bot 早就绪，重试只会拖慢页面。
+        """
+        result: Dict[str, Any] = {"ok": True, "skipped": ""}
+        try:
+            if await self._data_source() != "real":
+                result["skipped"] = "mock"
+                return result
+            if not await self._memory_cross_master():
+                result["skipped"] = "总闸关闭"
+                return result
+            workspace = self._workspace()
+            bot_id = str(getattr(self._plugin, "_chatroom_bot_id", "") or "")
+            if workspace is None or not bot_id:
+                result.update(ok=False, error="缺工作区或 bot_id")
+                return result
+            from .sharing_groups import SharingGroupManager
+            manager = SharingGroupManager(workspace, bot_id)
+            # 网络请求放线程池，别阻塞事件循环
+            import asyncio
+            members = self._host_stream_ids()
+            report = await asyncio.to_thread(manager.sync, members)
+            attempts = max(0, min(int(retry_on_not_ready), 3))
+            for round_no in range(attempts):
+                errors = report.get("errors") or []
+                if not any("503" in str(e) for e in errors):
+                    break
+                wait = 2 ** round_no
+                _log.info(
+                    "[聊天室][相通组] Bot 尚未就绪（503），%d 秒后重试（%d/%d）",
+                    wait, round_no + 1, attempts,
+                )
+                await asyncio.sleep(wait)
+                report = await asyncio.to_thread(manager.sync, members)
+            result.update(report)
+            if not report.get("ok"):
+                _log.warning("[聊天室][相通组] 同步未成功：%s", str(report.get("errors"))[:300])
+        except Exception as exc:  # noqa: BLE001
+            result.update(ok=False, error=f"{type(exc).__name__}: {exc}")
+            _log.warning("[聊天室][相通组] 同步异常：%r", exc)
+        return result
+
+    # ---- 自动建流（2026-12-02：跨流记忆的前置件）--------------------------------
+    #
+    # 为什么需要：宿主的记忆检索按 session_id 划范围。聊天室的角色/房间刚建好时
+    # 宿主还没有对应聊天流 ⇒ 相通组加不进去、Bot 也无从跨流回忆。
+    # 用宿主自带的 `chat.open_session` 能力**静默建流**：不发消息、不烧 token、
+    # 不在界面冒气泡。已存在的流会返回 created=False（幂等）。
+    #
+    # 建哪些：
+    #   - 每个「我的角色」一条私聊流：platform=webui, user_id=角色 account（不认对方）
+    #   - 每个房间一条群聊流：platform=webui, group_id=webui_virtual_group_<房间号>
+    # 参数刻意**不传** account_id / scope —— 宿主算 session_id 时会多两段，
+    # 与插件 identity.py 的公式对不上（见 utils_session.py:32-42）。
+    async def ensure_host_chat_streams(self) -> Dict[str, Any]:
+        """确保聊天室已有的角色/房间在宿主侧都有对应聊天流（幂等）。"""
+        result: Dict[str, Any] = {"ok": True, "created": 0, "existing": 0, "failed": 0, "details": []}
+        # mock = 假数据模式，不碰宿主真实数据
+        try:
+            if await self._data_source() != "real":
+                result["skipped"] = "mock"
+                return result
+        except Exception as exc:  # noqa: BLE001
+            result.update(ok=False, error=f"读取数据来源失败：{exc!r}")
+            return result
+        plugin = self._plugin
+        ctx = getattr(plugin, "ctx", None)
+        if ctx is None:
+            result.update(ok=False, error="插件 ctx 未就绪")
+            return result
+
+        targets: List[Tuple[str, Dict[str, Any]]] = []
+        for member_id in list(getattr(self, "_my_role_order", []) or []):
+            member = self._member_map().get(str(member_id))
+            if not member or member.get("kind") != "user_role":
+                continue
+            account = str(member.get("account") or "").strip()
+            if not account:
+                continue
+            targets.append((f"role:{member_id}", {
+                "platform": str(member.get("platform") or DEFAULT_PLATFORM),
+                "chat_type": "private",
+                "user_id": account,
+            }))
+        for room in list(self._rooms or []):
+            room_id = str(room.get("room_id") or "").strip()
+            if not room_id:
+                continue
+            targets.append((f"room:{room_id}", {
+                "platform": DEFAULT_PLATFORM,
+                "chat_type": "group",
+                "group_id": virtual_group_id(room_id),
+            }))
+
+        for label, args in targets:
+            try:
+                res = await ctx.call_capability("chat.open_session", **args)
+            except Exception as exc:  # noqa: BLE001
+                result["failed"] += 1
+                result["details"].append({"target": label, "error": repr(exc)})
+                _log.warning("[聊天室][自动建流] %s 调用失败：%r", label, exc)
+                continue
+            if not isinstance(res, dict) or not res.get("success"):
+                result["failed"] += 1
+                err = (res or {}).get("error") if isinstance(res, dict) else str(res)
+                result["details"].append({"target": label, "error": str(err)})
+                _log.warning("[聊天室][自动建流] %s 建流失败：%s", label, err)
+                continue
+            if res.get("created"):
+                result["created"] += 1
+            else:
+                result["existing"] += 1
+            result["details"].append({
+                "target": label,
+                "created": bool(res.get("created")),
+                "session_id": str(res.get("session_id") or ""),
+            })
+        _log.info(
+            "[聊天室][自动建流] 完成：新建=%d 已存在=%d 失败=%d",
+            result["created"], result["existing"], result["failed"],
+        )
+        return result
+
     async def _managed_bot_list(self) -> List[Dict[str, Any]]:
         """宿主受管 Bot 列表（私聊对象的可选范围）。
 
@@ -1539,6 +1700,33 @@ class ChatroomService:
             "forget": forget_report,
         }
 
+    @staticmethod
+    def _delete_host_sessions_with_fallback(
+        workspace: Path, sessions: List[str], bot_ids: List[str], bot_dirs: List[Path]
+    ) -> Dict[str, Any]:
+        """删宿主聊天流；目标 Bot 未运行（503）时直连各 Bot 主库补删。
+
+        ⚠️ `delete_host_sessions` 遇到停着的 Bot 只记 skipped/not_running（不算失败），
+        因为它走不通宿主代理。此时没有 chat_manager 内存缓存可写回 ⇒ 直连数据库删是
+        安全的（与删 Bot 流程 `cleanup.py:932` 同款兜底）。不补就留下「角色/房间删了、
+        聊天流还在」的孤儿（2026-12-02 用户实测撞到）。
+        """
+        result = cleanup_mod.delete_host_sessions(
+            workspace=workspace, sessions=sessions, bot_ids=bot_ids,
+        )
+        if result.get("not_running"):
+            directs: List[Dict[str, Any]] = []
+            for work in bot_dirs:
+                direct = cleanup_mod.purge_sessions_direct(
+                    work / "data" / "MaiBot.db", sessions
+                )
+                directs.append(direct)
+                if not direct.get("ok"):
+                    result.setdefault("errors", []).extend(direct.get("errors") or [])
+                    result["ok"] = False
+            result["direct_purge"] = directs
+        return result
+
     async def _forget_account(self, account: str, platform: str, display_name: str) -> Dict[str, Any]:
         """按账号彻底遗忘：算 person_id/session_id → 收集别名 → 遍历两库清理。
 
@@ -1596,9 +1784,10 @@ class ChatroomService:
             #    接上旧流。必须走宿主的 DELETE API（它会清 chat_manager 内存缓存，
             #    直删库会被 300 秒定时保存写回来）。失败如实上报，不静默。
             def _delete_host_session() -> Dict[str, Any]:
-                return cleanup_mod.delete_host_sessions(
+                return self._delete_host_sessions_with_fallback(
                     workspace=Path(workspace), sessions=[session_id],
                     bot_ids=[str(b.get("bot_id") or "") for b in bots],
+                    bot_dirs=bot_dirs,
                 )
 
             if ledger is not None and hasattr(ledger, "run"):
@@ -1802,9 +1991,10 @@ class ChatroomService:
 
                     def _forget_room() -> Dict[str, Any]:
                         return {
-                            "host": cleanup_mod.delete_host_sessions(
+                            "host": self._delete_host_sessions_with_fallback(
                                 workspace=Path(workspace), sessions=[sid],
                                 bot_ids=[str(b.get("bot_id") or "") for b in bots],
+                                bot_dirs=bot_dirs,
                             ),
                             "memory": cleanup_mod.purge_session_memory(
                                 bot_dirs=bot_dirs, sessions=[sid]

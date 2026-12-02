@@ -12,9 +12,12 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Any, Dict, List, Optional
 
 from maibot_sdk import API
+
+_log = logging.getLogger("plugin.maiknock.webui_companion")
 
 from .mediaref import is_inline, pack_media
 
@@ -77,6 +80,18 @@ class ChatroomApiMixin:
             result = await getattr(svc, name)(*args, **kwargs)
             if name in self._MUTATING and isinstance(result, dict) and result.get("ok"):
                 await svc.persist_state()
+                # 2026-12-02：改动成功后确保宿主侧有对应聊天流（跨流记忆前置件）。
+                # 只补建、不删流；失败只记日志，绝不影响本次操作的成功返回。
+                try:
+                    await svc.ensure_host_chat_streams()
+                except Exception as exc:  # noqa: BLE001
+                    _log.warning("[聊天室][自动建流] 变更触发失败：%r", exc)
+                # 2026-12-02：流齐了再同步相通组成员（建组/更新/删成员），
+                # 失败只记日志，绝不影响本次操作成功返回。
+                try:
+                    await svc.sync_sharing_group()
+                except Exception as exc:  # noqa: BLE001
+                    _log.warning("[聊天室][相通组] 变更触发失败：%r", exc)
             return result
         finally:
             self._chatroom_api_busy = max(0, getattr(self, "_chatroom_api_busy", 1) - 1)

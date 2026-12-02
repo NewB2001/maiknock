@@ -25,3 +25,12 @@ data_source = "mock"          # mock=演示假数据（出厂）；real=真递�
 # 递话、收话、单气泡是聊天室天生就有的行为，恒开、不暴露开关。
 # 扫描间隔、回读参数、重生上限等内部机制项同样不出现在 WebUI 配置页，
 # 代码内置同值默认；旧 config.toml 里残留的键会被忽略、不报错。
+
+# ── 跨流记忆（保存后需重启 Bot 才生效）────────────────────────────────────────
+# ⚠️ 这一组虽写在插件配置里，真正生效的是宿主 config/bot_config.toml 的
+#    [a_memorix.integration] 段；保存配置窗口时插件会自动同步那四个字段。
+[memory_cross]
+heuristic_memory_cross_chat_enabled = true        # 总闸：关掉时下面两个强制关闭
+heuristic_memory_group_to_private_enabled = true  # 私聊想起群聊记忆（总闸开才生效）
+heuristic_memory_private_to_group_enabled = true  # 群聊想起私聊记忆（总闸开才生效）
+chat_summary_writeback_message_threshold = 18     # 攒多少条消息写回一次摘要（宿主原值 36）；调小=更快进记忆但更费 token
