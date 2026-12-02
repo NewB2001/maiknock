@@ -605,7 +605,8 @@ class ReplyCollector:
                     #    reply 已存在，**无论它挂没挂语音都不再新建消息**——
                     #    普通文本回复无 voice_uri，不受影响（连发同一句仍各是一行）。
                     dup_id = await self._ledger.run(
-                        self._ledger.find_recent_reply_id_by_content, room_id, text
+                        self._ledger.find_recent_reply_id_by_content,
+                        room_id, text, 60.0, message_time(message),
                     )
                     # ⚠️ 找回来的是自己（先到的是语音这条、自己已挂语音成行）⇒
                     #    不算「已存在」，转而去找同文、**还没挂语音**的那条文本行。
@@ -687,13 +688,28 @@ class ReplyCollector:
                     except Exception:  # noqa: BLE001
                         _md5 = ""
                     if _md5:
-                        _after = time.strftime(
-                            "%Y-%m-%d %H:%M:%S",
-                            time.localtime(time.time() - 120.0),
-                        )
+                        # ⚠️ 2026-12-02 老 bug 复现：时间窗基准必须是**消息自身
+                        #    时刻**，不能用 wall clock。reload/补采时消息是几分钟前
+                        #    生成的，「现在 - 120s」会把真正的裸图挡在窗口外 ⇒
+                        #    同图去重失效 ⇒ 账本两张一样的图。
+                        _msg_at = message_time(message)
+                        try:
+                            _after = time.strftime(
+                                "%Y-%m-%d %H:%M:%S",
+                                time.localtime(
+                                    time.mktime(time.strptime(_msg_at, "%Y-%m-%d %H:%M:%S"))
+                                    - 120.0
+                                ),
+                            )
+                        except (TypeError, ValueError):
+                            _after = time.strftime(
+                                "%Y-%m-%d %H:%M:%S",
+                                time.localtime(time.time() - 120.0),
+                            )
+                            _msg_at = ""
                         same_id = await self._ledger.run(
                             self._ledger.find_recent_same_image_reply,
-                            room_id, member_id, _md5, _after,
+                            room_id, member_id, _md5, _after, _msg_at,
                         )
                         if same_id and same_id != message_id:
                             await self._ledger.run(

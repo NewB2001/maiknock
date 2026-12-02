@@ -2848,6 +2848,14 @@ class ChatroomService:
         不建 turn，与私聊 mk 命令同款）⇒ Bot 收到命令、真执行、就着剧情说
         台词，台词由 collector 收回这条私聊线程。账本时间线上的剧情段仍按
         kind=narrator 展示（纯页面显示，不进宿主）。
+
+        ⚠️ 每条 /mk 命令**之前**必须先投一条同身份的普通种子消息
+        「（剧情时间已更新）」（2026-12-02 私聊时光机不生图修复）：
+        命令被宿主标 is_command ⇒ Planner 找不到 reply_target、画图插件
+        resolve_draw_message 也只认最近真实用户消息 ⇒ 私聊不发种子就既不开口
+        也不生图（「发送消息」走普通消息所以正常）。种子字段与命令完全一致
+        （我方角色账号/昵称、私聊无 group_id、turn_id 空），只内容不同；
+        collector 按精确文本跳过它，不会当假台词/提前收尾。
         """
         if await self._data_source() != "real":
             return {"ok": True, "mode": "mock"}
@@ -2893,6 +2901,28 @@ class ChatroomService:
             ledger.append_segment(thread_id, segment_id, "plot", messages)
             seq = ledger.next_delivery_seq()
             for text in command_texts:
+                # ★ 命令前先投普通种子（2026-12-02 私聊时光机不生图修复）：
+                #    /mk 命令被宿主标 is_command ⇒ 不算 Planner 的 reply_target，
+                #    画图插件 resolve_draw_message 只认最近真实用户消息 ⇒ 不开口/不生图。
+                #    用与命令完全相同的私聊身份/字段，只是内容是中性种子；
+                #    collector 按精确文本「（剧情时间已更新）」跳过，不当假台词。
+                ledger.enqueue_delivery(
+                    delivery_id=f"{segment_id}_seed{seq}",
+                    target_bot_id=str(peer.get("bot_id") or ""),
+                    content="（剧情时间已更新）",
+                    room_id=thread_id,
+                    segment_id=segment_id,
+                    sender_member_id=speaker_id,
+                    sender_platform=str(speaker.get("platform") or DEFAULT_PLATFORM),
+                    sender_account=speaker_account,
+                    sender_nickname=str(speaker.get("display_name") or ""),
+                    group_id="",
+                    group_name="",
+                    seq=seq,
+                    turn_id="",
+                    wave=0,
+                )
+                seq += 1
                 ledger.enqueue_delivery(
                     delivery_id=f"{segment_id}_d{seq}",
                     target_bot_id=str(peer.get("bot_id") or ""),

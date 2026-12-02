@@ -756,6 +756,15 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         if self._chatroom_error_task is not None:
             self._chatroom_error_task.cancel()
             self._chatroom_error_task = None
+        # ⚠️⚠️ 对象引用必须一起清（2026-12-02 事故根因）：
+        #    只 cancel task、不清 _chatroom_error_watcher / _chatroom_collector
+        #    ⇒ 热切换（mock↔real）重启时 _chatroom_start_error_watcher 的
+        #       `if self._chatroom_error_watcher is not None: return` 提前返回，
+        #       连带跳过它末尾的 _chatroom_start_collector()
+        #    ⇒ 投递 worker 在跑、回读循环却永久没了 ⇒ Bot 思考/生图了但回复
+        #       永远进不了共享账本 ⇒ 前端一直「等待中」（实测 Bot1 复现）。
+        self._chatroom_error_watcher = None
+        self._chatroom_collector = None
         if self._chatroom_collector_task is not None:
             self._chatroom_collector_task.cancel()
             self._chatroom_collector_task = None
@@ -1031,6 +1040,12 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         except Exception as exc:  # noqa: BLE001
             logger.warning("[MaiKnock][聊天室] 预热房间会话快照失败：%r", exc)
         await self._chatroom_start_error_watcher()
+        # ⚠️ 2026-12-02 解耦：回读循环**独立于错误扫描**启动。
+        #    原来它挂在 _chatroom_start_error_watcher() 末尾，而后者有两个
+        #    提前 return（已启动的幂等检查 / 定位不到实例日志目录）——任一触发
+        #    都会连累回读起不来 ⇒ Bot 思考了、回复却永远进不了账本、页面一直等待。
+        #    回读是采集主链路，不能被错误提示这种附属功能牵连。
+        await self._chatroom_start_collector()
 
     async def _chatroom_start_error_watcher(self) -> None:
         """起错误扫描循环：把宿主的 429 等硬错误捡起来，写进共享账本。
@@ -1053,7 +1068,8 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         logger.info(
             "[MaiKnock][聊天室] 错误扫描已启动（实例日志：%s）", watcher.root
         )
-        await self._chatroom_start_collector()
+        # 回读循环已由 gateway_bootstrap 独立启动，不挂在这里
+        # （error_watcher 的两个提前 return 曾连累回读不起，见 2026-12-02 事故）。
 
     async def _chatroom_start_collector(self) -> None:
         """起回读循环：把 Bot 的回复收进共享账本（S6）。

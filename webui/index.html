@@ -1986,6 +1986,7 @@
   // 不随点 Bot 而变；只有当前角色已失效时才兜底选第一个。
   function switchPeer(peerId) {
     state.currentPeerId = peerId;
+    state.peerPickedByUser = true;   // 用户手动接管选择 ⇒ loadPrivateThreads 不再自动跟随
     if (!allMyRoles().some(function (m) { return m.member_id === state.privateSpeaker; })) {
       state.privateSpeaker = allMyRoles().length ? allMyRoles()[0].member_id : "";
     }
@@ -3241,6 +3242,10 @@
     li.onclick = function () {
       if (state.privateSpeaker === member.member_id) { return; }
       state.privateSpeaker = member.member_id;
+      // 私聊对象跟着切到「这个角色最近聊过的 Bot」（2026-12-02 用户定案）；
+      // 该角色没聊过任何 Bot 时保持当前选择不变，不跳到无关对象。
+      var latestPeer = latestPeerFor(member.member_id);
+      if (latestPeer) { state.currentPeerId = latestPeer; }
       // 分隔符的日期跟「时光机」同口径（2026-12-01）：换角色 = 换一条私聊时间线
       ensureStoryOffset("private", true);
       renderMyRoles();
@@ -3472,6 +3477,13 @@
       //    直到用户手动刷新/再发一条消息（实测 bug）。
       state.privateTimeline = {};
       state.privateThreads = fresh;
+      // 首屏 bootstrap 时 private_threads 是懒加载空表，那次 latestPeerFor 拿不到数据
+      // 会回退到名单第一个。线程到达后补一次「当前角色最近聊过的 Bot」（2026-12-02）。
+      // 只在尚未自动选成功过时补，且用户手动切过 peer 就不再抢（state.peerPickedByUser）。
+      if (!state.peerPickedByUser) {
+        var firstRecent = latestPeerFor(state.privateSpeaker);
+        if (firstRecent) { state.currentPeerId = firstRecent; }
+      }
       renderPrivatePeers();
       renderPrivate();
     } catch (error) {
@@ -5231,6 +5243,29 @@
       if (t > latest) { latest = t; }
     });
     return latest;
+  }
+
+  // 「当前操作的角色最近聊过哪个 Bot」：取该角色名下所有私聊线程里最后一条消息
+  // 时刻最晚的那个 peer；没聊过返回空串（调用方保持当前选择不变）。
+  // 与 lastChatTime 同口径（HH:MM 字典序），但显式按传入角色算，不依赖 state.privateSpeaker。
+  function latestPeerFor(myRoleId) {
+    if (!myRoleId) { return ""; }
+    var bestPeer = "";
+    var bestTime = "";
+    (state.privateThreads || []).forEach(function (thread) {
+      if (thread.my_member_id !== myRoleId || !thread.peer_member_id) { return; }
+      var msgs = [];
+      (thread.segments || []).forEach(function (seg) {
+        (seg.messages || []).forEach(function (msg) { msgs.push(msg); });
+      });
+      if (!msgs.length) { return; }
+      var t = msgs[msgs.length - 1].time || "";
+      if (!bestPeer || t > bestTime) {
+        bestPeer = thread.peer_member_id;
+        bestTime = t;
+      }
+    });
+    return bestPeer;
   }
 
   // 手动刷新「私聊对象」：重新向宿主拉一次 bootstrap，只更新私聊相关的数据。
@@ -7590,10 +7625,12 @@
       state.privateTimeline = {};
       state.currentRoomId = state.rooms.length ? state.rooms[0].room_id : null;
       state.currentThreadId = state.privateThreads.length ? state.privateThreads[0].thread_id : null;
-      // 当前对方从受管 Bot 名单取（私聊列表的数据源），不再依赖线程顺序
-      state.currentPeerId = state.managedBots.length
-        ? state.managedBots[0].peer_member_id
-        : (state.privateThreads.length ? state.privateThreads[0].peer_member_id : null);
+      // 默认私聊对象 = 当前角色最近聊过的 Bot（2026-12-02 用户定案）；
+      // 没聊过才退回原来那套（受管名单第一个 / 线程第一个）。
+      state.currentPeerId = latestPeerFor(state.privateSpeaker)
+        || (state.managedBots.length
+          ? state.managedBots[0].peer_member_id
+          : (state.privateThreads.length ? state.privateThreads[0].peer_member_id : null));
 
       // 分隔符的日期跟「时光机」同口径（2026-12-01）：首屏就把两条流的剧情偏移
       // 取回来，别先闪一下现实日期。查询失败只是没偏移（退回现实日期），不挡启动。

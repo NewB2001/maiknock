@@ -1909,7 +1909,8 @@ class ChatroomLedger:
         return str(row["message_id"]) if row else None
 
     def find_recent_reply_id_by_content(
-        self, room_id: str, content: str, within_seconds: float = 60.0
+        self, room_id: str, content: str, within_seconds: float = 60.0,
+        reference_time: Optional[str] = None,
     ) -> Optional[str]:
         """找房间里**极短时间内同正文**的回复行（TTS 一条回复拆两条消息的去重）。
 
@@ -1917,20 +1918,35 @@ class ChatroomLedger:
         时间戳相同。采集器先看到哪条不定 ⇒ 不去重就会留下两个气泡、甚至
         同一个 voice_id 挂到两行（2026-11-30 用户实测）。
         只认 ``within_seconds`` 内的行：隔几十秒再说同一句是正常复述，不能合并。
+
+        ⚠️ **reference_time（2026-12-02）**：与同图去重同类的 bug —— 基准必须是
+        消息自身时刻，不能用 wall clock，否则补采历史消息时窗口整体偏移、
+        漏判同文双胞胎。传入后改用「消息时刻 ± within_seconds」对称窗口。
+        不传则沿用旧行为（兼容旧调用）。
         """
         content = str(content or "").strip()
         if not room_id or not content:
             return None
+        if reference_time:
+            try:
+                _base = time.mktime(time.strptime(str(reference_time), "%Y-%m-%d %H:%M:%S"))
+            except (TypeError, ValueError):
+                _base = time.time()
+        else:
+            _base = time.time()
         cutoff = time.strftime(
-            "%Y-%m-%d %H:%M:%S", time.localtime(time.time() - float(within_seconds))
+            "%Y-%m-%d %H:%M:%S", time.localtime(_base - float(within_seconds))
+        )
+        upper = time.strftime(
+            "%Y-%m-%d %H:%M:%S", time.localtime(_base + float(within_seconds))
         )
         with self.read() as conn:
             row = conn.execute(
                 "SELECT message_id FROM message"
                 " WHERE room_id = ? AND content = ? AND kind = 'reply'"
-                " AND created_at >= ?"
+                " AND created_at >= ? AND created_at <= ?"
                 " ORDER BY created_at DESC, rowid DESC LIMIT 1",
-                (str(room_id), content, cutoff),
+                (str(room_id), content, cutoff, upper),
             ).fetchone()
         return str(row["message_id"]) if row else None
 
@@ -2272,6 +2288,7 @@ class ChatroomLedger:
     def find_recent_same_image_reply(
         self, room_id: str, speaker_member_id: str,
         image_md5: str, created_after: str,
+        reference_time: Optional[str] = None,
     ) -> Optional[str]:
         """找同一房间、同一发言人、指定时刻之后**图片二进制相同**的回复行。
 
@@ -2283,17 +2300,40 @@ class ChatroomLedger:
         会被塞进 `seg_loose_...` 兜底段，后一条却归到正常段 ⇒ 段不同导致
         同图去重失效。改为**房间 + 发言人 + 二进制 MD5 + 时间**四重锁定，
         比段更可靠（段本身会漂移）。不跨房间、不跨人，不会串幕。
+
+        ⚠️ **reference_time（2026-12-02 老 bug 复现）**：时间窗必须以**消息自身
+        时刻**为基准，不能用当前 wall clock。reload / 补采历史消息时，消息是
+        几分钟前生成的，用「现在 - 120s」当 cutoff 会把真正的裸图排除在窗口外
+        ⇒ 同图去重失效 ⇒ 账本里裸图 + 带描述图各一行、页面两张一样的图。
+        传入消息时刻后，窗口改为以它为中心的对称区间（前后各 120s）：既能找回
+        同批次的裸图，又不会把下一幕的图误并进来。不传则沿用旧行为（兼容旧调用）。
         """
         if not (room_id and speaker_member_id and image_md5):
             return None
+        upper = ""
+        if reference_time:
+            try:
+                upper = time.strftime(
+                    "%Y-%m-%d %H:%M:%S",
+                    time.localtime(
+                        time.mktime(time.strptime(str(reference_time), "%Y-%m-%d %H:%M:%S"))
+                        + 120.0
+                    ),
+                )
+            except (TypeError, ValueError):
+                upper = ""
+        sql = (
+            "SELECT message_id, emoji_data FROM message"
+            " WHERE room_id=? AND speaker_member_id=?"
+            " AND kind='reply' AND created_at >= ? AND emoji_data != ''"
+        )
+        args: List[Any] = [str(room_id), str(speaker_member_id), str(created_after)]
+        if upper:
+            sql += " AND created_at <= ?"
+            args.append(upper)
+        sql += " ORDER BY created_at DESC, rowid DESC LIMIT 20"
         with self.read() as conn:
-            rows = conn.execute(
-                "SELECT message_id, emoji_data FROM message"
-                " WHERE room_id=? AND speaker_member_id=?"
-                " AND kind='reply' AND created_at >= ? AND emoji_data != ''"
-                " ORDER BY created_at DESC, rowid DESC LIMIT 20",
-                (str(room_id), str(speaker_member_id), str(created_after)),
-            ).fetchall()
+            rows = conn.execute(sql, args).fetchall()
         for row in rows:
             data = str(row["emoji_data"] or "")
             if "," not in data:
