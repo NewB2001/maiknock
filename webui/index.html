@@ -2004,7 +2004,7 @@
     renderPrivateTurnState();
     updateSubmitButtons();   // 切私聊对象 ⇒ 按新的一对重算禁用
     // ⚠️ 切回来时重拉线程列表（2026-11-27）：这一对的 segments 可能在切走期间
-    //    才由 collector 写进账本（比如 mk 命令的迟到回复），本地 privateThreads
+    //    才由 collector 写进账本（比如迟到回复），本地 privateThreads
     //    还是旧的 ⇒ 会显示「还没有聊天记录」。重拉一次即可（失败保留旧内容）。
     loadPrivateThreads();
   }
@@ -3696,8 +3696,8 @@
 
     var row = document.createElement("div");
     row.className = "tm-row";
-    // ⚠️ 方向下拉放在数字框前面（2026-11-27 用户要求）：前进=mk set（跳到未来），
-    //    后退=mk back（回到过去，藏掉那段时间=永久失忆）。默认前进。
+    // ⚠️ 方向下拉放在数字框前面（2026-11-27 用户要求）：前进=跳到未来，
+    //    后退=回到过去（藏掉那段时间=永久失忆）。默认前进。
     var direction = document.createElement("select");
     direction.className = "tm-direction";
     [["forward", "前进"], ["back", "后退"]].forEach(function (pair) {
@@ -3720,24 +3720,21 @@
     row.appendChild(number);
     var unit = document.createElement("select");
     unit.className = "tm-unit";
-    // ⚠️ 只保留 /mk 支持的 d/h/m/s（年/月无精确长度，已删除）；
-    //    首个空选项 ⇒ 默认「不选时间」= 发给 Bot 的正文是 /mk hi（自由脑补当前时间）。
-    var empty = document.createElement("option");
-    empty.value = "";
-    empty.textContent = "（不选）";
-    unit.appendChild(empty);
-    ["日", "时", "分", "秒"].forEach(function (item) {
+    // ★ 2026-12-03：去掉「秒」和「（不选）」选项，默认「时」。
+    //    空状态不再由单位下拉表达，只看数字框：数字空 ⇒ 整段时间组件为空（hi）。
+    ["日", "时", "分"].forEach(function (item) {
       var option = document.createElement("option");
       option.value = item;
       option.textContent = item;
+      if (item === "时") { option.selected = true; }
       unit.appendChild(option);
     });
     row.appendChild(unit);
-    // ⚠️ 锚点 = /mk now 的当前剧情时间（时光机跳时间的出发点）。
+    // ⚠️ 锚点 = 当前剧情时间（时光机跳时间的出发点）。
     //    放在单位右边，打开时光机时才拉（不去污染 bootstrap 体积）。
     var anchor = document.createElement("span");
     anchor.className = "tm-anchor muted";
-    anchor.title = "当前剧情线（/mk now 的时间）。相对时间以此为起点。";
+    anchor.title = "当前剧情线（剧情时间）。相对时间以此为起点。";
     anchor.textContent = "当前剧情线：读取中…";
     row.appendChild(anchor);
     panel.appendChild(row);
@@ -3768,18 +3765,20 @@
   }
 
   async function generatePlot(scope, numberText, unit, plotText, panel, direction) {
+    var hasNumber = String(numberText || "").trim().length > 0;
     var amount = parseInt(numberText, 10);
-    // ⚠️ 时间和剧情都可以空（2026-11-27 用户拍板）：
-    //    不选时间 ⇒ 后端拼 /mk hi；剧情空 ⇒ 命令后面不写正文，Bot 自由脑补。
-    //    只有「选了单位却没填数字」才算填错。
-    if (unit && (!amount || amount <= 0)) {
-      showError("选了时间单位就填一个大于 0 的数字；不选时间直接生成即可。");
+    // ★ 2026-12-03 新口径：单位下拉恒有值（默认「时」），**空状态只看数字框**——
+    //    数字框空 ⇒ 整段时间组件为空 ⇒ 走 hi，绝不触发 add/back/set；
+    //    数字填了但不是正数 ⇒ 才算填错。
+    if (!hasNumber) { amount = 0; unit = ""; }
+    else if (!amount || amount <= 0) {
+      showError("时间数字要填大于 0 的整数；留空就是不指定时间。");
       return;
     }
     var lines = (plotText || "").split(/\r?\n/).map(function (line) { return line.trim(); })
       .filter(function (line) { return line.length > 0; });
     // ⚠️ 私聊时光机（2026-11-27）：私聊不是真一对一，是「我 + Bot + 旁白」三人小群。
-    //    后端把剧情翻成 mk 命令投进这条私聊流，命令真执行、Bot 就着剧情说台词 ⇒
+    //    后端把剧情作为旁白投进这条私聊流，Bot 就着剧情说台词 ⇒
     //    跟私聊「发送消息」一样走 pollPrivateReal 轮询回传，不再本地插假段。
     if (scope === "private" && state.stage === "real" && state.currentPeerId) {
       var pr;
@@ -3837,7 +3836,7 @@
       clearError();
       // ⚠️ 生成成功 ⇒ 收起时光机面板（等于再点一次按钮），别让它常驻挡住聊天窗口。
       if (panel) { panel.hidden = true; state.tmOpen = null; }
-      // ⚠️ 旁白 = 翻译后的 mk 命令，投递走建轮/开阀 ⇒ Bot 会接话 ⇒
+      // ⚠️ 旁白投递走建轮/开阀 ⇒ Bot 会接话 ⇒
       //    跟「发送消息」一样起状态条、停止本轮、轮询账本、按 expected_bots 收尾。
       var room = currentRoom();
       if (room && result && result.stage === "real") {
@@ -3894,7 +3893,7 @@
     }
   }
 
-  // 读 /mk now 的当前剧情时间，显示在时光机的时间下拉框右边。
+  // 读当前剧情时间，显示在时光机的时间下拉框右边。
   // ⚠️ 按流隔离（2026-11-30）：群聊带房间、私聊带「对方 + 我方角色」，
   //    后端据此读各自的时间线账本；不带参数只会读到「未启用」（现实时间）。
   async function loadStoryAnchor(panel, scope) {
@@ -4016,7 +4015,7 @@
       + (segment.kind === "plot" ? " is-plot" : "");
     wrap.appendChild(segmentDivider(segment, index, scope));
     // ⚠️ 2026-12-02 用户拍板：时光机剧情段**永远一个气泡**（像第 4 幕那样），
-    //    不再「每个换行一个气泡」。账本里仍是一条输入一行消息（投递 /mk 命令
+    //    不再「每个换行一个气泡」。账本里仍是一条输入一行消息（投递旁白
     //    也照旧逐条），只在渲染时把本段旁白消息用 \n 拼成一条 —— 气泡 CSS
     //    已是 white-space:pre-wrap，多行自然在同一个泡里换行。
     //    非剧情段（普通台词 / Bot 回复）一律不动。
@@ -7604,8 +7603,10 @@
     document.addEventListener("keydown", function (event) {
       if (event.key === "Escape") { closeProactivePop(); }
     });
-    // 时光机面板：点面板外任意位置隐藏（2026-12-02 用户要求，和入口按钮的开关并存）
-    document.addEventListener("click", function (event) {
+    // 时光机面板：在面板外按下鼠标才隐藏（2026-12-03 修正：原 click 监听会在
+    // 「窗内按下拖选文字 → 窗外松开」时把 event.target 算成公共祖先 body，误判成点窗外）
+    // 和入口按钮的开关并存
+    document.addEventListener("mousedown", function (event) {
       if (!state.tmOpen) { return; }
       var panel = state.tmOpen === "private" ? state.tmPrivate : state.tmGroup;
       if (!panel || panel.hidden) { return; }

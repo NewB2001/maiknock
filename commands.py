@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """MaiKnock 命令参数解析 —— **纯逻辑模块**（无 IO、无宿主依赖，可离线单测）。
 
-0.2.3 把命令面砍到四条（``/mk now|add|back|set``）+ ``/mk hi``，
+0.2.3 把命令面砍到四条（时间线命令）+ 主动开口命令，
 命令参数解析是 0.2.3 改动最大的地方之一，却原先**内联在 ``plugin.py`` 里**、
 离线测不了（要 import 整个 plugin.py 就得把 maibot_sdk 一起桩起来）。
 
@@ -69,7 +69,7 @@ def parse_target_time(text: str) -> Optional[float]:
 
 
 def split_set_arg(text: str) -> Tuple[Optional[float], Optional[str]]:
-    """``/mk set`` 的参数拆分：目标时刻 + 剧情提示词。
+    """目标时刻的参数拆分：目标时刻 + 剧情提示词。
 
     支持 ``2026-11-25 09:00 剧情…`` / ``2026-11-25 剧情…`` / ``2026-11-25``。
     解析失败返回 ``(None, None)``。与抽取前 ``MaiKnockPlugin._split_set_arg`` 逐字等价。
@@ -92,7 +92,7 @@ def split_set_arg(text: str) -> Tuple[Optional[float], Optional[str]]:
 
 
 def split_time_only(text: str, anchor_story_ts: float) -> Tuple[Optional[float], Optional[str]]:
-    """``/mk set`` **只给时刻**的解析（F-02 残留修复，0.2.3 回归轮新增）。
+    """**只给时刻**的目标时刻解析（F-02 残留修复，0.2.3 回归轮新增）。
 
     ``09:00`` / ``9:00`` / ``09:00:01`` ⇒ **故事当前日**的该时刻——锚点
     ``anchor_story_ts`` 传故事当前 epoch（``state.story_now(real_now)``），

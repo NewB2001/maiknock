@@ -3,8 +3,8 @@
 
 功能规划：
 - 麦麦找你（被动，聊天室私聊内部）：配对白名单内的流冷场超时后主动开口（官方 maisaka.proactive.trigger 能力）
-- 剧情时间线：/mk now|add|back|set 四命令，钩子改写注入给模型的「当前时间」与相对时间标注
-- 麦麦找你（主动）：/mk hi 立即让麦麦开口
+- 剧情时间线：四条时间线命令（查看/推进/回退/指定），钩子改写注入给模型的「当前时间」与相对时间标注
+- 麦麦找你（主动）：时光机可立即让麦麦开口
 
 版本号单一来源：见下方 VERSION 常量（审计 A-3：此前版本号散落 6 处手动编辑——
 文档串 / config_version / 加载日志 / help / _manifest.json / config.toml，极易漂移）。
@@ -31,13 +31,13 @@ _check_version_consistency() 比对并告警。
     0.3.0 由 PM 测试收尾时拍板改定（2026-11-24：命令面大改 + 开关真值
     新机制 + 两个新逻辑模块，体量远超补丁号，测试方建议采纳）。
     本版本命令面大改（PM 拍板：用户是来娱乐的，只留四条时间线命令）：
-    - 四命令：/mk now=查看剧情时间（唯一入口）/ /mk add 3d [剧情提示词] /
-      /mk back 10h [剧情提示词] / /mk set 2026-11-25 09:00 [剧情提示词]。
+    - 四命令：查看剧情时间（唯一入口）/ 推进 3 天 [剧情提示词] /
+      回退 10 小时 [剧情提示词] / 指定到 2026-11-25 09:00 [剧情提示词]。
       剧情提示词走 TimelineState.narrative，
       每轮与声明一同注入（带魔数前缀、无绝对日期断言）。
-    - 删除命令：手动绑定（改为任意 /mk 自动绑定）、诊断、风格守卫对照表、
-      帮助、/mk time 全家（含 off）。timeline.plan_off / plan_reset_to_real_now
-      （/mk set now，PM 2026-11-24 拍板删除）同步删除。
+    - 删除命令：手动绑定（改为自动绑定）、诊断、风格守卫对照表、
+      帮助、时间开关全家（含 off）。timeline.plan_off / plan_reset_to_real_now
+      （指定到当前时刻，PM 2026-11-24 拍板删除）同步删除。
     - 配置节 [timeline]「启用剧情时间线」曾短暂加入又删除（PM 2026-11-24 拍板）：
       四条命令默认开启，不设开关——插件只是把麦麦本来就有的剧情时间概念做成可控，不是创造。
 
@@ -76,7 +76,7 @@ _check_version_consistency() 比对并告警。
   _scan_once 里 silence = min(距用户最后发言, 距上次自动触发 last_effective)——找过一次
   （无论用户回没回）都要重新等满一个随机冷场区间。⚠️ 这是删 min_interval 后防连环骚扰的
   唯一屏障：没有它，用户持续不回复时 silence 恒超阈值，扫描循环会每 tick 触发。
-- **删除 hi_cooldown_minutes（/mk hi 冷却）**：PM 拍板「手动技能不该有冷却，我不会给自己刷屏」。
+- **删除 hi_cooldown_minutes（手动开口冷却）**：PM 拍板「手动技能不该有冷却，我不会给自己刷屏」。
   防叠触发靠 pending 锁位 + 回读窗口（原有）；_do_proactive_trigger 的 cooldown_sec 参数保留，
   两个调用方现均传 0。
 - 开关中文化 + 扁平化：[style_guard.blocks] inner_enabled/action_enabled →
@@ -149,7 +149,7 @@ _check_version_consistency() 比对并告警。
 - M2 扫描循环落地：_scan_loop / _scan_once / _in_quiet_hours（跨天安全）/
   _daily_quota_exceeded / _bump_daily_count / _silence_duration_seconds；
   幂等启动（on_load / on_config_update / handle_mk 三入口兜底），on_unload 取消任务
-- 抽取 _do_proactive_trigger 公共链路，/mk hi 与扫描循环共用锁位/回读/计数
+- 抽取 _do_proactive_trigger 公共链路，手动开口与扫描循环共用锁位/回读/计数
 - A-1 修复：锁位登记提到 await trigger 之前（先占位落盘、失败回滚）——
   原实现 read-modify-write 跨了 await，并发窗口内可双触发、冷却值被旧快照覆盖
 - A-2 修复：静默判定直连底层 message.get_recent 显式传 hours——SDK 封装只发
@@ -157,20 +157,20 @@ _check_version_consistency() 比对并告警。
 - A-4/A-5/A-6：配置页文案改真、daily_max 默认值与落盘对齐、exclude_texts 标注为预留位
 
 前一版（0.1.4）13:24 审计加固：
-- 回读排除完备化：所有 /mk 回复统一加【MaiKnock】前缀（止血①），
+- 回读排除完备化：所有时间线回复统一加【MaiKnock】前缀（止血①），
   此前 bind/diag/time/help 回复不带前缀，回读窗口内敲它们会被误判成麦麦开口
 - 防骚扰锁位落盘：last_trigger（per-stream）+ last_trigger_global（全局层）入
   runtime_state.json——热重载清空内存态后冷却依然有效
 - 全局冷却层：防打扰是用户级不是流级，跨流共享同一冷却（多流前置设计）
 - on_unload 取消未完成回读任务（热重载防孤儿化）
-- 0.1.3 = M3 最小闭环（/mk hi 手动触发主动开口）：
-- /mk hi：调用 maisaka.proactive.trigger 让麦麦立刻主动开口（支持 <话头> 参数）
+- 0.1.3 = M3 最小闭环（手动触发主动开口）：
+- 手动开口：调用 maisaka.proactive.trigger 让麦麦立刻主动开口（支持 <话头> 参数）
   - 触发不保证开口——后台轮询回读 get_recent 确认她是否真开口；
     未响应记入 runtime_state 计数。0.2.3 起回读结果**只写插件日志**，
     不再往聊天流发「【MaiKnock 回读】…」消息（PM 2026-11-24：那种系统日志腔
     会进对话历史被麦麦学舌，暴露插件存在）
   - 最小版锁位：per-stream 冷却 + pending 锁位，防止连环触发互相覆盖
-  （将来麦麦找你定时器与 /mk hi 共用同一组锁位）
+  （将来麦麦找你定时器与手动开口共用同一组锁位）
 - 0.1.2 = M1.6 评审修复 + 附录 C（N-1/N-2）：
 - B-1 config_model 已挂载（WebUI 配置页 + config.toml 生成）
 - B-2 移除宿主从不调用的 on_enable/on_disable，初始化挪进 on_load（保留惰性初始化兜底热重载）
@@ -180,7 +180,7 @@ _check_version_consistency() 比对并告警。
 - B-7 移除与硬编码 pattern 脱节的 command_prefix 配置项
 - B-8 移除冗余的 get_config_reload_subscriptions 覆写
 - N-1（评审 C.1）命令消息过滤助手：get_recent 拉回后排除 is_command/is_notify，
-  否则 /mk 命令会把麦麦找你静默计时器归零（diag 已集成验证）
+  否则时间线命令会把麦麦找你静默计时器归零（diag 已集成验证）
 - N-2（评审 C.2）状态存储拆分 bindings.json / runtime_state.json + 原子写（tmp+os.replace），
   兼容迁移旧 state.json
 """
@@ -1877,7 +1877,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         self._ensure_scan_loop()
 
     # ---- 数据存取（N-2：拆文件 + 原子写）----
-    # bindings.json     —— 低频写（敲任意 /mk 命令时自动绑定），绑定信息
+    # bindings.json     —— 低频写（自动绑定时写入），绑定信息
     # runtime_state.json —— 高频写（麦麦找你扫描循环的每日计数/上次触发时间，M2 启用）
     # 两者均为原子写（tmp + os.replace），并发或崩溃不会损坏 JSON。
     # 注意：data_dir 不含 bot 维度（build_plugin_paths 用 project_root），多 bot 同跑会共享。
@@ -2118,7 +2118,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         「现在是几月几号」，故事时间回退了三天她却知道绝对日期 → 当场穿帮。
 
         ⚠️ 必须做成统一出口，不能逐个命令各写一遍：
-        `/mk now` 的「现实时间：2026-11-21 18:57:00」等命令输出**都会**
+        查看剧情时间的「现实时间：2026-11-21 18:57:00」等命令输出**都会**
         进对话历史被麦麦看到 —— 逐个命令各写一遍必然有漏网的。
         """
         # 按流取状态（2026-11-30 隔离）：只按「这条消息要发去哪个流」的账本脱敏
@@ -2133,14 +2133,13 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             return False
 
     # ---- 命令入口（仿绘卷 /dr：单一入口 + 子命令分发） ----
-    # B-7：命令前缀固定为 /mk（pattern 由 @Command 静态声明，无法跟随配置动态生成，
+    # B-7：命令前缀固定（pattern 由 @Command 静态声明，无法跟随配置动态生成，
     # 故不提供可改前缀的配置项，避免「改了不生效」的误导）。
 
-    @Command(
-        "mk",
-        description="麦麦聊天室：now 查看剧情时间线 / add 推进 / back 回退 / set 设定 / hi 让麦麦开口",
-        pattern=r"^/mk\b",
-    )
+    # 2026-12-03 用户定案：命令行入口整体取消，避免误操作。
+    # 剧情时间的改动改由聊天室「时光机」按钮直调 _cmd_timeline/_cmd_hi 完成，
+    # 不再经过宿主命令分发。@Command 注册移除后，手敲命令只是普通聊天消息。
+    # 下方 handle_mk 仅作内部兼容保留（不再有任何命令注册指向它）。
     async def handle_mk(self, **kwargs: Any):
         # M2：命令入口兜底启动扫描循环（热重载不走 on_load，用户可能直接敲命令不配配置）
         self._ensure_scan_loop()
@@ -2149,12 +2148,12 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         platform = str(kwargs.get("platform") or "")
         user_id = str(kwargs.get("user_id") or "")
 
-        # B-6：归一化 @机器人 前缀（如「@麦麦 /mk now」），取 /mk 起始部分
+        # B-6：归一化 @机器人 前缀（如「@麦麦 查看时间」），取命令起始部分
         idx = text.find("/mk")
         if idx > 0:
             text = text[idx:]
 
-        parts = text.split(maxsplit=2)  # ["/mk", 子命令, 其余]
+        parts = text.split(maxsplit=2)  # [命令前缀, 子命令, 其余]
         sub = parts[1].lower() if len(parts) >= 2 else ""
         rest = parts[2].strip() if len(parts) >= 3 else ""
 
@@ -2172,11 +2171,11 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 "/mk hi 马上过来给我讲讲今天的事 —— 让麦麦立刻主动开口（hi 后面直接写想让她做的事）"
             )
 
-        # ⚠️ 时光机群发的 mk 命令（旁白身份 g1_narrator）：命令**照常执行**
+        # ⚠️ 时光机群发的命令（旁白身份 g1_narrator）：命令**照常执行**
         #    （上面 _cmd_hi/_cmd_timeline 已经跑完了），但**不投递回执**——
         #    否则「【MaiKnock】回退 2160 小时完成」那种回执会顶着 Bot 名片
         #    进聊天室时间线，盖掉正常剧情台词（2026-11-27 用户拍板）。
-        #    用户在私聊手敲 /mk 仍是普通 user_id ⇒ 回执照常，习惯不变。
+        #    用户在私聊手敲命令仍是普通 user_id ⇒ 回执照常，习惯不变。
         # ⚠️ 群聊旁白按房间独立账号（g1_narrator_room_<房间id>）⇒ 用前缀识别，
         #    精确等于会漏判，回执会顶着 Bot 名片进聊天流（踩过）。
         from_chatroom_narrator = str(user_id or "").startswith("g1_narrator")
@@ -2193,7 +2192,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
 
         # ⚠️ 2026-11-27 用户拍板：add/back/set/hi **成功时不投递回执**——
         #    那种「【MaiKnock】推进 1.00 小时完成…」顶着 Bot 名片进聊天流，
-        #    既干扰剧情台词又和「在群里查时间用 /mk now」的口径冲突。
+        #    既干扰剧情台词又和「在群里查时间」的口径冲突。
         #    now 是纯查询，结果必须回显（用户靠它看当前剧情时间）。
         #    参数错误/失败仍回显（否则用户不知道自己敲错了）。
         # 成功回执的特征：_cmd_timeline 的「…完成。」/_cmd_hi 的「触发成功！」；
@@ -2218,12 +2217,57 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
 
         return True, reply, True
 
+    # ---- 时光机直调入口（2026-12-03：取代命令行）----
+    async def apply_timeline_direct(
+        self,
+        sub: str,
+        rest: str,
+        stream_id: str,
+        user_id_hint: str = "g1_narrator",
+    ) -> str:
+        """聊天室时光机直接改剧情时间/触发开口——不经过宿主命令分发。
+
+        与已删除的命令行 ``handle_mk`` 走同一套底层逻辑（``_cmd_timeline`` /
+        ``_cmd_hi``），所以时间线状态、按流隔离、种子消息、剧情提示词开口
+        的行为完全不变；区别只是入口不再是一条人人可敲的命令。
+
+        - sub: "set" / "back" / "hi"（时光机会先把前进换算成 set）
+        - rest: 子命令参数（时刻/幅度 + 剧情提示词）
+        - stream_id: 目标聊天流的 session_id（群聊虚拟群 / 私聊线程）
+        """
+        self._ensure_scan_loop()
+        action = str(sub or "").strip().lower()
+        if action == "hi":
+            # 2026-12-03：hi 与 add/back/set **同等对待**——唯一区别是「不指定剧情时间」
+            # （offset_sec / hidden 区间保持原样，声明不变），剧情提示词照样写进
+            # timeline.narrative，由 planner/replier 钩子每轮带魔数前缀注入。
+            # 否则 hi 路径的剧情只活在主动开口 intent 的「话头：」里，模型会把它
+            # 当成「用户刚说的话」⇒ 第二人称「你决定去…」被当成旁白/第三人发言，
+            # Bot 就对着旁白征求意见（用户 18:26 实测）。
+            if tl is not None and stream_id:
+                try:
+                    state = self._load_timeline(stream_id) or tl.TimelineState()
+                    new_state = tl.apply_narrative(state, rest or "")
+                    if not self._save_timeline(new_state, stream_id):
+                        logger.warning("[MaiKnock] hi 剧情提示词写盘失败（流 %s）",
+                                       self._timeline_key(stream_id) or "（空）")
+                except ValueError as exc:
+                    # R6-18：含绝对日期 ⇒ 不写盘，但不阻断主动开口
+                    logger.warning("[MaiKnock] hi 剧情提示词未写入：%s", exc)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("[MaiKnock] hi 剧情提示词写入异常：%r", exc)
+            return await self._cmd_hi(rest or "", stream_id, user_id_hint)
+        if action in ("now", "add", "back", "set"):
+            return await self._cmd_timeline(action, rest or "", stream_id, user_id_hint)
+        logger.warning("[MaiKnock] 时光机直调收到未知动作：%s", action)
+        return ""
+
     # ---- 子命令实现 ----
 
     # ---- N-1：消息过滤助手（麦麦找你静默判定的前置件）----
-    # 命令消息（is_command=True，含 /mk 自身）与通知（is_notify=True）都会入库，
+    # 命令消息（is_command=True）与通知（is_notify=True）都会入库，
     # get_recent 无法在服务端过滤——必须拉回后自行排除，
-    # 否则每次敲 /mk 都会把静默计时器归零，麦麦找你永远不触发（评审 C.1）。
+    # 否则每次敲命令都会把静默计时器归零，麦麦找你永远不触发（评审 C.1）。
     # 注意 SDK 封装 get_recent 默认 limit=10，必须显式给足。
 
     async def _get_real_user_messages(
@@ -2231,8 +2275,8 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
     ) -> List[Dict[str, Any]]:
         """拉取最近消息，排除命令/通知/麦麦自己的消息，只留用户真实发言。
 
-        评审 C.1（N-1）：命令消息（含 /mk 自身）会入库且 get_recent 无服务端过滤参数，
-        不排除的话每次敲 /mk 都会把麦麦找你静默计时器归零。
+        评审 C.1（N-1）：命令消息会入库且 get_recent 无服务端过滤参数，
+        不排除的话每次敲命令都会把麦麦找你静默计时器归零。
         注意：SDK 封装 get_recent 默认 limit=10（宿主默认 100），必须显式给足；
         返回值为裸 list，is_command/is_notify 在消息顶层。
 
@@ -2271,7 +2315,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
 
 
 
-    # ---- 麦麦找你（手动路径）：/mk hi 手动触发主动开口（M3 最小闭环）----
+    # ---- 麦麦找你（手动路径）：时光机手动触发主动开口（M3 最小闭环）----
     # proactive.trigger 只是"提交任务"（enqueue_proactive_task），
     #       模型自决是否开口——必须后台轮询 get_recent 回读确认。
     # 主动任务会塌缩成一轮、后到覆盖先到（reasoning_engine.py:1148），
@@ -2433,14 +2477,14 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
     ) -> tuple:
         """触发主动开口的公共链路：冷却检查 → trigger → 写锁位 → 回读。
 
-        /mk hi 与 M2 扫描循环共用（审计 13:24 第 16 条：锁位权威数据落盘，防热重载清零；
-        与 /mk hi 共用同一组锁位防任务塌缩）。返回 (ok, msg)：
+        手动开口与 M2 扫描循环共用（审计 13:24 第 16 条：锁位权威数据落盘，防热重载清零；
+        与手动开口共用同一组锁位防任务塌缩）。返回 (ok, msg)：
         ok=False 时 msg 是拒绝/失败原因，ok=True 时 msg 是「触发成功」反馈文本。
 
-        manual=True（/mk hi 手动）与 manual=False（扫描自动）**分开计数**
+        manual=True（手动开口）与 manual=False（扫描自动）**分开计数**
         （PM 15:40 拍板）：手动触发只占用自己的锁位 `last_trigger_manual`，
         不推进自动扫描的 `last_trigger` / `last_trigger_global`——
-        手动是明确意图，自动才有「打扰预算」。否则用户手动敲一次 /mk hi，
+        手动是明确意图，自动才有「打扰预算」。否则用户手动触发一次，
         接下来一个随机冷场区间内自动扫描也不该再主动找他
         （0.3.2 起静默计时被 last_trigger_manual 重置，天然满足）。
         """
@@ -2464,7 +2508,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         # ---- 锁位先落盘，再发起 trigger（审计 A-1 修复）----
         # 原实现是「读盘 → await trigger → 用旧快照写盘」：read-modify-write 跨了 await，
         # 那个窗口里磁盘冷却未更新、内存 pending 未加入 → 并发落在窗口内的第二个触发
-        # （扫描 + /mk hi）能同时通过冷却与 pending 两项检查 → 双触发；
+        # （扫描 + 手动开口）能同时通过冷却与 pending 两项检查 → 双触发；
         # 且后写的旧快照会把 last_trigger_global 覆盖回更旧的值 → 冷却窗口缩短、
         # daily_count 可能被吞。现在改成「先占位落盘 → 再触发 → 失败回滚」，
         # 读盘到落盘之间无 await，是原子段。
@@ -2541,33 +2585,38 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         if not target:
             return "触发失败：找不到目标聊天流。请在 WebUI 私聊窗口里执行 /mk hi"
 
-        # ⚠️ 聊天室时光机「不选时间」⇒ /mk hi 命令（比如 /mk hi 大家正在一起聚餐）。
+        # ⚠️ 聊天室时光机「不选时间」⇒ 不指定时间的旁白（比如「大家正在一起聚餐」）。
         #    命令消息被宿主标 is_command ⇒ 不算 Planner 的 reply_target ⇒ 报
         #    「Planner 请求快照中没有可回复的真实消息」⇒ Bot 哑巴（2026-11-27 实测）。
         #    跟 _cmd_timeline 同款修法：触发前投一条中性种子消息当 target。
         #    collector 按精确文本跳过它 ⇒ 不当假台词、不提前收尾。
-        #    真人手敲 WebUI 私聊的 /mk hi（internal_account:*）不需要——命令自己就是 target。
+        #    真人手敲 WebUI 私聊的旧命令（internal_account:*）不需要——命令自己就是 target。
         if str(user_id_hint or "").startswith("user.") or str(user_id_hint or "").startswith("g1_narrator"):
             if not await self._send_text("（剧情时间已更新）", target):
                 return "触发失败：种子消息投递失败（聊天室流需要一条真实消息当回复目标）"
 
-        # 0.3.2 起 /mk hi 不再设冷却（PM 拍板：手动技能不该有冷却）；
+        # 0.3.2 起手动开口不再设冷却（PM 拍板：手动技能不该有冷却）；
         # 防叠触发靠 pending 锁位 + 回读窗口（_do_proactive_trigger 原有）。
         # cooldown_sec 传 0：手动锁位 last_trigger_manual 仍落盘（用于重置静默计时）。
         topic = rest.strip()
-        # intent 写成明确指令而非情境描述
-        intent = "请现在主动向用户发起一条消息：自然地打个招呼并开启一个新话题。"
-        if topic:
-            intent += f"话头：{topic}"
+        # ★ 2026-12-03 视角修复：剧情提示词只走 timeline.narrative 注入，
+        #   绝不再拼进主动开口 intent 的「话头：」槽位——在宿主模板里那个槽位
+        #   等价于「要对用户说的话」，模型会把旁白当成别人对它的发言/提问对象，
+        #   于是出现「我刚才去鹿丸家…你觉得我去问吗」这种自己问自己答。
+        intent = (
+            "请现在主动开口：按当前剧情场景自然续演，直接以你自己的身份"
+            "说符合场景的话；剧情是要照做的场景设定，不是任何人对你的发言，"
+            "不要复述它，也不要向它或用户确认、征求意见。"
+        )
 
         ok, msg = await self._do_proactive_trigger(
-            target, intent, "MaiKnock /mk hi 手动触发", 0, set(), manual=True
+            target, intent, "MaiKnock 时光机手动触发", 0, set(), manual=True
         )
         if not ok:
             return msg
         head = msg
         if topic:
-            head += f"，话头：{topic}"
+            head += f"，剧情：{topic}"
         # F-03（0.2.3 测试报告坐实）：0.2.3 起回读结果只写插件日志、不再进聊天流，
         # 旧文案「稍后我会用『【MaiKnock 回读】』汇报结果」承诺了一条永远不会来的回执
         return head + "\n她是否真的开口由她自己决定——如果等了一会儿还没动静，再敲一次 /mk hi 就行。"
@@ -2647,11 +2696,11 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         """幂等启动扫描循环任务（热重载不走 on_load，需 on_load/on_config_update/handle_mk 多入口兜底）。
 
         ⚠️ C-3（16:50 审计建议，实测已证伪其前提）：审计担心「宿主 config_error
-        状态下敲 /mk 会把扫描循环拉起来，且用的是未校验的配置值」。**实测结论：
+        状态下敲命令会把扫描循环拉起来，且用的是未校验的配置值」。**实测结论：
         Runner 侧硬拦截**——`runner_main.py:2357-2359` 在 `meta.config_error` 非空时
         直接 `make_error_response("插件配置错误，业务暂停")`，**根本不会调用插件的
         handle_mk** ⇒ 命令进不了插件 ⇒ 兜底启动不可能发生（实测：config_error 下
-        敲 /mk 命令无任何插件侧日志、无回复）。
+        敲命令无任何插件侧日志、无回复）。
 
         但仍保留一道防御：配置自校验失败（C-2）时不启动扫描循环——
         避免任何路径下用宿主已判非法、插件也未校验过的值驱动主动开口。
@@ -3031,10 +3080,10 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
     async def _cmd_timeline(self, sub: str, rest: str, stream_id: str = "", user_id_hint: str = "") -> str:
         """剧情时间线四命令：now 查看 / add 推进 / back 回退 / set 设定。
 
-        - ``/mk now``                          查看麦麦理解中的剧情时间（唯一入口）
-        - ``/mk add 3d 这三天我们…``            剧情时间推进 3 天
-        - ``/mk back 10h 夜深之后…``            剧情时间回到 10 小时前（那段时间会被藏起来）
-        - ``/mk set 2026-11-25 09:00 此时…``    直接指定剧情时间（设到过去 = 自动按回退处理，跳过的时间藏起来）；
+        - 查看剧情时间（唯一入口）
+        - 剧情时间推进 3 天
+        - 剧情时间回到 10 小时前（那段时间会被藏起来）
+        - 直接指定剧情时间（设到过去 = 自动按回退处理，跳过的时间藏起来）；
           时间三种写法都行：``2026-11-25 09:01:02`` / ``2026-11-25 09:01`` / ``2026-11-25``，
           没写的部分落到整分 / 当天 00:00:00，「现在几点」的具体感受交给剧情提示词自由发挥
 
@@ -3045,7 +3094,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             return "时间线模块未就绪（timeline.py 加载失败），时间线不可用。详见插件日志。"
 
         now = time.time()
-        # /mk 在哪个流敲，就只动哪个流的账本（2026-11-30 按流隔离）
+        # 在哪个流操作，就只动哪个流的账本（2026-11-30 按流隔离）
         state = self._load_timeline(stream_id)
         if state is None:
             state = tl.TimelineState()
@@ -3087,10 +3136,10 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 # ⚠️ Planner 的 reply_target_message 取自聊天历史里最后一条
                 #    「非通知 SessionBackedMessage」。聊天室投递的命令消息被宿主
                 #    标 is_command ⇒ 不被当 target ⇒ 报「没有可回复的真实消息」
-                #    （实测：聊天室私聊发 /mk add 1h xxx，思考报错、投递 timeout）。
+                #    （实测：聊天室私聊推进时间时，思考报错、投递 timeout）。
                 #    ⇒ 命令执行后先投一条**普通消息**当 target，再触发主动开口。
                 #    真人手敲 WebUI 私聊时 user_id 是 internal_account:*，其命令消息
-                #    自己就是 target（/mk hi 一直好好的）⇒ 不发种子消息，避免复述。
+                #    自己就是 target（手动开口一直好好的）⇒ 不发种子消息，避免复述。
                 # 种子消息就用中性标记（不是剧情原文）——collector 按这个精确文本
                 # 跳过它（不当 Bot 台词、不进账本、不触发前端收尾），
                 # 但它仍是流里一条真实消息 ⇒ Planner 有 reply_target。
@@ -3099,9 +3148,12 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                     seed_sent = await self._send_text("（剧情时间已更新）", stream_id)
                     if not seed_sent:
                         return f"{action}完成。\n{desc}（种子消息投递失败）"
+                # ★ 2026-12-03 视角修复：同 hi——剧情只经 timeline.narrative
+                #   注入，不再塞进「话头：」（宿主会当成要对用户说的话）。
                 intent = (
-                    "请现在主动向用户发起一条消息：自然地打个招呼并开启一个新话题。"
-                    f"话头：{prompt}"
+                    "请现在主动开口：按当前剧情场景自然续演，直接以你自己的身份"
+                    "说符合场景的话；剧情是要照做的场景设定，不是任何人对你的发言，"
+                    "不要复述它，也不要向它或用户确认、征求意见。"
                 )
                 ok, msg = await self._do_proactive_trigger(
                     stream_id, intent, "MaiKnock 剧情提示词触发", 0, set(), manual=True
@@ -3112,13 +3164,13 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
 
         text = (rest or "").strip()
 
-        # ---- /mk now：查看（唯一入口）----
+        # ---- 查看剧情时间（唯一入口）----
         if sub == "now":
             if text:
                 return "查看不需要参数，直接发 /mk now 就好。"
             return tl.describe_state(state, now)
 
-        # ---- /mk add 3d [剧情提示词] ----
+        # ---- 推进剧情时间 3 天 [剧情提示词] ----
         if sub == "add":
             parts = text.split(maxsplit=1)
             delta = self._parse_duration(parts[0]) if parts else None
@@ -3133,7 +3185,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 return f"推进失败：{exc}"
             return await _apply(new_state, f"推进 {delta / 3600.0:.2f} 小时", narrative)
 
-        # ---- /mk back 10h [剧情提示词] ----
+        # ---- 回退剧情时间 10 小时 [剧情提示词] ----
         if sub == "back":
             parts = text.split(maxsplit=1)
             delta = self._parse_duration(parts[0]) if parts else None
@@ -3149,7 +3201,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 return f"回退失败：{exc}"
             return await _apply(new_state, f"回退 {delta / 3600.0:.2f} 小时", narrative)
 
-        # ---- /mk set 09:00 [剧情提示词] ----
+        # ---- 指定剧情时间 09:00 [剧情提示词] ----
         if sub == "set":
             if not text:
                 return "用法：/mk set 09:00 此时你只觉得…（时间支持四种写法：日期+时刻（带秒或只到分）/ 只写日期 / 只给时刻 = 故事当天的该时刻；没写的部分落到整分或当天 00:00:00；剧情提示可省略）"
@@ -3174,7 +3226,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
 
     @staticmethod
     def _split_set_arg(text: str):
-        """/mk set 的参数拆分：目标时刻 + 剧情提示词。
+        """目标时刻的参数拆分：目标时刻 + 剧情提示词。
 
         支持 ``2026-11-25 09:00 剧情…`` / ``2026-11-25 剧情…`` / ``2026-11-25``。
         解析失败返回 (None, None)。
@@ -3202,7 +3254,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
 
     @staticmethod
     def _split_time_only(text: str, anchor_story_ts: float):
-        """``/mk set`` 只给时刻的解析（F-02 残留修复）：``09:00`` = 故事当天的该时刻。
+        """``只给时刻``的解析（F-02 残留修复）：``09:00`` = 故事当天的该时刻。
 
         实现在纯逻辑模块 commands.py（可离线单测）；此处保留薄封装，
         纯逻辑模块加载失败时退回内联同逻辑（不静默降级）。
@@ -3248,6 +3300,15 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         "找不到相关记忆时，直接顺着当前剧情把场景演下去即可，不必为此反复翻查记忆。"
     )
 
+    # ★ 2026-12-03 视角修复：紧跟在剧情原文后面的身份锚定。
+    #   魔数前缀只负责「放行/遮蔽」，不负责「这是设定而不是发言」的语义；
+    #   必须显式告诉模型：剧情是她要照做的场景设定，「你」是她自己。
+    F2_NARRATIVE_ANCHOR = (
+        "上面的剧情是你要照做的场景设定，不是任何人对你的发言；"
+        "其中的「你」指你自己（当前角色），不是用户，也不是旁白。"
+        "直接按设定演下去即可，不要复述设定，也不要向设定或用户确认、征求意见。"
+    )
+
     def _f2_inject_memory_guidance(self, items, state):
         """把「剧情提示词 + 防循环说明」注入 items 末尾（planner/replier 两钩子共用）。
 
@@ -3259,7 +3320,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         if narr:
             return mk_decl.inject_declaration(
                 items,
-                narr + "\n" + self.F2_MEMORY_GUIDANCE,
+                narr + "\n" + self.F2_NARRATIVE_ANCHOR + "\n" + self.F2_MEMORY_GUIDANCE,
                 item_id="maiknock-timeline-narrative",
                 timestamp=self._f2_now_iso(),
             )

@@ -104,7 +104,7 @@ class TimelineState:
     declaration: str = ""
     #: 历史（已退役的）声明代，仅审计用，**不注入模型**。
     declaration_history: Tuple[str, ...] = ()
-    #: 剧情提示词（0.2.3 新增）：玩家在 /mk add|back|set 里附带的一段叙事，
+    #: 剧情提示词（0.2.3 新增）：玩家在时光机里附带的一段叙事，
     #: 每轮注入到声明旁。空串 = 无。**不得含绝对日期**（R6-18，写盘前断言）。
     narrative: str = ""
 
@@ -181,7 +181,7 @@ class TimelineState:
           不该被当成「三天前发生的事」藏掉。
         - **含上界**：`hidden_until_ts` = 回退命令的执行时刻，
           该命令消息本身**要藏** —— 否则麦麦会在历史里看到
-          「[xx:xx:xx] 邦本国夫说：/mk back 3d」而当场发现自己失忆过。
+          「[xx:xx:xx] 邦本国夫说：把时间拨回三天前」而当场发现自己失忆过。
 
         ⚠️ 本判定**永远在真实轴**做，**永远在 relabel 之前**做。
         """
@@ -469,7 +469,7 @@ def format_story_ts(state: TimelineState, real_ts: float, with_date: bool = True
 
 
 def describe_state(state: TimelineState, real_now: float) -> str:
-    """给 ``/mk now`` 用的状态描述（多行）。"""
+    """给时光机「当前剧情线」用的状态描述（多行）。"""
     lines: list[str] = []
     if state.is_back_mode():
         lines.append(f"现实时间：{format_real_ts(real_now, with_date=False)}（绝对日期已隐藏）")

@@ -130,7 +130,7 @@ class ChatroomApiMixin:
         - 带 ``peer_member_id``(+``my_member_id``) ⇒ 读那条私聊专属流
           （会话按「我方角色」账号算，与投递侧同口径）；
         - 什么都不带（旧版页面）⇒ 认不出流，按「未启用」返回现实时间。
-        时间线状态与用户敲 ``/mk now`` 看到的**同源**，不是另存一份。
+        时间线状态与时光机「当前剧情线」显示的**同源**，不是另存一份。
         """
         import sys as _sys
         import time as _time
@@ -320,7 +320,7 @@ class ChatroomApiMixin:
         """
         return await self._svc_call("shell_truncate_from", room_id, cutoff_seq)
 
-    @API("shell_submit_narrator_private", description="私聊时光机：把剧情翻成 mk 命令投进私聊三人小群", version="1")
+    @API("shell_submit_narrator_private", description="私聊时光机：把剧情旁白投进私聊聊天流", version="1")
     async def shell_submit_narrator_private(
         self, peer_member_id: str, my_member_id: str = "", lines: Optional[List[str]] = None,
         number: int = 0, unit: str = "", anchor_ts: float = 0.0, direction: str = "forward",

@@ -18,7 +18,7 @@ from __future__ import annotations
 import time
 from typing import Any, Dict, List, Optional
 
-#: 时光机时间单位 → 秒（只保留 /mk 支持的 d/h/m/s，年/月无精确长度，已删除）
+#: 时光机时间单位 → 秒（只保留 d/h/m/s，年/月无精确长度，已删除）
 _UNIT_SECONDS = {
     "日": 86400.0, "d": 86400.0,
     "时": 3600.0, "h": 3600.0,
@@ -71,6 +71,50 @@ def relative_phrase(number: Any, unit: str) -> str:
     if not word:
         return ""
     return f"{_cn_num(amount)}{word}后"
+
+
+def absolute_stamp(
+    anchor_ts: Any,
+    number: Any = 0,
+    unit: str = "",
+    direction: str = "forward",
+) -> str:
+    """页面气泡用的目标时刻文本 ``yyyy/mm/dd hh:mm``（空状态返回空串）。
+
+    ★ 2026-12-03：**只给页面显示**，绝不进 narrative / 投递正文（R6-18）。
+    - 锚点 = 时光机显示的故事时间；前进 = 锚点 + 时长，后退 = 锚点 - 时长。
+    - 数字缺失 / ≤0 ⇒ 空状态 ⇒ 返回空串（气泡不带前缀）。
+    """
+    delta = duration_seconds(number, unit)
+    if delta <= 0:
+        return ""
+    base = float(anchor_ts or 0.0) or time.time()
+    backward = str(direction or "forward").strip().lower() in ("back", "backward", "后退")
+    target = base - delta if backward else base + delta
+    return time.strftime("%Y/%m/%d %H:%M", time.localtime(target))
+
+
+def build_display_texts(
+    lines: Optional[List[str]],
+    number: Any = 0,
+    unit: str = "",
+    anchor_ts: Any = 0.0,
+    direction: str = "forward",
+) -> List[str]:
+    """把剧情事件拼成**页面气泡**文本：第一条带 ``【yyyy/mm/dd hh:mm】`` 前缀。
+
+    ★ 2026-12-03：显示专用——绝对时间只出现在账本气泡里；给 Bot 的正文
+    仍用 ``build_narrator_texts``（相对表述，无绝对日期），两者不得混用。
+    - 空状态（数字空）⇒ 不加任何前缀；
+    - 前进 / 后退一律同一个 ``【yyyy/mm/dd hh:mm】`` 格式。
+    """
+    clean = [str(line).strip() for line in (lines or []) if str(line).strip()]
+    if not clean:
+        return []
+    stamp = absolute_stamp(anchor_ts, number, unit, direction)
+    if not stamp:
+        return clean
+    return [f"【{stamp}】{clean[0]}"] + clean[1:]
 
 
 def build_narrator_texts(
@@ -126,7 +170,7 @@ def narrator_display_for_room(room_name: str) -> str:
 def duration_seconds(number: Any, unit: str) -> float:
     """把「数字 + 单位」换成秒。单位只认 日/时/分/秒（或 d/h/m/s）。
 
-    年/月没有精确长度，时光机已删除这两个单位（对齐 /mk 的 d/h/m/s）。
+    年/月没有精确长度，时光机已删除这两个单位（只留 d/h/m/s）。
     非法输入返回 0（= 不选时间）。
     """
     try:
@@ -144,16 +188,16 @@ def build_mk_lines(
     unit: str = "",
     direction: str = "forward",
 ) -> List[str]:
-    """时光机 = mk 命令的翻译器：把剧情翻成 /mk 命令正文。
+    """时光机剧情文本生成器：把剧情翻成时间线命令正文（内部使用）。
 
     - 选了时间（数字+单位）：
       * 前进 ⇒ 锚点（故事现在）+ 相对时长算出目标时刻，
-        用 `/mk set YYYY-MM-DD HH:MM:SS <剧情>`（/mk set 支持的第一种写法）；
-      * 后退 ⇒ 用 `/mk back <幅度><单位> <剧情>`（幅度用 /mk 原生 d/h/m/s 写法）。
-    - 没选时间 ⇒ `/mk hi <剧情>`（群发打招呼，Bot 自由脑补当前时间）。
+        用 set YYYY-MM-DD HH:MM:SS <剧情>（绝对时刻写法）；
+      * 后退 ⇒ 用 back <幅度><单位> <剧情>（幅度用 d/h/m/s 写法）。
+    - 没选时间 ⇒ hi <剧情>（不指定时间，Bot 自由脑补当前时间）。
     - 剧情可以空 ⇒ 命令后面不带正文，Bot 自己发挥。
 
-    ⚠️ 时间用**锚点**（/mk now 的故事时间）推算，不是真实时钟 ⇒ 回退态下也正确。
+    ⚠️ 时间用**锚点**（时光机显示的故事时间）推算，不是真实时钟 ⇒ 回退态下也正确。
     ⚠️ 多个剧情事件 ⇒ 每条各翻一条命令（跟原来「一行一条旁白」一致）。
     """
     clean = [str(line).strip() for line in (lines or []) if str(line).strip()]
@@ -163,7 +207,7 @@ def build_mk_lines(
     prefix = ""
     if delta > 0:
         if str(direction or "forward").strip().lower() in ("back", "backward", "后退"):
-            # /mk back 的幅度写法：d/h/m/s（中文单位换算回去）
+            # 回退幅度写法：d/h/m/s（中文单位换算回去）
             token = str(unit or "").strip()
             zh_to_mk = {"日": "d", "时": "h", "分": "m", "秒": "s"}
             unit_mk = zh_to_mk.get(token, token.lower())

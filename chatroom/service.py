@@ -1759,6 +1759,21 @@ class ChatroomService:
                         if item not in aliases:
                             aliases.append(item)
                     alias_errors.extend(errs)
+
+                # ★ 2026-12-03 修复「删完又被写回」：先走宿主 DELETE API 清内存缓存。
+                #    旧顺序是先 forget_account_all() 直连删库、后调 API —— 等 API
+                #    到时库里会话已没 ⇒ 宿主 404 当幂等跳过 ⇒ chat_manager 内存没清
+                #    ⇒ 300 秒定时全量写回把删除整批覆盖（19:03 删、19:06 复活的实测）。
+                #    改为「API 先（库里还有会话 ⇒ 真删 + 清内存）、直删后（幂等补
+                #    记忆库/身份/残留表）」。失败如实上报，不静默。
+                def _delete_host_session() -> Dict[str, Any]:
+                    return self._delete_host_sessions_with_fallback(
+                        workspace=Path(workspace), sessions=[session_id],
+                        bot_ids=[str(b.get("bot_id") or "") for b in bots],
+                        bot_dirs=bot_dirs,
+                    )
+                host_result = _delete_host_session()
+
                 res = forget.forget_account_all(
                     workspace=Path(workspace), bot_dirs=bot_dirs,
                     person_id=person_id, user_id=account, session_id=session_id,
@@ -1772,6 +1787,9 @@ class ChatroomService:
                 res["timeline"] = cleanup_mod.forget_timelines(
                     bot_dirs=bot_dirs, sessions=[session_id]
                 )
+                # ★ 2026-12-03：宿主会话删除结果并进报告（顺序已提前到 _do 开头，
+                #    保证 API 先清内存、后直连补删；详见 _delete_host_session 注释）
+                res["host_session"] = host_result
                 return res
 
             if ledger is not None and hasattr(ledger, "run"):
@@ -1779,22 +1797,8 @@ class ChatroomService:
             else:
                 report = _do()   # 兜底：无账本时同步跑（离线场景）
 
-            # ③ 宿主聊天流本身（2026-11-30 补缺口）：forget.py 只清记忆/名片，
-            #    不删 chat_sessions ⇒ 会话还在，重建同名角色（账号相同）就直接
-            #    接上旧流。必须走宿主的 DELETE API（它会清 chat_manager 内存缓存，
-            #    直删库会被 300 秒定时保存写回来）。失败如实上报，不静默。
-            def _delete_host_session() -> Dict[str, Any]:
-                return self._delete_host_sessions_with_fallback(
-                    workspace=Path(workspace), sessions=[session_id],
-                    bot_ids=[str(b.get("bot_id") or "") for b in bots],
-                    bot_dirs=bot_dirs,
-                )
-
-            if ledger is not None and hasattr(ledger, "run"):
-                host_result = await ledger.run(_delete_host_session)
-            else:
-                host_result = _delete_host_session()   # 离线兜底
-            report["host_session"] = host_result
+            # ③ 宿主聊天流本身已在 _do() 内先于直连删库处理（2026-12-03 顺序修复）。
+            host_result = report.get("host_session") or {"ok": False, "errors": ["宿主删除结果缺失"]}
             # runtime_state 里按会话记的冷却键随私聊会话一起清（防孤儿；失败不挡删除）
             try:
                 self._plugin.prune_runtime_sessions([session_id])
@@ -2737,7 +2741,7 @@ class ChatroomService:
         :param mention_name_of: 可选，按 member_id 取显示名的函数
         :param deliver_texts: 段里展示原文、投递给 Bot 的正文（时光机=mk 命令）
         :param seed_text: 可选，每条命令**之前**先排一条同身份的普通消息，
-             给 Planner 当 reply_target（2026-11-27：/mk 命令被标 is_command，
+             给 Planner 当 reply_target（2026-11-27：命令被标 is_command，
              Planner 找不到真实消息 ⇒「没有可回复的真实消息」⇒ Bot 哑巴）。
              种子走同一条 gateway（带 group_id）⇒ 进群聊流，不像 ctx.send.text 进私聊流。
         :returns: 排阵/建轮结果（seed / turn_id / expected_bots / waves ...）
@@ -2817,7 +2821,7 @@ class ChatroomService:
                 img_starts.append(running)
                 running += len(line.get("image_pairs") or [])
             for index, line in enumerate(lines):
-                # ⚠️ 时光机：段里展示剧情原文，递给 Bot 的却是拼好的 mk 命令
+                # ⚠️ 时光机：段里展示剧情原文，递给 Bot 的却是拼好的时间线命令
                 #    （deliver_texts 由调用方给；台词入口不给 ⇒ 沿用 line["text"]）。
                 body = str(deliver_texts[index]) if deliver_texts and index < len(deliver_texts) else line["text"]
                 # ⚠️ 群聊时光机：命令被宿主标 is_command ⇒ 不算 Planner 的 reply_target
@@ -3027,7 +3031,7 @@ class ChatroomService:
         anchor_ts: float = 0.0,
         direction: str = "forward",
     ) -> Dict[str, Any]:
-        """私聊时光机：把剧情翻成 mk 命令，投进「我 × 对方 Bot」那条专属私聊流。
+        """私聊时光机：把剧情旁白投进「我 × 对方 Bot」那条专属私聊流。
 
         2026-12-01 用户定案：**私聊不产生旁白身份**——旁白台词直接以
         「我的角色」身份发给麦麦（账号、昵称都是我方角色）。
@@ -3035,11 +3039,11 @@ class ChatroomService:
         昵称标记聊天流 ⇒ 私聊流被改名成「剧情旁白」（实测 chat_sessions
         user_nickname 被污染），已改回我方角色昵称。
         命令正文由 narrator.build_mk_lines 拼好；走普通私聊投递（不带 @、
-        不建 turn，与私聊 mk 命令同款）⇒ Bot 收到命令、真执行、就着剧情说
+        不建 turn，与私聊旁白同款）⇒ Bot 收到旁白、就着剧情说
         台词，台词由 collector 收回这条私聊线程。账本时间线上的剧情段仍按
         kind=narrator 展示（纯页面显示，不进宿主）。
 
-        ⚠️ 每条 /mk 命令**之前**必须先投一条同身份的普通种子消息
+        ⚠️ 每条命令**之前**必须先投一条同身份的普通种子消息
         「（剧情时间已更新）」（2026-12-02 私聊时光机不生图修复）：
         命令被宿主标 is_command ⇒ Planner 找不到 reply_target、画图插件
         resolve_draw_message 也只认最近真实用户消息 ⇒ 私聊不发种子就既不开口
@@ -3068,7 +3072,11 @@ class ChatroomService:
         clean_lines = [str(x).strip() for x in (lines or []) if str(x).strip()]
         anchor = float(anchor_ts or 0.0) or time.time()
         command_texts = narrator.build_mk_lines(clean_lines, anchor, number, unit, direction)
-        display_texts = narrator.build_narrator_texts(clean_lines, number, unit) or [""]
+        # ★ 2026-12-03：气泡显示加绝对时间前缀（【yyyy/mm/dd hh:mm】，空状态无前缀）；
+        #    投递正文仍走 build_mk_lines（无绝对日期，R6-18），两者不得混用。
+        display_texts = narrator.build_display_texts(
+            clean_lines, number, unit, anchor, direction
+        ) or [""]
         narrator_member = dict(NARRATOR)
 
         thread_id = f"private_{peer_member_id}_{speaker_id}"
@@ -3087,59 +3095,74 @@ class ChatroomService:
             for index, text in enumerate(display_texts)
         ]
 
+        # ★ 2026-12-03 硬隔离：私聊时光机剧情不再以「我的角色」身份进聊天流。
+        #    改时间 + 写 narrative + 主动开口全交给插件内部直调，
+        #    聊天流里 Bot 只看得到中性种子「（剧情时间已更新）」当回复落点。
+        #
+        # ★ 2026-12-03 二次修复（吞消息 / 串幕）：采集器有硬门槛——账本里没有
+        #    state=delivered 的投递就**根本不读那条流**。上一轮把 enqueue_delivery
+        #    整段删掉后，剧情段只剩账本行、没有投递 ⇒ Bot 就着剧情说的回复滞留在
+        #    宿主里，要等下一条普通消息登记投递才被扫出来；那时已找不到归属投递，
+        #    被 ensure_open_segment 塞进 loose 段（页面显示成第 3 幕）。
+        #    ⇒ 补登一条**静默投递**：只为打开采集门槛 + 给回复一个归属锚点
+        #    （segment_id 指向剧情段 ⇒ 回复挂回第 1 幕）。内容沿用中性种子文本，
+        #    collector 按精确文本跳过，不会显示成假台词；紧接着 claim 成 delivered，
+        #    worker 只领 pending ⇒ 不会真的再发一遍种子（插件已直发过）。
+        target_bot_id = str(peer.get("bot_id") or "")
+
         def _do() -> int:
+            # ★ 2026-12-03 硬隔离：剧情原文只写进账本「页面时间线」展示，
+            #   **不再作为「我的角色」发言投递进宿主私聊流**——
+            #   否则 Bot 会把第二人称剧情（「你对佐助…」）当成用户本人说的话，
+            #   产生人称视角错乱。对话流里 Bot 只看得到插件即时投的中性种子，
+            #   剧情本身走 timeline.narrative 每轮注入 + 主动开口 intent。
             ledger.append_segment(thread_id, segment_id, "plot", messages)
             seq = ledger.next_delivery_seq()
-            for text in command_texts:
-                # ★ 命令前先投普通种子（2026-12-02 私聊时光机不生图修复）：
-                #    /mk 命令被宿主标 is_command ⇒ 不算 Planner 的 reply_target，
-                #    画图插件 resolve_draw_message 只认最近真实用户消息 ⇒ 不开口/不生图。
-                #    用与命令完全相同的私聊身份/字段，只是内容是中性种子；
-                #    collector 按精确文本「（剧情时间已更新）」跳过，不当假台词。
-                ledger.enqueue_delivery(
-                    delivery_id=f"{segment_id}_seed{seq}",
-                    target_bot_id=str(peer.get("bot_id") or ""),
-                    content="（剧情时间已更新）",
-                    room_id=thread_id,
-                    segment_id=segment_id,
-                    sender_member_id=speaker_id,
-                    sender_platform=str(speaker.get("platform") or DEFAULT_PLATFORM),
-                    sender_account=speaker_account,
-                    sender_nickname=str(speaker.get("display_name") or ""),
-                    group_id="",
-                    group_name="",
-                    seq=seq,
-                    turn_id="",
-                    wave=0,
-                )
-                seq += 1
-                ledger.enqueue_delivery(
-                    delivery_id=f"{segment_id}_d{seq}",
-                    target_bot_id=str(peer.get("bot_id") or ""),
-                    content=text,
-                    room_id=thread_id,
-                    segment_id=segment_id,
-                    # 借我的角色账号进流（session 才能对上当前私聊线程）。
-                    # ⚠️ 昵称也必须是我方角色（2026-12-01 用户定案：私聊不亮旁白身份）——
-                    #    worker 把 sender_nickname 原样交宿主，宿主按最后发言者昵称
-                    #    标记聊天流 ⇒ 写「剧情旁白」会把整条私聊流改名（实测踩过）。
-                    sender_member_id=speaker_id,
-                    sender_platform=str(speaker.get("platform") or DEFAULT_PLATFORM),
-                    sender_account=speaker_account,
-                    sender_nickname=str(speaker.get("display_name") or ""),
-                    group_id="",
-                    group_name="",
-                    seq=seq,
-                    turn_id="",
-                    wave=0,
-                )
-                seq += 1
-            return len(command_texts)
+            delivery_id = f"{segment_id}_d{seq}"
+            ledger.enqueue_delivery(
+                delivery_id=delivery_id,
+                target_bot_id=target_bot_id,
+                content="（剧情时间已更新）",
+                room_id=thread_id,
+                segment_id=segment_id,
+                sender_member_id=speaker_id,
+                sender_platform=str(speaker.get("platform") or DEFAULT_PLATFORM),
+                sender_account=speaker_account,
+                sender_nickname=str(speaker.get("display_name") or ""),
+                group_id="",
+                group_name="",
+                seq=seq,
+                turn_id="",
+                wave=0,
+            )
+            # worker 只领 pending ⇒ 标成 delivered 后不会重发种子；
+            # 采集器的 pending_collect_targets 正好认 delivered。
+            ledger.claim_delivery(delivery_id, target_bot_id)
+            return 0
 
         try:
             queued = await ledger.run(_do)
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": f"写私聊旁白投递失败：{exc}"}
+
+        # 门槛先开好，再让插件改时间/触发主动开口——Bot 的回复才有采集开关和归属。
+        plugin = self._plugin
+        if plugin is not None and hasattr(plugin, "apply_timeline_direct"):
+            for cmd in command_texts:
+                sub, rest = self._split_mk_for_direct(cmd, keep_narrative=True)
+                if not sub:
+                    continue
+                try:
+                    # 用 g1_narrator 前缀 hint：让插件 _apply/_cmd_hi 先即时投一条
+                    # 中性种子「（剧情时间已更新）」当 Planner 回复落点，再主动开口；
+                    # 种子用插件系统身份投递（不是「我的角色」），剧情只走 narrative。
+                    await plugin.apply_timeline_direct(
+                        sub, rest, session_id, "g1_narrator_private"
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("[聊天室] 私聊时光机直调改时间失败（%s）：%r", sub, exc)
+        else:
+            logger.warning("[聊天室] 插件无 apply_timeline_direct，私聊时光机时间变更未生效")
         return {
             "ok": True,
             "stage": "real",
@@ -3152,7 +3175,6 @@ class ChatroomService:
             "segment_id": segment_id,
             "queued": queued,
             "texts": display_texts,
-            "commands": command_texts,
         }
 
     async def shell_submit_narrator_private(
@@ -3187,15 +3209,53 @@ class ChatroomService:
         用户写什么旁白就说什么（不生成精妙叙事）。
 
         mock 模式：返回 ok，由前端本地插剧情段（壳阶段一直这么演）。
-        real 模式：**时光机 = mk 命令在聊天室里的翻译器**（2026-11-27 用户拍板）——
-        段里展示的仍是用户写的剧情，但**投递给 Bot 的正文是拼好的 mk 命令**：
-        选时间 ⇒ `/mk set <锚点+相对时长算出时刻> <剧情>`；不选 ⇒ `/mk hi <剧情>`。
+        real 模式：**时光机 = 时间线在聊天室里的图形入口**（2026-11-27 用户拍板）——
+        段里展示的仍是用户写的剧情，但**投递给 Bot 的正文是拼好的时间线命令**：
+        选时间 ⇒ set <锚点+相对时长算出时刻> <剧情>；不选 ⇒ hi <剧情>。
         命令会被宿主真实执行（改剧情时间），回执由插件侧按旁白身份静默；
         Bot 照常接话。接话机制与「发送消息」完全同一套。
         """
         if await self._data_source() != "real":
             return {"ok": True, "mode": "mock"}
         return await self._real_submit_narrator(room_id, lines, number, unit, anchor_ts, direction)
+
+    @staticmethod
+    def _split_mk_for_direct(cmd: str, keep_narrative: bool = False) -> Tuple[str, str]:
+        """把 build_mk_lines 产出的命令文本拆成 (sub, rest)。
+
+        - keep_narrative=False（默认，群聊）：只留时刻/幅度，丢掉剧情；
+          群聊剧情原文由投递链作为旁白消息进流，不重复写 narrative。
+        - keep_narrative=True（私聊，2026-12-03 硬隔离）：保留「时刻+剧情」，
+          让 apply_timeline_direct 把剧情写进 timeline.narrative，由 hook
+          每轮注入 planner/replier（带魔数前缀，Bot 知道是剧情设定）。
+          剧情不再以「我的角色发言」进聊天流 ⇒ 杜绝人称视角错乱。
+        """
+        import re as _re
+        body = str(cmd or "").strip()
+        if not body.startswith("/mk "):
+            return "", ""
+        body = body[4:].strip()
+        sub, _, tail = body.partition(" ")
+        tail = tail.strip()
+        if sub == "set":
+            m = _re.match(r"^\d{4}-\d{2}-\d{2}(?:\s+\d{2}:\d{2}(?::\d{2})?)?", tail)
+            if not m:
+                return sub, ""
+            token = m.group(0)
+            if keep_narrative:
+                return sub, f"{token} {tail[m.end():].strip()}".strip()
+            return sub, token
+        if sub == "back":
+            m = _re.match(r"^\d+(?:\.\d+)?[dhms]", tail)
+            if not m:
+                return sub, ""
+            token = m.group(0)
+            if keep_narrative:
+                return sub, f"{token} {tail[m.end():].strip()}".strip()
+            return sub, token
+        if sub == "hi":
+            return sub, (tail if keep_narrative else "")
+        return sub, tail
 
     async def _real_submit_narrator(
         self,
@@ -3216,15 +3276,25 @@ class ChatroomService:
         bots = await self._room_bot_members(room)
         if not bots:
             return {"ok": False, "error": "这个房间里还没有麦麦 Bot，先加一个"}
-        # ⚠️ 时光机 = mk 命令翻译器：页面时间线展示用户写的剧情原文，
-        #    但投递给 Bot 的正文是拼好的 /mk 命令（会被宿主真实执行）。
+        # 2026-12-03 用户定案：命令行入口整体取消（防误操作）。
+        #    时光机不再投递命令给 Bot 执行，改成：
+        #    ① 直接调插件内部函数改剧情时间（走当前 Bot 的流，账本内只有一个 Bot）
+        #    ② 投递给 Bot 的正文换回剧情原文（普通消息，不再带命令前缀）
+        #    页面时间线展示、剧情接话机制完全不变。
         texts = narrator.build_narrator_texts(lines, number, unit)
-        # 剧情可以空（用户懒得写 ⇒ Bot 自由脑补）⇒ 命令照发
+        # 剧情可以空（用户懒得写 ⇒ Bot 自由脑补）⇒ 时间照改
         clean_lines = [str(x).strip() for x in (lines or []) if str(x).strip()]
         if not texts:
-            texts = [""]   # 段里留一条空行占位，与命令条数对齐
-        # 锚点缺失时用真实时间兜底（时光机前端总会传 /mk now 的 story_ts）
+            texts = [""]   # 段里留一条空行占位，与投递条数对齐
+        # 锚点缺失时用真实时间兜底（时光机前端总会传 story_ts）
         anchor = float(anchor_ts or 0.0) or time.time()
+        # ★ 2026-12-03：账本气泡专用（带【yyyy/mm/dd hh:mm】前缀，空状态无前缀）。
+        #    条数与 texts 严格一致；投递正文仍用 texts（无绝对日期，R6-18）。
+        display_texts = narrator.build_display_texts(
+            clean_lines, number, unit, anchor, direction
+        ) or [""]
+        # 仍用 build_mk_lines 复用「前进→set 绝对时刻 / 后退→back / 不选→hi」的换算，
+        # 但产出的命令文本只用来解析出 (sub, rest)，不再投递给宿主执行。
         command_texts = narrator.build_mk_lines(clean_lines, anchor, number, unit, direction)
 
         # ⚠️ 群聊旁白按房间独立身份（2026-11-27 用户拍板）：每个虚拟群一个账号
@@ -3246,8 +3316,28 @@ class ChatroomService:
                 "platform": str(narrator_member.get("platform") or DEFAULT_PLATFORM),
                 "account": str(narrator_member.get("account") or "g1_narrator"),
             }
-            for text in texts
+            for text in display_texts
         ]
+        # ★ 2026-12-03：直调插件内部函数改时间（取代命令投递）。
+        #    把 build_mk_lines 产出的命令文本解析成 (sub, rest) 再直调；
+        #    目标流 = 该虚拟群的 session_id，与宿主收这条消息时的流一致。
+        group_id = str(room.get("group_id") or "") or virtual_group_id(str(room_id))
+        target_session = session_id_for_group(group_id)
+        plugin = self._plugin
+        if plugin is not None and hasattr(plugin, "apply_timeline_direct"):
+            for cmd in command_texts:
+                sub, rest = self._split_mk_for_direct(cmd)
+                # hi（不选时间）不改时间，开口统一交给投递的剧情原文，直调跳过
+                if sub not in ("set", "back"):
+                    continue
+                try:
+                    await plugin.apply_timeline_direct(
+                        sub, rest, target_session, narrator_member["account"]
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("[聊天室] 时光机直调改时间失败（%s）：%r", sub, exc)
+        else:
+            logger.warning("[聊天室] 插件无 apply_timeline_direct，时光机时间变更未生效")
         try:
             result = await self._plan_and_enqueue_real(
                 ledger=ledger,
@@ -3262,8 +3352,10 @@ class ChatroomService:
                 segment_kind="plot",
                 message_kind="narrator",
                 use_mention=False,
-                deliver_texts=command_texts,   # ★ 段里是剧情原文，投递给 Bot 的是 mk 命令
-                seed_text="（剧情时间已更新）",  # ★ 命令前先投普通消息当 Planner 的 reply_target
+                # ★ 投递正文 = 剧情原文（普通消息），不再是命令。
+                #   时间变更已由上面 apply_timeline_direct 直调完成并触发开口；
+                #   这条普通消息作为 Planner 的 reply_target，让 Bot 就着剧情接话。
+                deliver_texts=texts,
             )
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": f"写旁白投递失败：{exc}"}
