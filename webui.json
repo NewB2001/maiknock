@@ -44,6 +44,9 @@
         "errors": {
           "api": "shell_errors"
         },
+        "bot_timeline_status": {
+          "api": "shell_bot_timeline_status"
+        },
         "timeline": {
           "api": "shell_timeline",
           "parameters": {
@@ -222,6 +225,21 @@
             "auto_reply": {
               "type": "boolean",
               "required": false
+            }
+          }
+        },
+        "bot_timeline_align": {
+          "api": "shell_bot_timeline_align",
+          "parameters": {
+            "source_member_id": {
+              "type": "string",
+              "required": true,
+              "max_length": 64
+            },
+            "target_member_id": {
+              "type": "string",
+              "required": true,
+              "max_length": 64
             }
           }
         },
@@ -475,6 +493,25 @@
           "api": "shell_truncate_from",
           "parameters": {
             "room_id": {
+              "type": "string",
+              "required": true,
+              "max_length": 64
+            },
+            "cutoff_seq": {
+              "type": "integer",
+              "required": true
+            }
+          }
+        },
+        "truncate_from_private": {
+          "api": "shell_truncate_from_private",
+          "parameters": {
+            "peer_member_id": {
+              "type": "string",
+              "required": true,
+              "max_length": 64
+            },
+            "my_member_id": {
               "type": "string",
               "required": true,
               "max_length": 64

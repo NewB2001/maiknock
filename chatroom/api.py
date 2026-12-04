@@ -104,6 +104,45 @@ class ChatroomApiMixin:
             self._chatroom = ChatroomService(self)
         return self._chatroom
 
+    def _load_peer_timeline(self, bot_id: str):
+        """**只读**打开另一个 Bot 的 tl_self.json，解析成 TimelineState。
+
+        2026-12-04：插件跨 Bot，页面选中的私聊对象才是「当前 Bot」，剧情时间
+        必须读它自己进程落的那份。按 bot_id → registry directory 定位工作目录，
+        再拼 companion 的 timelines/tl_self.json（与 _timeline_path_for 同公式）。
+        读不到/解析失败返回 None，调用方回退本地口径。
+
+        ⚠️ 只读、绝不写对方文件；用 json 直读，绕开本进程的 _ensure_data_dir_file。
+        """
+        import json as _json
+        import sys as _sys
+        from pathlib import Path
+        try:
+            tl = _sys.modules.get("maiknock_timeline")
+            if tl is None:
+                return None
+            workspace = self._svc()._workspace()
+            if workspace is None:
+                return None
+            from .hostinfo import bot_working_dir, read_bots
+            entry = next(
+                (b for b in read_bots(Path(workspace)) if str(b.get("bot_id") or "") == bot_id),
+                None,
+            )
+            if entry is None:
+                return None
+            work = bot_working_dir(Path(workspace), str(entry.get("directory") or "."))
+            path = work / "data" / "plugins" / "maiknock.webui_companion" / "timelines" / "tl_self.json"
+            if not path.is_file():
+                return None
+            raw = _json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(raw, dict):
+                return None
+            return tl.TimelineState.from_dict(raw)
+        except Exception as exc:  # noqa: BLE001
+            _log.debug("[聊天室][时光机] 读对方 Bot %s 时间线失败：%r", str(bot_id)[:8], exc)
+            return None
+
     @API("shell_bootstrap", description="读取剧本聊天室的初始假数据", version="1")
     async def shell_bootstrap(self) -> Dict[str, Any]:
         """一次性拉取页面需要的全部初始假数据。"""
@@ -135,13 +174,47 @@ class ChatroomApiMixin:
         import sys as _sys
         import time as _time
         try:
+            svc = self._svc()
             # plugin.py 已按文件路径加载好 timeline 模块并注册进 sys.modules
             # （见 plugin.py 顶部加载逻辑）—— 复用同一份，避免第二份状态口径。
             _tl = _sys.modules.get("maiknock_timeline")
-            sid = self._svc()._stream_session_id(room_id, peer_member_id, my_member_id)
+            now = _time.time()
+            # ★ 2026-12-04 修「时光机弹窗显示错 Bot 的剧情时间」：
+            #   插件是**跨 Bot** 的：页面里选中的私聊对象才是「当前 Bot」，
+            #   剧情时间必须随它走。各 Bot 独立进程、独立 tl_self.json ⇒
+            #   选中别的 Bot 时，本进程的时间线/档案都不是它的权威值。
+            #   直接只读打开**那个 Bot 数据目录**的 tl_self.json，现算 story_now：
+            #   - 实时（跟着现实时间流动，不像档案快照会停）；
+            #   - 严格绑定选中的 Bot（按 bot_id → registry 目录定位）。
+            #   读不到（对方没落盘 / 目录不存在）⇒ 按「未启用」显示现实时间。
+            if peer_member_id and not room_id and _tl is not None:
+                target_bid = svc._bot_id_of_member(peer_member_id)
+                my_bid = str(getattr(self, "_chatroom_bot_id", "") or "")
+                if target_bid and my_bid and target_bid != my_bid:
+                    peer_state = self._load_peer_timeline(target_bid)
+                    if peer_state is not None:
+                        return {
+                            "ok": True,
+                            "story_now": _tl.format_story_ts(peer_state, now),
+                            "story_ts": float(peer_state.story_now(now)),
+                            "mode": str(getattr(peer_state, "mode", "") or ""),
+                            "from_peer": True,
+                        }
+                    # ★ 2026-12-04 修「改 Bot2 时 Bot1 剧情时间跟着变」：
+                    #   对方 Bot 还没拨过时间线（tl_self.json 不存在）⇒ 不能退回
+                    #   读本进程本地时间线——本进程是「当前 Bot」，本地时间是当前
+                    #   Bot 的，会串给对方显示（实测 Bot2 add 3d 后 Bot1 也显示成
+                    #   三天后）。按「未启用」返回现实时间。
+                    return {
+                        "ok": True,
+                        "story_now": _tl.format_story_ts(_tl.TimelineState(), now),
+                        "story_ts": float(now),
+                        "mode": "off",
+                        "from_peer": True,
+                    }
+            sid = svc._stream_session_id(room_id, peer_member_id, my_member_id)
             state = self._load_timeline(sid)          # type: ignore[attr-defined]
             if state is not None and _tl is not None:
-                now = _time.time()
                 return {
                     "ok": True,
                     "story_now": _tl.format_story_ts(state, now),
@@ -158,6 +231,22 @@ class ChatroomApiMixin:
             "mode": "",
             "error": "剧情时间线模块未就绪，暂用现实时间",
         }
+
+    @API("shell_bot_timeline_status", description="读取各 Bot 的剧情时间档案（加人校验/对齐用）", version="1")
+    async def shell_bot_timeline_status(self) -> Dict[str, Any]:
+        return await self._svc_call("shell_bot_timeline_status", )
+
+    @API(
+        "shell_bot_timeline_align",
+        description="把源 Bot 的剧情时间线对齐到目标 Bot",
+        version="1",
+    )
+    async def shell_bot_timeline_align(
+        self, source_member_id: str = "", target_member_id: str = ""
+    ) -> Dict[str, Any]:
+        return await self._svc_call(
+            "shell_bot_timeline_align", source_member_id, target_member_id
+        )
 
     @API("shell_errors", description="读取最近仍在复现的上游故障摘要", version="1")
     async def shell_errors(self, limit: int = 200) -> Dict[str, Any]:
@@ -309,9 +398,9 @@ class ChatroomApiMixin:
         """
         return await self._svc_call("shell_delete_room", room_id)
 
-    @API("shell_truncate_from", description="「回到此处」：软作废某段及之后的全部内容", version="1")
+    @API("shell_truncate_from", description="「回到此处」：作废某段及之后，并按发言时间秘密回退剧情时间线", version="1")
     async def shell_truncate_from(self, room_id: str, cutoff_seq: int) -> Dict[str, Any]:
-        """把段序号 ≥ ``cutoff_seq`` 的段（连同消息行）**软作废**。
+        """把段序号 ≥ ``cutoff_seq`` 的段（连同消息行）**软作废**，并接通时光机 back。
 
         ⚠️ **不物理删**（FR-12）：只是 ``voided=1``，查询时过滤掉。
         ⚠️ 粒度 = **段**，明确拒绝按单条消息回滚（段内半截状态会让账目混乱）。
@@ -319,6 +408,15 @@ class ChatroomApiMixin:
         由前端做本地作废（壳阶段一直是这么演的）。
         """
         return await self._svc_call("shell_truncate_from", room_id, cutoff_seq)
+
+    @API("shell_truncate_from_private", description="私聊「回到此处」：作废该幕及之后，并秘密回退私聊剧情时间线", version="1")
+    async def shell_truncate_from_private(
+        self, peer_member_id: str, my_member_id: str, cutoff_seq: int,
+    ) -> Dict[str, Any]:
+        """私聊版「回到此处」——原来私聊只在前端内存作废，现与群聊同构落账本+回退时间线。"""
+        return await self._svc_call(
+            "shell_truncate_from_private", peer_member_id, my_member_id, cutoff_seq
+        )
 
     @API("shell_submit_narrator_private", description="私聊时光机：把剧情旁白投进私聊聊天流", version="1")
     async def shell_submit_narrator_private(

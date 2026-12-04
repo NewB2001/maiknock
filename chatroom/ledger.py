@@ -399,6 +399,11 @@ MIGRATIONS: Dict[str, Dict[str, str]] = {
         "occurrence_count": "INTEGER NOT NULL DEFAULT 1",
         "error_type": "TEXT NOT NULL DEFAULT ''",
     },
+    "segment": {
+        # 每幕创建那一刻的剧情偏移（冻结用，2026-12-04）：
+        # 旁白幕 = 拨表针之后；普通幕 = 当时；NULL = 老数据没存 ⇒ 前端退回现算。
+        "story_offset_sec": "REAL",
+    },
 }
 
 
@@ -1266,16 +1271,21 @@ class ChatroomLedger:
         segment_id: str,
         kind: str = "normal",
         messages: Optional[Iterable[Dict[str, Any]]] = None,
+        story_offset_sec: Optional[float] = None,
     ) -> Dict[str, Any]:
-        """追加一段（连同它的消息行）。段号自动续编。"""
+        """追加一段（连同它的消息行）。段号自动续编。
+
+        ``story_offset_sec``：这一幕创建那一刻的剧情偏移（2026-12-04 冻结用）。
+        None = 不冻结（老数据/拿不到偏移时），前端退回现算。
+        """
         seq = self.next_segment_seq(room_id)
         created = _now()
         rows = list(messages or [])
         with self.write() as conn:
             conn.execute(
-                "INSERT INTO segment(segment_id, room_id, seq, kind, created_at, voided)"
-                " VALUES (?,?,?,?,?,0)",
-                (segment_id, room_id, seq, kind, created),
+                "INSERT INTO segment(segment_id, room_id, seq, kind, created_at, voided, story_offset_sec)"
+                " VALUES (?,?,?,?,?,0,?)",
+                (segment_id, room_id, seq, kind, created, story_offset_sec),
             )
             for msg in rows:
                 # ⚠️ quote / emoji_data / voice_id 与 append_message 同列（2026-11-29
@@ -1357,6 +1367,50 @@ class ChatroomLedger:
                 (room_id, room_id, cutoff_seq),
             )
         return count
+
+    def void_segments_after(
+        self, room_id: str, boundary_stamp: str, exclude_segment_id: str = ""
+    ) -> int:
+        """软作废 ``created_at > boundary_stamp`` 的段（连同消息行）。
+
+        与 ``truncate_from`` 的区别：
+        - ``truncate_from`` 按**段序号**切（「回到此处」点幕用）；
+        - 本方法按**真实时间**切（时光机 back 填「退 N 小时」用），
+          边界来自时间线落盘的 ``boundary_ts``（与 Bot 的隐藏区间同一条轴）。
+
+        ``exclude_segment_id``：私聊时光机**先投旁白段、后改时间**，置灰时
+        必须把刚投的那一段排除，否则新旁白会被自己刚触发的回退灰掉。
+
+        ``boundary_stamp`` 格式与 ``segment.created_at`` 一致
+        （``YYYY-MM-DD HH:MM:SS``，本地时间）；字符串比较即可，无需 mktime。
+        """
+        stamp = str(boundary_stamp or "").strip()
+        if not stamp:
+            return 0
+        room = str(room_id or "").strip()
+        if not room:
+            return 0
+        exclude = str(exclude_segment_id or "").strip()
+        params: List[Any] = [room, stamp]
+        sql = (
+            "SELECT segment_id FROM segment WHERE room_id = ?"
+            " AND voided = 0 AND created_at > ?"
+        )
+        if exclude:
+            sql += " AND segment_id != ?"
+            params.append(exclude)
+        with self.write() as conn:
+            ids = [str(row[0]) for row in conn.execute(sql, params).fetchall()]
+            if not ids:
+                return 0
+            marks = ",".join("?" for _ in ids)
+            conn.execute(
+                f"UPDATE segment SET voided = 1 WHERE segment_id IN ({marks})", ids
+            )
+            conn.execute(
+                f"UPDATE message SET voided = 1 WHERE segment_id IN ({marks})", ids
+            )
+        return len(ids)
 
     # ── 投递任务 ────────────────────────────────────────────────────────
 
@@ -2115,7 +2169,7 @@ class ChatroomLedger:
             )
             return int(cur.rowcount or 0)
 
-    def ensure_open_segment(self, room_id: str) -> str:
+    def ensure_open_segment(self, room_id: str, story_offset_sec: Optional[float] = None) -> str:
         """给「没有对应投递的回复」开一个兜底段（历史消息、旁白等）。
 
         ⚠️ 兜底段也走正常的时间线渲染 ⇒ 用户至少能看到"她说过什么"，
@@ -2132,9 +2186,9 @@ class ChatroomLedger:
         segment_id = f"seg_loose_{room_id}_{seq}"
         with self.write() as conn:
             conn.execute(
-                "INSERT OR IGNORE INTO segment(segment_id, room_id, seq, kind, created_at, voided)"
-                " VALUES (?,?,?,'loose',?,0)",
-                (segment_id, room_id, seq, _now()),
+                "INSERT OR IGNORE INTO segment(segment_id, room_id, seq, kind, created_at, voided, story_offset_sec)"
+                " VALUES (?,?,?,'loose',?,0,?)",
+                (segment_id, room_id, seq, _now(), story_offset_sec),
             )
         return segment_id
 
@@ -2499,6 +2553,8 @@ class ChatroomLedger:
                     "kind": segment.get("kind") or "normal",
                     "voided": bool(segment.get("voided")),
                     "created_at": segment.get("created_at") or "",
+                    # ★ 2026-12-04：每幕冻结的剧情偏移（None = 老数据没存 ⇒ 前端退回现算）
+                    "story_offset_sec": segment.get("story_offset_sec"),
                     "messages": [
                         self._page_message(m) for m in grouped.get(segment_id, [])
                     ],

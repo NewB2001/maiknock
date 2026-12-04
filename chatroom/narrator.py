@@ -36,6 +36,16 @@ _UNIT_WORD = {
     "秒": "秒",
 }
 
+#: 报时器单位 → 中文量词（**阿拉伯数字**，跟时光机面板的「2 日 / 2 分」同口径）。
+#: ⚠️ 跟 _UNIT_WORD 分开：那边「时→个小时」是拼在剧情正文里的口语，
+#:    报时器要「时间来到2小时后」这种短句，「个小时」读着别扭。
+_CLOCK_UNIT_WORD = {
+    "日": "天", "d": "天",
+    "时": "小时", "h": "小时",
+    "分": "分钟", "m": "分钟",
+    "秒": "秒", "s": "秒",
+}
+
 #: 数字 → 中文（只覆盖常用的小数字；超出就退回阿拉伯数字，绝不写绝对日期）
 _CN_NUM = {
     1: "一", 2: "两", 3: "三", 4: "四", 5: "五",
@@ -73,6 +83,36 @@ def relative_phrase(number: Any, unit: str) -> str:
     return f"{_cn_num(amount)}{word}后"
 
 
+def build_clock_text(
+    number: Any = 0,
+    unit: str = "",
+    direction: str = "forward",
+) -> str:
+    """时光机「报时器」文案：没写剧情、只选了时间时气泡显示的话。
+
+    - 前进 2 日 ⇒ ``时间来到2天后``
+    - 后退 2 分 ⇒ ``时间回到2分钟前``
+    - 没选时间（数字缺失 / ≤0 / 单位不在表内）⇒ 空串（气泡维持空白）
+
+    ★ 2026-12-04：空剧情+选时间时，这句既进页面气泡（display_texts），
+       也当台词递给 Bot——群聊进投递正文（deliver_texts），私聊进 rest
+       再由 apply_narrative 写进 timeline.narrative（每轮注入 + 主动开口）。
+       它是相对表述、不含绝对日期（R6-18 合规），Bot 读到的是中性的时间
+       陈述（带魔数前缀标为「剧情设定」），不会人称错乱。
+    """
+    try:
+        amount = int(number)
+    except (TypeError, ValueError):
+        return ""
+    if amount <= 0:
+        return ""
+    word = _CLOCK_UNIT_WORD.get(str(unit or "").strip().lower())
+    if not word:
+        return ""
+    backward = str(direction or "forward").strip().lower() in ("back", "backward", "后退")
+    return f"时间回到{amount}{word}前" if backward else f"时间来到{amount}{word}后"
+
+
 def absolute_stamp(
     anchor_ts: Any,
     number: Any = 0,
@@ -105,12 +145,16 @@ def build_display_texts(
 
     ★ 2026-12-03：显示专用——绝对时间只出现在账本气泡里；给 Bot 的正文
     仍用 ``build_narrator_texts``（相对表述，无绝对日期），两者不得混用。
-    - 空状态（数字空）⇒ 不加任何前缀；
+    - 空状态（数字空 + 剧情空）⇒ 不加任何前缀；
+      只选了时间、剧情空 ⇒ 返回一句报时器文案（``build_clock_text``），
+      **不带绝对时间前缀** —— 它本身就是「2 天后 / 2 分钟前」这类相对表述，
+      再套 ``【yyyy/mm/dd hh:mm】`` 就重复报时了（用户 2026-12-04 需求）。
     - 前进 / 后退一律同一个 ``【yyyy/mm/dd hh:mm】`` 格式。
     """
     clean = [str(line).strip() for line in (lines or []) if str(line).strip()]
     if not clean:
-        return []
+        clock = build_clock_text(number, unit, direction)
+        return [clock] if clock else []
     stamp = absolute_stamp(anchor_ts, number, unit, direction)
     if not stamp:
         return clean

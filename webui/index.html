@@ -442,6 +442,17 @@
     color: var(--danger);
   }
 
+  /* 重放剧情：抹除后原地重演。
+     2026-12-04 二改：按钮本身也带 maibot-button-danger 类 —— 形状/圆角/字体/
+     padding 全部跟「抹除剧情」走同一套，这里只覆盖背景色和字色（绿底白字）。
+     不自己写 border-radius，免得跟抹除剧情的圆角对不上（用户要求外观只差颜色）。 */
+  button.maibot-button-replay {
+    background: #2e7d32;
+    border-color: #2e7d32;
+    color: #fff;
+  }
+  button.maibot-button-replay:hover { filter: brightness(1.12); }
+
   /* 次级按钮：描边 + 弱化文字色。
      主操作（「开演（提交一幕）」）用 maibot-button-primary（橙），
      低频功能（「时光机」）用这个 —— 同一个橙色不能既指主操作又指顺手点一下的东西。
@@ -566,8 +577,34 @@
 
   .member-actions .icon-btn { padding: 3px 5px; font-size: 11px; }
 
-  /* 私聊对象行里的「重置数据」按钮（不在 member-actions 里，靠右边） */
+  /* 私聊对象行里的「编辑 / 重置数据」按钮（不在 member-actions 里，靠右边） */
   #private-peers > li > .icon-btn { margin-left: auto; flex: 0 0 auto; }
+  #private-peers > li > .icon-btn + .icon-btn { margin-left: 4px; }
+
+  /* Bot 编辑弹窗：下拉框 + 同步按钮（参考「重置数据」弹窗卡片） */
+  .bot-edit-field { margin: 12px 0 4px; }
+  .bot-edit-field label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+  .bot-edit-field select {
+    width: 100%; padding: 7px 8px; font-size: 13px;
+    background: var(--input-bg, #1b1b1b); color: var(--text, #e8e8e8);
+    border: 1px solid var(--border); border-radius: 6px;
+  }
+  .bot-edit-hint { font-size: 11px; color: var(--muted); margin-top: 6px; }
+  /* 2026-12-04：当前 Bot 的剧情线（单独一行，打开弹窗时现填） */
+  .bot-edit-current {
+    font-size: 12px; color: var(--fg, #e8e8e8); margin: 8px 0 10px;
+    line-height: 1.5; word-break: break-all;
+  }
+  /* 同步按钮跟「抹除剧情」同款：红底白字方框（宿主主题可能把 danger 渲染成描边，
+     这里显式钉死成实心红底白字，圆角沿用基类以免跟抹除剧情对不上） */
+  #bot-edit-sync.maibot-button-danger {
+    background: var(--danger, #c62828);
+    border-color: var(--danger, #c62828);
+    color: #fff;
+  }
+  #bot-edit-sync.maibot-button-danger:disabled {
+    opacity: .45; cursor: not-allowed;
+  }
 
   .status {
     font-size: 11px;
@@ -1262,7 +1299,7 @@
     margin-bottom: 8px;
   }
   .tm-row { display: flex; gap: 6px; margin-bottom: 8px; }
-  .tm-number, .tm-unit, .tm-plot {
+  .tm-number, .tm-unit, .tm-direction, .tm-plot {
     font: inherit;
     font-size: 13px;
     padding: 6px 8px;
@@ -1272,6 +1309,7 @@
     color: var(--fg);
   }
   .tm-number { width: 92px; }
+  /* 2026-12-04：方向下拉跟后面两个控件同款样式，只保留自己的窄宽度 */
   .tm-direction { max-width: 76px; }
   .tm-anchor {
     align-self: center;
@@ -1600,6 +1638,7 @@
       <section class="panel" id="panel-members">
         <div class="panel-head">
           <span>群员</span>
+          <span class="muted" id="member-count"></span>
         </div>
         <div class="member-add-row" id="member-add-row"></div>
         <div class="group-title">我的角色</div>
@@ -1639,7 +1678,7 @@
         <div class="panel-head">
           <span id="stage-room-name">—</span>
           <button class="maibot-button maibot-button-secondary" type="button" id="time-machine-btn" disabled
-                  title="前往未来：生成一段剧情（低频功能，不抢主操作的注意力）">时光机</button>
+                  title="用旁白推动剧情，可指定时间。">时光机</button>
           <span class="head-notice" id="script-error" hidden></span>
           <button class="alert-bell" type="button" id="alert-bell-group" hidden
                   title="后台有故障（点击查看）"></button>
@@ -1658,7 +1697,7 @@
         <div class="panel-head">
           <span id="private-title">私聊</span>
           <button class="maibot-button maibot-button-secondary" type="button" id="time-machine-private-btn"
-                  title="前往未来：生成一段剧情（低频功能，不抢主操作的注意力）">时光机</button>
+                  title="用旁白推动剧情，可指定时间。">时光机</button>
           <span class="head-notice" id="private-script-error" hidden></span>
           <button class="alert-bell" type="button" id="alert-bell-private" hidden
                   title="后台有故障（点击查看）"></button>
@@ -1750,6 +1789,26 @@
     <div class="cf-actions">
       <button class="maibot-button" type="button" id="cleanup-cancel">取消</button>
       <button class="maibot-button maibot-button-danger" type="button" id="cleanup-ok">确认清理</button>
+    </div>
+  </div>
+</div>
+
+<!-- Bot 编辑（2026-12-04）：私聊对象行「编辑」入口，后续 Bot 编辑统一放这里 -->
+<div class="confirm-overlay" id="bot-edit-overlay" hidden>
+  <div class="confirm-card cleanup-card" role="dialog" aria-modal="true">
+    <div class="cf-title" id="bot-edit-title">编辑 Bot</div>
+    <div class="cf-detail" id="bot-edit-detail"></div>
+    <div class="bot-edit-field">
+      <!-- 2026-12-04：第一行显示当前 Bot 自己的剧情线（打开时现填），第二行才是目标下拉 -->
+      <div class="bot-edit-current" id="bot-edit-current">当前Bot的剧情线：—</div>
+      <label for="bot-edit-target">目标Bot</label>
+      <select id="bot-edit-target"></select>
+      <div class="bot-edit-hint">让当前Bot的剧情线与目标Bot相同。</div>
+    </div>
+    <div class="cf-actions">
+      <!-- 2026-12-04：同步放左（危险按钮红底白字），取消放右 -->
+      <button class="maibot-button maibot-button-danger" type="button" id="bot-edit-sync" disabled>开始同步</button>
+      <button class="maibot-button" type="button" id="bot-edit-cancel">取消</button>
     </div>
   </div>
 </div>
@@ -1892,27 +1951,89 @@
     if (member && member.status) { return !botAvailable(member.status); }
     return false;
   }
-  // 群房间里是否有不可用 Bot（已登记在成员池、kind=bot）
+  // 2026-12-04：Bot 只要进了任一房间，私聊时光机就隐藏 ——
+  // 群聊是「所有 Bot 共用一条剧情时间」，私聊再单独拨会把它拨歪。
+  function peerInGroup(peerMemberId) {
+    var id = String(peerMemberId || "");
+    if (!id) { return false; }
+    return (state.rooms || []).some(function (room) {
+      return (room.member_ids || []).some(function (mid) { return String(mid) === id; });
+    });
+  }
+  function syncPrivateTimeMachineVisibility() {
+    var hidden = peerInGroup(state.currentPeerId);
+    var btn = $("time-machine-private-btn");
+    if (btn) {
+      btn.hidden = hidden;
+      btn.title = hidden
+        ? "该Bot已加入群聊，剧情时间由群聊统一控制"
+        : "用旁白推动剧情，可指定时间。";
+    }
+    if (hidden && state.tmOpen === "private") { closeTimeMachine(); }
+    return hidden;
+  }
+  // 群房间里是否有「可用」Bot（2026-12-04 用户拍板）：
+  // 房间只有「我的角色」而没有 Bot，或 Bot 全部被禁用 ⇒ 没人接话 ⇒ 整窗禁用。
+  // ⚠️ 判据是「至少一个可用 Bot」，不是「有任一禁用 Bot」——
+  //    后者会误伤「1 个可用 + 1 个禁用」的正常房间。
+  function roomHasUsableBot() {
+    return botMembers().some(function (m) { return botAvailable(m.status); });
+  }
+  // 兼容旧调用名（语义已换成「没有可用 Bot」）
   function roomHasUnavailableBot() {
-    return botMembers().some(function (m) { return !botAvailable(m.status); });
+    return !roomHasUsableBot();
+  }
+  // 私聊可用性（2026-12-03）：同时要有「我的角色」和至少一个状态可用的私聊对象。
+  // 受管 Bot 全部禁用 ⇒ 视同没有私聊对象（用户拍板）。
+  function hasUsablePrivatePeer() {
+    return (state.managedBots || []).some(function (managed) {
+      return !isPeerUnavailable(managed.peer_member_id);
+    });
+  }
+  function hasUsablePrivatePair() {
+    return (state.myRoles || []).length > 0 && hasUsablePrivatePeer();
+  }
+  // 群聊可用性（2026-12-03）：有房间，且房间里至少有一个可用成员。
+  // 「我的角色」无条件算可用；Bot 只有 ready / style_unfixed 算可用
+  // （全是禁用 Bot 的空壳房间 ⇒ 视同没有角色）。
+  function roomHasAvailableMember() {
+    var room = currentRoom();
+    if (!room) { return false; }
+    return roomMembers(room).some(function (m) {
+      return m.kind === "user_role" || !isPeerUnavailable(m.member_id);
+    });
   }
   // 统一刷新两处窗口的禁用态：私聊看当前对方，群聊看当前房间。
   // 左栏列表不在这里动 —— 列表始终可点，才能切到别的 Bot 逃离禁用态。
   function updateWindowDisabled() {
     var hasRoom = !!currentRoom();
+    // 2026-12-03：无「我的角色」/ 无可用私聊对象 ⇒ 整窗禁用（标题同步换成占位文案）
+    var noPrivatePair = !hasUsablePrivatePair();
     ["private-view", "composer-private"].forEach(function (id) {
       var el = $(id);
-      if (el) { el.classList.toggle("is-unavailable", isPeerUnavailable(state.currentPeerId)); }
+      if (el) {
+        el.classList.toggle("is-unavailable", noPrivatePair || isPeerUnavailable(state.currentPeerId));
+      }
     });
+    var privateTitle = $("private-title");
+    if (privateTitle && noPrivatePair) { privateTitle.textContent = "无可用私聊"; }
+    // 2026-12-03：无房间 / 房间里没有可用角色 ⇒ 整窗禁用
+    var noGroupMembers = !roomHasAvailableMember();
     var stageView = $("stage-view");
-    if (stageView) { stageView.classList.toggle("is-unavailable", roomHasUnavailableBot()); }
+    if (stageView) {
+      stageView.classList.toggle("is-unavailable", noGroupMembers || roomHasUnavailableBot());
+    }
+    var stageTitle = $("stage-room-name");
+    if (stageTitle && noGroupMembers) { stageTitle.textContent = "无可用群聊"; }
     // 2026-12-01 用户要求：当前房间没有「我的角色」（以群员窗口为准）⇒ 整个剧本窗口禁用
     var noStageRole = hasRoom && !roomMembers(currentRoom()).some(function (m) {
       return m.kind === "user_role";
     });
     var composerEl = $("composer");
     if (composerEl) {
-      composerEl.classList.toggle("is-unavailable", roomHasUnavailableBot() || noStageRole);
+      composerEl.classList.toggle(
+        "is-unavailable", noGroupMembers || roomHasUnavailableBot() || noStageRole
+      );
       composerEl.title = noStageRole ? "没可用角色" : "";
     }
     var timeMachineButton = $("time-machine-btn");
@@ -1993,6 +2114,12 @@
   function switchPeer(peerId) {
     state.currentPeerId = peerId;
     state.peerPickedByUser = true;   // 用户手动接管选择 ⇒ loadPrivateThreads 不再自动跟随
+    // ★ 2026-12-04 修「本轮耗时串对象」：轮次状态属于「某一对私聊」，
+    //    切对象时必须清干净，否则空态的新对象仍显示上一个的「本轮耗时 X.Xs」。
+    state.privateTurn = null;
+    state.privateLastTurn = null;
+    state.privateTurnLock = null;
+    if (state.privateElapsedTimer) { clearInterval(state.privateElapsedTimer); state.privateElapsedTimer = null; }
     if (!allMyRoles().some(function (m) { return m.member_id === state.privateSpeaker; })) {
       state.privateSpeaker = allMyRoles().length ? allMyRoles()[0].member_id : "";
     }
@@ -2048,7 +2175,7 @@
       var name = document.createElement("span");
       name.className = "room-name";
       name.textContent = room.name;
-      name.title = room.name + "（" + room.room_id + "）";
+      // 2026-12-04：取消房间行的鼠标悬浮提示（用户嫌 room_id 那串碍眼）
       name.onclick = function () { switchRoom(room.room_id); };
       li.appendChild(name);
 
@@ -2344,6 +2471,9 @@
     botBox.innerHTML = "";
 
     var members = roomMembers(currentRoom());
+    // 2026-12-04：群员标题加数量后缀，跟「房间 N 个」同款
+    var memberCount = $("member-count");
+    if (memberCount) { memberCount.textContent = members.length + " 个"; }
     var users = members.filter(function (m) { return m.kind === "user_role"; });
     var bots = members.filter(function (m) { return m.kind === "bot"; });
 
@@ -2450,6 +2580,7 @@
     renderPrivatePeers();
     renderMembers();
     renderSpeakerChecks();
+    syncPrivateTimeMachineVisibility();  // 2026-12-04：刚加/删群员 ⇒ 私聊时光机立即跟着隐藏/恢复
     updateTurnHint();
     renderScriptRows();
     renderTimeline();
@@ -2632,7 +2763,7 @@
     // 下游：从上游挑
     var kindSelect = document.createElement("select");
     kindSelect.className = "mini-select";
-    kindSelect.title = "先选角色类型";
+    // 2026-12-04：取消两个下拉框的悬浮提示（用户嫌啰嗦）
     [["user_role", "我的角色"], ["bot", "麦麦Bot"]].forEach(function (pair) {
       var option = document.createElement("option");
       option.value = pair[0];
@@ -2645,7 +2776,6 @@
     row.appendChild(kindSelect);
     var memberSelect = document.createElement("select");
     memberSelect.className = "mini-select";
-    memberSelect.title = "选一个角色";
     row.appendChild(memberSelect);
     var addButton = document.createElement("button");
     addButton.type = "button";
@@ -3543,6 +3673,9 @@
       // 就只剩幕号（后端 list_timeline 每条段都带 created_at）。
       created_at: segment.created_at || "",
       skip: segment.skip || null,
+      // 每幕冻结的剧情偏移（2026-12-04）：后端 list_timeline 带出；
+      // null/undefined = 老数据没存 ⇒ 前端退回现算。
+      story_offset_sec: (typeof segment.story_offset_sec === "number") ? segment.story_offset_sec : null,
       messages: (segment.messages || []).map(function (message) { return Object.assign({}, message); })
     };
   }
@@ -3567,6 +3700,12 @@
   /* ── 月光宝盒：回到过去（按段截断）────────────────────── */
 
   function openTruncateConfirm(scope, index) {
+    // 2026-12-04：再点同一个「回到此处」按钮 = 收起气泡（跟点窗口外同款开关语义）
+    var cur = state.truncateTarget;
+    if (cur && cur.scope === scope && cur.index === index) {
+      cancelTruncate();
+      return;
+    }
     state.truncateTarget = { scope: scope, index: index };
     // 保持滚动位置：点「回到此处」不该把聊天窗口拽到最底端
     renderScope(scope, true);
@@ -3578,33 +3717,44 @@
     renderScope(scope, true);
   }
 
-  // 确认气泡里的文案：**动态算**保留哪几段、作废哪几段、一共多少条消息
+  // 确认气泡里的文案（2026-12-04 重写）：只数「正常幕」（置灰幕不参与），
+  // 用**数量**说话而不是穷举幕号 —— 100 幕也没法在这儿一一列出来。
+  // 单位统一用「幕」。绝不拼「第 a~b 段」这种会倒挂（3~2）的范围。
   function truncateSummary(scope, index) {
     var segments = segmentsOf(scope);
     if (!segments.length) { return { text: "这里还没有内容。", count: 0, first: 0, last: 0 }; }
     var target = segments[index];
-    var voided = segments.slice(index);
-    var count = 0;
-    voided.forEach(function (segment) { count += (segment.messages || []).length; });
-    var first = target.seq;
-    var last = segments[segments.length - 1].seq;
-    var keep = index;
-    // 作废段的幕号未必连续（截断后新段会插在前面，幕号更大），
-    // 所以文案要分两种情况说，不能硬凑成「第 N~M 段」。
-    var seqs = voided.map(function (segment) { return segment.seq; });
-    var contiguous = seqs.every(function (seq, index) {
-      return index === 0 || seq === seqs[index - 1] + 1;
-    });
-    var text;
-    if (keep <= 0) {
-      text = "将作废全部 " + voided.length + " 段（第 " + seqs.join("、") + " 幕，共 " + count + " 条消息）";
-    } else if (contiguous) {
-      text = "将保留第 1~" + keep + " 段，作废第 " + first + "~" + last + " 段（共 " + count + " 条消息）";
-    } else {
-      text = "将保留第 1~" + keep + " 段，作废 " + voided.length + " 段（第 "
-        + seqs.join("、") + " 幕，共 " + count + " 条消息）";
+    // 只统计正常幕；置灰幕已经废了，不该再算进「将作废」里
+    var active = segments.filter(function (s) { return !s.voided; });
+    var vi = active.indexOf(target);
+    // 兜底：点到置灰幕时，从它往后找第一个正常幕作为起点
+    if (vi < 0) {
+      vi = active.length;
+      for (var a = 0; a < active.length; a += 1) {
+        if (segments.indexOf(active[a]) >= index) { vi = a; break; }
+      }
     }
-    return { text: text, count: count, first: first, last: last, keep: keep };
+    var toVoid = active.slice(vi);
+    var voidCount = toVoid.length;
+    var keep = vi;                       // 前面保留的正常幕数
+    var count = 0;                       // 将被作废的消息条数
+    toVoid.forEach(function (s) { count += (s.messages || []).length; });
+    var text;
+    if (keep === 0) {
+      // 从第一个正常幕开始 ⇒ 全部作废（不列幕号）
+      text = "将作废全部（共 " + voidCount + " 幕，" + count + " 条消息）";
+    } else if (voidCount === 1) {
+      // 只作废当前这一幕 ⇒ 说清保留几幕 + 作废此幕
+      text = (keep === 1 ? "只保留第 1 幕" : "保留前 " + keep + " 幕")
+        + "，作废此幕（共 " + count + " 条消息）";
+    } else {
+      // 保留前 K 幕，作废 V 幕（仍不列范围，避免倒挂）
+      text = "保留前 " + keep + " 幕，作废 " + voidCount + " 幕（共 " + count + " 条消息）";
+    }
+    return {
+      text: text, count: count, keep: keep, voidCount: voidCount,
+      first: target.seq, last: active.length ? active[active.length - 1].seq : target.seq
+    };
   }
 
   async function confirmTruncate(scope, index) {
@@ -3612,9 +3762,12 @@
     var target = segments[index];
     var seq = target ? target.seq : 0;
     // ⚠️ **真模式**：必须真的写账本（软作废），否则刷新后作废就丢了。
+    //    2026-12-03：群聊与私聊都在后端**同时**按这一幕的发言时间回退剧情时间线
+    //    （时光机 back，静默：不发种子/不主动开口），Bot 从此当那之后是空白。
     //    假模式：只有前端内存，照旧本地作废即可（壳阶段一直这么演）。
-    if (scope === "group" && state.stage === "real" && state.currentRoomId) {
-      var result;
+    var isReal = state.stage === "real";
+    var result = null;
+    if (isReal && scope === "group" && state.currentRoomId) {
       try {
         result = await window.maibot.action("truncate_from", {
           room_id: state.currentRoomId,
@@ -3626,6 +3779,21 @@
         renderScope(scope, true);
         return;
       }
+    } else if (isReal && scope === "private" && state.currentPeerId) {
+      try {
+        result = await window.maibot.action("truncate_from_private", {
+          peer_member_id: state.currentPeerId,
+          my_member_id: state.privateSpeaker,
+          cutoff_seq: seq
+        });
+      } catch (error) {
+        showError("「回到此处」失败：" + (error && error.message ? error.message : error));
+        state.truncateTarget = null;
+        renderScope(scope, true);
+        return;
+      }
+    }
+    if (result !== null) {
       var failure = businessError(result);
       if (failure) {
         showError(failure);
@@ -3633,9 +3801,21 @@
         renderScope(scope, true);
         return;
       }
+      // 静默回退的结果只留控制台，不弹窗、不进聊天流（真相不能让 Bot "说"出来）
+      if (result && result.timeline) {
+        console.info("[回到此处] 剧情时间线已回退：", result.timeline);
+      }
+      // 真删结果同样只留控制台：删了几条、回收单号多少，用户想还原时能查
+      if (result && result.memory) {
+        console.info("[回到此处] 记忆摘要删除结果：", result.memory);
+      }
       state.truncateTarget = null;
-      // 从账本重新拉时间线（作废段由后端置 voided，前端按 voided 灰显）
-      await loadRoomTimeline(state.currentRoomId);
+      // ★ 2026-12-04：「回到此处」会静默 back 剧情时间 ⇒ 强制刷新偏移缓存，
+      //    否则保留幕的时分/日期还按旧 offset 算（时间戳跳不回去）。
+      await ensureStoryOffset(scope, true);
+      // 作废段由后端置 voided，前端按 voided 灰显 ⇒ 从账本重新拉时间线
+      if (scope === "group") { await loadRoomTimeline(state.currentRoomId); }
+      else { await loadPrivateThreads(); }
     } else {
       for (var i = index; i < segments.length; i += 1) { segments[i].voided = true; }
       state.truncateTarget = null;
@@ -3652,6 +3832,130 @@
     }
     renderScope(scope, true);
     renderStageBars();
+  }
+
+  // ★ 2026-12-04「重放剧情」= 抹除剧情 + 我的角色/旁白重新发言。
+  // 用途：想回到这一幕，但懒得把台词重新敲一遍。
+  // 顺序：先照常抹除（真删记忆 + 静默回退时间线），成功后把作废段里
+  //       「我的角色台词」和「旁白原文」挑出来，按原样重新投递一遍，
+  //       Bot 会重新接话 ⇒ 等于原地重演这一幕。
+  // ⚠️ 只重放「我的角色 + 旁白」——Bot 的旧台词不重发（否则 Bot 会复述自己），
+  //    图片消息也不重发（没有可复用的上传）；旁白带的时间由 hi 语义处理，
+  //    不再重复拨一遍时间线（抹除已经静默回退过了）。
+  async function replayTruncate(scope, index) {
+    var segments = segmentsOf(scope);
+    var target = segments[index];
+    var seq = target ? target.seq : 0;
+    // 先按**原顺序**收集作废段里的可重放内容，再抹除（抹除后这些段会 voided）
+    var replayItems = [];
+    for (var i = index; i < segments.length; i += 1) {
+      var seg = segments[i];
+      (seg.messages || []).forEach(function (m) {
+        var raw = String(m.content || "");
+        var text = raw.trim();
+        if (!text || /^（图\d+）$/.test(text)) { return; }  // 图片行不重发
+        var isNarrator = m.kind === "narrator" || m.speaker_kind === "narrator";
+        if (isNarrator) {
+          // 旁白气泡带【yyyy/mm/dd hh:mm】显示前缀，回放只送原文（R6-18）
+          var clean = text.replace(/^【[^】]*】\s*/, "").trim();
+          if (clean) { replayItems.push({ role: "narrator", text: clean }); }
+          return;
+        }
+        var member = memberById(m.speaker_member_id);
+        // Bot 的旧回复 / peer 广播不复述，只留「我的角色」台词
+        if (member && member.kind === "user_role") {
+          replayItems.push({
+            role: "mine",
+            member_id: member.member_id,
+            speaker: member.display_name || m.speaker_name || "",
+            text: text
+          });
+        }
+      });
+    }
+    if (!replayItems.length) {
+      showError("这一幕没有可重放的台词或旁白。");
+      return;
+    }
+
+    // ① 抹除剧情：复用同一个函数（含真删记忆、静默回退、清锁、重绘）
+    await confirmTruncate(scope, index);
+    // confirmTruncate 失败时会自己报错并清 target；这里只在仍有作废段时继续
+    // （成功会把段标 voided；mock 模式也是本地作废）。
+    var after = segmentsOf(scope);
+    if (!after[index] || !after[index].voided) { return; }
+
+    // ② 重新发言：旁白归旁白 action，我的角色台词归普通发送 action。
+    //    群聊/私聊各走各的投递链，与手动发送完全同款（含 Bot 接话轮询）。
+    var narratorTexts = replayItems.filter(function (it) { return it.role === "narrator"; })
+      .map(function (it) { return it.text; });
+    var mineLines = replayItems.filter(function (it) { return it.role === "mine"; })
+      .map(function (it) {
+        return { speaker_member_id: it.member_id, speaker: it.speaker, text: it.text };
+      });
+    var isReal = state.stage === "real";
+    try {
+      // 旁白：走时光机 hi（不指定时间 ⇒ 不拨时间线），剧情原文照旧注入
+      if (narratorTexts.length) {
+        var nr;
+        if (scope === "private" && isReal && state.currentPeerId) {
+          nr = await window.maibot.action("submit_narrator_private", {
+            peer_member_id: state.currentPeerId,
+            my_member_id: state.privateSpeaker,
+            lines: narratorTexts, number: 0, unit: "", anchor_ts: 0, direction: "forward"
+          });
+        } else if (scope === "group" && isReal && state.currentRoomId) {
+          nr = await window.maibot.action("submit_narrator", {
+            room_id: state.currentRoomId,
+            lines: narratorTexts, number: 0, unit: "", anchor_ts: 0, direction: "forward"
+          });
+        }
+        if (nr) {
+          var nf = businessError(nr);
+          if (nf) { showError("重放旁白失败：" + nf); return; }
+          if (isReal && nr.stage === "real") {
+            if (scope === "private") {
+              await loadPrivateThreads();
+              var th = currentThread();
+              if (th) { await pollPrivateReal(th, nr, ++state.privateTurnToken); }
+            } else {
+              var rm = currentRoom();
+              if (rm) { await playBeat(rm, nr); }
+            }
+          }
+        }
+      }
+      // 我的角色台词：走普通「发送消息」链（同 submitBeat / submitPrivate）
+      if (mineLines.length) {
+        var mr;
+        if (scope === "private" && isReal && state.currentPeerId) {
+          mr = await window.maibot.action("submit_private", {
+            peer_member_id: state.currentPeerId, lines: mineLines
+          });
+        } else if (scope === "group" && isReal && state.currentRoomId) {
+          mr = await window.maibot.action("submit_beat", {
+            room_id: state.currentRoomId, lines: mineLines,
+            speakers: [], auto_reply: state.autoReply
+          });
+        }
+        if (mr) {
+          var mf = businessError(mr);
+          if (mf) { showError("重放台词失败：" + mf); return; }
+          if (isReal && mr.stage === "real") {
+            if (scope === "private") {
+              await loadPrivateThreads();
+              var th2 = currentThread();
+              if (th2) { await pollPrivateReal(th2, mr, ++state.privateTurnToken); }
+            } else {
+              var rm2 = currentRoom();
+              if (rm2) { await playBeat(rm2, mr); }
+            }
+          }
+        }
+      }
+    } catch (error) {
+      showError("重放剧情失败：" + (error && error.message ? error.message : error));
+    }
   }
 
   function showMemoryNotice() {
@@ -3799,7 +4103,15 @@
       var pf = businessError(pr);
       if (pf) { showError(pf); return; }
       clearError();
+      // ★ 2026-12-03：时光机 add/back 的记忆副作用（写约定 / 撤回+删摘要）只进控制台，
+      //    不弹窗、不进聊天流——用户看到的是「剧情变了」，画像在后台自动重算。
+      if (pr && pr.memory && pr.memory.length) {
+        console.info("[时光机] 记忆/画像处理：", pr.memory);
+      }
       if (panel) { panel.hidden = true; state.tmOpen = null; }
+      // ★ 2026-12-04 修复：时光机 add/back 刚拨过剧情时间 ⇒ 必须强制刷新偏移缓存，
+      //    否则气泡头时分/幕日期仍按旧 offset（TTL 20s 内）算，add 12h 后还显示现实时刻。
+      await ensureStoryOffset("private", true);
       if (pr && pr.stage === "real") {
         await loadPrivateThreads();
         var thread = currentThread();
@@ -3834,8 +4146,15 @@
       var failure = businessError(result);
       if (failure) { showError(failure); return; }
       clearError();
+      // ★ 2026-12-03：时光机 add/back 的记忆副作用（写约定 / 撤回+删摘要）只进控制台，
+      //    不弹窗、不进聊天流——用户看到的是「剧情变了」，画像在后台自动重算。
+      if (result && result.memory && result.memory.length) {
+        console.info("[时光机] 记忆/画像处理：", result.memory);
+      }
       // ⚠️ 生成成功 ⇒ 收起时光机面板（等于再点一次按钮），别让它常驻挡住聊天窗口。
       if (panel) { panel.hidden = true; state.tmOpen = null; }
+      // ★ 2026-12-04 修复：同私聊 —— add/back 后强制刷新偏移，气泡头时分才跟着变
+      await ensureStoryOffset("group", true);
       // ⚠️ 旁白投递走建轮/开阀 ⇒ Bot 会接话 ⇒
       //    跟「发送消息」一样起状态条、停止本轮、轮询账本、按 expected_bots 收尾。
       var room = currentRoom();
@@ -3883,6 +4202,8 @@
   function toggleTimeMachine(scope) {
     var panel = scope === "private" ? state.tmPrivate : state.tmGroup;
     if (!panel || (scope !== "private" && !currentRoom())) { return; }
+    // 2026-12-04：已在群聊的 Bot 不许从私聊窗口开时光机（后端同样拒绝）
+    if (scope === "private" && peerInGroup(state.currentPeerId)) { return; }
     if (state.tmOpen === scope) {
       closeTimeMachine();
     } else {
@@ -3961,6 +4282,7 @@
   }
 
   function renderTimeline(keepScroll) {
+    activeClockScope = "group";   // 消息时分按群聊当前流的剧情偏移换算
     var box = $("timeline");
     var convChanged = resetScrollForConversation(box, String(state.currentRoomId || ""));
     // ⚠️ 隐藏期间（切去别的宿主页面 / iframe 重建还没排版）布局高度为 0：
@@ -3977,7 +4299,9 @@
     box.innerHTML = "";
     var room = currentRoom();
     // 顶栏标题直接显示房间名，不加「群聊 ·」前缀（视图本身已经说明了当前模式）
-    $("stage-room-name").textContent = room ? room.name : "群聊";
+    $("stage-room-name").textContent = !roomHasAvailableMember()
+      ? "无可用群聊"                      // 2026-12-03：无房间 / 房间里全是禁用 Bot
+      : (room ? room.name : "群聊");
 
     // ⚠️ **空态**（2026-11-26 用户拍板）：没有房间 ⇒ 中栏提示 + 右栏窗口禁用
     if (!room) {
@@ -4031,14 +4355,16 @@
         });
         // 普通的非旁白消息（理论上剧情段没有）照旧逐条画在合并泡后面
         (segment.messages || []).forEach(function (message) {
-          if (plotMessages.indexOf(message) < 0) { appendMessageRow(wrap, message); }
+          if (plotMessages.indexOf(message) < 0) {
+            appendMessageRow(wrap, message, segment.story_offset_sec);
+          }
         });
-        appendMessageRow(wrap, merged);
+        appendMessageRow(wrap, merged, segment.story_offset_sec);
         return wrap;
       }
     }
     (segment.messages || []).forEach(function (message) {
-      appendMessageRow(wrap, message);
+      appendMessageRow(wrap, message, segment.story_offset_sec);
     });
     return wrap;
   }
@@ -4053,6 +4379,10 @@
   var storyOffsets = {};        // scopeKey → { offset: 秒, fetchedAt: 毫秒 }
   var storyOffsetPending = {};
   var STORY_OFFSET_TTL_MS = 20 * 1000;
+  // ★ 2026-12-03 23:39：消息气泡里「角色名后面的时分」也要显示剧情时间，
+  //    与幕分隔符日期同源（都是 现实时刻 + 当前流 offset）。messageRow 本身
+  //    没有 scope 参数 ⇒ 用这个变量记住当前正在渲染哪条流，渲染入口负责设置。
+  var activeClockScope = "group";
 
   function storyScopeKey(scope) {
     if (scope === "private") {
@@ -4118,8 +4448,26 @@
     return d.getFullYear() + "/" + (d.getMonth() + 1) + "/" + d.getDate();
   }
 
+  // 消息行「角色名后面的时分」（message.time = HH:MM，现实时钟）→ 剧情时分。
+  // 与 storyDate 同一套 offset：只显示 HH:MM，跨天只取换算后的时分。
+  function storyClock(raw, offset) {
+    var m = String(raw || "").match(/(\d{1,2}):(\d{2})/);
+    if (!m) { return ""; }
+    var now = new Date();
+    var ts = new Date(now.getFullYear(), now.getMonth(), now.getDate(),
+      +m[1], +m[2], 0, 0).getTime();
+    if (offset !== null) { ts += offset * 1000; }
+    var d = new Date(ts);
+    function pad(v) { return v < 10 ? "0" + v : "" + v; }
+    return pad(d.getHours()) + ":" + pad(d.getMinutes());
+  }
+
   function segmentDate(segment, scope) {
-    var offset = storyOffsetOf(scope);
+    // ★ 2026-12-04：每幕日期冻结——优先用这一幕创建时存下的偏移；
+    //    没存（老数据）才退回「当前流的最新偏移」现算。
+    var offset = (segment && typeof segment.story_offset_sec === "number")
+      ? segment.story_offset_sec
+      : storyOffsetOf(scope);
     var date = storyDate(segment && segment.created_at, offset);
     if (date) { return date; }
     var messages = (segment && segment.messages) || [];
@@ -4150,9 +4498,7 @@
       dateTag.textContent = "（" + beatDate + "）";
       label.appendChild(dateTag);
     }
-    if (segment.kind === "plot") {
-      label.appendChild(document.createTextNode(" · 剧情"));
-    }
+    // 2026-12-04：旁白幕不再显示「 · 剧情」后缀（金色分隔线本身已表示剧情幕）
     if (segment.voided) {
       label.appendChild(document.createTextNode("（已作废）"));
     }
@@ -4171,13 +4517,19 @@
       div.appendChild(skip);
     }
 
-    var jump = document.createElement("button");
-    jump.type = "button";
-    jump.className = "beat-jump";
-    jump.textContent = "↶ 回到此处";
-    jump.title = "回到这一幕之前：把它和后面的段一起作废（点一下会先问你要不要确认）";
-    jump.onclick = function () { openTruncateConfirm(scope, index); };
-    div.appendChild(jump);
+    // ★ 2026-12-04：「回到此处」会静默 back 剧情时间（_silent_timeline_back）。
+    //    对方 Bot 一旦进群 ⇒ 私聊里隐藏它，跟私聊时光机同一条规矩——
+    //    防单个 Bot 在私聊拨出独特时间，把群聊那条共用时间线拨歪。
+    //    群聊里的「回到此处」保留（back 本来就对整个房间统一生效）。
+    if (!(scope === "private" && peerInGroup(state.currentPeerId))) {
+      var jump = document.createElement("button");
+      jump.type = "button";
+      jump.className = "beat-jump";
+      jump.textContent = "↶ 回到此处";
+      jump.title = "让剧情回到这里，点击打开详情。";
+      jump.onclick = function () { openTruncateConfirm(scope, index); };
+      div.appendChild(jump);
+    }
 
     return div;
   }
@@ -4207,15 +4559,31 @@
     text.className = "tc-text";
     text.textContent = summary.text;
     card.appendChild(text);
+    // 2026-12-04：括号里的「回收站还原」删掉——真删就是真删，别给人还能捞回来的错觉
+    var hint = document.createElement("div");
+    hint.className = "tc-text";
+    hint.style.cssText = "font-size:11px;opacity:.75;margin-top:4px;";
+    hint.textContent = "会造成不可逆的记忆删除。";
+    card.appendChild(hint);
 
     var actions = document.createElement("div");
     actions.className = "tc-actions";
     var ok = document.createElement("button");
     ok.type = "button";
     ok.className = "maibot-button maibot-button-danger";
-    ok.textContent = "确认截断";
+    ok.textContent = "抹除剧情";
     ok.onclick = function () { confirmTruncate(scope, target.index); };
     actions.appendChild(ok);
+    // ★ 2026-12-04「重放剧情」：抹除 + 把作废段的「我的角色 / 旁白」原文重新投一遍。
+    //   用途：想回到这一幕，但懒得把台词再敲一遍。绿色 = 抹除后原地重演。
+    var replay = document.createElement("button");
+    replay.type = "button";
+    // 带 danger 基类 ⇒ 形状/圆角/字体与「抹除剧情」完全一致，只靠 replay 类换绿底白字
+    replay.className = "maibot-button maibot-button-danger maibot-button-replay";
+    replay.textContent = "重放剧情";
+    replay.title = "抹除剧情后，把这一幕的台词和旁白重新说一遍，让 Bot 重新接话";
+    replay.onclick = function () { replayTruncate(scope, target.index); };
+    actions.appendChild(replay);
     var cancel = document.createElement("button");
     cancel.type = "button";
     cancel.className = "maibot-button";
@@ -4582,7 +4950,7 @@
 
   // 气泡行。merged = true 表示「同一个角色连着发的又一条」——
   // 这时不再重复画头像和名字/时间，只留一个空头像位保持左右对齐。
-  function messageRow(message, merged) {
+  function messageRow(message, merged, frozenOffset) {
     var member = memberById(message.speaker_member_id);
     var isNarrator = message.speaker_kind === "narrator" || message.kind === "narrator";
     // ⚠️ peer. 前缀 = 别的 Bot 的台词（广播来的）——按 Bot 侧显示，不能当「我方」
@@ -4624,13 +4992,23 @@
       name.className = "name";
       name.textContent = message.speaker_name;
       head.appendChild(name);
-      var tag = document.createElement("span");
-      tag.className = "tag";
-      tag.textContent = isNarrator ? "剧情旁白" : (isBot ? "麦麦 Bot" : "我饰演");
-      head.appendChild(tag);
+      // 2026-12-04：我方角色不再显示「我饰演」标签（用户嫌多余）⇒ 直接不建节点
+      var tagText = isNarrator ? "剧情旁白" : (isBot ? "麦麦 Bot" : "");
+      if (tagText) {
+        var tag = document.createElement("span");
+        tag.className = "tag";
+        tag.textContent = tagText;
+        head.appendChild(tag);
+      }
       var time = document.createElement("span");
       time.className = "time";
-      time.textContent = message.time || "";
+      // ★ 2026-12-03 23:39：时分显示剧情时间（现实 HH:MM + 当前流 offset），
+      //    与幕分隔符日期同源。取不到 offset 时退回原始现实时分。
+      // ★ 2026-12-04：气泡时分也冻结——优先用所属幕的冻结偏移，没存才退回现算。
+      var clockOffset = (typeof frozenOffset === "number")
+        ? frozenOffset
+        : storyOffsetOf(activeClockScope);
+      time.textContent = storyClock(message.time, clockOffset) || (message.time || "");
       head.appendChild(time);
       main.appendChild(head);
     }
@@ -5072,7 +5450,7 @@
   }
 
   // 往一段里追加一条消息：若上一条是同一个人，就把这条并成「不带头像」的那条。
-  function appendMessageRow(container, message) {
+  function appendMessageRow(container, message, frozenOffset) {
     var speaker = message.speaker_member_id || "";
     var merged = false;
     var kids = container.children;
@@ -5082,7 +5460,7 @@
         break;
       }
     }
-    container.appendChild(messageRow(message, merged));
+    container.appendChild(messageRow(message, merged, frozenOffset));
   }
 
   function scrollToBottom(box) {
@@ -5207,6 +5585,7 @@
   }
 
   function renderPrivate(keepScroll) {
+    activeClockScope = "private";  // 消息时分按私聊当前流的剧情偏移换算
     var box = $("private-timeline");
     var convChanged = resetScrollForConversation(
       box, String(state.currentPeerId || "") + "::" + String(state.privateSpeaker || "")
@@ -5234,14 +5613,19 @@
     state.myRoles.forEach(function (item) {
       if (item.member_id === state.privateSpeaker) { myName = item.display_name; }
     });
-    $("private-title").textContent = peer
-      ? ((myName || "我") + " ⇄ " + peer.display_name)
-      : "私聊";
+    // 2026-12-04：没选中「我的角色」⇒ 不显示「我 ⇄ XX」标题（红框那种空占位很碍眼）。
+    //    有可用私聊但没选我方角色时，标题留空；选中后才拼「角色 ⇄ 对方」。
+    $("private-title").textContent = !hasUsablePrivatePair()
+      ? "无可用私聊"                      // 2026-12-03：没我的角色 / 私聊对象全禁用
+      : (!myName ? "" : (peer ? (myName + " ⇄ " + peer.display_name) : "私聊"));
     // 右栏那行小字直说「只发给谁」，别用「只递给对方一人」这种绕口的说法
     var peerNote = $("private-peer-note");
     if (peerNote) {
       peerNote.textContent = peer ? ("仅" + peer.display_name + "可见") : "只发给对方一人";
     }
+    // ★ 2026-12-04：对方 Bot 已在任一群聊 ⇒ 隐藏私聊时光机。
+    //    群聊时间线对该 Bot 的所有聊天流统一；私聊再单独拨会拨出独特时间。
+    syncPrivateTimeMachineVisibility();
 
     var segments = segmentsOf("private");
     if (!segments.length) {
@@ -5415,6 +5799,17 @@
       if (!unavailable) {
         li.onclick = function () { switchPeer(peer.member_id); };
       }
+      // 编辑（2026-12-04）：Bot 编辑统一入口（目前只有「剧情时间线对齐」）
+      var editBtn = document.createElement("button");
+      editBtn.type = "button";
+      editBtn.className = "icon-btn";
+      editBtn.textContent = "编辑";
+      editBtn.title = "编辑这个 Bot（剧情时间线对齐）";
+      editBtn.onclick = function (event) {
+        event.stopPropagation();
+        openBotEdit(peer.member_id, peer.display_name);
+      };
+      li.appendChild(editBtn);
       // 重置数据：只清它留在聊天室里的数据，Bot 仍留在私聊对象名单里，随时能加回群聊
       var purge = document.createElement("button");
       purge.type = "button";
@@ -5561,6 +5956,13 @@
       var failure = businessError(result);
       if (failure) { showError(failure); return; }
       clearError();
+      // 2026-12-03 用户要求：发送成功后只清空每行的内容（台词 + 图片），
+      // 保留行本身和已选角色，方便下一幕接着写。失败时不清，便于改错重发。
+      state.scriptRows.forEach(function (row) {
+        row.text = "";
+        row.images = [];
+      });
+      renderScriptRows();
       updateSubmitButtons();
       await playBeat(room, result);
     } catch (error) {
@@ -6839,6 +7241,126 @@
     });
   }
 
+  /* ── Bot 编辑弹窗：剧情时间线对齐（2026-12-04）─────────────────────
+     入口在私聊对象行「编辑」。下拉框列可用 Bot（排除禁用 + 当前 Bot，
+     没档案的不列——没有可比时间），选中才有「开始同步」。        */
+  var botEditMemberId = "";
+
+  function closeBotEdit() {
+    botEditMemberId = "";
+    var overlay = $("bot-edit-overlay");
+    if (overlay) { overlay.hidden = true; }
+  }
+
+  function updateBotEditSync() {
+    var sel = $("bot-edit-target");
+    $("bot-edit-sync").disabled = !sel || !sel.value;
+  }
+
+  // epoch 秒 → yyyy-mm-dd hh:mm:ss（本地时区，跟后端 story_ts 同一口径）
+  function botStoryStamp(ts) {
+    var n = Number(ts);
+    if (!n) { return "未设置"; }
+    var d = new Date(n * 1000);
+    function pad(x) { return (x < 10 ? "0" : "") + x; }
+    return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate())
+      + " " + pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds());
+  }
+
+  async function openBotEdit(memberId, displayName) {
+    var overlay = $("bot-edit-overlay");
+    if (!overlay) { return; }
+    botEditMemberId = memberId;
+    $("bot-edit-title").textContent = "编辑 · " + (displayName || "Bot");
+    $("bot-edit-detail").textContent = "";
+    $("bot-edit-current").textContent = "当前Bot的剧情线：读取中…";
+    var sel = $("bot-edit-target");
+    sel.innerHTML = "";
+    updateBotEditSync();
+    overlay.hidden = false;
+    try {
+      // ★ 2026-12-04：每次打开都重新拉档案 ⇒ 下拉里的剧情线时间戳永远是最新的
+      var data = await enqueueQuery("bot_timeline_status");
+      var bots = (data && data.bots) || [];
+      // ★ 2026-12-04 二改：第一行「当前Bot的剧情线」以**时光机弹窗**为准 ——
+      //   走 story_now query（读真实时间线现算），不再用档案里的 story_ts 快照
+      //   （档案是写操作时顺手记的，会滞后：实测差了 7 小时）。
+      //   口径与 loadStoryAnchor 完全一致：对方 = 被编辑的 Bot，我方 = 当前私聊角色。
+      var params = { peer_member_id: memberId };
+      if (state.privateSpeaker) { params.my_member_id = state.privateSpeaker; }
+      var nowData = await enqueueQuery("story_now", params);
+      $("bot-edit-current").textContent = "当前Bot的剧情线："
+        + ((nowData && nowData.story_now) ? nowData.story_now : "（读不到）");
+      // 可用 Bot：排除禁用 + 排除自己 + 必须有剧情时间档案
+      var available = bots.filter(function (b) {
+        if (b.member_id === memberId) { return false; }
+        if (!Number(b.story_ts)) { return false; }
+        var managed = (state.managedBots || []).find(function (m) {
+          return m.peer_member_id === b.member_id;
+        });
+        return !managed || botAvailable(managed.status);
+      });
+      var placeholder = document.createElement("option");
+      placeholder.value = "";
+      placeholder.textContent = available.length ? "选择一个 Bot" : "暂无可对齐的 Bot";
+      sel.appendChild(placeholder);
+      available.forEach(function (b) {
+        var option = document.createElement("option");
+        option.value = b.member_id;
+        // 2026-12-04：选项直接带目标 Bot 的剧情线时间戳
+        option.textContent = b.display_name + "（" + botStoryStamp(b.story_ts) + "）";
+        sel.appendChild(option);
+      });
+      sel.value = "";
+    } catch (error) {
+      $("bot-edit-current").textContent = "当前Bot的剧情线：读取失败";
+      $("bot-edit-detail").textContent = "读取剧情时间失败：" + (error && error.message ? error.message : error);
+    }
+    updateBotEditSync();
+    sel.focus();
+  }
+
+  function initBotEdit() {
+    $("bot-edit-target").onchange = updateBotEditSync;
+    $("bot-edit-cancel").onclick = closeBotEdit;
+    $("bot-edit-overlay").onclick = function (event) {
+      if (event.target === $("bot-edit-overlay")) { closeBotEdit(); }
+    };
+    document.addEventListener("keydown", function (event) {
+      if (event.key === "Escape" && !$("bot-edit-overlay").hidden) { closeBotEdit(); }
+    });
+    $("bot-edit-sync").onclick = function () {
+      var sel = $("bot-edit-target");
+      var target = sel ? sel.value : "";
+      if (!target || !botEditMemberId) { return; }
+      var btn = $("bot-edit-sync");
+      btn.disabled = true;
+      window.maibot.action("bot_timeline_align", {
+        source_member_id: target,
+        target_member_id: botEditMemberId
+      }).then(function (result) {
+        if (result && result.ok) {
+          closeBotEdit();
+          showInfo("已对齐剧情时间线");
+          // 刷新私聊对象列表（时间档案变了，下次加人校验用新值）
+          refreshPrivatePeersForTimeline();
+        } else {
+          $("bot-edit-detail").textContent = (result && result.error) || "同步失败";
+          updateBotEditSync();
+        }
+      }).catch(function (error) {
+        $("bot-edit-detail").textContent = "同步失败：" + (error && error.message ? error.message : error);
+        updateBotEditSync();
+      });
+    };
+  }
+
+  // 对齐后刷新私聊档案（复用 story_now 缓存无关，这里只重拉一次档案给校验用）
+  function refreshPrivatePeersForTimeline() {
+    // 档案存后端，前端只需要在下次加人时拉最新；这里清一下 story_offset 缓存保险
+    if (typeof storyOffsets === "object") { storyOffsets = {}; }
+  }
+
   // 面向人说的话，不露表名 / 字段名 / "soft_deleted" 这类术语
   function cleanupText(preview) {
     var c = (preview && preview.counts) || {};
@@ -7514,6 +8036,7 @@
   function bindEvents() {
     initConfirm();
     initCleanup();
+    initBotEdit();
     // 群聊/私聊 拨片现在在两个视图的标题栏里各有一份，用事件委托统一处理
     document.addEventListener("click", function (event) {
       var target = event.target.closest(".viewtab");
@@ -7614,6 +8137,20 @@
       if (event.target.closest
           && event.target.closest("#time-machine-btn, #time-machine-private-btn")) { return; }
       closeTimeMachine();
+    });
+    // 「回到此处」确认气泡：点窗口外就收起（2026-12-04 用户要求）。
+    // 用 mousedown 而非 click：窗内按下拖到窗外松开时 target 会变成 body，
+    // 那样会误判成点窗外（时光机面板同款坑，已踩过）。
+    document.addEventListener("mousedown", function (event) {
+      if (!state.truncateTarget) { return; }
+      var card = document.querySelector(".truncate-confirm");
+      if (card && card.contains(event.target)) { return; }
+      // 点「回到此处」按钮本身要放行，否则刚 point 开就被这里的监听关掉
+      if (event.target.closest && event.target.closest(".beat-jump")) { return; }
+      if (!document.contains(event.target)) { return; }
+      var scope = state.truncateTarget.scope;
+      state.truncateTarget = null;
+      renderScope(scope, true);
     });
     document.addEventListener("click", function (event) {
       var pop = $("alert-pop");

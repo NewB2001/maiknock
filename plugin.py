@@ -1229,6 +1229,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         collector = mk_chatroom.collector.ReplyCollector(
             self.ctx, self._chatroom_ledger, self._chatroom_bot_id,
             instance_root=_instance_root,
+            offset_provider=lambda: self._current_timeline_offset(),
         )
         self._chatroom_collector = collector
         self._chatroom_collector_task = asyncio.create_task(self._chatroom_collector_loop())
@@ -1973,20 +1974,28 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
     def _save_state(self, state: Dict[str, Any]) -> bool:
         return self._write_json(self._BINDINGS_FILE, state)
 
-    # ---- 虚构时间线：状态读写（按聊天流隔离，2026-11-30）----
+    # ---- 虚构时间线：状态读写（每个 Bot 一份固定时间线，2026-12-04）----
 
-    @staticmethod
-    def _timeline_key(session_id: str) -> str:
-        """会话标识 → 状态文件键（sha256 前 12 位）。
+    # 每个 Bot 一份时间线的固定键：该 Bot 的所有聊天流（全部私聊、全部群聊
+    # 房间）都读写这一份。每个 Bot 是独立进程 + 独立数据目录 ⇒ 固定键天然
+    # 按 Bot 隔离，不需要也不允许把锚点挂在「我的角色」/会话上。
+    _SELF_TIMELINE_KEY = "self"
 
-        session_id 恒为宿主 md5（钩子 kwargs 与命令 stream_id 同一空间）；
-        再哈希一层是防特殊字符进文件名。空标识返回空串 ⇒ 该请求不碰任何
-        状态文件（宁可不生效，也不能串到别的流——隔离的失败方向必须安全）。
+    def _timeline_key(self, session_id: str) -> str:
+        """时间线状态键：**固定为 self**，与会话 /「我的角色」彻底解耦。
+
+        2026-12-04 用户拍板：每个 Bot 一条独立剧情时间线，影响它自己的
+        全部聊天流；锚点绝不能挂在「我的角色」会话上（否则换个人私聊就
+        读错时间线、跨 Bot 操作互相抵消）。
+
+        - 每个 Bot 独立进程 + 独立数据目录 ⇒ ``tl_self.json`` 就是这个 Bot
+          的唯一时间线，天然不与别的 Bot 串。
+        - 私聊 / 群聊 / 不同房间不再各存一份：同一 Bot 内全部共用这一份。
+        - 跨 Bot 时光机：命令投递给目标 Bot，由对方进程改自己的
+          ``tl_self.json``、自己开口；本进程不再代写别人的时间线。
+        - session_id 保留在签名里只为兼容旧调用点，函数体完全忽略它。
         """
-        sid = str(session_id or "").strip()
-        if not sid:
-            return ""
-        return hashlib.sha256(sid.encode("utf-8")).hexdigest()[:12]
+        return self._SELF_TIMELINE_KEY
 
     def _abandon_legacy_timeline(self) -> None:
         """一次性把旧的全局 timeline.json 改名弃用（进程内只做一次）。
@@ -2050,6 +2059,58 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         except Exception as exc:  # noqa: BLE001
             logger.error("[MaiKnock] 时间线状态写入失败：%s：%r", path.name, exc)
             return False
+
+    # ---- 按 Bot 的剧情时间档案（2026-12-04）----
+    # WebUI 要在「加人校验」「剧情时间线对齐」里比较每个 Bot 的剧情时间。
+    # 宿主 Hook 只给 session 不给 bot 身份 ⇒ 这里单独存一份**按 bot_id**的
+    # 快照；时光机操作时由 service 层顺手写进来。它不参与 relabel（Bot 说话
+    # 仍读会话时间线），只作为 WebUI 校验/对齐的可见状态。
+    _BOT_TIMELINES_FILE = "bot_timelines.json"
+
+    def _load_bot_timelines(self) -> Dict[str, Any]:
+        data_dir = self._ensure_data_dir_file()
+        if data_dir is None:
+            return {}
+        raw = self._load_json(self._BOT_TIMELINES_FILE)
+        return raw if isinstance(raw, dict) else {}
+
+    def _save_bot_timeline(self, bot_id: str, story_ts: float, state: Any = None) -> bool:
+        """记一个 Bot 的当前剧情时间（epoch 秒）；供 WebUI 比对/对齐。"""
+        bid = str(bot_id or "").strip()
+        if not bid:
+            return False
+        all_data = self._load_bot_timelines()
+        entry: Dict[str, Any] = {
+            "story_ts": float(story_ts or 0.0),
+            "updated_at": time.time(),
+        }
+        if state is not None:
+            try:
+                entry["offset_sec"] = float(getattr(state, "offset_sec", 0.0) or 0.0)
+                entry["mode"] = str(getattr(state, "mode", "") or "")
+                entry["boundary_ts"] = getattr(state, "boundary_ts", None)
+                entry["hidden_until_ts"] = getattr(state, "hidden_until_ts", None)
+                entry["narrative"] = str(getattr(state, "narrative", "") or "")
+            except Exception:  # noqa: BLE001
+                pass
+        if all_data.get(bid) == entry:
+            return True
+        all_data[bid] = entry
+        return self._write_json(self._BOT_TIMELINES_FILE, all_data)
+
+    def _current_timeline_offset(self) -> float:
+        """当前 Bot 自己的剧情偏移（固定键 self，跨全部聊天流共用）。
+
+        没拨过时间线（tl_self.json 不存在）⇒ 返回 0.0（= 现实时间，无偏移）。
+        普通聊天幕 / 兜底幕创建时用它冻结「当时的剧情日期」（2026-12-04）。
+        """
+        try:
+            state = self._load_timeline("")
+            if state is None:
+                return 0.0
+            return float(getattr(state, "offset_sec", 0.0) or 0.0)
+        except Exception:  # noqa: BLE001
+            return 0.0
 
     def _load_timeline(self, session_id: str = ""):
         """读**某个聊天流**的时间线状态。
@@ -2136,10 +2197,25 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
     # B-7：命令前缀固定（pattern 由 @Command 静态声明，无法跟随配置动态生成，
     # 故不提供可改前缀的配置项，避免「改了不生效」的误导）。
 
-    # 2026-12-03 用户定案：命令行入口整体取消，避免误操作。
-    # 剧情时间的改动改由聊天室「时光机」按钮直调 _cmd_timeline/_cmd_hi 完成，
-    # 不再经过宿主命令分发。@Command 注册移除后，手敲命令只是普通聊天消息。
-    # 下方 handle_mk 仅作内部兼容保留（不再有任何命令注册指向它）。
+    # 2026-12-03 用户定案：用户手敲的 /mk 命令行入口整体取消，避免误操作。
+    # 剧情时间的改动改由聊天室「时光机」完成。
+    #
+    # 2026-12-04 恢复跨 Bot 指挥：时光机把内部命令 /mktl 投递给目标 Bot，
+    # 由目标 Bot 自己的插件执行（改自己的时间线、自己开口）。
+    # /mktl 是时光机专用内部通道，不出现在任何用户可见帮助里；
+    # /mk 依旧没有注册，用户手敲 /mk 仍是普通聊天消息。
+    @Command(
+        "mktl",
+        description="麦麦聊天室内部通道：时光机跨 Bot 指挥（用户无需手敲）",
+        pattern=r"^/mktl\b",
+    )
+    async def handle_mktl(self, **kwargs: Any):
+        # 复用 handle_mk 的整套执行/静默回执逻辑，只把内部前缀归一成 /mk
+        text = str(kwargs.get("text") or "").strip()
+        if text.startswith("/mktl"):
+            kwargs["text"] = "/mk" + text[len("/mktl"):]
+        return await self.handle_mk(**kwargs)
+
     async def handle_mk(self, **kwargs: Any):
         # M2：命令入口兜底启动扫描循环（热重载不走 on_load，用户可能直接敲命令不配配置）
         self._ensure_scan_loop()
@@ -2261,6 +2337,75 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             return await self._cmd_timeline(action, rest or "", stream_id, user_id_hint)
         logger.warning("[MaiKnock] 时光机直调收到未知动作：%s", action)
         return ""
+
+    # ---- 「回到此处」秘密接通时光机（2026-12-03）----
+    async def apply_timeline_silent_back(
+        self, target_ts: float, stream_id: str,
+    ) -> Dict[str, Any]:
+        """按目标幕的发言时间把剧情时间线拨回去——用户只看见「回到此处」。
+
+        与时光机 ``back`` 走同一个 ``tl.plan_backward``（隐藏区间、失忆声明、
+        多次回退并集扩展全部一致），但**只改时间线状态**：
+        - 不投种子消息、不触发主动开口 ⇒ Bot 不会"说"出自己被回退了；
+        - 不清 ``narrative`` ⇒ 玩家此前写的剧情设定保留；
+        - 无命令回显 ⇒ 用户侧只看到「回到此处」的账本灰显，不暴露时光机。
+
+        ``target_ts`` = 目标幕 ``created_at`` 的 epoch；回退幅度 =
+        ``现在 - 发言时刻``，于是新偏移 = 旧偏移 - 幅度，剧情"现在"落在
+        ``发言时刻 + 旧偏移``（正是页面上那一幕显示的剧情日期），
+        隐藏区间左界 = 同一时刻（多次 back 按既有语义取并集，可能更早）。
+        """
+        if tl is None:
+            return {"ok": False, "reason": "时间线模块未就绪"}
+        try:
+            target = float(target_ts)
+        except (TypeError, ValueError):
+            return {"ok": False, "reason": "发言时间无效"}
+        if target <= 0:
+            return {"ok": False, "reason": "发言时间缺失"}
+        now = time.time()
+        # 发言就在这一秒（或时钟回拨）⇒ 至少退 1 秒，保证 plan_backward 幅度为正
+        delta = max(1.0, now - target)
+        state = self._load_timeline(stream_id) or tl.TimelineState()
+        new_state = tl.plan_backward(state, now, -delta)
+        # 与 _cmd_timeline 同款防溢出：先渲染成功再写盘
+        if abs(float(new_state.offset_sec or 0.0)) > 100.0 * 365.25 * 86400.0:
+            return {"ok": False, "reason": "时间偏移超出上限"}
+        try:
+            tl.describe_state(new_state, now)
+        except (OverflowError, OSError, ValueError, struct.error) as exc:
+            return {"ok": False, "reason": f"幅度超出可表示范围：{exc}"}
+        if not self._save_timeline(new_state, stream_id):
+            return {"ok": False, "reason": "时间线状态写入失败"}
+        logger.info(
+            "[MaiKnock] 「回到此处」秘密回退（流 %s）：幅度 %.0fs 剧情现在=%s mode=%s",
+            self._timeline_key(stream_id) or "（空）",
+            delta, tl.format_story_ts(new_state, now), new_state.mode,
+        )
+        return {
+            "ok": True,
+            "delta_sec": round(delta, 3),
+            "story_now": tl.format_story_ts(new_state, now),
+            "mode": new_state.mode,
+            "hidden_from": new_state.boundary_ts,
+            "hidden_until": new_state.hidden_until_ts,
+        }
+
+    def get_timeline_boundary(self, stream_id: str) -> float:
+        """读该流**落盘**的隐藏区间左界（真实 epoch）；无隐藏区间返回 0。
+
+        2026-12-03：给时光机 back 的记忆清理/账本置灰用——
+        必须用落盘值（含多次回退的并集、含 add 累积的偏移），
+        不能用「现在 − 本次幅度」现算：后者在故事时间被 add 推到未来时会
+        与 Bot 实际隐藏的区间错位（Bot 一条没藏，记忆却先删了）。
+        """
+        state = self._load_timeline(stream_id)
+        if state is None:
+            return 0.0
+        try:
+            return float(getattr(state, "boundary_ts", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            return 0.0
 
     # ---- 子命令实现 ----
 

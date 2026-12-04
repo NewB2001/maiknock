@@ -315,12 +315,15 @@ class ReplyCollector:
         limit: int = 100,
         log: Optional[logging.Logger] = None,
         instance_root: Optional[Path] = None,
+        offset_provider: Optional[Any] = None,
     ) -> None:
         self._ctx = ctx
         self._ledger = ledger
         self._bot_id = str(bot_id)
         #: 实例根（语音二进制被清空时按 hash 去 data/voices 找原件）
         self._instance_root = Path(instance_root) if instance_root else None
+        #: 取「当前 Bot 剧情偏移」的回调（2026-12-04）：兜底幕创建时冻结当时的日期
+        self._offset_provider = offset_provider
         #: {session_id: room_id} —— 哪些群流要采
         self._sessions = dict(sessions or {})
         self._hours = float(hours)
@@ -666,8 +669,14 @@ class ReplyCollector:
                 segment_id = str((reply_delivery or {}).get("segment_id") or "")
                 if not segment_id:
                     # 没有对应的投递（可能是历史消息）⇒ 挂到房间的"未归属"段
+                    _offset = None
+                    if self._offset_provider is not None:
+                        try:
+                            _offset = float(self._offset_provider() or 0.0)
+                        except Exception:  # noqa: BLE001
+                            _offset = None
                     segment_id = await self._ledger.run(
-                        self._ledger.ensure_open_segment, room_id
+                        self._ledger.ensure_open_segment, room_id, _offset
                     )
                 member_id = self._member_id_for(account)
                 # ⚠️ **写账本必须挪到线程里**：SQLite 写是**同步**的，
