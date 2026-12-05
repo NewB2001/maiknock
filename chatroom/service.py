@@ -1595,7 +1595,7 @@ class ChatroomService:
         if not clean:
             return {"ok": False, "error": "角色名字不能为空"}
         if any(member["display_name"] == clean for member in self._member_pool()):
-            return {"ok": False, "error": f"已经有叫「{clean}」的角色了"}
+            return {"ok": False, "error": f"请勿重复使用「{clean}」"}
 
         self._custom_counter += 1
         # ⚠️ 唯一 id（2026-11-30）：不再用 custom_001 这种会复用的递增号，
@@ -2416,7 +2416,7 @@ class ChatroomService:
             if mismatch:
                 return {
                     "ok": False,
-                    "error": "添加失败，此Bot与房间内其他Bot的剧情时间线不同！",
+                    "error": "添加失败，此Bot的剧情时间线未同步！",
                     "timeline_mismatch": True,
                 }
         room["member_ids"].append(member_id)
@@ -2464,7 +2464,7 @@ class ChatroomService:
             if mismatch:
                 return {
                     "ok": False,
-                    "error": "添加失败，此Bot与房间内其他Bot的剧情时间线不同！",
+                    "error": "添加失败，此Bot的剧情时间线未同步！",
                     "timeline_mismatch": True,
                 }
         # 先删后增：位置保持在原处，成员排序不会被顶到末尾

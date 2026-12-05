@@ -2104,6 +2104,60 @@
     cursor: pointer; box-shadow: 0 4px 12px rgba(0, 0, 0, .35);
   }
   .unread-float:hover { background: #f05a57; }
+
+  /* ── 30. 发送消息按钮：绿底白字直角（2026-12-05 用户要求） ───────── */
+  /* 跟「私聊/群聊拨片」同款：微信绿底 + 白字 + 无圆角；
+     用 ID 选择器 + !important 压过 .maibot-button-primary 的深灰和全局 8px 圆角。 */
+  #submit-beat, #submit-private {
+    background: var(--primary) !important;
+    border-color: var(--primary) !important;
+    color: #fff !important;
+    border-radius: 0 !important;
+  }
+  #submit-beat:hover, #submit-private:hover {
+    background: #0b915c !important;
+    border-color: #0b915c !important;
+    color: #fff !important;
+  }
+  #submit-beat:disabled, #submit-private:disabled {
+    background: #3a3a3a !important;
+    border-color: #4a4a4a !important;
+    color: #9a9a9a !important;
+  }
+
+  /* ── 33. 麦麦找你按钮背景（2026-12-05） ─────────────────────────── */
+  #proactive-config-btn {
+    background: #3A3A3A !important;
+  }
+
+  /* ── 32. 群员标题行的「剧情时间线不同」警告（2026-12-05） ──────── */
+  .member-timeline-warn {
+    color: #e64340;
+    font-size: 12px;
+    font-weight: 400;
+    line-height: 1.3;
+    white-space: nowrap;
+    flex: 1 1 0%;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    text-align: right;      /* 2026-12-05：跟「我的角色」标题行提示一样向右靠齐 */
+    padding-right: 8px;
+    box-sizing: border-box;
+    cursor: pointer;
+  }
+
+  /* ── 31. 已入群 Bot 的私聊行「锁定中」提示（2026-12-05） ────────── */
+  .peer-lock-hint {
+    margin-left: auto;
+    flex: 0 0 auto;
+    color: var(--muted);
+    font-size: 12px;
+    line-height: 1;
+    padding: 4px 6px;
+    white-space: nowrap;
+    cursor: default;
+  }
 </style>
 </head>
 <body class="maibot-page">
@@ -2143,6 +2197,8 @@
         <div class="panel-head">
           <span>群员</span>
           <span class="muted" id="member-count"></span>
+          <!-- 2026-12-05：剧情时间线不一致的提示放标题行（代替原来的 toast） -->
+          <span class="member-timeline-warn" id="member-timeline-warn" hidden>添加失败，此Bot的剧情时间线未同步！</span>
         </div>
         <div class="member-add-row" id="member-add-row"></div>
         <div class="group-title">我的角色</div>
@@ -2300,10 +2356,10 @@
     <div class="cf-detail" id="bot-edit-detail"></div>
     <div class="bot-edit-field">
       <!-- 2026-12-04：第一行显示当前 Bot 自己的剧情线（打开时现填），第二行才是目标下拉 -->
-      <div class="bot-edit-current" id="bot-edit-current">当前Bot的剧情线：—</div>
+      <div class="bot-edit-current" id="bot-edit-current">当前Bot的剧情时间线：—</div>
       <label for="bot-edit-target">目标Bot</label>
       <select id="bot-edit-target"></select>
-      <div class="bot-edit-hint">让当前Bot的剧情线与目标Bot相同。</div>
+      <div class="bot-edit-hint">让当前Bot的剧情时间线与目标Bot相同。</div>
     </div>
     <div class="cf-actions">
       <!-- 2026-12-04：同步放左（危险按钮红底白字），取消放右 -->
@@ -3319,7 +3375,8 @@
     }
     clearNotice($("room-error"));   // 已经输入了 ⇒ 上次那条提示可以收掉
     if ((state.rooms || []).some(function (room) { return room.name === name; })) {
-      showError("已存在此名称的房间，请勿重复。");
+      // 2026-12-05：重名提示挪到「房间」窗口自己的标题行（跟群员窗口一致，可双击隐藏）
+      setNotice($("room-error"), "err", "已存在此名称的房间，请勿重复。");
       input.focus();
       return;
     }
@@ -3581,7 +3638,7 @@
     replace.type = "button";
     replace.className = "icon-btn";
     replace.textContent = "替换";
-    replace.title = "用别的群员顶替他（先删后增）";
+    // 2026-12-05：去掉悬浮提示；剧情时间线校验沿用后端（替换走 add_member 同款校验）
     replace.onclick = function () { startReplace(member.member_id); };
     actions.appendChild(replace);
     var remove = document.createElement("button");
@@ -3855,7 +3912,19 @@
     Object.keys(args || {}).forEach(function (key) { payload[key] = args[key]; });
     window.maibot.action(action, payload).then(function (result) {
       var failure = businessError(result);
-      if (failure) { showError(failure); renderMembers(); return; }
+      if (failure) {
+        // 2026-12-05：剧情时间线不一致 → 提示放群员标题行，不弹 toast
+        var warn = $("member-timeline-warn");
+        if (result && result.timeline_mismatch && warn) {
+          warn.hidden = false;
+        } else {
+          showError(failure);
+        }
+        renderMembers();
+        return;
+      }
+      var warn = $("member-timeline-warn");
+      if (warn) { warn.hidden = true; }
       state.rooms = result.rooms || state.rooms;
       if (result.member_pool) { state.memberPool = result.member_pool; }
       // 2026-12-04：加/删群员后立刻重绘私聊对象行 —— Bot 进群即隐藏「编辑/重置数据」，
@@ -4090,7 +4159,8 @@
     if (!rows.length) {
       var hint = document.createElement("div");
       hint.className = "muted script-hint";
-      hint.textContent = "还没有台词。点「添加消息」挑个角色写一句。";
+      // 2026-12-05：拆两行，第一行说明状态、第二行给操作指引
+      hint.innerHTML = "还没有台词。<br>点「添加消息」挑个角色写一句。";
       box.appendChild(hint);
       return;
     }
@@ -4492,7 +4562,16 @@
   function myRoleAction(action, args, onOk) {
     window.maibot.action(action, args).then(function (result) {
       var failure = businessError(result);
-      if (failure) { showError(failure); renderMyRoles(); return; }
+      if (failure) {
+        // 2026-12-05：角色重名提示挪到「我的角色」标题行（可双击隐藏），不弹 toast
+        if (failure.indexOf("请勿重复使用") === 0) {
+          setNotice($("role-error"), "err", failure);
+        } else {
+          showError(failure);
+        }
+        renderMyRoles();
+        return;
+      }
       if (result.member_pool) { state.memberPool = result.member_pool; }
       if (result.my_roles) { state.myRoles = result.my_roles; }
       if (result.peers) { state.peers = result.peers; }
@@ -5062,8 +5141,8 @@
     //    放在单位右边，打开时光机时才拉（不去污染 bootstrap 体积）。
     var anchor = document.createElement("span");
     anchor.className = "tm-anchor muted";
-    anchor.title = "当前剧情线（剧情时间）。相对时间以此为起点。";
-    anchor.textContent = "当前剧情线：读取中…";
+    anchor.title = "当前剧情时间线（剧情时间）。相对时间以此为起点。";
+    anchor.textContent = "当前剧情时间线：读取中…";
     row.appendChild(anchor);
     panel.appendChild(row);
     panel.anchorNode = anchor;
@@ -5234,7 +5313,7 @@
       closeTimeMachine();
       panel.hidden = false;
       state.tmOpen = scope;
-      loadStoryAnchor(panel, scope);   // 打开时读一次「当前剧情线」（按流隔离，2026-11-30）
+      loadStoryAnchor(panel, scope);   // 打开时读一次「当前剧情时间线」（按流隔离，2026-11-30）
     }
   }
 
@@ -5254,10 +5333,10 @@
       var data = await enqueueQuery("story_now", params);
       panel.anchorTs = data && data.story_ts ? Number(data.story_ts) : 0;
       panel.anchorNode.textContent = data && data.story_now
-        ? "当前剧情线：" + data.story_now
-        : "当前剧情线：（读不到）";
+        ? "当前剧情时间线：" + data.story_now
+        : "当前剧情时间线：（读不到）";
     } catch (error) {
-      panel.anchorNode.textContent = "当前剧情线：（读不到）";
+      panel.anchorNode.textContent = "当前剧情时间线：（读不到）";
     }
   }
   // ── 正在播的语音跨重绘保活（2026-12-01）───────────────────────────
@@ -5400,7 +5479,7 @@
 
   // 分隔符的日期后缀（2026-12-01 改）：用户要「第 3 幕（2026/12/1）」——
   // 一眼看出这一幕发生在哪一天，而不是只看到幕号。
-  // ⚠️ 2026-12-01 二改：日期改为**剧情时间**（时光机里那句「当前剧情线」的
+  // ⚠️ 2026-12-01 二改：日期改为**剧情时间**（时光机里那句「当前剧情时间线」的
   //    年月日），不再是段的真实创建日 —— 时光机跳到「三天后」，日期就该是
   //    三天后。故事时刻 = 段的 created_at + 当前时间线偏移（后端 offset_sec，
   //    由 shell_story_now 现算；跟 relabel 对模型说的同一套口径）。
@@ -5557,7 +5636,53 @@
     return !!list && list.indexOf(foldRunId(segment)) >= 0;
   }
 
-  function toggleVoidedFold(scope, segment) {
+  // 2026-12-05：卷闸门动画——消息的「高度 + 透明度」同时过渡，
+  // 收起时消息卷起淡出（动画完再重绘），展开时新消息卷落淡入（重绘后播放）。
+  // 用 Web Animations API 测量真实高度，避免 CSS max-height 固定值导致长短不一。
+  function shutterAnimate(box, startIndex, closing) {
+    if (!box || !box.animate) { return Promise.resolve(); }
+    var segs = box.querySelectorAll(":scope > .segment");
+    var targets = [];
+    for (var i = startIndex; i < segs.length; i += 1) {
+      var seg = segs[i];
+      if (!seg.classList.contains("is-voided")) { break; }
+      if (i === startIndex) {
+        // 段首：分隔线留着当入口，只卷消息
+        Array.prototype.forEach.call(seg.querySelectorAll(":scope > .msg"), function (m) {
+          if (m.getBoundingClientRect().height > 0) { targets.push(m); }
+        });
+      } else {
+        // 后续作废幕：整幕卷起（连分隔线）
+        if (seg.getBoundingClientRect().height > 0) { targets.push(seg); }
+      }
+    }
+    if (!targets.length) { return Promise.resolve(); }
+    var anims = targets.map(function (el) {
+      var h = Math.max(1, el.getBoundingClientRect().height);
+      var mb = parseFloat(getComputedStyle(el).marginBottom) || 0;
+      var frames = closing
+        ? [
+            { height: h + "px", opacity: 1, marginBottom: mb + "px" },
+            { height: "0px", opacity: 0, marginBottom: "0px" }
+          ]
+        : [
+            { height: "0px", opacity: 0, marginBottom: "0px" },
+            { height: h + "px", opacity: 1, marginBottom: mb + "px" }
+          ];
+      el.style.overflow = "hidden";
+      var anim = el.animate(frames, {
+        duration: 320,
+        easing: closing ? "ease-in" : "ease-out",
+        fill: closing ? "forwards" : "none"
+      });
+      return anim.finished.catch(function () {}).then(function () {
+        if (!closing) { el.style.overflow = ""; }
+      });
+    });
+    return Promise.all(anims);
+  }
+
+  function toggleVoidedFold(scope, segment, anchorBtn, startIndex, wasFolded) {
     var key = foldStreamKey(scope);
     var list = voidedFolded[key] || [];
     var id = foldRunId(segment);
@@ -5569,7 +5694,14 @@
     if (state.truncateTarget && state.truncateTarget.scope === scope) {
       state.truncateTarget = null;
     }
+    var box = $(scope === "private" ? "private-timeline" : "timeline");
+    // 重绘前抓按钮所在段的分隔线做锚点：折叠/展开后按钮仍在光标下
+    captureFoldAnchor(box, anchorBtn);
     renderScope(scope, true);
+    // 展开：重绘后新消息卷落淡入
+    if (wasFolded) { shutterAnimate(box, startIndex, false); }
+    // 重绘会替换按钮 DOM ⇒ 若焦点还挂在上面会丢，补一次归还（自带防霸占）
+    focusPrivateText();
   }
 
   // 流内收敛：只留当前还存在的段首 id（截断/重放后不会攒孤儿 id）
@@ -5683,14 +5815,29 @@
         foldBtn.type = "button";
         foldBtn.className = "beat-jump beat-fold";
         foldBtn.textContent = folded ? "▼ 展开此处" : "▲ 收起此处";
-        foldBtn.title = folded
-          ? "展开这段已作废的剧情"
-          : "收起整段已作废的剧情（切换窗口或重启后仍保持）";
+        // 2026-12-05：去掉悬浮提示——按钮文案已直意，title 反而是干扰
         foldBtn.onclick = function () {
-          // 2026-12-05：先淡出，再切换；重绘出的新按钮由 CSS 动画淡入
           var btn = this;
-          btn.classList.add("is-fading");
-          setTimeout(function () { toggleVoidedFold(scope, segment); }, 150);
+          // 2026-12-05：折叠按钮不该抢走「时刻战备」的焦点——
+          // 点它时把焦点还给私聊文本框；focusPrivateText 自带防霸占，
+          // 若用户已在别的输入框打字则不会抢。
+          focusPrivateText();
+          btn.classList.add("is-fading");   // 按钮先淡出
+          var box = $(scope === "private" ? "private-timeline" : "timeline");
+          // 段索引：动画作用范围（从按钮所在段起的连续作废幕）
+          var segs = box ? box.querySelectorAll(":scope > .segment") : [];
+          var segIndex = Array.prototype.indexOf.call(segs, btn.closest(".segment"));
+          if (folded) {
+            // 展开：按钮淡出后切换，toggle 内重绘并播放卷落动画
+            setTimeout(function () {
+              toggleVoidedFold(scope, segment, btn, segIndex, true);
+            }, 150);
+          } else {
+            // 收起：先播消息卷起动画，动画完再切换重绘
+            shutterAnimate(box, segIndex, true).then(function () {
+              toggleVoidedFold(scope, segment, btn, segIndex, false);
+            });
+          }
         };
         div.appendChild(foldBtn);
       }
@@ -6670,6 +6817,38 @@
   //    （刚重建）就贴底，不能停在顶端旧消息（实测症状）。
   var scrollState = {};
 
+  // 2026-12-05：折叠/展开的「视觉锚点」——以被点的「折叠此处」按钮所在段的
+  // 分隔线为锚，记它距视口顶部的偏移；重绘后把同一分隔线放回同一位置。
+  // 这样鼠标光标钉在按钮上，不会被折叠掉的内容顶开（也不管是不是第一幕）。
+  var foldScrollAnchor = null;
+
+  function captureFoldAnchor(box, btn) {
+    if (!box || !box.clientHeight) { foldScrollAnchor = null; return; }
+    var seg = btn ? btn.closest(".segment") : null;
+    if (!seg) { foldScrollAnchor = null; return; }
+    var divider = seg.querySelector(".beat-divider");
+    if (!divider) { foldScrollAnchor = null; return; }
+    var index = Array.prototype.indexOf.call(box.querySelectorAll(":scope > .segment"), seg);
+    if (index < 0) { foldScrollAnchor = null; return; }
+    // 分隔线距视口顶部的像素（可为负：按钮在视口上方）
+    var offset = divider.getBoundingClientRect().top - box.getBoundingClientRect().top;
+    foldScrollAnchor = { index: index, offset: offset };
+  }
+
+  function applyFoldAnchor(box) {
+    var a = foldScrollAnchor;
+    foldScrollAnchor = null;
+    if (!a || !box || !box.clientHeight) { return false; }
+    var seg = box.querySelectorAll(":scope > .segment")[a.index];
+    var divider = seg && seg.querySelector(".beat-divider");
+    if (!divider) { return false; }
+    // 重绘后同一分隔线的新偏移，差值就是要补的 scrollTop
+    var now = divider.getBoundingClientRect().top - box.getBoundingClientRect().top;
+    var delta = now - a.offset;
+    if (Math.abs(delta) > 0.5) { box.scrollTop += delta; }
+    return true;
+  }
+
   function scrollKey(box) { return (box && box.id) || "box"; }
 
   function boxScrollState(box) {
@@ -6691,6 +6870,7 @@
   // 重绘后：贴底就滚到新高度（跟随新消息/图片加载），否则回原位
   function applyScrollAfterRender(box, keepScroll) {
     var st = boxScrollState(box);
+    if (applyFoldAnchor(box)) { return; }   // 折叠/展开：按段锚点恢复，位置不漂
     if (keepScroll) { box.scrollTop = st.top; return; }
     if (!st.stick) { box.scrollTop = st.top; return; }
     box.scrollTop = box.scrollHeight;
@@ -6995,7 +7175,7 @@
         editBtn.type = "button";
         editBtn.className = "icon-btn";
         editBtn.textContent = "编辑";
-        editBtn.title = "编辑这个 Bot（剧情时间线对齐）";
+        editBtn.title = "剧情时间线同步";
         editBtn.onclick = function (event) {
           event.stopPropagation();
           openBotEdit(peer.member_id, peer.display_name);
@@ -7006,12 +7186,20 @@
         purge.type = "button";
         purge.className = "icon-btn";
         purge.textContent = "重置数据";
-        purge.title = "清掉这个 Bot 在聊天室留下的数据，它仍会留在私聊对象名单";
+        purge.title = "清除这个Bot在聊天室里的数据";
         purge.onclick = function (event) {
           event.stopPropagation();   // 别触发整行的「切到这个私聊」
           startCleanup(peer.member_id, peer.display_name);
         };
         li.appendChild(purge);
+      } else {
+        // 2026-12-05：已入群的 Bot —— 原「编辑/重置数据」位置留一句「锁定中」，
+        // 别让行右侧空着；悬浮说明退出群聊后自动解除。纯展示，不影响整行点击切换。
+        var locked = document.createElement("span");
+        locked.className = "peer-lock-hint";
+        locked.textContent = "锁定中";
+        locked.title = "退出群聊可解除锁定";
+        li.appendChild(locked);
       }
       box.appendChild(li);
     });
@@ -8502,7 +8690,7 @@
     botEditMemberId = memberId;
     $("bot-edit-title").textContent = "编辑 · " + (displayName || "Bot");
     $("bot-edit-detail").textContent = "";
-    $("bot-edit-current").textContent = "当前Bot的剧情线：读取中…";
+    $("bot-edit-current").textContent = "当前Bot的剧情时间线：读取中…";
     var sel = $("bot-edit-target");
     sel.innerHTML = "";
     updateBotEditSync();
@@ -8511,14 +8699,14 @@
       // ★ 2026-12-04：每次打开都重新拉档案 ⇒ 下拉里的剧情线时间戳永远是最新的
       var data = await enqueueQuery("bot_timeline_status");
       var bots = (data && data.bots) || [];
-      // ★ 2026-12-04 二改：第一行「当前Bot的剧情线」以**时光机弹窗**为准 ——
+      // ★ 2026-12-04 二改：第一行「当前Bot的剧情时间线」以**时光机弹窗**为准 ——
       //   走 story_now query（读真实时间线现算），不再用档案里的 story_ts 快照
       //   （档案是写操作时顺手记的，会滞后：实测差了 7 小时）。
       //   口径与 loadStoryAnchor 完全一致：对方 = 被编辑的 Bot，我方 = 当前私聊角色。
       var params = { peer_member_id: memberId };
       if (state.privateSpeaker) { params.my_member_id = state.privateSpeaker; }
       var nowData = await enqueueQuery("story_now", params);
-      $("bot-edit-current").textContent = "当前Bot的剧情线："
+      $("bot-edit-current").textContent = "当前Bot的剧情时间线："
         + ((nowData && nowData.story_now) ? nowData.story_now : "（读不到）");
       // 可用 Bot：排除禁用 + 排除自己 + 必须有剧情时间档案
       var available = bots.filter(function (b) {
@@ -8542,7 +8730,7 @@
       });
       sel.value = "";
     } catch (error) {
-      $("bot-edit-current").textContent = "当前Bot的剧情线：读取失败";
+      $("bot-edit-current").textContent = "当前Bot的剧情时间线：读取失败";
       $("bot-edit-detail").textContent = "读取剧情时间失败：" + (error && error.message ? error.message : error);
     }
     updateBotEditSync();
@@ -9292,6 +9480,15 @@
   }
 
   function bindEvents() {
+    // 2026-12-05：标题行提示统一「双击隐藏」——单击不收，方便鼠标选中复制文字。
+    // 覆盖全部五处：房间 / 群员 / 我的角色 / 群聊剧本 / 私聊剧本。
+    ["room-error", "member-timeline-warn", "role-error", "script-error", "private-script-error"].forEach(function (id) {
+      var el = $(id);
+      if (el) {
+        el.onclick = null;   // 清掉旧的「单击即收」
+        el.ondblclick = function () { el.hidden = true; };
+      }
+    });
     initConfirm();
     initCleanup();
     initBotEdit();
@@ -9328,13 +9525,9 @@
     $("time-machine-private-btn").onclick = function () { toggleTimeMachine("private"); };
     $("submit-private").onclick = submitPrivate;
     $("stop-private-turn").onclick = stopPrivateTurn;
-    // 标题行提示现在只承载「操作反馈」：点一下就是收掉它（2026-12-01 起）
-    $("script-error").onclick = function () { clearNotice($("script-error")); };
-    $("private-script-error").onclick = function () { clearNotice($("private-script-error")); };
-    $("room-error").onclick = function () { clearNotice($("room-error")); };
-    // 一开始输入名字就收掉「请先输入房间名」——提示已经没意义了
+    // 标题行提示：2026-12-05 起统一双击隐藏（见上方绑定），单击不收，方便选中复制。
+    // 一开始输入名字就收掉「请先输入房间名」——提示已经没意义了（输入触发，非点击）
     $("room-new-name").oninput = function () { clearNotice($("room-error")); };
-    $("role-error").onclick = function () { clearNotice($("role-error")); };
 
     // 后台故障：小圆点 → 清单（2026-12-01 重做提示机制）
     ["alert-bell-group", "alert-bell-private"].forEach(function (id) {
