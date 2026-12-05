@@ -134,6 +134,8 @@ class ChatroomService:
         self._peer_order: List[str] = [
             member["member_id"] for member in MEMBER_POOL if member.get("kind") == "bot"
         ]
+        # 用户是否拖拽过私聊对象（2026-12-05）：拖过之后前端按这个顺序排，否则按聊天时间。
+        self._peer_order_custom: bool = False
         # 用户发图的**分片上传暂存**（2026-11-29）：前端大图走 push_media 分片推，
         #    这里按 upload_id 拼装；submit 时取走（消费）转成消息/投递段。
         #    形状：{upload_id: {"chunks": {index: str}, "total": int, "at": float}}
@@ -824,6 +826,7 @@ class ChatroomService:
                     fixed = True
             self._my_role_order = list(state.get("my_role_order") or [])
             self._peer_order = list(state.get("peer_order") or [])
+            self._peer_order_custom = bool(state.get("peer_order_custom"))
             # 「最近使用的角色」存在 meta 表（save_state 碰不到它）
             self._last_used_role = str(
                 await self._alread(ledger.get_meta, "last_used_role") or ""
@@ -863,6 +866,7 @@ class ChatroomService:
                     "members": list(self._members.values()),
                     "my_role_order": self._my_role_order,
                     "peer_order": self._peer_order,
+                    "peer_order_custom": self._peer_order_custom,
                 },
             )
         except Exception:  # noqa: BLE001
@@ -1375,6 +1379,8 @@ class ChatroomService:
             "my_roles": self._my_role_list(),
             "peers": self._peer_list(),
             "managed_bots": await self._managed_bot_list(),
+            "peer_order": list(self._peer_order),
+            "peer_order_custom": self._peer_order_custom,
             "narrator": NARRATOR,
             # 「最近使用的角色」⇒ 私聊窗口默认选中它（无记录时前端选前排第一个）
             "last_used_role": str(getattr(self, "_last_used_role", "") or ""),
@@ -2127,6 +2133,31 @@ class ChatroomService:
         return {
             "ok": True,
             "my_roles": self._my_role_list(),
+            "member_pool": [await self._resolve_member(item) for item in self._member_pool()],
+        }
+
+    async def shell_reorder_rooms(self, order: Optional[List[str]] = None) -> Dict[str, Any]:
+        """按给定 room_id 顺序重排房间（2026-12-05：拖拽换位置）。
+        没提到的房间排到后面，保持相对顺序。_rooms 本身会被 persist_state 写回账本。"""
+        given = [rid for rid in (order or []) if any(r.get("room_id") == rid for r in self._rooms)]
+        rest = [r.get("room_id") for r in self._rooms if r.get("room_id") not in given]
+        by_id = {r.get("room_id"): r for r in self._rooms}
+        self._rooms = [by_id[rid] for rid in given + rest if rid in by_id]
+        return {"ok": True, "rooms": self._rooms}
+
+    async def shell_reorder_peers(self, order: Optional[List[str]] = None) -> Dict[str, Any]:
+        """按给定 member_id 顺序重排「私聊对象」（2026-12-05：拖拽换位置）。
+        复用已有 _peer_order（账本持久化），没提到的排到后面。"""
+        pool = self._member_map()
+        given = [mid for mid in (order or []) if mid in pool and pool[mid].get("kind") == "bot"]
+        rest = [mid for mid in self._peer_order if mid not in given]
+        self._peer_order = given + rest
+        self._peer_order_custom = True
+        return {
+            "ok": True,
+            "peer_order": list(self._peer_order),
+            "peer_order_custom": True,
+            "managed_bots": await self._managed_bot_list(),
             "member_pool": [await self._resolve_member(item) for item in self._member_pool()],
         }
 

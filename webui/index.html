@@ -1085,8 +1085,19 @@
     color: var(--muted);
     font-size: 12px;
     line-height: 1.45;
-    white-space: pre-wrap;
-    word-break: break-word;
+    /* 2026-12-05：单行展示，超出行宽自动截到边界并显示 ...（title 仍是全文） */
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    cursor: pointer;
+  }
+  /* 纯表情包行：头像留位不显示（2026-12-05） */
+  .msg .avatar.is-hidden-avatar { visibility: hidden; }
+
+  /* 双击引用定位到原文后的短暂高亮 */
+  .msg.quote-target > .msg-main > .bubble {
+    outline: 2px solid var(--primary) !important;
+    outline-offset: 2px;
   }
 
   /* 麦麦 Bot 的气泡偏紫，我方角色的偏绿 */
@@ -1892,8 +1903,9 @@
   }
 
   /* ── 18. 弹窗左侧强调线加粗一倍（2026-12-05 用户要求） ─────────── */
-  /* 编辑 / 重置数据 / 导出 = .confirm-card；麦麦找你 = .proactive-pop */
-  .confirm-card, .proactive-pop { border-left-width: 6px !important; }
+  /* 编辑/重置/导出 = .confirm-card；麦麦找你 = .proactive-pop；
+     时光机 = .tm-panel —— 三者共用同一条加粗规则（2026-12-05 补上） */
+  .confirm-card, .proactive-pop, .tm-panel { border-left-width: 6px !important; }
 
   /* ── 19. 麦麦找你总开关对仗配色（2026-12-05 用户要求） ─────────── */
   /* 勾选=浅红底、未勾选=浅草青底，两色明度接近形成对仗；白字保证可读 */
@@ -2105,6 +2117,26 @@
   }
   .unread-float:hover { background: #f05a57; }
 
+  /* 2026-12-05：回到底部箭头——跟未读气泡同尺寸，底部中央 */
+  .bottom-float {
+    position: absolute; left: 50%; bottom: 14px; z-index: 19;
+    width: 32px; height: 32px; padding: 0;
+    border: 0; border-radius: 999px !important;
+    background: #4a4a4a; color: #fff !important;
+    cursor: pointer; box-shadow: 0 4px 12px rgba(0, 0, 0, .35);
+    transform: translateX(-50%);
+    display: grid; place-items: center;   /* 箭头真正居中 */
+  }
+  /* 2026-12-05：用 CSS 画加粗 V 形箭头，不依赖字体基线（原「﹀」字符偏上） */
+  .bottom-float::before {
+    content: ""; display: block;
+    width: 9px; height: 9px;
+    border-right: 2.5px solid #fff;
+    border-bottom: 2.5px solid #fff;
+    transform: translateY(-2px) rotate(45deg);
+  }
+  .bottom-float:hover { background: var(--primary); }
+
   /* ── 30. 发送消息按钮：绿底白字直角（2026-12-05 用户要求） ───────── */
   /* 跟「私聊/群聊拨片」同款：微信绿底 + 白字 + 无圆角；
      用 ID 选择器 + !important 压过 .maibot-button-primary 的深灰和全局 8px 圆角。 */
@@ -2123,6 +2155,100 @@
     background: #3a3a3a !important;
     border-color: #4a4a4a !important;
     color: #9a9a9a !important;
+  }
+
+  /* ── 39. 列表行拖拽换位置（2026-12-05） ─────────────────────────── */
+  .draggable-row { cursor: grab; }
+  .draggable-row.is-dragging { opacity: .45; }
+  .draggable-row.is-drop-before { box-shadow: inset 0 2px 0 var(--primary); }
+  .draggable-row.is-drop-after { box-shadow: inset 0 -2px 0 var(--primary); }
+
+  /* ── 38. 行内按钮改成纯文字 + 竖线分隔（2026-12-05） ───────────── */
+  /* 房间行的改名/导出/删除、群员行的替换/删除、我的角色行的上移/下移/删除、
+     私聊行的编辑/重置——都不要「框框」，改成文字 + 竖线（对齐参考图）。 */
+  #roomlist > li > .icon-btn,
+  .member-actions .icon-btn,
+  #private-peers > li > .icon-btn {
+    background: transparent !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    padding: 2px 8px !important;
+    font-size: 12px;
+    position: relative;
+  }
+  /* 竖线：每个按钮右侧画一条（最后一个不画），用 currentColor 自适应选中态白字 */
+  #roomlist > li > .icon-btn:not(:last-child)::after,
+  .member-actions .icon-btn:not(:last-child)::after,
+  #private-peers > li > .icon-btn:not(:last-child)::after {
+    content: "";
+    position: absolute;
+    right: 0; top: 50%;
+    width: 1px; height: 12px;
+    transform: translateY(-50%);
+    background: currentColor;
+    opacity: .35;
+  }
+  .member-actions { gap: 0 !important; }
+  #private-peers > li > .icon-btn + .icon-btn { margin-left: 0 !important; }
+  /* hover：只改字色，不出框 */
+  #roomlist > li > .icon-btn:hover,
+  .member-actions .icon-btn:hover,
+  #private-peers > li > .icon-btn:hover {
+    color: var(--primary) !important;
+    background: transparent !important;
+  }
+
+  /* ── 37. 置灰幕分隔符「第N幕」对齐普通幕（2026-12-05） ─────────── */
+  /* 段首的「收起/展开此处」按钮原本占 flex 宽度，把 label 推右 85px。
+     改成绝对定位到左端、不占布局，label 就跟普通幕一样居中。 */
+  /* fold 按钮 absolute 出流，不再挤占 label 的空间；右边补一个等宽隐形占位，
+     让 #divider 的 flex 结构与普通幕（右侧有「回到此处」）完全一致 ⇒ label 真对齐、横线连上。 */
+  .beat-divider.has-fold { position: relative; }
+  .beat-divider.has-fold > .beat-fold {
+    position: absolute; left: 0; top: 50%; transform: translateY(-50%);
+  }
+  .beat-divider .beat-spacer {
+    order: 4;
+    visibility: hidden;
+    flex: 0 0 auto;
+    font: inherit;
+    padding: 4px 15px 4px 6px;   /* 右多 9px，补足与「回到此处」按钮的宽度差 */
+    white-space: nowrap;
+  }
+
+  /* ── 36. 所有灰色按钮统一背景 #3A3A3A（2026-12-05） ────────────── */
+  /* 包括次要按钮、危险按钮、文字小按钮（编辑/删除/上移/刷新/关闭…）、
+     弹窗里的取消/关闭等；不碰绿色主按钮（maibot-button-primary）和红色危险字。 */
+  button.maibot-button-secondary,
+  button.maibot-button-danger,
+  button.icon-btn {
+    background: #3A3A3A !important;
+  }
+  button.icon-btn:disabled,
+  button.maibot-button-secondary:disabled { background: #3A3A3A !important; }
+
+  /* ── 35. 所有头像统一「方角无边框」（2026-12-05） ───────────────── */
+  /* 对齐「私聊对象」窗口头像：button.avatar 之前被恢复了 8px 圆角 + 1px 边框，
+     这里统一归零。div.avatar / .avatar-img 本来就近方，一并写死口径。 */
+  .avatar, button.avatar, button.avatar.avatar-readonly, .avatar-img {
+    border-radius: 0 !important;
+    border: 0 !important;
+  }
+  button.avatar:hover, button.avatar:disabled:hover,
+  button.avatar.avatar-readonly:hover { border-color: transparent !important; }
+
+  /* ── 34. 禁用 Bot 红底最高优先级（2026-12-05） ──────────────────── */
+  /* 选中态绿底、hover 微亮都不能盖掉禁用红底；字色也别被选中态刷白 */
+  .memberlist li.is-unavailable,
+  .memberlist li.is-unavailable.is-current,
+  .memberlist li.is-unavailable:hover,
+  .memberlist li.is-unavailable.is-current:hover {
+    background: rgba(214, 82, 82, .28) !important;
+    color: var(--fg) !important;
+  }
+  .memberlist li.is-unavailable *,
+  .memberlist li.is-unavailable.is-current * {
+    color: var(--fg) !important;
   }
 
   /* ── 33. 麦麦找你按钮背景（2026-12-05） ─────────────────────────── */
@@ -2437,6 +2563,7 @@
     myRoles: [],
     peers: [],
     managedBots: [],
+    peerOrder: [],   // 2026-12-05：拖拽私聊对象后的自定义顺序（空=按聊天时间）
     errors: [],
     errorsDismissedThrough: "",
     errorTimer: null,
@@ -2640,6 +2767,8 @@
       var old = stage && stage.querySelector(":scope > .unread-float");
       if (old) { old.remove(); }
     });
+    // 2026-12-05：回到底部箭头每次重绘都同步（放在「无未读提前 return」之前）
+    syncBottomFloat();
     if (!state.ready) { return; }
     // 用 DOM 实际可见状态判视图（不依赖 state.currentView —— 默认私聊时它是 "stage"）
     var pv = $("private-view");
@@ -2972,7 +3101,9 @@
     state.rooms.forEach(function (room) {
       var li = document.createElement("li");
       li.setAttribute("data-room-id", room.room_id);
-      if (room.room_id === state.currentRoomId) { li.className = "is-current"; }
+      li.draggable = true;   // 2026-12-05：拖拽换位置
+      li.classList.add("draggable-row");
+      if (room.room_id === state.currentRoomId) { li.className += " is-current"; }
       var isEditing = room.room_id === state.editingRoomId;
 
       // 2026-12-05：房间改名改成「原地编辑」，跟我的角色一致——名字位置直接冒出输入框
@@ -3376,7 +3507,7 @@
     clearNotice($("room-error"));   // 已经输入了 ⇒ 上次那条提示可以收掉
     if ((state.rooms || []).some(function (room) { return room.name === name; })) {
       // 2026-12-05：重名提示挪到「房间」窗口自己的标题行（跟群员窗口一致，可双击隐藏）
-      setNotice($("room-error"), "err", "已存在此名称的房间，请勿重复。");
+      setNotice($("room-error"), "err", "请勿重复使用「" + name + "」");
       input.focus();
       return;
     }
@@ -3572,15 +3703,15 @@
   function memberRow(member, isBot) {
     var li = document.createElement("li");
 
-    // Bot 不可用（2026-11-28）：整行微微红底 + 悬浮提示「当前角色不可用」。
+    // Bot 不可用（2026-11-28）：整行微微红底 + 悬浮提示「当前Bot不可用，请前往宿主侧检查它的状态。」。
     // ⚠️ 只标样式，不禁用「替换/删除」按钮 —— 得能把不可用 Bot 移出房间。
     var unavailable = isBot && !botAvailable(member.status);
     if (unavailable) {
       li.classList.add("is-unavailable");
-      li.title = "当前角色不可用";
+      li.title = "当前Bot不可用，请前往宿主侧检查它的状态。";
     } else if (isBot) {
       // ⚠️ 人设简略挂在整行 li（2026-11-28 用户拍板）：停头像/名字/空白任意处都显示。
-      //    不可用 Bot 优先显示「当前角色不可用」，不被人设覆盖。
+      //    不可用 Bot 优先显示「当前Bot不可用，请前往宿主侧检查它的状态。」，不被人设覆盖。
       li.title = String(member.persona_label || "") + " · …";
     }
 
@@ -3690,6 +3821,16 @@
   function buildAddRow(rowId, mode, kind, onDone) {
     var row = $(rowId);
     if (!row) { return; }
+    // ★ 2026-12-05：切房间会重绘群员面板 ⇒ 原本每次 row.innerHTML="" 全量重建
+    //   两个下拉 + 添加按钮，视觉上「抖一下」。结构/模式没变时只刷新候选项，
+    //   不重建 DOM；切房间只是候选列表变了，fill() 已经会按当前房间重算。
+    var signature = mode + ":" + (kind || "");
+    if (row.__built === signature && typeof row.__fill === "function") {
+      row.__onDone = onDone;
+      row.__fill();
+      return;
+    }
+    row.__built = signature;
     var previousKindSelect = mode === "pick" ? row.querySelector("select") : null;
     var previousKind = previousKindSelect ? previousKindSelect.value : "";
     row.innerHTML = "";
@@ -3717,10 +3858,11 @@
           return;
         }
         clearNotice($("role-error"));
-        onDone({ display_name: name });
+        row.__onDone({ display_name: name });
         input.value = "";
       };
       row.appendChild(button);
+      row.__onDone = onDone;
       return;
     }
 
@@ -3798,8 +3940,10 @@
     }
     kindSelect.onchange = fill;
     addButton.onclick = function () {
-      onDone({ member_id: memberSelect.value });
+      row.__onDone({ member_id: memberSelect.value });
     };
+    row.__onDone = onDone;
+    row.__fill = fill;
     fill();
   }
 
@@ -4370,9 +4514,12 @@
 
   function myRoleRow(member, index, roles) {
     var li = document.createElement("li");
+    li.setAttribute("data-member-id", member.member_id);
+    li.draggable = true;   // 2026-12-05：拖拽换位置
+    li.classList.add("draggable-row");
     // ⚠️ 点整行 = 选这个角色作为「当前操作的角色」（2026-11-30：跟私聊对象一样点谁选谁）
     var selected = member.member_id === state.privateSpeaker;
-    if (selected) { li.className = "is-current"; }
+    if (selected) { li.className += " is-current"; }
     // 悬浮提示只对「点了真会切换」的行出现：已选中行没有切换动作，别再提示
     li.title = selected ? "" : "点一下切到这个私聊";
     li.onclick = function () {
@@ -4473,11 +4620,35 @@
     var roles = allMyRoles().slice();
     var at = index + delta;
     if (at < 0 || at >= roles.length) { return; }
+    // ★ 2026-12-05：乐观更新——本地先换顺序并立即重绘，不等服务端往返。
+    //   原来走 myRoleAction（等响应 + 8 次全量重绘，其中 renderMyRoles 两次）
+    //   ⇒ 连点上移/下移明显迟滞，像页面卡住。
+    var oldOrder = roles.map(function (m) { return m.member_id; });
     var moved = roles[index];
     roles[index] = roles[at];
     roles[at] = moved;
-    myRoleAction("reorder_my_roles", {
+    state.myRoles = roles;
+    renderMyRoles();   // 立刻响应，只重绘角色列表
+    window.maibot.action("reorder_my_roles", {
       order: roles.map(function (m) { return m.member_id; })
+    }).then(function (result) {
+      var failure = businessError(result);
+      if (failure) { throw new Error(failure); }
+      // 成功后只同步服务端给的权威顺序（若一致则不必再重绘）
+      if (result.my_roles) {
+        var fresh = result.my_roles.map(function (m) { return m.member_id; });
+        if (fresh.join("|") !== roles.map(function (m) { return m.member_id; }).join("|")) {
+          state.myRoles = result.my_roles;
+          renderMyRoles();
+        }
+      }
+    }).catch(function (error) {
+      // 失败回滚到点击前的顺序
+      var byId = {};
+      state.myRoles.forEach(function (m) { byId[m.member_id] = m; });
+      state.myRoles = oldOrder.map(function (id) { return byId[id]; }).filter(Boolean);
+      renderMyRoles();
+      showError("排序失败：" + (error && error.message ? error.message : error));
     });
   }
 
@@ -5772,7 +5943,9 @@
     var div = document.createElement("div");
     div.className = "beat-divider"
       + (segment.kind === "plot" ? " is-plot" : "")
-      + (segment.voided ? " is-voided" : "");
+      + (segment.voided ? " is-voided" : "")
+      // 2026-12-05：段首作废幕会挂「收起/展开此处」按钮，加标记给 CSS 对齐「第N幕」
+      + (segment.voided && isVoidedRunStart(segmentsOf(scope), index) ? " has-fold" : "");
 
     var label = document.createElement("span");
     label.className = "beat-label";
@@ -5840,6 +6013,13 @@
           }
         };
         div.appendChild(foldBtn);
+        // 2026-12-05：fold 按钮 absolute 出流后，补一个跟「回到此处」等宽的隐形占位，
+        // 让 divider 右侧 flex 结构与普通幕一致 ⇒ 「第N幕」对齐、横线连上不断。
+        var spacer = document.createElement("span");
+        spacer.className = "beat-spacer";
+        spacer.textContent = "↶ 回到此处";
+        spacer.setAttribute("aria-hidden", "true");
+        div.appendChild(spacer);
       }
     } else if (!(scope === "private" && peerInGroup(state.currentPeerId))) {
       var jump = document.createElement("button");
@@ -6270,6 +6450,37 @@
 
   // 气泡行。merged = true 表示「同一个角色连着发的又一条」——
   // 这时不再重复画头像和名字/时间，只留一个空头像位保持左右对齐。
+  // 2026-12-05：双击引用块 → 定位到被引原文那条消息并短暂高亮。
+  // quote 存的是原文文本（非 message_id）⇒ 在当前时间线里按文本匹配，
+  // 优先选引用块所在位置之前、离它最近的一条。
+  function locateQuotedMessage(quote, fromEl) {
+    if (!quote) { return; }
+    var host = fromEl && fromEl.closest(".timeline");
+    if (!host) { return; }
+    var rows = host.querySelectorAll(".msg");
+    var fromRow = fromEl.closest(".msg");
+    var stop = fromRow ? Array.prototype.indexOf.call(rows, fromRow) : rows.length;
+    var match = null;
+    // 往前找最近一条正文含引用原文的（collector 剥壳后原文可能带前缀）
+    for (var i = stop - 1; i >= 0; i -= 1) {
+      var txt = rows[i].textContent || "";
+      if (txt.indexOf(quote) >= 0) { match = rows[i]; break; }
+    }
+    // 往前没找到 ⇒ 全表找第一条
+    if (!match) {
+      for (var j = 0; j < rows.length; j += 1) {
+        if ((rows[j].textContent || "").indexOf(quote) >= 0) { match = rows[j]; break; }
+      }
+    }
+    if (!match) { return; }
+    Array.prototype.forEach.call(host.querySelectorAll(".msg.quote-target"), function (el) {
+      el.classList.remove("quote-target");
+    });
+    match.classList.add("quote-target");
+    match.scrollIntoView({ block: "center", behavior: "smooth" });
+    setTimeout(function () { match.classList.remove("quote-target"); }, 1800);
+  }
+
   function messageRow(message, merged, frozenOffset) {
     var member = memberById(message.speaker_member_id);
     var isNarrator = message.speaker_kind === "narrator" || message.kind === "narrator";
@@ -6343,12 +6554,10 @@
     if (quote) {
       var quoteBox = document.createElement("div");
       quoteBox.className = "msg-quote";
+      // 单行省略交给 CSS（截到刚好换行的位置 + ...），全文放 title
       quoteBox.textContent = quote;
-      // 超长引用截短展示（悬停看全文），避免一段接力前缀把气泡撑爆
-      if (quote.length > 120) {
-        quoteBox.textContent = quote.slice(0, 120) + "…";
-        quoteBox.title = quote;
-      }
+      quoteBox.title = quote + "（双击定位到原文）";
+      quoteBox.ondblclick = function () { locateQuotedMessage(quote, this); };
       main.appendChild(quoteBox);
     }
 
@@ -6396,7 +6605,11 @@
     var isNumberOnly = /^（图\d+）$/.test(bodyText);
     var hasBody = !!bodyText;
     // 纯表情包（没台词）才用透明气泡；有台词就保留正常气泡样式
-    if (!hasBody) { bubble.classList.add("is-sticker"); }
+    if (!hasBody) {
+      bubble.classList.add("is-sticker");
+      // 2026-12-05：纯表情包行前面不显示绿头像（保留占位，不塌布局）
+      if (avatar) { avatar.classList.add("is-hidden-avatar"); }
+    }
     var caption = null;
     if (hasBody && !isNumberOnly) {
       caption = document.createElement("div");
@@ -6804,6 +7017,32 @@
     return (box.scrollHeight - box.scrollTop - box.clientHeight) > 80;
   }
 
+  // 2026-12-05：回到底部箭头——只在「回看历史」时出现在聊天窗口底部中央。
+  // 跟未读气泡同款尺寸；点击滚到底并自隐（scroll 事件会再同步一次）。
+  function syncBottomFloat(box) {
+    var pv = $("private-view");
+    var sv = $("stage-view");
+    var isPrivate = !!(pv && !pv.hidden);
+    var host = isPrivate ? pv : sv;
+    if (!host) { return; }
+    // 只处理当前可见视图对应的 timeline
+    var activeBox = isPrivate ? $("private-timeline") : $("timeline");
+    if (box && box !== activeBox) { return; }
+    if (!activeBox || !activeBox.clientHeight) { return; }
+    var show = userScrollingBack(activeBox);
+    var btn = host.querySelector(":scope > .bottom-float");
+    if (show && !btn) {
+      btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "bottom-float";   // 箭头由 CSS ::before 画，居中加粗
+      btn.title = "回到底部";
+      btn.onclick = function () { scrollToBottom(activeBox); };
+      host.appendChild(btn);
+    } else if (!show && btn) {
+      btn.remove();
+    }
+  }
+
   // ── 滚动位置管理（2026-12-01 重做）──────────────────────────────
   // ① **贴底跟随**（stick）：用户停在底部时，新消息、尤其是**图片后加载把高度撑大**，
   //    都自动重新贴底。旧实现拿「离底 > 80px」当用户意图的替身 ⇒ 图片加载把视图
@@ -6916,6 +7155,7 @@
         st.top = box.scrollTop;
         st.stick = !userScrollingBack(box);
         st.valid = true;
+        syncBottomFloat(box);   // 2026-12-05：回看历史时显示「回到底部」箭头
       });
       // 图片后加载把高度撑大：贴底时重新贴底，别把视图顶在半路
       box.addEventListener("load", function (event) {
@@ -6947,6 +7187,9 @@
 
   function renderPrivate(keepScroll) {
     activeClockScope = "private";  // 消息时分按私聊当前流的剧情偏移换算
+    // 2026-12-05：任何私聊重绘（切对象/切角色/刷新）都重算「停止本轮」归属，
+    // 别让 A 对的按钮跑到 B 对窗口里。
+    syncStopPrivateTurnButton();
     var box = $("private-timeline");
     var convChanged = resetScrollForConversation(
       box, String(state.currentPeerId || "") + "::" + String(state.privateSpeaker || "")
@@ -7122,27 +7365,42 @@
         last: lastChatTime(managed.peer_member_id)
       };
     });
+    // 2026-12-05：拖拽换位置后按 state.peerOrder（后端 _peer_order）排；
+    // 没拖过（peerOrder 为空）仍按最近聊天时间排，保留原习惯。
+    var peerOrder = state.peerOrder || [];
     bots.sort(function (a, b) {
+      if (peerOrder.length) {
+        var ia = peerOrder.indexOf(a.member_id);
+        var ib = peerOrder.indexOf(b.member_id);
+        if (ia >= 0 && ib >= 0 && ia !== ib) { return ia - ib; }
+      }
       if (a.last !== b.last) {
-        // 有聊过的排前面；都是 HH:MM，字典序即时间序
         if (!a.last) { return 1; }
         if (!b.last) { return -1; }
-        return a.last < b.last ? 1 : -1; // 越晚越靠前
+        return a.last < b.last ? 1 : -1;
       }
       return a.display_name.localeCompare(b.display_name, "zh-CN");
     });
 
+    // 2026-12-05：当前选中的 Bot 若被禁用 ⇒ 自动转移给名单里下一个可用 Bot，
+    // 不让「当前选中」停在点不动的禁用行上。按当前排序顺序找第一个可用的。
+    if (state.currentPeerId && isPeerUnavailable(state.currentPeerId)) {
+      var next = bots.find(function (b) { return !isPeerUnavailable(b.member_id); });
+      if (next) { state.currentPeerId = next.member_id; }
+    }
     $("private-peer-count").textContent = bots.length + " 个";
     var currentPeer = state.currentPeerId;
     bots.forEach(function (peer) {
       var li = document.createElement("li");
       li.setAttribute("data-peer-id", peer.member_id);
+      li.draggable = true;   // 2026-12-05：拖拽换位置
+      li.classList.add("draggable-row");
       var unavailable = !botAvailable(peer.status);
       li.className = unavailable ? "is-unavailable" : "is-clickable";
       var isCurrent = peer.member_id === currentPeer;
       if (isCurrent) { li.className += " is-current"; }
       // 悬浮提示只对「点了真会切换」的行出现：已选中的行没有切换动作，别再提示
-      li.title = unavailable ? "当前角色不可用" : (isCurrent ? "" : "点一下切到这个私聊");
+      li.title = unavailable ? "当前Bot不可用，请前往宿主侧检查它的状态。" : (isCurrent ? "" : "点一下切到这个私聊");
 
       var avatar = document.createElement("div");
       avatar.className = "avatar is-bot";
@@ -7169,7 +7427,14 @@
       // 2026-12-04 用户要求：Bot 进了任一房间 ⇒ 私聊行里的「编辑 / 重置数据」入口全部隐藏。
       // 判据与「时光机」隐藏一致（peerInGroup）：群聊共用一条剧情时间，私聊侧再拨会把它拨歪。
       // 退群后重新渲染私聊名单即自动恢复，不用手动开关。
-      if (!peerInGroup(peer.member_id)) {
+      if (unavailable) {
+        // 2026-12-05：禁用 Bot 整行不可操作 —— 不渲染任何按钮，只显示提示
+        var disabledHint = document.createElement("span");
+        disabledHint.className = "peer-lock-hint";
+        disabledHint.textContent = "不可用";
+        disabledHint.title = "当前Bot不可用，请前往宿主侧检查它的状态。";
+        li.appendChild(disabledHint);
+      } else if (!peerInGroup(peer.member_id)) {
         // 编辑（2026-12-04）：Bot 编辑统一入口（目前只有「剧情时间线对齐」）
         var editBtn = document.createElement("button");
         editBtn.type = "button";
@@ -7936,7 +8201,7 @@
       started_at: Date.now()
     };
     state.privateTurn = turn;
-    $("stop-private-turn").hidden = false;
+    syncStopPrivateTurnButton();
     renderPrivateTurnState();
     state.privateElapsedTimer = setInterval(updatePrivateElapsed, 250);
 
@@ -8076,6 +8341,19 @@
     btn.hidden = !turnBelongsHere(state.turn);
   }
 
+  // ★ 2026-12-05：私聊「停止本轮」也要认主 —— 轮次属于「某一对私聊」
+  //   （peer + 我的角色），切对象/切角色后必须隐藏，别跑到别人的窗口里。
+  function privateTurnBelongsHere(turn) {
+    return !!(turn && turn.peer_member_id === state.currentPeerId
+      && turn.my_member_id === state.privateSpeaker);
+  }
+
+  function syncStopPrivateTurnButton() {
+    var btn = $("stop-private-turn");
+    if (!btn) { return; }
+    btn.hidden = !privateTurnBelongsHere(state.privateTurn);
+  }
+
   function finishTurn(token, note) {
     if (token !== state.turnToken) { return; }
     // ★ 2026-12-05：收尾提示只给「起轮的那个房间」—— 用户可能已经切走了，
@@ -8168,7 +8446,7 @@
       index: 0,
       real: true
     };
-    $("stop-private-turn").hidden = false;
+    syncStopPrivateTurnButton();
     renderPrivateTurnState();   // 等待中只显示「已等待 X.Xs」（用户拍板 2026-11-27）
     state.privateElapsedTimer = setInterval(updatePrivateElapsed, 250);
     updateSubmitButtons();   // 开始等 ⇒ 锁住这一对的发送框
@@ -8212,14 +8490,16 @@
 
   function finishPrivateTurn(token, note) {
     if (token !== state.privateTurnToken) { return; }
+    // 2026-12-05：用户已切到别的对象 ⇒ 别把这一对的收尾结论写到别人窗口
+    var here = privateTurnBelongsHere(state.privateTurn);
     if (state.privateTurn) {
       state.privateTurn.final_elapsed = (Date.now() - state.privateTurn.started_at) * state.speed / 1000;
       state.privateLastTurn = state.privateTurn;
     }
     state.privateTurn = null;
     if (state.privateElapsedTimer) { clearInterval(state.privateElapsedTimer); state.privateElapsedTimer = null; }
-    $("stop-private-turn").hidden = true;
-    renderPrivateTurnState(note || "本轮接话已结束，可以开始发送新消息。");
+    syncStopPrivateTurnButton();
+    renderPrivateTurnState(here ? (note || "本轮接话已结束，可以开始发送新消息。") : null);
     renderPrivatePeers(); // 刚聊过，把对方排到最上面
     updateSubmitButtons();   // 等完了 ⇒ 解锁这一对
   }
@@ -8233,7 +8513,7 @@
     for (var i = 0; i < waiting.length; i += 1) { waiting[i].remove(); }
     if (state.privateTurn) { state.privateLastTurn = state.privateTurn; }
     state.privateTurn = null;
-    $("stop-private-turn").hidden = true;
+    syncStopPrivateTurnButton();
     renderPrivateTurnState("本轮已手动停止。");
     updateSubmitButtons();   // 手动停止 ⇒ 解锁这一对
   }
@@ -8241,6 +8521,8 @@
   function renderPrivateTurnState(note) {
     var box = $("private-turnstate");
     var turn = state.privateTurn || state.privateLastTurn;
+    // 2026-12-05：轮次不属于当前这一对 ⇒ 不画它的耗时，也别弹它的收尾 note
+    if (turn && !privateTurnBelongsHere(turn)) { turn = null; }
     if (!turn && !note) { box.hidden = true; state.privateElapsedNode = null; return; }
     box.hidden = false;
     box.innerHTML = "";
@@ -9479,6 +9761,67 @@
     });
   }
 
+  // 2026-12-05：列表行「鼠标拖拽换位置」——房间/私聊对象/我的角色共用。
+  // 用法：installListDrag(listId, idAttr, onReorder)
+  //   onReorder(newOrder) 收到重排后的 id 数组（含全部行），由调用方持久化。
+  function installListDrag(listId, idAttr, onReorder) {
+    var list = $(listId);
+    if (!list) { return; }
+    var dragId = null;
+    list.addEventListener("dragstart", function (ev) {
+      var row = ev.target.closest("li");
+      if (!row || !list.contains(row)) { return; }
+      dragId = row.getAttribute(idAttr);
+      row.classList.add("is-dragging");
+      ev.dataTransfer.effectAllowed = "move";
+      try { ev.dataTransfer.setData("text/plain", dragId); } catch (e) { /* noop */ }
+    });
+    list.addEventListener("dragend", function () {
+      dragId = null;
+      Array.prototype.forEach.call(list.querySelectorAll("li"), function (li) {
+        li.classList.remove("is-dragging", "is-drop-before", "is-drop-after");
+      });
+    });
+    list.addEventListener("dragover", function (ev) {
+      if (!dragId) { return; }
+      ev.preventDefault();
+      ev.dataTransfer.dropEffect = "move";
+      var row = ev.target.closest("li");
+      Array.prototype.forEach.call(list.querySelectorAll("li"), function (li) {
+        li.classList.remove("is-drop-before", "is-drop-after");
+      });
+      if (!row || !list.contains(row) || row.getAttribute(idAttr) === dragId) { return; }
+      var rect = row.getBoundingClientRect();
+      row.classList.add(ev.clientY < rect.top + rect.height / 2 ? "is-drop-before" : "is-drop-after");
+    });
+    list.addEventListener("drop", function (ev) {
+      if (!dragId) { return; }
+      ev.preventDefault();
+      var row = ev.target.closest("li");
+      if (!row || !list.contains(row) || row.getAttribute(idAttr) === dragId) { return; }
+      var rect = row.getBoundingClientRect();
+      var after = ev.clientY >= rect.top + rect.height / 2;
+      var ids = Array.prototype.map.call(
+        list.querySelectorAll("li"), function (li) { return li.getAttribute(idAttr); }
+      ).filter(Boolean);
+      var from = ids.indexOf(dragId);
+      var to = ids.indexOf(row.getAttribute(idAttr));
+      if (from < 0 || to < 0) { return; }
+      ids.splice(from, 1);
+      if (from < to) { to -= 1; }
+      if (after) { to += 1; }
+      ids.splice(to, 0, dragId);
+      onReorder(ids);
+      dragend();
+    });
+    function dragend() {
+      dragId = null;
+      Array.prototype.forEach.call(list.querySelectorAll("li"), function (li) {
+        li.classList.remove("is-dragging", "is-drop-before", "is-drop-after");
+      });
+    }
+  }
+
   function bindEvents() {
     // 2026-12-05：标题行提示统一「双击隐藏」——单击不收，方便鼠标选中复制文字。
     // 覆盖全部五处：房间 / 群员 / 我的角色 / 群聊剧本 / 私聊剧本。
@@ -9488,6 +9831,26 @@
         el.onclick = null;   // 清掉旧的「单击即收」
         el.ondblclick = function () { el.hidden = true; };
       }
+    });
+    // 2026-12-05：三个列表行拖拽换位置（事件委托挂在 ul 上，一次绑定即可）
+    installListDrag("roomlist", "data-room-id", function (ids) {
+      state.rooms = ids.map(function (id) {
+        return (state.rooms || []).find(function (r) { return r.room_id === id; });
+      }).filter(Boolean);
+      renderRooms();
+      window.maibot.action("reorder_rooms", { order: ids }).catch(function () { showError("房间排序保存失败"); });
+    });
+    installListDrag("private-peers", "data-peer-id", function (ids) {
+      state.peerOrder = ids;
+      renderPrivatePeers();
+      window.maibot.action("reorder_peers", { order: ids }).catch(function () { showError("私聊对象排序保存失败"); });
+    });
+    installListDrag("my-roles", "data-member-id", function (ids) {
+      var byId = {};
+      (state.myRoles || []).forEach(function (m) { byId[m.member_id] = m; });
+      state.myRoles = ids.map(function (id) { return byId[id]; }).filter(Boolean);
+      renderMyRoles();
+      window.maibot.action("reorder_my_roles", { order: ids }).catch(function () { showError("角色排序保存失败"); });
     });
     initConfirm();
     initCleanup();
@@ -9655,6 +10018,8 @@
       }
       state.peers = data.peers || [];
       state.managedBots = data.managed_bots || [];
+      // 2026-12-05：拖拽过私聊对象后按后端顺序排（跨重载），否则按聊天时间
+      state.peerOrder = data.peer_order_custom ? (data.peer_order || []) : [];
       state.errors = data.errors || [];
       state.narrator = data.narrator || null;
       state.rooms = data.rooms || [];

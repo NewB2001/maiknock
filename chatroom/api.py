@@ -36,6 +36,7 @@ class ChatroomApiMixin:
         "shell_add_member", "shell_remove_member", "shell_replace_member",
         "shell_create_member", "shell_update_member",
         "shell_add_my_role", "shell_delete_my_role", "shell_reorder_my_roles",
+        "shell_reorder_rooms", "shell_reorder_peers",
         "shell_add_peer", "shell_delete_peer",
         "shell_proactive_config_save",
     }
@@ -380,6 +381,16 @@ class ChatroomApiMixin:
     async def shell_reorder_my_roles(self, order: Optional[List[str]] = None) -> Dict[str, Any]:
         """把「我的角色」按给定顺序重排；没提到的排到后面，保持相对顺序。"""
         return await self._svc_call("shell_reorder_my_roles", order=order)
+
+    @API("shell_reorder_rooms", description="调整房间的顺序（拖拽换位置）", version="1")
+    async def shell_reorder_rooms(self, order: Optional[List[str]] = None) -> Dict[str, Any]:
+        """把房间按给定 room_id 顺序重排。"""
+        return await self._svc_call("shell_reorder_rooms", order=order)
+
+    @API("shell_reorder_peers", description="调整私聊对象的顺序（拖拽换位置）", version="1")
+    async def shell_reorder_peers(self, order: Optional[List[str]] = None) -> Dict[str, Any]:
+        """把私聊对象按给定 member_id 顺序重排。"""
+        return await self._svc_call("shell_reorder_peers", order=order)
 
     @API("shell_delete_my_role", description="删除一个我的角色（假数据）", version="1")
     async def shell_delete_my_role(self, member_id: str) -> Dict[str, Any]:
