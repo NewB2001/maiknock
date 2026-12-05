@@ -165,7 +165,7 @@
   .panel-head .muted { font-weight: 400; }
   .muted { color: var(--muted); font-size: 12px; }
 
-  /* 「私聊对象」标题行的手动刷新按钮（数据只在 boot 拉一次，不自动轮询） */
+  /* 「麦麦Bot」标题行的手动刷新按钮（数据只在 boot 拉一次，不自动轮询） */
   .panel-head .refresh-peers-btn { margin-left: auto; font-weight: 400; font-size: 11px; }
 
   /* 标题行里的系统提示：占据剩余空间、超出省略号、不把标题行撑爆。
@@ -585,7 +585,7 @@
 
   .member-actions .icon-btn { padding: 3px 5px; font-size: 11px; }
 
-  /* 私聊对象行里的「编辑 / 重置数据」按钮（不在 member-actions 里，靠右边） */
+  /* 麦麦Bot 行里的「编辑 / 重置数据」按钮（不在 member-actions 里，靠右边） */
   #private-peers > li > .icon-btn { margin-left: auto; flex: 0 0 auto; }
   #private-peers > li > .icon-btn + .icon-btn { margin-left: 4px; }
 
@@ -664,19 +664,29 @@
     margin-bottom: 10px;
   }
 
+  /* 2026-12-05：替换区候选改成纯文字 + 竖线分隔（跟行内按钮一致），不要框框 */
+  .picker-cands { gap: 0; }
   .picker-cand {
     font: inherit;
     font-size: 12px;
-    padding: 4px 10px;
-    border-radius: 999px;
-    border: 1px solid var(--border);
-    background: var(--soft);
+    padding: 2px 8px;
+    border: 0 !important;
+    border-radius: 0 !important;
+    background: transparent !important;
     color: var(--fg);
     cursor: pointer;
+    position: relative;
   }
-
-  .picker-cand:hover:not(:disabled) { border-color: var(--primary); }
+  .picker-cand:not(:last-child)::after {
+    content: "";
+    position: absolute; right: 0; top: 50%;
+    width: 1px; height: 12px; transform: translateY(-50%);
+    background: currentColor; opacity: .35;
+  }
+  .picker-cand:hover:not(:disabled) { color: var(--primary) !important; }
   .picker-cand:disabled { opacity: .35; cursor: not-allowed; }
+  /* 展开替换区时，带出它的那个「替换」按钮高亮 */
+  .member-replace-btn.is-active { color: var(--primary) !important; }
 
   .emoji-grid {
     display: grid;
@@ -916,23 +926,6 @@
     cursor: pointer;
   }
   .img-viewer-save:hover { border-color: var(--primary); }
-  .img-viewer-close {
-    position: absolute;
-    top: 8px;
-    right: 14px;
-    z-index: 10;
-    width: 32px;
-    height: 32px;
-    border: none;
-    border-radius: 6px;
-    background: transparent;
-    color: #fff;
-    font-size: 22px;
-    line-height: 1;
-    cursor: pointer;
-    opacity: 0.75;
-  }
-  .img-viewer-close:hover { opacity: 1; background: rgba(255, 255, 255, 0.12); }
   /* 翻页钮（2026-11-29）：对齐官方 prev/next——垂直居中的圆形按钮，
      黑 30% 底、白箭头（内联 SVG 折线，不挂汉字），默认半透明、悬停显形。
      没有上一张/下一张时整颗隐藏（同官方「有才显示」）。 */
@@ -1146,7 +1139,7 @@
     font-size: 13px;
   }
 
-  /* 空态禁用（2026-11-26 用户拍板）：无房间/无私聊对象时整个「消息发送+剧本」窗口不可交互 */
+  /* 空态禁用（2026-11-26 用户拍板）：无房间/无麦麦Bot 时整个「消息编辑+剧本」窗口不可交互 */
   .composer.is-disabled { pointer-events: none; opacity: .55; }
   /* 私聊发送窗禁用时保留 hover（否则整窗的 title 提示不显示）：
      只禁掉内部控件，不禁用窗口本身。 */
@@ -1283,8 +1276,15 @@
   /* 2026-12-05：两个旧的一次性黄色提示条已整体删除（DOM / CSS / 渲染函数全清） */
 
   /* ── 时光机面板 ─────────────────────────────────────── */
+  /* 2026-12-05：时光机弹窗的「模态遮罩」——跟确认弹窗一样的半透明黑幕。
+     fixed 全屏盖住弹窗以外区域；面板靠 z-index 浮在它上面。 */
+  .tm-backdrop {
+    position: fixed; inset: 0; z-index: 999;
+    background: rgba(0, 0, 0, .55);
+  }
   .tm-panel {
     flex: 0 0 auto;
+    position: relative; z-index: 1001;   /* 盖过 .tm-backdrop(999) */
     margin: 0 12px 10px;
     padding: 10px 12px;
     border: 1px solid var(--border);
@@ -1490,7 +1490,7 @@
   .composer-foot .spacer { flex: 1; }
 
   /* ── 用户发图（2026-11-29）────────────────────────────────
-     按钮贴「消息发送」窗口右下（composer-foot 右端）；图标=lucide
+     按钮贴「消息编辑」窗口右下（composer-foot 右端）；图标=lucide
      image-plus（照搬宿主私聊输入栏同款素材，download 旁边那颗）。
      选中的图按「图1、图2…」编号平铺成一条附件带，点 × 移除。 */
   #attach-images {
@@ -1907,6 +1907,16 @@
      时光机 = .tm-panel —— 三者共用同一条加粗规则（2026-12-05 补上） */
   .confirm-card, .proactive-pop, .tm-panel { border-left-width: 6px !important; }
 
+  /* ── 18b. 弹窗底部强调线（2026-12-05 用户要求） ────────────────── */
+  /* 同左侧线的颜色/线型，宽度取左侧 6px 的 60% = 3.6px。
+     覆盖五个弹窗：编辑/重置/导出 = confirm-card、麦麦找你 = proactive-pop、时光机 = tm-panel。 */
+  .confirm-card, .proactive-pop, .tm-panel {
+    /* 只设宽度/样式，颜色继承元素的 border-color ⇒ 永远跟左侧边框同色。
+       宽度 = 左侧 6px 的 60% = 3.6px。 */
+    border-bottom-width: 3.6px !important;
+    border-bottom-style: solid !important;
+  }
+
   /* ── 19. 麦麦找你总开关对仗配色（2026-12-05 用户要求） ─────────── */
   /* 勾选=浅红底、未勾选=浅草青底，两色明度接近形成对仗；白字保证可读 */
   .proactive-master { background: #3e8f7e !important; border-color: #59b09d !important; color: #fff !important; }
@@ -2057,15 +2067,19 @@
   }
   .wx-option:last-child { margin-bottom: 0; }
   .wx-option:hover { background: var(--soft); }
+  /* 2026-12-05：键盘上下键移动的高亮项（跟鼠标 hover 同款，不抢 selected 的绿底） */
+  .wx-option.is-focused { background: var(--soft); outline: 1px solid var(--primary); outline-offset: -1px; }
   .wx-option.selected { background: var(--primary); color: #fff; }
   .wx-option.disabled { color: #6f6f6f; cursor: not-allowed; }
 
   /* ── 26. 剧本台词行：两行六控件 + 恒定第三行分隔（2026-12-05） ────── */
   .script-row {
-    grid-template-columns: 34px 34px 34px 34px minmax(0, 1fr) !important;
+    /* 2026-12-05：前三列 34→26px，角色下拉跨 3 列约 78px（比原来 102px 短 30%），
+       省出的位置给台词文本框；第二行四个图标按钮在 26px 列里仍放得下。 */
+    grid-template-columns: 26px 26px 26px 26px minmax(0, 1fr) !important;
     row-gap: 4px;
   }
-  /* 第一行：角色跨前 3 列（约 110px），台词占后 2 列 */
+  /* 第一行：角色跨前 3 列（约 78px），台词占后 2 列 */
   .script-row > .script-speaker { grid-column: 1 / 4; grid-row: 1; }
   .script-row > .script-text { grid-column: 4 / -1; grid-row: 1; }
   /* 第二行：图片 / 上移 / 下移 / 删除，紧贴左侧、依次相邻 */
@@ -2140,18 +2154,18 @@
   /* ── 30. 发送消息按钮：绿底白字直角（2026-12-05 用户要求） ───────── */
   /* 跟「私聊/群聊拨片」同款：微信绿底 + 白字 + 无圆角；
      用 ID 选择器 + !important 压过 .maibot-button-primary 的深灰和全局 8px 圆角。 */
-  #submit-beat, #submit-private {
+  #submit-beat, #submit-private, #tm-generate {
     background: var(--primary) !important;
     border-color: var(--primary) !important;
     color: #fff !important;
     border-radius: 0 !important;
   }
-  #submit-beat:hover, #submit-private:hover {
+  #submit-beat:hover, #submit-private:hover, #tm-generate:hover {
     background: #0b915c !important;
     border-color: #0b915c !important;
     color: #fff !important;
   }
-  #submit-beat:disabled, #submit-private:disabled {
+  #submit-beat:disabled, #submit-private:disabled, #tm-generate:disabled {
     background: #3a3a3a !important;
     border-color: #4a4a4a !important;
     color: #9a9a9a !important;
@@ -2160,8 +2174,10 @@
   /* ── 39. 列表行拖拽换位置（2026-12-05） ─────────────────────────── */
   .draggable-row { cursor: grab; }
   .draggable-row.is-dragging { opacity: .45; }
-  .draggable-row.is-drop-before { box-shadow: inset 0 2px 0 var(--primary); }
-  .draggable-row.is-drop-after { box-shadow: inset 0 -2px 0 var(--primary); }
+  /* 2026-12-05：拖拽目标指示线用亮绿 —— 选中行本身就是深绿底(var(--primary))，
+     同色线会融进去看不见（麦麦Bot 窗口踩过）；亮绿在深绿底和普通底色上都醒目。 */
+  .draggable-row.is-drop-before { box-shadow: inset 0 3px 0 #7ff0b5 !important; }
+  .draggable-row.is-drop-after { box-shadow: inset 0 -3px 0 #7ff0b5 !important; }
 
   /* ── 38. 行内按钮改成纯文字 + 竖线分隔（2026-12-05） ───────────── */
   /* 房间行的改名/导出/删除、群员行的替换/删除、我的角色行的上移/下移/删除、
@@ -2190,12 +2206,14 @@
   }
   .member-actions { gap: 0 !important; }
   #private-peers > li > .icon-btn + .icon-btn { margin-left: 0 !important; }
-  /* hover：只改字色，不出框 */
+  /* 2026-12-05：行内按钮 hover 不再改字色（绿底选中行上绿字会「隐身」），
+     改成「字体微微上提」——位移 + 轻微加粗，任何底色下都看得见。 */
   #roomlist > li > .icon-btn:hover,
   .member-actions .icon-btn:hover,
   #private-peers > li > .icon-btn:hover {
-    color: var(--primary) !important;
     background: transparent !important;
+    transform: translateY(-2px);
+    font-weight: 600;
   }
 
   /* ── 37. 置灰幕分隔符「第N幕」对齐普通幕（2026-12-05） ─────────── */
@@ -2228,7 +2246,7 @@
   button.maibot-button-secondary:disabled { background: #3A3A3A !important; }
 
   /* ── 35. 所有头像统一「方角无边框」（2026-12-05） ───────────────── */
-  /* 对齐「私聊对象」窗口头像：button.avatar 之前被恢复了 8px 圆角 + 1px 边框，
+  /* 对齐「麦麦Bot」窗口头像：button.avatar 之前被恢复了 8px 圆角 + 1px 边框，
      这里统一归零。div.avatar / .avatar-img 本来就近方，一并写死口径。 */
   .avatar, button.avatar, button.avatar.avatar-readonly, .avatar-img {
     border-radius: 0 !important;
@@ -2337,7 +2355,7 @@
       <!-- 私聊：没有「房间」这回事，直接列宿主的受管 Bot（默认全部展示，无需增删）-->
       <section class="panel" id="panel-private">
         <div class="panel-head" title="这里的 Bot 角色来自麦麦的「机器人管理 → 受管 Bot」名单。想添加或删除 Bot 角色，请到那里操作。">
-          <span>私聊对象</span>
+          <span>麦麦Bot</span>
           <span class="muted" id="private-peer-count"></span>
           <button class="icon-btn refresh-peers-btn" type="button" id="refresh-peers-btn"
                   title="重新拉取宿主的受管 Bot 名单（当前为一次性加载，不自动刷新）">刷新</button>
@@ -2420,8 +2438,8 @@
       <!-- 私聊的剧本窗口（与群聊那套独立） -->
       <section class="composer" id="composer-private">
         <div class="composer-head">
-          <span>消息发送</span>
-          <span class="muted" id="private-peer-note">只发给对方一人</span>
+          <span>消息编辑</span>
+          <span class="muted" id="private-peer-note" hidden></span>
         </div>
 
         <textarea class="script script-big" id="private-text" spellcheck="false"
@@ -2450,6 +2468,9 @@
   </div>
 </div>
 
+<!-- 2026-12-05：时光机的模态遮罩（点它关掉时光机），默认隐藏 -->
+<div class="tm-backdrop" id="tm-backdrop" hidden></div>
+
 <!-- 危险操作的通用确认层：内容由 askConfirm() 动态填入，默认隐藏 -->
 <div class="confirm-overlay" id="confirm-overlay" hidden>
   <div class="confirm-card" role="alertdialog" aria-modal="true">
@@ -2470,12 +2491,12 @@
     <pre class="cleanup-body" id="cleanup-body"></pre>
     <div class="cf-actions">
       <button class="maibot-button" type="button" id="cleanup-cancel">取消</button>
-      <button class="maibot-button maibot-button-danger" type="button" id="cleanup-ok">确认清理</button>
+      <button class="maibot-button maibot-button-secondary" type="button" id="cleanup-ok">确认清理</button>
     </div>
   </div>
 </div>
 
-<!-- Bot 编辑（2026-12-04）：私聊对象行「编辑」入口，后续 Bot 编辑统一放这里 -->
+<!-- Bot 编辑（2026-12-04）：麦麦Bot 行「编辑」入口，后续 Bot 编辑统一放这里 -->
 <div class="confirm-overlay" id="bot-edit-overlay" hidden>
   <div class="confirm-card cleanup-card" role="dialog" aria-modal="true">
     <div class="cf-title" id="bot-edit-title">编辑 Bot</div>
@@ -2489,7 +2510,7 @@
     </div>
     <div class="cf-actions">
       <!-- 2026-12-04：同步放左（危险按钮红底白字），取消放右 -->
-      <button class="maibot-button maibot-button-danger" type="button" id="bot-edit-sync" disabled>开始同步</button>
+      <button class="maibot-button maibot-button-secondary" type="button" id="bot-edit-sync" disabled>开始同步</button>
       <button class="maibot-button" type="button" id="bot-edit-cancel">取消</button>
     </div>
   </div>
@@ -2500,7 +2521,7 @@
 <div class="alert-pop" id="alert-pop" hidden role="dialog" aria-label="后台故障">
   <div class="alert-pop-head">
     <span id="alert-pop-title">后台故障</span>
-    <button class="icon-btn" type="button" id="alert-pop-close" title="关闭">✕</button>
+    <!-- 2026-12-05：删掉关闭 ✕ —— 点弹窗外即可收起 -->
   </div>
   <ul class="alert-list" id="alert-list"></ul>
   <div class="alert-pop-foot">
@@ -2510,13 +2531,13 @@
   </div>
 </div>
 
-<!-- 「麦麦找你」配置浮层（2026-12-01）：入口在「私聊对象」面板标题行 -->
+<!-- 「麦麦找你」配置浮层（2026-12-01）：入口在「麦麦Bot」面板标题行 -->
 <!-- 2026-12-04：灰底遮罩（同「编辑」弹窗），点灰底关浮层 -->
 <div class="proactive-mask" id="proactive-mask" hidden></div>
 <div class="proactive-pop" id="proactive-pop" hidden role="dialog" aria-label="麦麦找你" aria-modal="true">
   <div class="alert-pop-head">
     <span>麦麦找你</span>
-    <button class="icon-btn" type="button" id="proactive-pop-close" title="关闭">✕</button>
+    <!-- 2026-12-05：删掉关闭 ✕ —— 点遮罩即可收起 -->
   </div>
   <div class="proactive-body">
     <div class="proactive-sub">让麦麦在聊天室私聊里主动来找你</div>
@@ -3265,7 +3286,7 @@
     var cancelBtn = document.createElement("button");
     cancelBtn.type = "button"; cancelBtn.className = "maibot-button"; cancelBtn.textContent = "取消";
     var saveBtn = document.createElement("button");
-    saveBtn.type = "button"; saveBtn.className = "maibot-button maibot-button-danger"; saveBtn.textContent = "保存到本地";
+    saveBtn.type = "button"; saveBtn.className = "maibot-button maibot-button-secondary"; saveBtn.textContent = "保存到本地";
     actions.appendChild(cancelBtn);
     actions.appendChild(saveBtn);
     panel.appendChild(actions);
@@ -3774,10 +3795,14 @@
     actions.className = "member-actions";
     var replace = document.createElement("button");
     replace.type = "button";
-    replace.className = "icon-btn";
+    // 2026-12-05：member-replace-btn 用来标记「带出替换区」的那个按钮（再点一次可收起）
+    replace.className = "icon-btn member-replace-btn";
     replace.textContent = "替换";
     // 2026-12-05：去掉悬浮提示；剧情时间线校验沿用后端（替换走 add_member 同款校验）
-    replace.onclick = function () { startReplace(member.member_id); };
+    replace.onclick = function (event) {
+      event.stopPropagation();   // 别被「点替换区外收起」的全局监听当成外部点击
+      startReplace(member.member_id);
+    };
     actions.appendChild(replace);
     var remove = document.createElement("button");
     remove.type = "button";
@@ -3794,7 +3819,7 @@
     actions.appendChild(remove);
     // ⚠️ 群员面板**不放**「清数据」按钮（2026-11-30 用户拍板）：
     //    这里的「删除」= Bot 退群，语义已经明确；清理是全聊天室级的不可逆操作，
-    //    入口只放在私聊面板「私聊对象」行（那里每行就是一个受管 Bot，不跟退群混淆）。
+    //    入口只放在私聊面板「麦麦Bot」行（那里每行就是一个受管 Bot，不跟退群混淆）。
     li.appendChild(actions);
     return li;
   }
@@ -3816,7 +3841,14 @@
   /* ── 成员增 / 删 / 换 / 改 ────────────────────────────── */
 
   function startReplace(memberId) {
-    state.replaceTarget = memberId;
+    // 2026-12-05：再点同一个「替换」= 收起替换区
+    state.replaceTarget = (state.replaceTarget === memberId) ? null : memberId;
+    renderMemberPicker();
+  }
+
+  // 2026-12-05：收起替换区并清掉「替换」按钮高亮
+  function closeReplaceZone() {
+    state.replaceTarget = null;
     renderMemberPicker();
   }
 
@@ -3960,10 +3992,18 @@
   //   而且已经在房间里的不再列出（否则选它只会把两个人换位，不是替换）
   function renderMemberPicker() {
     var box = $("member-picker");
-    if (!state.replaceTarget) { box.hidden = true; box.innerHTML = ""; return; }
+    if (!state.replaceTarget) {
+      box.hidden = true; box.innerHTML = "";
+      clearReplaceActive();   // 收起时清掉「替换」按钮高亮
+      return;
+    }
 
     var target = memberById(state.replaceTarget);
-    if (!target) { state.replaceTarget = null; box.hidden = true; box.innerHTML = ""; return; }
+    if (!target) {
+      state.replaceTarget = null; box.hidden = true; box.innerHTML = "";
+      clearReplaceActive();
+      return;
+    }
     var isUser = target.kind === "user_role";
 
     // 把操作栏挪到被替换者所属那一组的正下方，而不是一直待在面板底部
@@ -4012,12 +4052,31 @@
     });
     box.appendChild(cands);
 
-    var cancel = document.createElement("button");
-    cancel.type = "button";
-    cancel.className = "maibot-button";
-    cancel.textContent = "取消";
-    cancel.onclick = function () { state.replaceTarget = null; renderMemberPicker(); };
-    box.appendChild(cancel);
+    // 2026-12-05：删掉「取消」按钮 —— 改由「点替换区外 / 再点一次替换」收起。
+    // 给带出替换区的那个「替换」按钮加高亮，提示它现在是开关。
+    clearReplaceActive();
+    var ownerRow = memberRowOf(state.replaceTarget);
+    if (ownerRow) {
+      var ownerBtn = ownerRow.querySelector(".member-replace-btn");
+      if (ownerBtn) { ownerBtn.classList.add("is-active"); }
+    }
+  }
+
+  // 清掉所有「替换」按钮的高亮（替换区收起时调用）
+  function clearReplaceActive() {
+    Array.prototype.forEach.call(
+      document.querySelectorAll("#members-user .member-replace-btn, #members-bot .member-replace-btn"),
+      function (btn) { btn.classList.remove("is-active"); }
+    );
+  }
+
+  // 找到某个 member_id 对应的群员行 li（替换区高亮用）
+  function memberRowOf(memberId) {
+    var rows = document.querySelectorAll("#members-user > li[data-member-id], #members-bot > li[data-member-id]");
+    for (var i = 0; i < rows.length; i += 1) {
+      if (rows[i].getAttribute("data-member-id") === memberId) { return rows[i]; }
+    }
+    return null;
   }
 
 
@@ -4078,7 +4137,7 @@
       if (warn) { warn.hidden = true; }
       state.rooms = result.rooms || state.rooms;
       if (result.member_pool) { state.memberPool = result.member_pool; }
-      // 2026-12-04：加/删群员后立刻重绘私聊对象行 —— Bot 进群即隐藏「编辑/重置数据」，
+      // 2026-12-04：加/删群员后立刻重绘麦麦Bot 行 —— Bot 进群即隐藏「编辑/重置数据」，
       // 退群即恢复；不等 8 秒的后台轮询。
       renderPrivatePeers();
       // 点名名单只保留还在本房间里的 Bot
@@ -4663,7 +4722,7 @@
     var member = memberById(memberId);
     var name = member ? member.display_name : "这个角色";
     // ⚠️ 选中态先移到相邻角色（2026-11-30）：删掉正在用的角色后不能留空，
-    //    否则消息发送窗会被禁用、用户还得手动点一个。按当前列表取上/下一个。
+    //    否则消息编辑窗会被禁用、用户还得手动点一个。按当前列表取上/下一个。
     var remaining = allMyRoles().filter(function (m) { return m.member_id !== memberId; });
     if (state.privateSpeaker === memberId) {
       var at = allMyRoles().findIndex(function (m) { return m.member_id === memberId; });
@@ -5271,12 +5330,7 @@
     var title = document.createElement("span");
     title.textContent = "时光机";
     head.appendChild(title);
-    var close = document.createElement("button");
-    close.type = "button";
-    close.className = "icon-btn";
-    close.textContent = "✕";
-    close.onclick = function () { panel.hidden = true; };
-    head.appendChild(close);
+    // 2026-12-05：删掉关闭 ✕ —— 点模态遮罩即可收起
     panel.appendChild(head);
 
     var row = document.createElement("div");
@@ -5338,6 +5392,7 @@
     var generate = document.createElement("button");
     generate.type = "button";
     generate.className = "maibot-button maibot-button-primary";
+    generate.id = "tm-generate";   // 2026-12-05：跟「发送消息」同款绿底白字
     generate.textContent = "生成剧情";
     generate.onclick = function () {
       generatePlot(scope, number.value, unit.value, plot.value, panel, direction.value);
@@ -5477,6 +5532,8 @@
   function closeTimeMachine() {
     if (state.tmGroup) { state.tmGroup.hidden = true; }
     if (state.tmPrivate) { state.tmPrivate.hidden = true; }
+    var backdrop = $("tm-backdrop");
+    if (backdrop) { backdrop.hidden = true; }
     state.tmOpen = null;
   }
 
@@ -5490,6 +5547,8 @@
     } else {
       closeTimeMachine();
       panel.hidden = false;
+      var backdrop = $("tm-backdrop");
+      if (backdrop) { backdrop.hidden = false; }
       state.tmOpen = scope;
       loadStoryAnchor(panel, scope);   // 打开时读一次「当前剧情时间线」（按流隔离，2026-11-30）
     }
@@ -6272,13 +6331,6 @@
         '<path d="m7 10 5 5 5-5"></path>' +
         "</svg><span>保存图片</span>";
 
-      var closeBtn = document.createElement("button");
-      closeBtn.type = "button";
-      closeBtn.className = "img-viewer-close";
-      closeBtn.title = "关闭";
-      closeBtn.setAttribute("aria-label", "关闭");
-      closeBtn.textContent = "×";
-
       var stage = document.createElement("div");
       stage.className = "img-viewer-stage";
       var big = document.createElement("img");
@@ -6307,7 +6359,6 @@
       var nextBtn = mkNavBtn(false);
 
       v.appendChild(saveBtn);
-      v.appendChild(closeBtn);
       v.appendChild(prevBtn);
       v.appendChild(nextBtn);
       v.appendChild(stage);
@@ -6430,7 +6481,6 @@
       prevBtn.addEventListener("click", function () { gotoRel(-1); });
       nextBtn.addEventListener("click", function () { gotoRel(1); });
 
-      closeBtn.addEventListener("click", closeViewer);
       // 点遮罩关闭：目标是查看器本体/舞台（点图不算）
       v.addEventListener("click", function (ev) {
         if (ev.target === v || ev.target === stage) { closeViewer(); }
@@ -7229,11 +7279,9 @@
     $("private-title").textContent = !hasUsablePrivatePair()
       ? "无可用私聊"                      // 2026-12-03：没我的角色 / 私聊对象全禁用
       : (!myName ? "" : (peer ? (myName + " ⇄ " + peer.display_name) : "私聊"));
-    // 右栏那行小字直说「只发给谁」，别用「只递给对方一人」这种绕口的说法
+    // 2026-12-05：消息编辑窗口标题后的「仅XX可见」小字已删除，不再显示
     var peerNote = $("private-peer-note");
-    if (peerNote) {
-      peerNote.textContent = peer ? ("仅" + peer.display_name + "可见") : "只发给对方一人";
-    }
+    if (peerNote) { peerNote.hidden = true; }
     // ★ 2026-12-04：对方 Bot 已在任一群聊 ⇒ 隐藏私聊时光机。
     //    群聊时间线对该 Bot 的所有聊天流统一；私聊再单独拨会拨出独特时间。
     syncPrivateTimeMachineVisibility();
@@ -7309,7 +7357,7 @@
     return bestPeer;
   }
 
-  // 手动刷新「私聊对象」：重新向宿主拉一次 bootstrap，只更新私聊相关的数据。
+  // 手动刷新「麦麦Bot」：重新向宿主拉一次 bootstrap，只更新私聊相关的数据。
   // 页面本身不轮询，这是唯一的主动拉取入口。
   async function refreshPrivatePeers() {
     var btn = $("refresh-peers-btn");
@@ -7403,9 +7451,12 @@
       li.draggable = true;   // 2026-12-05：拖拽换位置
       li.classList.add("draggable-row");
       var unavailable = !botAvailable(peer.status);
-      li.className = unavailable ? "is-unavailable" : "is-clickable";
+      // ⚠️ 2026-12-05 修复：这里原来是 li.className = ... 直接赋值，
+      //    把刚加的 draggable-row 抹掉了 ⇒ 拖拽目标指示线（.draggable-row.is-drop-*）从不命中。
+      //    必须用 classList.add，别再改回 className 赋值。
+      li.classList.add(unavailable ? "is-unavailable" : "is-clickable");
       var isCurrent = peer.member_id === currentPeer;
-      if (isCurrent) { li.className += " is-current"; }
+      if (isCurrent) { li.classList.add("is-current"); }
       // 悬浮提示只对「点了真会切换」的行出现：已选中的行没有切换动作，别再提示
       li.title = unavailable ? "当前Bot不可用，请前往宿主侧检查它的状态。" : (isCurrent ? "" : "点一下切到这个私聊");
 
@@ -7422,7 +7473,7 @@
       name.textContent = peer.display_name;
       var sub = document.createElement("div");
       sub.className = "member-sub";
-      sub.textContent = peer.bot_name || "私聊对象";
+      sub.textContent = peer.bot_name || "麦麦Bot";
       text.appendChild(name);
       text.appendChild(sub);
       li.appendChild(text);
@@ -7453,7 +7504,7 @@
           openBotEdit(peer.member_id, peer.display_name);
         };
         li.appendChild(editBtn);
-        // 重置数据：只清它留在聊天室里的数据，Bot 仍留在私聊对象名单里，随时能加回群聊
+        // 重置数据：只清它留在聊天室里的数据，Bot 仍留在麦麦Bot 名单里，随时能加回群聊
         var purge = document.createElement("button");
         purge.type = "button";
         purge.className = "icon-btn";
@@ -7475,7 +7526,7 @@
       }
       box.appendChild(li);
     });
-    updateWindowDisabled();   // 私聊对象列表变化后同步「聊天 + 消息发送」窗口禁用态
+    updateWindowDisabled();   // 麦麦Bot 列表变化后同步「聊天 + 消息编辑」窗口禁用态
     updateProactiveEntryBtn();  // 「麦麦找你」入口按钮跟着「有没有可用 Bot」联动
     refreshUnreadBadges();
   }
@@ -7923,7 +7974,7 @@
   }
 
   // ── 用户发图（2026-11-29）──────────────────────────────────────
-  // 「消息发送」窗口右下「发送图片」：多选图片 → 按选择顺序编「图1、图2…」
+  // 「消息编辑」窗口右下「发送图片」：多选图片 → 按选择顺序编「图1、图2…」
   // → 随消息一起发给麦麦（真模式图前带「[图N]」标号，她能分辨第几张）。
   // ⚠️ 大图**不压缩**（用户拍板）：整图塞 action 参数会顶爆宿主 512 KiB
   //    单条 JSON ⇒ 走 push_media 分片上传。⚠️ 上传方向两层硬限（2026-11-29
@@ -8091,11 +8142,11 @@
     // ⚠️ **没聊过的角色对没有线程**：线程是账本里「已发生的私聊」聚合出来的
     //    （list_private_rooms 只查 private_* 前缀的段），而第一句话还没发出去
     //    ⇒ 拿「无线程」当发送门槛 = 死锁（实测：清过聊天记录后，所有角色
-    //      都发不出第一句，提示「还没有私聊对象」）。
+    //      都发不出第一句，提示「还没有麦麦Bot」）。
     //    ⇒ 真正的门槛是「选没选对象」；无线程时造一个空壳——
     //      real 模式后端 submit_private 会按同款公式自己建线程（private_<peer>_<speaker>），
     //      mock 模式用这个 id 演本地动画。
-    if (!state.currentPeerId) { showPrivateError("还没有私聊对象。"); return; }
+    if (!state.currentPeerId) { showPrivateError("还没有麦麦Bot。"); return; }
     var thread = currentThread() || {
       thread_id: "private_" + state.currentPeerId + "_" + (state.privateSpeaker || ""),
       peer_member_id: state.currentPeerId,
@@ -8904,7 +8955,7 @@
   }
 
   /* ── 按 Bot 清理数据（2026-11-30）──────────────────────────────────
-     入口只在左栏「私聊对象」行（群员面板的「删除」= 退群，不放清理按钮）。
+     入口只在左栏「麦麦Bot」行（群员面板的「删除」= 退群，不放清理按钮）。
      点一下先预检（只读），展示将删什么；确认后才启动后台任务，
      轮询状态直到出报告。宿主 API 10 秒超时 ⇒ 执行必须异步。      */
   var cleanupAction = null;
@@ -8948,7 +8999,7 @@
   }
 
   /* ── Bot 编辑弹窗：剧情时间线对齐（2026-12-04）─────────────────────
-     入口在私聊对象行「编辑」。下拉框列可用 Bot（排除禁用 + 当前 Bot，
+     入口在麦麦Bot 行「编辑」。下拉框列可用 Bot（排除禁用 + 当前 Bot，
      没档案的不列——没有可比时间），选中才有「开始同步」。        */
   var botEditMemberId = "";
 
@@ -9262,7 +9313,7 @@
 
   /* ── 「麦麦找你」配置浮层（2026-12-01）────────────────────────────── */
 
-  // 私聊对象里「可用」的 Bot（顺序与左栏「私聊对象」一致：最近聊过的在前，其余按名字）
+  // 麦麦Bot 里「可用」的 Bot（顺序与左栏「麦麦Bot」一致：最近聊过的在前，其余按名字）
   function proactiveAvailableBots() {
     var bots = (state.managedBots || []).map(function (managed) {
       var full = memberById(managed.peer_member_id) || {};
@@ -9512,11 +9563,11 @@
       block.classList.toggle("is-disabled", !toggle.checked);
     };
 
-    // 1. 私聊对象（Bot）——放最上面（主动方在上，读起来才是「麦麦找我」）
+    // 1. 麦麦Bot——放最上面（主动方在上，读起来才是「麦麦找我」）
     var botField = document.createElement("div");
     botField.className = "proactive-field";
     var botLabel = document.createElement("label");
-    botLabel.textContent = "私聊对象";
+    botLabel.textContent = "麦麦Bot";
     botField.appendChild(botLabel);
     var botSel = proactiveMakeSelect(proactiveBotOptions(), pair.bot_member_id, "（选一个 Bot）", taken.bots);
     botField.appendChild(botSel);
@@ -9851,6 +9902,108 @@
     }
   }
 
+  // 2026-12-05：全局键盘导航 —— ①上下键切列表选中行 ②Tab 切私聊/群聊拨片 ③ESC 兜底关弹窗
+  function bindKeyboardNav() {
+    // 焦点是否在输入框/可编辑区（这里不拦截，保留原生键盘行为）
+    // ⚠️ 2026-12-05 关键修正：#private-text 有「时刻战备」自动抢焦点机制（focusPrivateText），
+    //    焦点几乎永远落在它上面。若把它当普通 textarea 挡掉 ⇒ 全局 ↑↓/Tab 永远不生效。
+    //    它是「待命输入区」而非「正在打字」，所以这里放行。
+    function inTyping(el) {
+      if (!el) { return false; }
+      if (el.id === "private-text") { return false; }
+      var tag = el.tagName;
+      return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable;
+    }
+    // 有没有弹窗/自定义下拉菜单开着（开着时让它们自己吃键盘）
+    function modalOpen() {
+      if (state.tmOpen) { return true; }
+      // confirm-overlay 也覆盖动态创建的导出/台词编辑弹层
+      if (document.querySelector(".confirm-overlay:not([hidden])")) { return true; }
+      var ids = ["alert-pop", "proactive-pop"];
+      for (var i = 0; i < ids.length; i += 1) {
+        var el = $(ids[i]);
+        if (el && !el.hidden) { return true; }
+      }
+      if (document.querySelector(".wx-select-menu.open")) { return true; }
+      if (document.querySelector(".img-viewer:not([hidden])")) { return true; }
+      return false;
+    }
+    // 2026-12-05 修：视图只用 DOM 实际可见性判，不依赖 state.currentView
+    //（它初始是 "stage" 但首屏其实是私聊 ⇒ 键盘操作打到隐藏的房间列表 = 像没反应）
+    function isPrivateView() {
+      var pv = $("private-view");
+      return !!(pv && !pv.hidden);
+    }
+    // 2026-12-05：鼠标悬停的列表 = 键盘 ↑↓ 的操作目标（三个列表共用一个方向键，
+    // 必须有个区分信号；焦点一直在 #private-text 上，靠焦点永远够不到「我的角色」）。
+    // 没悬停任何列表时回退到当前视图主列表（私聊=麦麦Bot，群聊=房间）。
+    var hoverListId = null;
+    var LIST_IDS = ["roomlist", "private-peers", "my-roles"];
+    LIST_IDS.forEach(function (id) {
+      var ul = $(id);
+      if (!ul) { return; }
+      ul.addEventListener("mouseenter", function () { hoverListId = id; });
+      ul.addEventListener("mouseleave", function () {
+        if (hoverListId === id) { hoverListId = null; }
+      });
+    });
+
+    function activeList(el) {
+      if (hoverListId) {
+        var hovered = $(hoverListId);
+        if (hovered && !hovered.hidden) { return hovered; }
+      }
+      var focused = el && el.closest ? el.closest("ul") : null;
+      if (focused) {
+        for (var i = 0; i < LIST_IDS.length; i += 1) {
+          if (focused.id === LIST_IDS[i]) { return $(LIST_IDS[i]); }
+        }
+      }
+      return isPrivateView() ? $("private-peers") : $("roomlist");
+    }
+    function moveSelection(dir) {
+      var list = activeList(document.activeElement);
+      if (!list || list.hidden) { return; }
+      var items = Array.prototype.filter.call(list.children, function (li) {
+        return li.tagName === "LI" && !li.hidden && !li.classList.contains("is-unavailable");
+      });
+      if (!items.length) { return; }
+      var current = -1;
+      for (var i = 0; i < items.length; i += 1) {
+        if (items[i].classList.contains("is-current")) { current = i; break; }
+      }
+      var next = current < 0 ? 0 : current + dir;
+      if (next < 0 || next >= items.length) { return; }
+      var target = items[next];
+      if (target.onclick) { target.onclick(); return; }
+      var name = target.querySelector(".room-name");
+      if (name && name.onclick) { name.onclick(); }
+    }
+
+    document.addEventListener("keydown", function (event) {
+      // ③ ESC：时光机等没有自己 ESC 监听的弹窗兜底（其余弹窗各有监听，close 幂等）
+      if (event.key === "Escape" && state.tmOpen) {
+        event.preventDefault();
+        closeTimeMachine();
+        return;
+      }
+      if (modalOpen() || inTyping(event.target) || inTyping(document.activeElement)) { return; }
+
+      // ② Tab：切私聊/群聊拨片（输入框里保留原生 Tab 导航）
+      if (event.key === "Tab") {
+        event.preventDefault();
+        // 用 DOM 实际视图决定目标，别用 state.currentView（首屏不同步会「按两次才切」）
+        switchView(isPrivateView() ? "stage" : "private");
+        return;
+      }
+      // ① 上下键：切当前列表选中行
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        moveSelection(event.key === "ArrowDown" ? 1 : -1);
+      }
+    });
+  }
+
   function bindEvents() {
     // 2026-12-05：标题行提示统一「双击隐藏」——单击不收，方便鼠标选中复制文字。
     // 覆盖全部五处：房间 / 群员 / 我的角色 / 群聊剧本 / 私聊剧本。
@@ -9910,6 +10063,15 @@
       renderMyRoles();
       saveReorder("reorder_my_roles", ids, "角色");
     });
+    // 2026-12-05：点「替换区」外面收起替换区（点替换按钮本身由它自己的 onclick+toggle 处理）
+    document.addEventListener("mousedown", function (event) {
+      if (!state.replaceTarget) { return; }
+      var box = $("member-picker");
+      if (box && !box.hidden && box.contains(event.target)) { return; }
+      if (event.target.closest && event.target.closest(".member-replace-btn")) { return; }
+      closeReplaceZone();
+    });
+    bindKeyboardNav();
     initConfirm();
     initCleanup();
     initBotEdit();
@@ -9944,6 +10106,7 @@
     $("stop-turn").onclick = stopTurn;
     $("time-machine-btn").onclick = function () { toggleTimeMachine("group"); };
     $("time-machine-private-btn").onclick = function () { toggleTimeMachine("private"); };
+    // 2026-12-05：遮罩关闭由已有的「面板外 mousedown」统一处理，这里不重复绑 click
     $("submit-private").onclick = submitPrivate;
     $("stop-private-turn").onclick = stopPrivateTurn;
     // 标题行提示：2026-12-05 起统一双击隐藏（见上方绑定），单击不收，方便选中复制。
@@ -9959,7 +10122,6 @@
         toggleAlertPop(bell);
       };
     });
-    $("alert-pop-close").onclick = closeAlertPop;
     $("alert-dismiss").onclick = dismissErrorsForPage;
 
     // 「麦麦找你」配置浮层（2026-12-01）
@@ -9970,7 +10132,6 @@
       if (pop && !pop.hidden) { closeProactivePop(); return; }
       openProactivePop();
     };
-    $("proactive-pop-close").onclick = closeProactivePop;
     $("proactive-cancel").onclick = closeProactivePop;
     $("proactive-add-pair").onclick = addProactivePair;
     $("proactive-save").onclick = saveProactiveConfig;
@@ -10205,12 +10366,63 @@
 
   function closeMenus() {
     var menus = document.querySelectorAll(".wx-select-menu.open");
-    for (var i = 0; i < menus.length; i += 1) menus[i].classList.remove("open");
+    for (var i = 0; i < menus.length; i += 1) {
+      menus[i].classList.remove("open");
+      Array.prototype.forEach.call(menus[i].querySelectorAll(".wx-option.is-focused"), function (it) {
+        it.classList.remove("is-focused");
+      });
+    }
   }
 
   document.addEventListener("click", function (e) {
     if (!e.target.closest || !e.target.closest(".wx-select")) closeMenus();
   });
+
+  // 2026-12-05：选中第 i 项并派发 change（鼠标/键盘共用一条路径）
+  function choose(sel, i) {
+    var opt = sel.options[i];
+    if (!opt || opt.disabled) { return; }
+    sel.selectedIndex = i;
+    sel.dispatchEvent(new Event("change", { bubbles: true }));
+    sync(sel);
+    closeMenus();
+  }
+
+  // 2026-12-05：键盘高亮第 i 项（只加视觉标记，不改真实 value，等回车/空格确认）
+  function focusOption(wrap, i) {
+    var menu = wrap.querySelector(".wx-select-menu");
+    if (!menu) { return; }
+    var items = menu.querySelectorAll(".wx-option:not(.disabled)");
+    // i 是 options 索引，items 里只含非 disabled ⇒ 需要换算
+    var pos = 0;
+    for (var k = 0; k < i && k < wrap._wxCount; k += 1) {
+      if (!selOptionDisabled(wrap, k)) { pos += 1; }
+    }
+    Array.prototype.forEach.call(items, function (it) { it.classList.remove("is-focused"); });
+    var target = items[pos];
+    if (target) {
+      target.classList.add("is-focused");
+      if (target.scrollIntoView) { target.scrollIntoView({ block: "nearest" }); }
+    }
+    wrap._wxFocus = i;
+  }
+
+  function selOptionDisabled(wrap, i) {
+    var sel = wrap.querySelector("select");
+    return !!(sel && sel.options[i] && sel.options[i].disabled);
+  }
+
+  // 2026-12-05：从当前高亮项往 dir 方向找下一个可选索引（跳过 disabled，到头回绕）
+  function nextEnabled(wrap, from, dir) {
+    var n = wrap._wxCount || 0;
+    if (!n) { return -1; }
+    var i = from;
+    for (var step = 0; step < n; step += 1) {
+      i = (i + dir + n) % n;
+      if (!selOptionDisabled(wrap, i)) { return i; }
+    }
+    return -1;
+  }
 
   function rebuild(sel) {
     var wrap = sel.parentNode;
@@ -10228,11 +10440,7 @@
       item.textContent = label(opt);
       item.addEventListener("click", function (ev) {
         ev.stopPropagation();
-        if (opt.disabled) return;
-        sel.selectedIndex = i;
-        sel.dispatchEvent(new Event("change", { bubbles: true }));
-        sync(sel);
-        closeMenus();
+        choose(sel, i);
       });
       menu.appendChild(item);
     });
@@ -10271,7 +10479,41 @@
       if (!menu || sel.disabled) return;
       var isOpen = menu.classList.contains("open");
       closeMenus();
-      if (!isOpen) menu.classList.add("open");
+      if (!isOpen) { menu.classList.add("open"); focusOption(wrap, sel.selectedIndex); }
+    });
+    // 2026-12-05：键盘控制 —— 上下键移动高亮 / 关闭态直接切项，回车空格确认
+    trig.addEventListener("keydown", function (e) {
+      if (sel.disabled) { return; }
+      var menu = wrap.querySelector(".wx-select-menu");
+      var isOpen = menu && menu.classList.contains("open");
+      var k = e.key;
+      if (k === "ArrowDown" || k === "ArrowUp") {
+        e.preventDefault();
+        var dir = k === "ArrowDown" ? 1 : -1;
+        var cur = (typeof wrap._wxFocus === "number") ? wrap._wxFocus : sel.selectedIndex;
+        if (!isOpen) {
+          // 关闭态：直接切到下一个可选项（原生 select 的手感）
+          var ni = nextEnabled(wrap, cur, dir);
+          if (ni >= 0) { choose(sel, ni); wrap._wxFocus = ni; }
+        } else {
+          // 打开态：只移动高亮，回车/空格才确认
+          var fi = nextEnabled(wrap, cur, dir);
+          if (fi >= 0) { focusOption(wrap, fi); }
+        }
+        return;
+      }
+      if (k === "Enter" || k === " " || k === "Spacebar") {
+        e.preventDefault();
+        if (isOpen) {
+          var pick = (typeof wrap._wxFocus === "number") ? wrap._wxFocus : sel.selectedIndex;
+          if (pick >= 0) { choose(sel, pick); }
+        } else {
+          closeMenus();
+          if (menu) { menu.classList.add("open"); focusOption(wrap, sel.selectedIndex); }
+        }
+        return;
+      }
+      if (k === "Escape" && isOpen) { e.preventDefault(); closeMenus(); }
     });
     wrap.appendChild(trig);
     rebuild(sel);
