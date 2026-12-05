@@ -367,6 +367,53 @@
             }
           }
         },
+        "reorder_rooms": {
+          "api": "shell_reorder_rooms",
+          "parameters": {
+            "order": {
+              "type": "array",
+              "required": true,
+              "max_items": 50,
+              "items": {
+                "type": "string",
+                "max_length": 64
+              }
+            }
+          }
+        },
+        "reorder_peers": {
+          "api": "shell_reorder_peers",
+          "parameters": {
+            "order": {
+              "type": "array",
+              "required": true,
+              "max_items": 50,
+              "items": {
+                "type": "string",
+                "max_length": 64
+              }
+            }
+          }
+        },
+        "reorder_members": {
+          "api": "shell_reorder_members",
+          "parameters": {
+            "room_id": {
+              "type": "string",
+              "required": true,
+              "max_length": 64
+            },
+            "order": {
+              "type": "array",
+              "required": true,
+              "max_items": 50,
+              "items": {
+                "type": "string",
+                "max_length": 64
+              }
+            }
+          }
+        },
         "delete_my_role": {
           "api": "shell_delete_my_role",
           "parameters": {

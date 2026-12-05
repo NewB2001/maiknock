@@ -2161,6 +2161,21 @@ class ChatroomService:
             "member_pool": [await self._resolve_member(item) for item in self._member_pool()],
         }
 
+    async def shell_reorder_members(
+        self, room_id: str = "", order: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
+        """重排某个房间的群员顺序（2026-12-05：群员两组拖拽换位置）。
+        order 是完整的 member_ids 新顺序；只按给定列表里存在的 id 重排，
+        房间原有但没提到的成员排到后面，避免误删。"""
+        room = next((r for r in self._rooms if r.get("room_id") == room_id), None)
+        if not room:
+            return {"ok": False, "error": f"房间不存在：{room_id}"}
+        old = list(room.get("member_ids") or [])
+        given = [mid for mid in (order or []) if mid in old]
+        rest = [mid for mid in old if mid not in given]
+        room["member_ids"] = given + rest
+        return {"ok": True, "rooms": self._rooms, "member_ids": list(room["member_ids"])}
+
     async def shell_delete_my_role(self, member_id: str) -> Dict[str, Any]:
         """删除一个「我的角色」= 从舞台撤走 + 彻底遗忘（2026-11-27 用户拍板）。
 

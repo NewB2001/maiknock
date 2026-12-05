@@ -2987,13 +2987,17 @@
   }
 
   // 当前房间的群员（成员是「房间级」的配置，每个房间一份名单）
-  function roomMembers(room) {
+  function roomMembers(room, keepOrder) {
     if (!room) { return []; }
     var list = [];
     (room.member_ids || []).forEach(function (id) {
       var member = memberById(id);
       if (member) { list.push(member); }
     });
+    // 2026-12-05：拖拽换位置后，群员渲染必须按 room.member_ids 的原顺序，
+    // 不能再按 sort_order 重排（否则拖完重绘就被排回去 = 看起来无效）。
+    // 只给「渲染群员面板」传 keepOrder=true；别处的逻辑判断仍用旧排序。
+    if (keepOrder) { return list; }
     list.sort(function (a, b) {
       var aUser = a.kind === "user_role";
       var bUser = b.kind === "user_role";
@@ -3557,7 +3561,7 @@
     userBox.innerHTML = "";
     botBox.innerHTML = "";
 
-    var members = roomMembers(currentRoom());
+    var members = roomMembers(currentRoom(), true);   // 2026-12-05：按拖拽后的 member_ids 顺序渲染
     // 2026-12-04：群员标题加数量后缀，跟「房间 N 个」同款
     var memberCount = $("member-count");
     if (memberCount) { memberCount.textContent = members.length + " 个"; }
@@ -3702,6 +3706,9 @@
 
   function memberRow(member, isBot) {
     var li = document.createElement("li");
+    li.setAttribute("data-member-id", member.member_id);
+    li.draggable = true;   // 2026-12-05：群员两组拖拽换位置
+    li.classList.add("draggable-row");
 
     // Bot 不可用（2026-11-28）：整行微微红底 + 悬浮提示「当前Bot不可用，请前往宿主侧检查它的状态。」。
     // ⚠️ 只标样式，不禁用「替换/删除」按钮 —— 得能把不可用 Bot 移出房间。
@@ -9761,6 +9768,26 @@
     });
   }
 
+  // 2026-12-05：拖拽后保存顺序。本地已乐观更新，这里只管持久化与错误提示。
+  // 新 action（reorder_rooms/peers）若后端未重载会 reject ⇒ 提示重启而不是笼统「保存失败」。
+  function saveReorder(action, ids, label, extra) {
+    var payload = { order: ids };
+    if (extra) { for (var k in extra) { if (extra.hasOwnProperty(k)) { payload[k] = extra[k]; } } }
+    window.maibot.action(action, payload).then(function (result) {
+      if (result && result.ok === false) {
+        showError(label + "排序未保存：" + (result.error || "未知错误"));
+      }
+    }).catch(function (error) {
+      var msg = String((error && (error.message || error)) || "");
+      // action 不存在 / 方法未注册 ⇒ 多数是后端 .py 改过但没重启
+      if (/not found|unknown|不存在|未注册|no method|attribute/i.test(msg)) {
+        showError(label + "排序已调整，但需重启麦麦后才会保存（后端接口未加载）");
+      } else {
+        showError(label + "排序保存失败：" + (msg || "请重启麦麦后重试"));
+      }
+    });
+  }
+
   // 2026-12-05：列表行「鼠标拖拽换位置」——房间/私聊对象/我的角色共用。
   // 用法：installListDrag(listId, idAttr, onReorder)
   //   onReorder(newOrder) 收到重排后的 id 数组（含全部行），由调用方持久化。
@@ -9769,6 +9796,8 @@
     if (!list) { return; }
     var dragId = null;
     list.addEventListener("dragstart", function (ev) {
+      // 行内按钮（改名/替换/删除…）不触发整行拖拽
+      if (ev.target && ev.target.tagName === "BUTTON") { ev.preventDefault(); return; }
       var row = ev.target.closest("li");
       if (!row || !list.contains(row)) { return; }
       dragId = row.getAttribute(idAttr);
@@ -9838,19 +9867,48 @@
         return (state.rooms || []).find(function (r) { return r.room_id === id; });
       }).filter(Boolean);
       renderRooms();
-      window.maibot.action("reorder_rooms", { order: ids }).catch(function () { showError("房间排序保存失败"); });
+      saveReorder("reorder_rooms", ids, "房间");
     });
     installListDrag("private-peers", "data-peer-id", function (ids) {
       state.peerOrder = ids;
       renderPrivatePeers();
-      window.maibot.action("reorder_peers", { order: ids }).catch(function () { showError("私聊对象排序保存失败"); });
+      saveReorder("reorder_peers", ids, "私聊对象");
+    });
+    // 2026-12-05：群员两组（我的角色 / 麦麦 Bot）组内拖拽换位置。
+    // 两组各自重排后，把新顺序合并回房间的完整 member_ids 再持久化。
+    function applyMemberOrder(userIds, botIds) {
+      var room = currentRoom();
+      if (!room) { return; }
+      var ui = 0, bi = 0;
+      var merged = (room.member_ids || []).map(function (id) {
+        var m = memberById(id);
+        if (m && m.kind === "user_role") { return userIds[ui++] || id; }
+        return botIds[bi++] || id;
+      });
+      room.member_ids = merged;    // 乐观更新：先改内存顺序
+      renderMembers();
+      saveReorder("reorder_members", merged, "群员", { room_id: room.room_id });
+    }
+    installListDrag("members-user", "data-member-id", function (ids) {
+      var botIds = Array.prototype.map.call(
+        $("members-bot").querySelectorAll("li[data-member-id]"),
+        function (li) { return li.getAttribute("data-member-id"); }
+      );
+      applyMemberOrder(ids, botIds);
+    });
+    installListDrag("members-bot", "data-member-id", function (ids) {
+      var userIds = Array.prototype.map.call(
+        $("members-user").querySelectorAll("li[data-member-id]"),
+        function (li) { return li.getAttribute("data-member-id"); }
+      );
+      applyMemberOrder(userIds, ids);
     });
     installListDrag("my-roles", "data-member-id", function (ids) {
       var byId = {};
       (state.myRoles || []).forEach(function (m) { byId[m.member_id] = m; });
       state.myRoles = ids.map(function (id) { return byId[id]; }).filter(Boolean);
       renderMyRoles();
-      window.maibot.action("reorder_my_roles", { order: ids }).catch(function () { showError("角色排序保存失败"); });
+      saveReorder("reorder_my_roles", ids, "角色");
     });
     initConfirm();
     initCleanup();
