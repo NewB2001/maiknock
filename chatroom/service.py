@@ -58,6 +58,10 @@ from .ledger import (
     PROACTIVE_CONFIG_KEY, VOIDED_FOLD_KEY, default_proactive_config,
     parse_proactive_config, serialize_proactive_config,
 )
+
+#: 新消息未读计数的 meta 键（2026-12-05）：{room:{room_id:n}, peer:{peer_id:n}}
+#: iframe 沙箱禁 localStorage ⇒ 落账本 meta 才能跨窗口切换 / 重启保留。
+UNREAD_KEY = "unread_chatroom"
 from .roster import build_roster, is_selectable
 from . import export as export_mod, formation, forget, narrator
 from . import cleanup as cleanup_mod
@@ -1508,6 +1512,45 @@ class ChatroomService:
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": f"写折叠状态失败：{exc}"}
         return {"ok": True, "folded": folded}
+
+    async def shell_unread_get(self) -> Dict[str, Any]:
+        """读取新消息未读计数（2026-12-05）：{room:{...}, peer:{...}}。
+
+        插件 iframe 沙箱禁 localStorage ⇒ 落账本 meta，
+        跨窗口切换 / 重启后前端读回，气泡不丢。
+        """
+        ledger = self._ledger()
+        if ledger is None:
+            return {"ok": False, "unread": {"room": {}, "peer": {}},
+                    "error": "共享账本没开，读不了未读状态"}
+        try:
+            raw = ledger.get_meta(UNREAD_KEY) or ""
+            data = json.loads(raw) if raw else {}
+            if not isinstance(data, dict):
+                data = {}
+            room = data.get("room") if isinstance(data.get("room"), dict) else {}
+            peer = data.get("peer") if isinstance(data.get("peer"), dict) else {}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "unread": {"room": {}, "peer": {}},
+                    "error": f"读未读状态失败：{exc}"}
+        return {"ok": True, "unread": {"room": room, "peer": peer}}
+
+    async def shell_unread_save(self, state_json: str = "") -> Dict[str, Any]:
+        """保存未读计数；``state_json`` = 页面序列化后的 JSON 字符串。"""
+        ledger = self._ledger()
+        if ledger is None:
+            return {"ok": False, "error": "共享账本没开，存不了未读状态"}
+        try:
+            data = json.loads(state_json or "{}")
+            if not isinstance(data, dict):
+                data = {}
+            room = data.get("room") if isinstance(data.get("room"), dict) else {}
+            peer = data.get("peer") if isinstance(data.get("peer"), dict) else {}
+            clean = {"room": room, "peer": peer}
+            ledger.set_meta(UNREAD_KEY, json.dumps(clean, ensure_ascii=False))
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": f"写未读状态失败：{exc}"}
+        return {"ok": True, "unread": clean}
 
     async def shell_proactive_config_get(self) -> Dict[str, Any]:
         """读取「麦麦找你」聊天室私聊配置（总开关 + 配对白名单）。"""

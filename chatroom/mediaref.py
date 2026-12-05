@@ -23,9 +23,10 @@ import math
 from typing import Optional, Tuple
 
 #: 小媒体直传上限（base64 data URI 的字符数）。
-#: 参照麦麦手账 MAX_IMAGE_BYTES=300000：300K 的 URI 连 JSON 壳一起
-#: 仍稳落 512 KiB 预算内。超过就走分片。
-MEDIA_INLINE_MAX_CHARS = 300_000
+#: 2026-12-05：从 300000 下调到 60000 —— 多条线程聚合时，
+#: 单条 300K 以内虽各自合规，合起来仍会顶爆宿主 512 KiB（实测私聊 553 KiB ⇒ 502）。
+#: 超过就走分片，前端已支持 emoji_ref / emoji_chunks。
+MEDIA_INLINE_MAX_CHARS = 60_000
 
 #: 单片最大字符数（含 data: 前缀的整串切片）。
 #: 参照麦麦手账 CHUNK_SIZE=240000：单片 JSON 独立落在 512 KiB 预算内。

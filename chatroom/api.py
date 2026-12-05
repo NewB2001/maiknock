@@ -400,6 +400,16 @@ class ChatroomApiMixin:
         """保存折叠状态；``state_json`` = 页面序列化后的 JSON 字符串。"""
         return await self._svc_call("shell_voided_fold_save", state_json=state_json)
 
+    @API("shell_unread_get", description="读取新消息未读计数（跨窗口切换/重启保留）", version="1")
+    async def shell_unread_get(self) -> Dict[str, Any]:
+        """读未读计数：{room:{room_id:n}, peer:{peer_id:n}}。"""
+        return await self._svc_call("shell_unread_get", )
+
+    @API("shell_unread_save", description="保存新消息未读计数", version="1")
+    async def shell_unread_save(self, state_json: str = "") -> Dict[str, Any]:
+        """保存未读计数；``state_json`` = 页面序列化后的 JSON 字符串。"""
+        return await self._svc_call("shell_unread_save", state_json=state_json)
+
     @API("shell_proactive_config_get", description="读取「麦麦找你」聊天室私聊配置（总开关+配对白名单）", version="1")
     async def shell_proactive_config_get(self) -> Dict[str, Any]:
         """读「麦麦找你」配置：总开关 + 配对白名单（每对含频率/免打扰时段）。"""

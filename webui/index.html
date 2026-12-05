@@ -2085,6 +2085,25 @@
   }
   .beat-divider .beat-jump.beat-fold.is-fading { opacity: 0; }
   @keyframes fold-fade-in { from { opacity: 0; } to { opacity: 1; } }
+
+  /* ── 29. 新消息未读气泡（2026-12-05 v2，零新增请求） ───────────── */
+  .unread-badge {
+    display: inline-flex; align-items: center; justify-content: center;
+    min-width: 16px; height: 16px; padding: 0 4px;
+    border-radius: 999px !important;
+    background: #e64340; color: #fff !important;
+    font-size: 10px; line-height: 1; font-weight: 700;
+    margin-left: 4px; flex: 0 0 auto; vertical-align: middle;
+  }
+  .unread-float {
+    position: absolute; right: 14px; bottom: 14px; z-index: 20;
+    min-width: 32px; height: 32px; padding: 0 8px;
+    border: 0; border-radius: 999px !important;
+    background: #e64340; color: #fff !important;
+    font-size: 16px; font-weight: 700; line-height: 1;
+    cursor: pointer; box-shadow: 0 4px 12px rgba(0, 0, 0, .35);
+  }
+  .unread-float:hover { background: #f05a57; }
 </style>
 </head>
 <body class="maibot-page">
@@ -2402,6 +2421,195 @@
     privateElapsedNode: null
   };
 
+  /* ── 新消息未读气泡（2026-12-05 v2） ──────────────────────────────
+     不新增任何请求：房间轮转复用原有 8s 一次的那 1 个 timeline 查询；
+     私聊直接复用原有 private_threads 查询。按 message_id 去重，
+     首屏历史只建基线；自己角色发的消息不计。 */
+  var unread = { room: {}, peer: {} };
+  var seenMessages = { room: {}, peer: {} };
+  var unreadRoomCursor = 0;
+  // 2026-12-05：当前会话是否贴在底部（用户滚动意图）。新消息到达时据此判定
+  // 「用户正看着最新 ⇒ 不算未读」还是「正在回看 ⇒ 计未读 + 弹浮泡」。
+  // 由 scroll 事件维护，不实时算 scrollHeight —— 内容变高时实时算会把贴底误判成回看。
+  var unreadAtBottom = { room: true, peer: true };
+  // 2026-12-05：未读计数落账本 meta（iframe 沙箱禁 localStorage）。
+  // 串行化写入，防止快速连续变化时旧快照后到覆盖新状态。
+  var unreadSaveChain = Promise.resolve();
+  var unreadLoaded = false;   // 读回完成前不写，免得用空态覆盖库里的计数
+
+  function saveUnread() {
+    if (!unreadLoaded) { return; }
+    var snapshot = JSON.stringify(unread);
+    unreadSaveChain = unreadSaveChain.catch(function () {}).then(function () {
+      return window.maibot.action("save_unread", { state_json: snapshot });
+    }).catch(function () { /* 存失败不影响当前交互 */ });
+  }
+
+  async function loadUnread() {
+    try {
+      var data = await enqueueQuery("unread_get");
+      if (data && data.unread && typeof data.unread === "object") {
+        var room = data.unread.room;
+        var peer = data.unread.peer;
+        if (room && typeof room === "object") {
+          Object.keys(room).forEach(function (k) { unread.room[k] = room[k]; });
+        }
+        if (peer && typeof peer === "object") {
+          Object.keys(peer).forEach(function (k) { unread.peer[k] = peer[k]; });
+        }
+      }
+    } catch (e) { /* 读失败 ⇒ 空态起步，不挡渲染 */ }
+    unreadLoaded = true;
+  }
+
+  function unreadLabel(n) { return n > 99 ? "99+" : String(n); }
+
+  function messageKey(message) {
+    if (!message) { return ""; }
+    if (message.message_id) { return "id:" + message.message_id; }
+    return [message.time || "", message.speaker_member_id || "", message.content || ""].join("|");
+  }
+
+  function roomMessages(roomId) {
+    var out = [];
+    ((state.timeline || {})[roomId] || []).forEach(function (segment) {
+      if (segment.voided) { return; }
+      (segment.messages || []).forEach(function (m) { out.push(m); });
+    });
+    return out;
+  }
+
+  function peerMessages(peerId) {
+    var out = [];
+    (state.privateThreads || []).forEach(function (thread) {
+      if (thread.peer_member_id !== peerId) { return; }
+      (thread.segments || []).forEach(function (segment) {
+        if (segment.voided) { return; }
+        (segment.messages || []).forEach(function (m) { out.push(m); });
+      });
+    });
+    return out;
+  }
+
+  function isOwnMessage(kind, message) {
+    var id = String((message && message.speaker_member_id) || "");
+    if (!id) { return false; }
+    if (kind === "peer") { return id === state.privateSpeaker; }
+    return (state.myRoles || []).some(function (role) { return role.member_id === id; });
+  }
+
+  function syncUnread(kind, key, messages) {
+    if (!key) { return; }
+    var seen = seenMessages[kind][key];
+    if (!seen) {
+      seen = seenMessages[kind][key] = {};
+      messages.forEach(function (m) { seen[messageKey(m)] = true; });
+      return;
+    }
+    var fresh = 0;
+    messages.forEach(function (m) {
+      var k = messageKey(m);
+      if (!k || seen[k]) { return; }
+      seen[k] = true;
+      if (!isOwnMessage(kind, m)) { fresh += 1; }
+    });
+    if (fresh) {
+      // 当前会话 + 窗口贴底：用户正看着，直接算已读，不弹泡
+      var curKey = kind === "peer" ? state.currentPeerId : state.currentRoomId;
+      var curVisible = kind === "peer"
+        ? !!( $("private-view") && !$("private-view").hidden )
+        : !!( $("stage-view") && !$("stage-view").hidden );
+      if (key === curKey && curVisible && unreadAtBottom[kind]) { return; }
+      unread[kind][key] = (unread[kind][key] || 0) + fresh;
+      refreshUnreadBadges();
+      saveUnread();
+    }
+  }
+
+  function syncUnreadRoom(roomId) { syncUnread("room", roomId, roomMessages(roomId)); }
+  function syncUnreadPeer(peerId) { syncUnread("peer", peerId, peerMessages(peerId)); }
+
+  function clearUnread(kind, key) {
+    delete unread[kind][key];
+    refreshUnreadBadges();
+    saveUnread();
+  }
+
+  // 2026-12-05：聊天窗滚动联动——记录贴底意图，滚回底部清未读，滚离底部恢复浮泡
+  function bindUnreadScroll() {
+    [["timeline", "room"], ["private-timeline", "peer"]].forEach(function (pair) {
+      var box = $(pair[0]);
+      if (!box) { return; }
+      box.addEventListener("scroll", function () {
+        var kind = pair[1];
+        var atBottom = (box.scrollHeight - box.scrollTop - box.clientHeight) <= 80;
+        unreadAtBottom[kind] = atBottom;
+        if (atBottom) {
+          var key = kind === "peer" ? state.currentPeerId : state.currentRoomId;
+          if (key && unread[kind][key]) { delete unread[kind][key]; saveUnread(); }
+        }
+        refreshUnreadBadges();
+      }, { passive: true });
+    });
+  }
+
+  function badgeEl(count) {
+    var badge = document.createElement("span");
+    badge.className = "unread-badge";
+    badge.textContent = unreadLabel(count);
+    return badge;
+  }
+
+  function refreshUnreadBadges() {
+    Array.prototype.forEach.call(document.querySelectorAll("#roomlist > li"), function (li) {
+      var old = li.querySelector(".unread-badge");
+      if (old) { old.remove(); }
+      if (li.classList.contains("is-current")) { return; }
+      var count = unread.room[li.getAttribute("data-room-id")] || 0;
+      if (!count) { return; }
+      var name = li.querySelector(":scope > .room-name");
+      if (name) { name.appendChild(badgeEl(count)); }
+    });
+    Array.prototype.forEach.call(document.querySelectorAll("#private-peers > li"), function (li) {
+      var old = li.querySelector(".unread-badge");
+      if (old) { old.remove(); }
+      if (li.classList.contains("is-current")) { return; }
+      var count = unread.peer[li.getAttribute("data-peer-id")] || 0;
+      if (!count) { return; }
+      var name = li.querySelector(".member-name");
+      if (name) { name.appendChild(badgeEl(count)); }
+    });
+    ["stage-view", "private-view"].forEach(function (id) {
+      var stage = $(id);
+      var old = stage && stage.querySelector(":scope > .unread-float");
+      if (old) { old.remove(); }
+    });
+    if (!state.ready) { return; }
+    // 用 DOM 实际可见状态判视图（不依赖 state.currentView —— 默认私聊时它是 "stage"）
+    var pv = $("private-view");
+    var sv = $("stage-view");
+    var isPrivate = !!(pv && !pv.hidden);
+    if (!isPrivate && !(sv && !sv.hidden)) { return; }
+    var kind = isPrivate ? "peer" : "room";
+    var key = isPrivate ? state.currentPeerId : state.currentRoomId;
+    var count = unread[kind][key] || 0;
+    if (!count) { return; }
+    // 条件2：窗口不在底部（正在回看历史）才值得提醒；贴底时消息已可见
+    var box = $(isPrivate ? "private-timeline" : "timeline");
+    if (!box || !userScrollingBack(box)) { return; }
+    var stage = isPrivate ? pv : sv;
+    var button = document.createElement("button");
+    button.type = "button";
+    button.className = "unread-float";
+    button.textContent = unreadLabel(count);
+    button.title = count + " 条新消息，点此回到最新";
+    button.onclick = function () {
+      clearUnread(kind, key);
+      scrollToBottom($(isPrivate ? "private-timeline" : "timeline"));
+    };
+    stage.appendChild(button);
+  }
+
   var STATUS_TEXT = {
     ready: "可接入",
     gateway_off: "未启用网关",
@@ -2532,7 +2740,59 @@
       state.tmGroup.hidden = true;
       if (state.tmOpen === "group") { state.tmOpen = null; }
     }
+    // 2026-12-05「时刻战备」：私聊发送窗从不可用恢复后，文本框自动就位。
+    focusPrivateText();
   }
+
+  // 私聊文本框「时刻战备」（2026-12-05）：有可聊天角色 + 发送窗可用时自动获得焦点。
+  // ⚠️ 只做「就位」不做「霸占」——弹窗/配置浮层打开、或用户正在别的输入框里打字时
+  //    不抢焦点，否则会打断重命名 / 麦麦找你 / 确认弹窗等操作。
+  function focusPrivateText() {
+    // ⚠️ 用 DOM 实际可见性判视图，不依赖 state.currentView ——
+    // 页面 HTML 默认把私聊 tab 设为 is-active，而 state.currentView 初始是 "stage"，
+    // 首屏用户看到的就是私聊页；若按状态变量判断会把自己挡掉（2026-12-05 实测坑）。
+    var privateView = $("private-view");
+    if (!privateView || privateView.hidden) { return; }
+    var composer = $("composer-private");
+    var text = $("private-text");
+    if (!composer || !text || composer.hidden) { return; }
+    if (composer.classList.contains("is-unavailable")) { return; }
+    if (!hasUsablePrivatePair() || isPeerUnavailable(state.currentPeerId)) { return; }
+    var blocking = ["confirm-overlay", "cleanup-overlay", "bot-edit-overlay", "proactive-pop"];
+    for (var i = 0; i < blocking.length; i += 1) {
+      var ov = $(blocking[i]);
+      if (ov && !ov.hidden) { return; }
+    }
+    var active = document.activeElement;
+    if (active && active !== text && active !== document.body) {
+      var tag = (active.tagName || "").toLowerCase();
+      if (tag === "input" || tag === "textarea" || active.isContentEditable) { return; }
+    }
+    text.focus();
+  }
+
+  // 「时刻战备」焦点归还（2026-12-05 用户加强）：焦点被别的输入框借走后，
+  // 一旦那次输入结束（blur / Enter 提交 / 点了别的按钮 / 浮层关闭），自动回到私聊文本框。
+  // ⚠️ 只归还、不霸占：焦点若已落到**另一个**输入框（用户连续在几个框间打字），不抢。
+  //    focusout 在 document 上冒泡，动态创建的重命名框 / 添加框都自动覆盖。
+  document.addEventListener("focusout", function (event) {
+    var from = event.target;
+    if (!from || from.id === "private-text") { return; }   // 离开主文本框不用再归还
+    var tag = (from.tagName || "").toLowerCase();
+    if (tag !== "input" && tag !== "textarea" && !from.isContentEditable) { return; }
+    // 等这一拍让新焦点落定（比如从重命名框 Tab 到添加框）
+    setTimeout(function () {
+      var active = document.activeElement;
+      if (active && active !== document.body) {
+        var activeTag = (active.tagName || "").toLowerCase();
+        // 新焦点是任何可交互控件（含按钮/下拉）⇒ 用户还在操作，别抢
+        if (activeTag === "input" || activeTag === "textarea" || activeTag === "select"
+            || activeTag === "button" || activeTag === "a" || active.isContentEditable) { return; }
+      }
+      // 焦点落到 body / 非交互区域 = 刚才那个框的操作已收尾 ⇒ 归还
+      focusPrivateText();
+    }, 0);
+  });
 
   function memberById(id) {
     for (var i = 0; i < state.memberPool.length; i += 1) {
@@ -2655,6 +2915,7 @@
     updateComposerDisabled();
     state.rooms.forEach(function (room) {
       var li = document.createElement("li");
+      li.setAttribute("data-room-id", room.room_id);
       if (room.room_id === state.currentRoomId) { li.className = "is-current"; }
       var isEditing = room.room_id === state.editingRoomId;
 
@@ -2724,6 +2985,7 @@
 
       list.appendChild(li);
     });
+    refreshUnreadBadges();
   }
 
   // 导出（2026-12-05）：弹窗外观对齐「重置数据」确认层，保存走后端写文件。
@@ -3814,8 +4076,13 @@
     strip.addEventListener("pointerup", function (ev) {
       if (!dragState || ev.pointerId !== dragState.pointerId) { return; }
       finishDrag(true);
+      // 2026-12-05「时刻战备」：拖拽收尾后焦点归还私聊文本框（群聊视图由守卫自动 no-op）
+      focusPrivateText();
     });
-    strip.addEventListener("pointercancel", function () { finishDrag(false); });
+    strip.addEventListener("pointercancel", function () {
+      finishDrag(false);
+      focusPrivateText();
+    });
   }
 
   function renderRowsInto(box, rows, roles) {
@@ -4280,6 +4547,12 @@
       //    直到用户手动刷新/再发一条消息（实测 bug）。
       state.privateTimeline = {};
       state.privateThreads = fresh;
+      var notifiedPeers = {};
+      fresh.forEach(function (thread) {
+        if (!thread.peer_member_id || notifiedPeers[thread.peer_member_id]) { return; }
+        notifiedPeers[thread.peer_member_id] = true;
+        syncUnreadPeer(thread.peer_member_id);
+      });
       // 首屏 bootstrap 时 private_threads 是懒加载空表，那次 latestPeerFor 拿不到数据
       // 会回退到名单第一个。线程到达后补一次「当前角色最近聊过的 Bot」（2026-12-02）。
       // 只在尚未自动选成功过时补，且用户手动切过 peer 就不再抢（state.peerPickedByUser）。
@@ -4304,6 +4577,7 @@
       //    ★ 2026-12-05：force=true 时**必须重绘**（对齐刚扫掉一批幕）。
       if (!force && timelinesEqual(state.timeline[roomId], segments)) { return; }
       state.timeline[roomId] = segments;
+      syncUnreadRoom(roomId);
       if (state.currentRoomId === roomId) { renderTimeline(); }
     } catch (error) {
       /* 拉不到就先用已有的，别把界面搞崩 */
@@ -5083,6 +5357,8 @@
     else { applyScrollAfterRender(box, keepScroll); }
     renderTruncateBubble("group");     // ⚠️ 任何重绘都要恢复气泡：8s 低频拉时间线会冲掉它
     restorePlayingVoices(box);
+    syncUnreadRoom(state.currentRoomId);
+    refreshUnreadBadges();
   }
 
   // 一段的 DOM：分隔线 + 这段的所有消息
@@ -6557,6 +6833,8 @@
     else { applyScrollAfterRender(box, keepScroll); }
     renderTruncateBubble("private");    // ⚠️ 任何重绘都要恢复气泡
     restorePlayingVoices(box);
+    syncUnreadPeer(state.currentPeerId);
+    refreshUnreadBadges();
   }
 
   // 「最近和当前操作角色聊过」的时间：取该线程最后一条消息的 time（HH:MM），
@@ -6678,6 +6956,7 @@
     var currentPeer = state.currentPeerId;
     bots.forEach(function (peer) {
       var li = document.createElement("li");
+      li.setAttribute("data-peer-id", peer.member_id);
       var unavailable = !botAvailable(peer.status);
       li.className = unavailable ? "is-unavailable" : "is-clickable";
       var isCurrent = peer.member_id === currentPeer;
@@ -6738,6 +7017,7 @@
     });
     updateWindowDisabled();   // 私聊对象列表变化后同步「聊天 + 消息发送」窗口禁用态
     updateProactiveEntryBtn();  // 「麦麦找你」入口按钮跟着「有没有可用 Bot」联动
+    refreshUnreadBadges();
   }
 
   /* ── 提交一幕（群聊）──────────────────────────────────── */
@@ -7224,6 +7504,7 @@
         state.privateAttach.splice(i, 1);
         renderAttachStrip();
         updateSubmitButtons();
+        focusPrivateText();   // 2026-12-05「时刻战备」：移除图片后焦点归还
       });
       cell.appendChild(img);
       cell.appendChild(no);
@@ -7282,6 +7563,8 @@
       trimLocalUploads();
       renderAttachStrip();
       updateSubmitButtons();
+      // 2026-12-05「时刻战备」：选完图（对话框关闭）后焦点回到私聊文本框
+      focusPrivateText();
     });
   }
 
@@ -7387,6 +7670,8 @@
       state.privateAttach = [];
       renderAttachStrip();
       updateSubmitButtons();
+      // 2026-12-05「时刻战备」：发完一条接着写，焦点回到私聊文本框
+      focusPrivateText();
       // ⚠️ 真模式：私聊已真的递进对方 Bot 的专属私聊流 ⇒ 轮询账本线程等回复。
       if (result && result.stage === "real") {
         await pollPrivateReal(thread, result, ++state.privateTurnToken);
@@ -8072,8 +8357,16 @@
       try { await pollErrors(); } catch (error) { /* 各自兜底，别拖累后面的 */ }
       try { await pollBotStatus(); } catch (error) { /* Bot 可用性 */ }
       // 等待期由 pollRealBeat / pollPrivateReal 每 2s 拉，这里只兜底「收尾后」的空窗。
+      // 2026-12-05 v2：仍是每轮 1 次查询，只在房间间轮转，不增加桥负载
       try {
-        if (!state.turn && state.currentRoomId) { await loadRoomTimeline(state.currentRoomId); }
+        if (!state.turn) {
+          var roomsForUnread = state.rooms || [];
+          if (roomsForUnread.length) {
+            var roomEntry = roomsForUnread[unreadRoomCursor % roomsForUnread.length];
+            unreadRoomCursor = (unreadRoomCursor + 1) % roomsForUnread.length;
+            if (roomEntry && roomEntry.room_id) { await loadRoomTimeline(roomEntry.room_id); }
+          }
+        }
       } catch (error) { /* 群聊时间线 */ }
       try {
         if (!state.privateTurn) { await loadPrivateThreads(); }
@@ -8485,6 +8778,7 @@
       renderMyRoles();
       renderPrivateTurnState();
     }
+    refreshUnreadBadges();
   }
 
   /* ── 启动 ─────────────────────────────────────────────── */
@@ -9146,6 +9440,7 @@
 
   async function boot() {
     bindEvents();
+    bindUnreadScroll();       // 未读气泡：滚动贴底清未读 / 回看时恢复浮泡
     installScrollRestore();   // 隐藏期间渲染过的窗口，重新可见时恢复滚动位置
     try {
       var data = await enqueueQuery("bootstrap");
@@ -9179,6 +9474,9 @@
       // 启动即收敛「折叠此处」缓存 —— 已删的房间/Bot/角色的 key
       // 在这里统一扫掉，保证缓存不会无限积累孤儿数据。
       pruneVoidedFoldStreams();
+      // 2026-12-05：先读回落库的未读计数，再建首屏基线 ——
+      // 基线只填 seen、不清 unread，顺序反了会用空态覆盖库里的计数。
+      await loadUnread();
       state.currentRoomId = state.rooms.length ? state.rooms[0].room_id : null;
       state.currentThreadId = state.privateThreads.length ? state.privateThreads[0].thread_id : null;
       // 默认私聊对象 = 当前角色最近聊过的 Bot（2026-12-02 用户定案）；
@@ -9187,6 +9485,15 @@
         || (state.managedBots.length
           ? state.managedBots[0].peer_member_id
           : (state.privateThreads.length ? state.privateThreads[0].peer_member_id : null));
+
+      // 2026-12-05：首屏历史只建未读基线，不当新消息报
+      Object.keys(state.timeline || {}).forEach(function (roomId) { syncUnreadRoom(roomId); });
+      var bootPeers = {};
+      (state.privateThreads || []).forEach(function (thread) {
+        if (!thread.peer_member_id || bootPeers[thread.peer_member_id]) { return; }
+        bootPeers[thread.peer_member_id] = true;
+        syncUnreadPeer(thread.peer_member_id);
+      });
 
       // 分隔符的日期跟「时光机」同口径（2026-12-01）：首屏就把两条流的剧情偏移
       // 取回来，别先闪一下现实日期。查询失败只是没偏移（退回现实日期），不挡启动。
@@ -9239,6 +9546,7 @@
       renderErrorNotice();
       // 首屏渲染完成：之后偏移变化（时光机跳跃）才允许由 ensureStoryOffset 触发重画
       state.ready = true;
+      refreshUnreadBadges();
       // 当前房间的时间线按需拉（bootstrap 只带第一个房间）
       if (state.currentRoomId) { loadRoomTimeline(state.currentRoomId); }
       // 私聊线程也懒加载（bootstrap 不带）
