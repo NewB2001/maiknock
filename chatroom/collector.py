@@ -55,11 +55,42 @@ PEER_ACCOUNT_PREFIX = "peer."
 #:    ``user_nickname='日向雏田'``。只按 ``bot.`` 前缀判会把 Bot 的回复全当"其它"丢掉。
 HOST_SELF_ACCOUNT = "self"
 
-#: ⚠️ 剥引用时允许作为"被引原文"的最短长度（2026-11-29）。
+#: ⚠️ 剥引用时"无条件认可"的最短长度（2026-11-29）。
 #:    ``reply_quote_candidates`` 会把房间最近消息都列为候选，短台词
 #:    （如「我爱你」）会把回复「我爱你。」误剥成「。」⇒ 显示成空壳气泡。
 #:    真正的引用壳（接力前缀、被引长段原文）都远长于此阈值。
+#:    ★ 2026-12-05：短于此阈值的候选不再一律丢弃 —— 宿主「回复」样式里
+#:    被引原文可能只有几个字（实测「我不爱吃拉面了」7 字）。这种短引用
+#:    只在「被引原文 + 空白 + 新正文」这个宿主拼接口径下才认（见
+#:    strip_quoted_prefix），既接住短引用，又不误伤「我爱你。」这类重复发言。
 MIN_QUOTE_PREFIX_LEN = 12
+
+#: 剧情时间变更时插件投给 Planner 的**中性种子**（机制占位，不是 Bot 台词）。
+#: ⚠️ 2026-12-05：宿主「回复」样式会把被引的种子拼进 processed_plain_text，
+#:    变成「（剧情时间已更新） + 空格 + 真台词」（实测 07:55:41）。
+#:    种子被 collector 主动跳过、不进账本 ⇒ reply_quote_candidates 里没有它
+#:    ⇒ strip_quoted_prefix 无从剥起 ⇒ 种子残留在账本 content 开头。
+SEED_MESSAGE = "（剧情时间已更新）"
+
+
+def strip_seed_prefix(text: str) -> str:
+    """剥掉正文开头的「中性种子 + 空白」，只留真正的台词。
+
+    - ``（剧情时间已更新）``（剥完为空）⇒ 返回 ``""``，poll() 整条跳过；
+    - ``（剧情时间已更新） 【他一直在等…】…`` ⇒ 返回 ``【他一直在等…】…``；
+    - 不以种子开头 ⇒ 原样返回（不误伤正常台词）。
+
+    ⚠️ 必须有**空白边界**才认：「（剧情时间已更新啦）」这类正常台词不误剥。
+    ⚠️ 剥掉的种子**不写进 message.quote** —— 它是机制占位，不是她引用的话，
+       前端不该为它画灰色引用块。
+    """
+    text = str(text or "")
+    if not text.startswith(SEED_MESSAGE):
+        return text
+    rest = text[len(SEED_MESSAGE):]
+    if rest[:1] and not rest[:1].isspace():
+        return text
+    return rest.strip()
 
 
 def classify_message(message: Dict[str, Any]) -> Tuple[str, str, str]:
@@ -406,16 +437,27 @@ class ReplyCollector:
         **同时把剥掉的原文返回**（2026-11-27 用户要引用提示：存进 message.quote，
         前端气泡上显示「回复了哪句」，不再像以前那样直接丢掉）。
         匹配不上就不动（宁可不剥也不能误伤正文），被引原文返回空串。
+
+        ★ 2026-12-05 短引用补丁：短台词（< ``MIN_QUOTE_PREFIX_LEN``）不再
+        一律不剥。宿主的「回复」样式里，被引原文可能只有几字（实测
+        「我不爱吃拉面了」），宿主拼接口径仍是「被引原文 + 空白 + 新正文」，
+        所以短候选**只有后面紧跟空白**才认 —— 这样短引用能剥掉，而
+        「我爱你。」这种同文重复发言（后跟句号、且剥完会是空壳）依旧不误伤。
         """
         text = str(text or "")
         best = ""
         for quote in quotes or []:
             q = str(quote or "")
-            # ⚠️ 过短候选不能当"被引原文"：短台词常是普通历史消息，
-            #    拿它做前缀会把「我爱你。」误剥成「。」（2026-11-29 实测）。
-            if len(q) < MIN_QUOTE_PREFIX_LEN:
+            if not q or not text.startswith(q):
                 continue
-            if q and text.startswith(q) and len(q) > len(best):
+            if len(q) < MIN_QUOTE_PREFIX_LEN:
+                # 短候选必须有明确的「引用壳边界」才认：宿主拼接口径是
+                # 「被引原文 + 空白 + 新正文」，有些路径直接接角色正文
+                # （以【 / （ 开头）；「我爱你。」后跟句号 ⇒ 不认。
+                tail = text[len(q):len(q) + 1]
+                if not (tail.isspace() or tail in ("【", "（", "[", "「")):
+                    continue
+            if len(q) > len(best):
                 best = q
         if best:
             remainder = text[len(best):].strip()
@@ -524,12 +566,19 @@ class ReplyCollector:
                     continue
                 if message.get("is_command") or message.get("is_notify"):
                     continue        # 命令/通知不是剧情
-                # ⚠️ 跳过剧情时间的「种子消息」（2026-11-27）：
+                # ⚠️ 跳过剧情时间的「种子消息」（2026-11-27，2026-12-05 加强）：
                 #    add/back/set 带剧情提示词时，插件先投一条「（剧情时间已更新）」
                 #    给 Planner 当 reply_target，否则它报「没有可回复的真实消息」。
                 #    这条是机制用的占位，不是 Bot 台词 —— 不能当 reply 收进账本，
                 #    否则前端会把它当「她回了」提前收尾，还显示成鹦鹉学舌的假台词。
-                if message_text(message) == "（剧情时间已更新）":
+                #    ★ 2026-12-05：宿主「回复」样式会把种子拼进真台词的正文开头
+                #      （「（剧情时间已更新） 【他一直在等…】…」）⇒ 这里先剥种子；
+                #      剥完为空（纯种子消息）才整条跳过。剥掉的不进 quote —— 它是
+                #      机制占位，不是 Bot 引用的话。
+                #    ⚠️ 空文本不能跳过：纯语音消息的正文在语音组件里（见下方
+                #       voice_component_text 兜底），message_text 为空是正常路径。
+                _seed_probe = message_text(message)
+                if _seed_probe and not strip_seed_prefix(_seed_probe):
                     continue
                 kind, account, nickname = classify_message(message)
                 # ⚠️ **别的 Bot 的台词（peer.）**：只写账本给前端显示，**不当回复认领**
@@ -570,6 +619,9 @@ class ReplyCollector:
                 # 靠 ledger 的 message_id 去重，不会重复写内容。
                 self._seen.add(message_id)
                 text = message_text(message)
+                # ★ 2026-12-05：宿主「回复」样式把中性种子拼进正文开头 ⇒
+                #   先剥种子再走后续（剥掉的种子不进 quote，不是她引用的话）。
+                text = strip_seed_prefix(text)
                 if not text:
                     text = voice_component_text(message)
                 if not text:

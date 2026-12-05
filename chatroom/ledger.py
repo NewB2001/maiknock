@@ -63,6 +63,11 @@ LIST_PEERS = "peers"
 #: 「麦麦找你」聊天室私聊配置的 meta 键（值 = JSON：{enabled, pairs:[...]}）
 PROACTIVE_CONFIG_KEY = "proactive_chatroom_config"
 
+#: 置灰幕折叠状态（2026-12-04）：按聊天流 key 存被折叠的段首幕 id。
+#: 纯前端 UI 态，但插件 iframe 被沙箱（localStorage / cookie 全禁），
+#: 只能落账本 meta 才能跨窗口切换和重启保留。
+VOIDED_FOLD_KEY = "voided_fold_chatroom"
+
 # ---------------------------------------------------------------------------
 # 「麦麦找你」聊天室私聊配置（纯函数：默认值 / 解析 / 序列化，无 IO 可离线单测）
 #
@@ -1349,23 +1354,45 @@ class ChatroomLedger:
             rows = conn.execute(sql, params).fetchall()
         return [dict(row) for row in rows]
 
-    def truncate_from(self, room_id: str, cutoff_seq: int) -> int:
+    def truncate_from(
+        self, room_id: str, cutoff_seq: int, exclude_segment_id: str = ""
+    ) -> int:
         """「回到此处」L1：**软作废**段序号 ≥ cutoff_seq 的所有段（连同消息行）。
 
         ⚠️ **不物理删**（02 文档 FR-12）：作废条件 = 段序号 ≥ 截断点，一条查询完成。
         返回被作废的段数。
+
+        ``exclude_segment_id``（2026-12-04）：时光机**先投旁白段、后改时间**（私聊）
+        或**改时间后投旁白段**（群聊，段号更高）——被扫幕的截断点之后会撞上刚投的
+        那段，必须豁免，否则新旁白被自己刚触发的回退灰掉。
         """
+        exclude = str(exclude_segment_id or "").strip()
         with self.write() as conn:
-            cur = conn.execute(
-                "UPDATE segment SET voided = 1 WHERE room_id = ? AND seq >= ?",
-                (room_id, cutoff_seq),
-            )
+            if exclude:
+                cur = conn.execute(
+                    "UPDATE segment SET voided = 1 WHERE room_id = ? AND seq >= ?"
+                    " AND segment_id != ?",
+                    (room_id, cutoff_seq, exclude),
+                )
+            else:
+                cur = conn.execute(
+                    "UPDATE segment SET voided = 1 WHERE room_id = ? AND seq >= ?",
+                    (room_id, cutoff_seq),
+                )
             count = int(cur.rowcount or 0)
-            conn.execute(
-                "UPDATE message SET voided = 1 WHERE room_id = ?"
-                " AND segment_id IN (SELECT segment_id FROM segment WHERE room_id = ? AND seq >= ?)",
-                (room_id, room_id, cutoff_seq),
-            )
+            if exclude:
+                conn.execute(
+                    "UPDATE message SET voided = 1 WHERE room_id = ?"
+                    " AND segment_id IN (SELECT segment_id FROM segment WHERE room_id = ?"
+                    " AND seq >= ? AND segment_id != ?)",
+                    (room_id, room_id, cutoff_seq, exclude),
+                )
+            else:
+                conn.execute(
+                    "UPDATE message SET voided = 1 WHERE room_id = ?"
+                    " AND segment_id IN (SELECT segment_id FROM segment WHERE room_id = ? AND seq >= ?)",
+                    (room_id, room_id, cutoff_seq),
+                )
         return count
 
     def void_segments_after(

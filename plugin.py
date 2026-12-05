@@ -2233,6 +2233,14 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         sub = parts[1].lower() if len(parts) >= 2 else ""
         rest = parts[2].strip() if len(parts) >= 3 else ""
 
+        # ★ 2026-12-05 P0-3「回到此处」跨 Bot 静默回退（内部通道 /mktl sback <epoch>）。
+        #   直接调 apply_timeline_silent_back —— 只改时间线 + 清剧情设定，
+        #   **不投种子、不触发开口、无回执**，与本进程直调完全同构。
+        #   ⚠️ 必须在这里**提前 return**：不走下面的回执/投递逻辑，命令本体被拦截
+        #   不进聊天管线（否则「回到此处」会变成麦麦开口说话）。
+        if sub == "sback":
+            return await self._cmd_sback(rest, stream_id)
+
         if sub == "hi":
             reply = await self._cmd_hi(rest, stream_id, user_id)
         elif sub in ("now", "add", "back", "set"):
@@ -2300,6 +2308,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         rest: str,
         stream_id: str,
         user_id_hint: str = "g1_narrator",
+        hide_boundary: float = -1.0,
     ) -> str:
         """聊天室时光机直接改剧情时间/触发开口——不经过宿主命令分发。
 
@@ -2310,6 +2319,8 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         - sub: "set" / "back" / "hi"（时光机会先把前进换算成 set）
         - rest: 子命令参数（时刻/幅度 + 剧情提示词）
         - stream_id: 目标聊天流的 session_id（群聊虚拟群 / 私聊线程）
+        - hide_boundary: 幕判据隐藏左界（2026-12-04）——``>0`` 被扫幕边界 B、
+          ``==0`` 无被扫幕只拨表针、``<0`` 未传走老口径兜底。
         """
         self._ensure_scan_loop()
         action = str(sub or "").strip().lower()
@@ -2334,11 +2345,38 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                     logger.warning("[MaiKnock] hi 剧情提示词写入异常：%r", exc)
             return await self._cmd_hi(rest or "", stream_id, user_id_hint)
         if action in ("now", "add", "back", "set"):
-            return await self._cmd_timeline(action, rest or "", stream_id, user_id_hint)
+            return await self._cmd_timeline(
+                action, rest or "", stream_id, user_id_hint, hide_boundary
+            )
         logger.warning("[MaiKnock] 时光机直调收到未知动作：%s", action)
         return ""
 
     # ---- 「回到此处」秘密接通时光机（2026-12-03）----
+    async def _cmd_sback(self, rest: str, stream_id: str) -> tuple:
+        """「回到此处」跨 Bot 静默回退的**接收侧**（内部通道，用户手敲不出来）。
+
+        ``rest`` = 截断点那一幕 ``created_at`` 的 epoch。语义与本进程直调
+        ``apply_timeline_silent_back`` 完全一致：只改时间线 + 清剧情设定，
+        **不投种子、不触发开口、无回执**。
+
+        ⚠️ 任何失败都只记日志、不抛：静默通道没有回执可回，抛出去只会被宿主
+        翻译成「插件 API 执行失败」噪音，反而盖掉真正的剧情时间问题。
+        """
+        raw = str(rest or "").strip()
+        token = raw.split()[0] if raw else ""
+        try:
+            target = float(token)
+        except (TypeError, ValueError):
+            logger.warning("[MaiKnock] sback 参数无效（应为 epoch）：%r", rest)
+            return True, "", True
+        try:
+            result = await self.apply_timeline_silent_back(target, stream_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MaiKnock] sback 静默回退异常：%r", exc)
+            return True, "", True
+        logger.info("[MaiKnock] sback 跨 Bot 静默回退完成：%s", result)
+        return True, "", True
+
     async def apply_timeline_silent_back(
         self, target_ts: float, stream_id: str,
     ) -> Dict[str, Any]:
@@ -2347,8 +2385,14 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         与时光机 ``back`` 走同一个 ``tl.plan_backward``（隐藏区间、失忆声明、
         多次回退并集扩展全部一致），但**只改时间线状态**：
         - 不投种子消息、不触发主动开口 ⇒ Bot 不会"说"出自己被回退了；
-        - 不清 ``narrative`` ⇒ 玩家此前写的剧情设定保留；
         - 无命令回显 ⇒ 用户侧只看到「回到此处」的账本灰显，不暴露时光机。
+
+        ★ 2026-12-05：「剧情设定」也是**幕的一部分**，「抹除记忆」的业务语义就是
+        「干掉幕里所有内容」⇒ 这里**必须一并清掉 ``narrative``**（与时光机 back
+        走 ``_cmd_timeline`` → ``_apply`` → ``apply_narrative(state, "")`` 清空的
+        口径完全一致）。此前本函数刻意保留 narrative，已按需求文档 §4.7 修正。
+        ⚠️ 仍是**清空**（回到「让麦麦自由发挥」），不做「回退到那一幕当时的历史
+        版本」——需求明确不要那种复杂度。
 
         ``target_ts`` = 目标幕 ``created_at`` 的 epoch；回退幅度 =
         ``现在 - 发言时刻``，于是新偏移 = 旧偏移 - 幅度，剧情"现在"落在
@@ -2367,7 +2411,20 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         # 发言就在这一秒（或时钟回拨）⇒ 至少退 1 秒，保证 plan_backward 幅度为正
         delta = max(1.0, now - target)
         state = self._load_timeline(stream_id) or tl.TimelineState()
-        new_state = tl.plan_backward(state, now, -delta)
+        # 幕判据：隐藏左界 = 目标幕发言时刻（左开 ⇒ 那一幕本身留下，其后全藏）
+        new_state = tl.plan_backward(state, now, -delta, hide_boundary=target)
+        # ★ 2026-12-05：「剧情设定」是幕的一部分 ⇒ 抹除必须一并清掉（§4.7）。
+        #   与时光机 back 同一口径：apply_narrative(state, "") = 清空 narrative
+        #   （空文本直接 replace，不触发「不许含绝对日期」断言，不会抛）。
+        try:
+            new_state = tl.apply_narrative(new_state, "")
+        except Exception as exc:  # noqa: BLE001
+            # 理论上空文本不会失败；真失败也不能让「回到此处」整体罢工，
+            # 但**必须留痕**，否则「抹除没抹设定」会静默溜过去。
+            logger.warning(
+                "[MaiKnock] 「回到此处」清空剧情设定失败（流 %s）：%r",
+                self._timeline_key(stream_id) or "（空）", exc,
+            )
         # 与 _cmd_timeline 同款防溢出：先渲染成功再写盘
         if abs(float(new_state.offset_sec or 0.0)) > 100.0 * 365.25 * 86400.0:
             return {"ok": False, "reason": "时间偏移超出上限"}
@@ -2406,6 +2463,29 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             return float(getattr(state, "boundary_ts", 0.0) or 0.0)
         except (TypeError, ValueError):
             return 0.0
+
+    async def _swept_boundary(self, new_story_ts: float, pre_offset: float) -> float:
+        """接收侧按幕判据算隐藏左界 B（2026-12-04 灰到哪忘到哪）。
+
+        `/mktl` 跨 Bot 指挥的指令不带「从哪一幕开始忘」⇒ 用共享账本自己算：
+        参考时间（新剧情时刻）+ 各流幕的时间（天然量尺）都在手上，B 就是
+        「被扫幕的 created_at − 1s」，不需要按天数凑。0 = 范围内没有幕
+        （只拨表针，不装失忆）。
+
+        算不了（缺账本等）退回 -1，由 plan_backward 走老口径兜底。
+        """
+        try:
+            svc = self._svc()
+            bid = str(getattr(self, "_chatroom_bot_id", "") or "")
+            if svc is None or not bid or float(new_story_ts or 0.0) <= 0:
+                return -1.0
+            value = await svc.swept_boundary_for_bot(
+                bid, float(new_story_ts), float(pre_offset)
+            )
+            return float(value)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MaiKnock] 接收侧按幕算 B 失败，退回老口径：%r", exc)
+            return -1.0
 
     # ---- 子命令实现 ----
 
@@ -3222,7 +3302,10 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
 
 
 
-    async def _cmd_timeline(self, sub: str, rest: str, stream_id: str = "", user_id_hint: str = "") -> str:
+    async def _cmd_timeline(
+        self, sub: str, rest: str, stream_id: str = "", user_id_hint: str = "",
+        hide_boundary: float = -1.0,
+    ) -> str:
         """剧情时间线四命令：now 查看 / add 推进 / back 回退 / set 设定。
 
         - 查看剧情时间（唯一入口）
@@ -3340,8 +3423,17 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 # F-04（0.2.3 测试报告）：与 add 对称的非正数前置校验
                 return "回退的幅度必须是正数（往过去走）。要往未来走请用 /mk add"
             narrative = parts[1].strip() if len(parts) > 1 else ""
+            hb = hide_boundary
+            if hb < 0:
+                # ★ 2026-12-04 灰到哪忘到哪：/mktl 跨 Bot 指挥不带 B ⇒ 自己用
+                #   共享账本按幕判据算（新剧情时刻 + 幕的时间都在手上），取代
+                #   「按天数凑」的老口径兜底——灰到哪忘到哪，B=被扫幕−1s。
+                hb = await self._swept_boundary(
+                    float(state.story_now(now)) - delta,
+                    float(state.offset_sec or 0.0),
+                )
             try:
-                new_state = tl.plan_backward(state, now, -delta)
+                new_state = tl.plan_backward(state, now, -delta, hb)
             except ValueError as exc:
                 return f"回退失败：{exc}"
             return await _apply(new_state, f"回退 {delta / 3600.0:.2f} 小时", narrative)
@@ -3361,7 +3453,14 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 # 抹成「日期已隐去」，用户照抄必失败
                 return "无法解析目标时刻。用法：/mk set 09:00 此时你只觉得…"
             try:
-                new_state = tl.plan_set_story_time(state, now, target)
+                hb = hide_boundary
+                if hb < 0:
+                    # ★ 2026-12-04 灰到哪忘到哪：同 back——指令不带 B 就按幕
+                    #   判据从共享账本算（倒车才有被扫幕；前进时算出 0 无副作用）。
+                    hb = await self._swept_boundary(
+                        float(target), float(state.offset_sec or 0.0)
+                    )
+                new_state = tl.plan_set_story_time(state, now, target, hb)
             except ValueError as exc:
                 return f"设定失败：{exc}"
             return await _apply(new_state, "设定故事时间", narrative)

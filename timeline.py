@@ -15,10 +15,14 @@
    描述「哪些真实时刻的消息要被藏起来」。
    - 左开：不藏 `boundary_ts` 那一秒（属于「现在这一侧」）
    - 右闭：**藏** `hidden_until_ts`（回退命令自己那一刻）
-5. 唯一不变式（**单次回退**时成立）：
+5. 不变式：
+   - **幕判据路径**（`plan_backward(..., hide_boundary=B>0)`，2026-12-04）：
+       boundary_ts = B（被倒车扫掉的最早一幕的发言时刻）；
+       0 个被扫幕（`hide_boundary=0`）⇒ 不建隐藏区间。
+   - **兜底路径**（未传 hide_boundary，单次回退）：
        boundary_ts = hidden_until_ts + offset_at_rollback
-   `offset_at_rollback` 是**回退那一刻**的偏移**快照**，不是当前的 `offset_sec`
-   —— 回退之后再推进时间，隐藏区间**不得**跟着变（否则会把新产生的对话也藏掉）。
+     `offset_at_rollback` 是**回退那一刻**的偏移**快照**，不是当前的 `offset_sec`
+     —— 回退之后再推进时间，隐藏区间**不得**跟着变（否则会把新产生的对话也藏掉）。
 6. 多次回退时隐藏区间取**并集扩展**（用户心智：「回到 N 天前」= 之前 N 天全藏）。
 7. **R6-18**：本模块产出的声明文本**不得包含绝对日期**，
    否则回退后麦麦能从声明里读出「现在是几月几号」→ 语义穿帮。
@@ -222,10 +226,13 @@ def plan_forward(state: TimelineState, real_now: float, delta_sec: float) -> Tim
     return replace(state, mode=new_mode, offset_sec=new_offset)
 
 
-def plan_backward(state: TimelineState, real_now: float, delta_sec: float) -> TimelineState:
+def plan_backward(
+    state: TimelineState, real_now: float, delta_sec: float,
+    hide_boundary: float = -1.0,
+) -> TimelineState:
     """回退故事时间（delta 必须为负）。
 
-    隐藏区间 = (real_now + new_offset, real_now]，并与既有区间**取并集扩展**。
+    隐藏区间 = ``(hide_boundary, real_now]``，并与既有区间**取并集扩展**。
     声明**换成**描述并集窗口的最新一代（T-D01，PM 2026-11-22 拍板；
     旧口径 append-only 会让新旧声明同时注入、自相矛盾）。
 
@@ -233,24 +240,45 @@ def plan_backward(state: TimelineState, real_now: float, delta_sec: float) -> Ti
     按**新偏移的正负**判定，而不是无条件 `MODE_BACK`。
     否则「先推到未来、再回退」会得到 mode=back 但 offset 仍为正的自相矛盾状态，
     进而无谓触发 P9 脱敏。
+
+    ``hide_boundary``（2026-12-04 幕为准，国强拍板）：
+      * ``> 0``：调用方按「被倒车扫掉的幕」算出的左界 B（最早被扫幕的发言时刻）。
+        **有幕才建隐藏区间**，左界就是 B——不再拿「现在+新偏移」当尺子。
+      * ``== 0``：范围内 0 个幕 ⇒ **啥也不干**（只改偏移，Bot 静默感知），
+        不建隐藏区间 / 不灰 / 不删记忆。
+      * ``< 0``（默认）：老口径兜底 ``real_now + new_offset``（含未来态不建区间）。
+        只留给尚未接幕判据的调用点；新代码一律显式传 B 或 0。
     """
     if delta_sec >= 0:
         raise ValueError("回退的步长必须为负数")
     new_offset = state.offset_sec + float(delta_sec)
-    new_boundary = float(real_now) + new_offset
     new_until = float(real_now)
 
-    # ⚠️ 未来态回退（2026-11-27 用户拍板）：故事时间领先现实时照样能 back——
-    #    「难道要身在过去或当下才能穿越回过去？」⇒ 删掉旧的拒绝。
-    #    口径与 plan_set_story_time 一致：目标仍在未来 ⇒ 没有真实消息可藏，
-    #    **只改偏移，不建隐藏区间**（不产生倒挂区间），声明/历史沿用现状。
-    if new_offset > 0:
-        return replace(state, mode=MODE_FORWARD, offset_sec=new_offset,
+    # 幕为准：0 个被扫幕 ⇒ 只拨表针，不装失忆
+    if hide_boundary == 0.0:
+        new_mode = MODE_BACK if new_offset < 0 else MODE_FORWARD
+        return replace(state, mode=new_mode, offset_sec=new_offset,
                        declaration=state.declaration,
                        declaration_history=state.declaration_history,
                        narrative=state.narrative,
                        boundary_ts=state.boundary_ts,
                        hidden_until_ts=state.hidden_until_ts)
+
+    if hide_boundary > 0:
+        new_boundary = float(hide_boundary)
+    else:
+        # 老口径兜底（hide_boundary 未传）
+        new_boundary = float(real_now) + new_offset
+        # ⚠️ 未来态回退（2026-11-27 用户拍板，仅兜底路径保留）：故事时间领先现实时
+        #    没有真实消息可藏 ⇒ 只改偏移，不建隐藏区间。
+        #    幕判据路径（hide_boundary>0）不再看 offset 正负——有幕就藏。
+        if new_offset > 0:
+            return replace(state, mode=MODE_FORWARD, offset_sec=new_offset,
+                           declaration=state.declaration,
+                           declaration_history=state.declaration_history,
+                           narrative=state.narrative,
+                           boundary_ts=state.boundary_ts,
+                           hidden_until_ts=state.hidden_until_ts)
 
     if state.has_hidden_window():
         assert state.boundary_ts is not None and state.hidden_until_ts is not None
@@ -279,24 +307,22 @@ def plan_backward(state: TimelineState, real_now: float, delta_sec: float) -> Ti
     )
 
 
-def plan_set_story_time(state: TimelineState, real_now: float, target_story_ts: float) -> TimelineState:
+def plan_set_story_time(
+    state: TimelineState, real_now: float, target_story_ts: float,
+    hide_boundary: float = -1.0,
+) -> TimelineState:
     """把故事时间直接设为某个绝对时刻（等价于一次性设好偏移）。
 
     目标早于当前故事时刻 ⇒「开倒车」，**自动翻译成回退**（PM 2026-11-24 拍板：
-    不再拒绝——跳过的那段时间按 back 语义藏起来，麦麦不会记得）：
-    - 目标早于现实时刻 ⇒ 走 `plan_backward`，真实消息要藏；
-    - 目标仍领先现实时刻（在「还没发生的未来」里倒车）⇒ 没有真实消息可藏，
-      直接改偏移即可。
+    不再拒绝——跳过的那段时间按 back 语义藏起来，麦麦不会记得）。
+    2026-12-04 幕为准：倒车一律走 `plan_backward`，不再拿 `new_offset < 0`
+    当门——「未来态」也按幕判据决定藏不藏（`hide_boundary` 语义见 plan_backward）。
     """
     target = float(target_story_ts)
     current_story = state.story_now(real_now)
     if target < current_story:
         delta = target - current_story  # 负数
-        new_offset = state.offset_sec + delta
-        if new_offset < 0:
-            return plan_backward(state, real_now, delta)
-        new_mode = MODE_BACK if new_offset < 0 else MODE_FORWARD
-        return replace(state, mode=new_mode, offset_sec=new_offset)
+        return plan_backward(state, real_now, delta, hide_boundary)
     new_offset = target - float(real_now)
     new_mode = MODE_BACK if new_offset < 0 else MODE_FORWARD
     return replace(state, mode=new_mode, offset_sec=new_offset)

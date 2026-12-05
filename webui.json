@@ -108,6 +108,9 @@
             }
           }
         },
+        "downloads_dir": {
+          "api": "shell_downloads_dir"
+        },
         "cleanup_status": {
           "api": "shell_cleanup_status",
           "parameters": {
@@ -117,6 +120,9 @@
               "max_length": 64
             }
           }
+        },
+        "voided_fold_get": {
+          "api": "shell_voided_fold_get"
         }
       },
       "actions": {
@@ -127,6 +133,26 @@
               "type": "string",
               "required": true,
               "max_length": 65536
+            }
+          }
+        },
+        "save_export": {
+          "api": "shell_export_save",
+          "parameters": {
+            "room_id": {
+              "type": "string",
+              "required": true,
+              "max_length": 64
+            },
+            "fmt": {
+              "type": "string",
+              "required": false,
+              "max_length": 16
+            },
+            "target_dir": {
+              "type": "string",
+              "required": false,
+              "max_length": 1024
             }
           }
         },
@@ -632,6 +658,16 @@
             "confirm": {
               "type": "boolean",
               "required": true
+            }
+          }
+        },
+        "save_voided_fold": {
+          "api": "shell_voided_fold_save",
+          "parameters": {
+            "state_json": {
+              "type": "string",
+              "required": true,
+              "max_length": 65536
             }
           }
         }

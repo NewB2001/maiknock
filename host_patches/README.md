@@ -1,6 +1,6 @@
 # MaiKnock 宿主补丁手册（唯一真相源）
 
-**适用版本：MaiBot 1.4.9（仅此版本）** ｜ 补丁数：6 ｜ 涉及文件：10 个
+**适用版本：MaiBot 1.4.9（仅此版本）** ｜ 补丁数：6 ｜ 涉及文件：12 个
 
 > 本文件是宿主补丁的**唯一台账 + 唯一作业单**。桌面《麦麦注意事项-宿主补丁.md》已瘦身为指针，不再维护第二份内容。
 > 升级纪律、在册表、体检命令、撤销动作、给 AI 的作业单，全在这一份里。
@@ -36,7 +36,7 @@
 | 2 | 资源清单与 schema 同构 | `src\maisaka\reply_supplement.py` | `indices` 引发整轮 ValidationError | 未修复（1.4.8 起自带） |
 | 3 | 连续相同工具调用熔断 | `src\maisaka\runtime.py` / `mode_policy.py` / `reasoning_engine.py` | 同参数空结果循环至 16 轮后静默丢消息 | 未修复，[#2564](https://github.com/Mai-with-u/MaiBot/issues/2564) |
 | 4 | 表情检索走语义匹配 | `src\plugin_runtime\capabilities\data.py` | 按描述找表情相似度常年 0.0000，0 分仍随机硬选 | 已提交，[#2571](https://github.com/Mai-with-u/MaiBot/issues/2571) |
-| 5 | 跨流记忆剧情事实写回 | 3 个 prompt + `person_profile_service.py` + `person_fact_verifier.py` | 宿主摘要提示词排除角色扮演 → 跨流记忆完全不生效 | 已提交，[#2578](https://github.com/Mai-with-u/MaiBot/issues/2578) |
+| 5 | 跨流记忆剧情事实写回（附：群聊回复模板场景中性化） | 5 个 prompt + `person_profile_service.py` + `person_fact_verifier.py` | 宿主摘要提示词排除角色扮演 → 跨流记忆完全不生效；群聊回复模板偏向网络群聊 → 破坏沉浸式 RP | 已提交，[#2578](https://github.com/Mai-with-u/MaiBot/issues/2578) |
 | 6 | 表情复读修复 | `src\maisaka\reply_supplement.py` | 反复引用 Bot 自己刚发的表情 | 未修复，[#2544](https://github.com/Mai-with-u/MaiBot/issues/2544) |
 
 ### 体检命令（一键）
@@ -133,6 +133,8 @@ uv 工具方式安装的默认路径（最常见）：
 | 8 | `src\_resources\prompts\zh-CN\main\planner\focus\planner_focus.prompt` | 补丁 5 |
 | 9 | `src\A_memorix\core\utils\person_profile_service.py` | 补丁 5 |
 | 10 | `src\services\person_fact_verifier.py` | 补丁 5 |
+| 11 | `src\_resources\prompts\zh-CN\main\reply\group\reply_group.prompt` | 补丁 5（附项：场景中性化） |
+| 12 | `src\_resources\prompts\zh-CN\main\reply\mai_replier\group\reply_group_mai_replier.prompt` | 补丁 5（附项：场景中性化） |
 
 ### 第 2 步：按顺序打补丁
 
@@ -143,7 +145,7 @@ uv 工具方式安装的默认路径（最常见）：
 - `patches/补丁3-连续相同工具调用熔断.md`
 - `patches/补丁6-表情复读修复.md`（与补丁 1/2 同一个文件，务必在补丁 2 之后）
 - `patches/补丁4-表情检索语义匹配.md`
-- `patches/补丁5-跨流记忆剧情事实写回.md`（改 3 个 prompt + 2 个 py；⚠️ 判定口径必须按文档写，不可改回「纯闲聊式 RP 仍排除」）
+- `patches/补丁5-跨流记忆剧情事实写回.md`（改 5 个 prompt + 2 个 py，其中后 2 个 prompt 是 2026-12-05 并入的「场景中性化」附项；⚠️ 判定口径必须按文档写，不可改回「纯闲聊式 RP 仍排除」）
 
 如果某个补丁的锚点找不到，先跑一遍 `verify_patches.py`——很可能这个补丁已经打过了（跳过即可）。
 

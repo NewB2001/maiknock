@@ -212,6 +212,55 @@ class ChatroomApiMixin:
                         "mode": "off",
                         "from_peer": True,
                     }
+            # ★ 2026-12-05 修「卧室用时光机、客厅剧情时间跟着变」：
+            #   上面那段跨 Bot 只读**只管私聊**（`peer_member_id and not room_id`），
+            #   群聊分支一直是 `self._load_timeline(sid)` —— 而时间线是**每只 Bot
+            #   一份**（plugin.py `_timeline_key` 忽略 session_id，恒为 tl_self.json）
+            #   ⇒ 不管传哪个房间，读到的永远是**宿主 Bot 那一份**。
+            #   实测：卧室=雏田+小樱、客厅=井野，两边**无交集 Bot**（连坐判定只认
+            #   kind=="bot"，「我的角色」不算）；三号的 maiknock 目录是空的、账本里
+            #   也没有任何投给三号的 /mktl ⇒ **数据完全没被改**，纯粹是读错了账。
+            #   客厅面板却显示宿主的 +9.7h（14:33），连幕日期/气泡时分也一起被污染
+            #   （前端 ensureStoryOffset 走的就是这个接口）。
+            #   ⇒ 群聊分支补上与私聊对等的跨 Bot 只读：宿主不在这个房间里，就去读
+            #   **房间内第一只 Bot** 自己落的 tl_self.json；读不到按「未启用」返回
+            #   现实时间，**绝不退回读本地**（退回又是一轮串台）。
+            #   ⚠️ 多 Bot 房间按 member_ids 顺序取第一只（与加人校验
+            #   `_member_timeline_mismatch` 同口径）；时光机会把房间内所有 Bot 拨到
+            #   同一时刻，但各进程落盘有先后（实测差 2.77s），显示精确到秒时会看到
+            #   几秒偏差 —— 这是跨进程落盘的固有误差，不是串台。
+            if room_id and not str(peer_member_id or "").strip() and _tl is not None:
+                try:
+                    room = svc._room_by_id(str(room_id))
+                except Exception:  # noqa: BLE001
+                    room = None
+                if room is not None:
+                    my_bid = str(getattr(self, "_chatroom_bot_id", "") or "")
+                    room_bids: List[str] = []
+                    for _mid in room.get("member_ids", []) or []:
+                        _bid = svc._bot_id_of_member(str(_mid))
+                        if _bid and _bid not in room_bids:
+                            room_bids.append(_bid)
+                    # 宿主就在这个房间里 ⇒ 走下面的本地读（现状不变）
+                    if room_bids and my_bid and my_bid not in room_bids:
+                        peer_state = self._load_peer_timeline(room_bids[0])
+                        if peer_state is not None:
+                            return {
+                                "ok": True,
+                                "story_now": _tl.format_story_ts(peer_state, now),
+                                "story_ts": float(peer_state.story_now(now)),
+                                "mode": str(getattr(peer_state, "mode", "") or ""),
+                                "from_peer": True,
+                            }
+                        # 对方 Bot 还没落盘时间线 ⇒ 按「未启用」返回现实时间，
+                        # **不能**退回读本进程（那正是串台的根源）。
+                        return {
+                            "ok": True,
+                            "story_now": _tl.format_story_ts(_tl.TimelineState(), now),
+                            "story_ts": float(now),
+                            "mode": "off",
+                            "from_peer": True,
+                        }
             sid = svc._stream_session_id(room_id, peer_member_id, my_member_id)
             state = self._load_timeline(sid)          # type: ignore[attr-defined]
             if state is not None and _tl is not None:
@@ -269,6 +318,18 @@ class ChatroomApiMixin:
         会超过宿主的 API 上限（512 KiB，实测报「JSON 超过 512 KiB」）。
         """
         return await self._svc().shell_timeline(room_id)
+
+    @API("shell_downloads_dir", description="读取系统下载目录（导出保存路径默认值）", version="1")
+    async def shell_downloads_dir(self) -> Dict[str, Any]:
+        """给前端「保存路径」输入框填默认值。"""
+        return await self._svc().shell_downloads_dir()
+
+    @API("shell_export_save", description="把房间导出保存到本地下载目录（限 .md/.json）", version="1")
+    async def shell_export_save(
+        self, room_id: str, fmt: str = "markdown", target_dir: str = ""
+    ) -> Dict[str, Any]:
+        """保存导出文件；路径硬约束在下载目录内，内容是后端重新生成的。"""
+        return await self._svc().shell_export_save(room_id, fmt, target_dir)
 
     @API("shell_export_room", description="导出房间剧情（Markdown / JSON，含已作废段）", version="1")
     async def shell_export_room(self, room_id: str, fmt: str = "markdown") -> Dict[str, Any]:
@@ -328,6 +389,16 @@ class ChatroomApiMixin:
         —— 不然房间里会留一个查不到人的悬空成员。
         """
         return await self._svc_call("shell_delete_my_role", member_id)
+
+    @API("shell_voided_fold_get", description="读取「置灰幕折叠」状态（按聊天流缓存，跨重启保留）", version="1")
+    async def shell_voided_fold_get(self) -> Dict[str, Any]:
+        """读折叠状态：流 key -> 被折叠的段首幕 id 数组。"""
+        return await self._svc_call("shell_voided_fold_get", )
+
+    @API("shell_voided_fold_save", description="保存「置灰幕折叠」状态（按聊天流缓存）", version="1")
+    async def shell_voided_fold_save(self, state_json: str = "") -> Dict[str, Any]:
+        """保存折叠状态；``state_json`` = 页面序列化后的 JSON 字符串。"""
+        return await self._svc_call("shell_voided_fold_save", state_json=state_json)
 
     @API("shell_proactive_config_get", description="读取「麦麦找你」聊天室私聊配置（总开关+配对白名单）", version="1")
     async def shell_proactive_config_get(self) -> Dict[str, Any]:
@@ -418,27 +489,63 @@ class ChatroomApiMixin:
             "shell_truncate_from_private", peer_member_id, my_member_id, cutoff_seq
         )
 
+    @API("replay_guard_private", description="私聊「重放剧情」前置校验：这一幕有没有旁白/我的角色发言", version="1")
+    async def replay_guard_private(
+        self, peer_member_id: str, my_member_id: str, cutoff_seq: int,
+    ) -> Dict[str, Any]:
+        """前后端双校验的**后端那一层**：直接调接口也绕不过（2026-12-05 拍板）。
+
+        返回 ``only_bot_spoke=True`` ⇒ 这一暮是「麦麦找你」触发的，前端据此走
+        「先抹除记忆、再复用麦麦找你」；群聊版 ``replay_guard`` 则一律抛异常拒绝。
+        """
+        return await self._svc_call(
+            "shell_replay_guard_private", peer_member_id, my_member_id, cutoff_seq
+        )
+
+    @API("replay_guard", description="群聊「重放剧情」前置校验：这一幕没有旁白/我的角色发言则拒绝", version="1")
+    async def replay_guard(self, room_id: str, cutoff_seq: int) -> Dict[str, Any]:
+        """群聊版：这一幕只有 Bot 发言 ⇒ **拒绝并抛异常**（群聊没有可复用的触发源）。"""
+        return await self._svc_call("shell_replay_guard", room_id, cutoff_seq)
+
     @API("shell_submit_narrator_private", description="私聊时光机：把剧情旁白投进私聊聊天流", version="1")
     async def shell_submit_narrator_private(
         self, peer_member_id: str, my_member_id: str = "", lines: Optional[List[str]] = None,
         number: int = 0, unit: str = "", anchor_ts: float = 0.0, direction: str = "forward",
+        images: Optional[List[str]] = None,
+        trigger_proactive: bool = False,
     ) -> Dict[str, Any]:
+        """私聊时光机。
+
+        ⚠️ ``images``（2026-12-05）：**旁白带图通道仅预留参数，先不开发**。
+        「时光机的发送图片功能」尚未实现——参数收下但**不接线**（不会真的把图
+        投给 Bot）。等该功能上线后再打通到 ``_real_submit_narrator_private``。
+        ⚠️ ``trigger_proactive``（2026-12-05）：「重放剧情」遇到「这一幕只有 Bot
+        发言」时用 —— 复用「麦麦找你」手动路径（不设冷却、不受免打扰/每日上限
+        限制）让 Bot 重新开口，不投任何剧情原文。
+        """
         return await self._svc_call(
             "shell_submit_narrator_private", peer_member_id, my_member_id,
             lines or [], number, unit, anchor_ts, direction,
+            images or [], trigger_proactive,
         )
 
     @API("shell_submit_narrator", description="时光机「生成剧情」：把剧情事件做成旁白投进虚拟群", version="1")
     async def shell_submit_narrator(
         self, room_id: str, lines: Optional[List[str]] = None, number: int = 0,
         unit: str = "", anchor_ts: float = 0.0, direction: str = "forward",
+        images: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         """生成一段旁白（固定身份「剧情旁白」）并投进虚拟群。
 
         ⚠️ 时间单位只变成「三天后」这类**相对表述**，**绝不写绝对日期**（R6-18）。
         ⚠️ 旁白**占一个普通段位**，可被「回到此处」截断（FR-17）。
+        ⚠️ ``images``（2026-12-05）：**旁白带图通道仅预留参数，先不开发**。
+        「时光机的发送图片功能」尚未实现——参数收下但**不接线**。
         """
-        return await self._svc_call("shell_submit_narrator", room_id, lines or [], number, unit, anchor_ts, direction)
+        return await self._svc_call(
+            "shell_submit_narrator", room_id, lines or [], number, unit,
+            anchor_ts, direction, images or [],
+        )
 
     @API(
         "shell_update_member",

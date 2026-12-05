@@ -15,6 +15,9 @@
   别的 Bot 记得它说过什么属于别的 Bot 的记忆，动它就算误伤（报告里如实提示）。
 - **备份先行**：三个库全部用 sqlite backup API 在线备份成功才动手；
   任一库失败只回滚该库，错误进报告，绝不静默假装成功。
+- **日程孤儿**（2026-12-04）：桌宠待办存在 ``data/schedules/<session_id>.json``，
+  与聊天流是两套存储；删会话不会带走它，房间/成员先删后连 sid 都反推不出来。
+  清理时按「指定会话 + 主库/账本都认不出的孤儿」删，删前备份 JSON，失败不静默。
 - **幂等**：全部 DELETE / UPDATE WHERE ...，重复执行 0 行不报错。
 
 本模块**纯逻辑**（只依赖标准库 sqlite3 / pathlib / hashlib），可离线单测：
@@ -243,6 +246,109 @@ def _session_of_private(account: str) -> str:
 
 
 # ---------------------------------------------------------------------------
+# 桌宠日程 JSON（2026-12-04）：独立存储，删聊天流不会带走 ⇒ 必须显式清
+# ---------------------------------------------------------------------------
+
+def live_sessions_from_sources(
+    ledger_path: Path,
+    bot_dirs: Sequence[Path],
+) -> Set[str]:
+    """仍在使用的 session_id = 各 Bot 主库 chat_sessions ∪ 聊天室账本推算值。
+
+    读库失败一律抛错，由调用方记 error 并**跳过**日程清理 —— 绝不能把「读不到」
+    当成「没有 live session」，否则会把全部日程当孤儿删光。
+    """
+    live: Set[str] = set()
+    for work in bot_dirs or []:
+        db = Path(work) / "data" / "MaiBot.db"
+        if not db.is_file():
+            continue
+        con = _connect(db)
+        try:
+            if _table_exists(con, "chat_sessions"):
+                for (sid,) in con.execute("SELECT DISTINCT session_id FROM chat_sessions"):
+                    if sid:
+                        live.add(str(sid))
+        finally:
+            con.close()
+    ledger = Path(ledger_path) if ledger_path else None
+    if ledger is not None and ledger.is_file():
+        con = _connect(ledger)
+        try:
+            if _table_exists(con, "room"):
+                for (rid,) in con.execute("SELECT room_id FROM room"):
+                    if rid:
+                        live.add(_session_of_group(str(rid)))
+            if _table_exists(con, "message"):
+                for (rid,) in con.execute("SELECT DISTINCT room_id FROM message"):
+                    if rid:
+                        live.add(_session_of_group(str(rid)))
+            if _table_exists(con, "member"):
+                for (acct,) in con.execute(
+                    "SELECT account FROM member WHERE kind='user_role' AND account != ''"
+                ):
+                    if acct:
+                        live.add(_session_of_private(str(acct)))
+        finally:
+            con.close()
+    return live
+
+
+def forget_schedules(
+    bot_dirs: Sequence[Path],
+    sessions: Sequence[str] = (),
+    live_sessions: Optional[Sequence[str]] = None,
+    *,
+    backup_dir: Optional[Path] = None,
+    dry_run: bool = False,
+) -> Dict[str, Any]:
+    """删桌宠日程 JSON：指定会话 + 主库/账本都查不到的孤儿文件。
+
+    ``data/schedules/<session_id>.json`` 是桌宠待办的独立存储，删聊天流不会带走它。
+    删除条件（满足其一）：
+      1. 文件名（即 session_id）在 ``sessions`` 里 —— 本次操作明确要删的流；
+      2. ``live_sessions`` 非空且文件名不在其中 —— 无人认领的孤儿。
+    ``live_sessions`` 为空时只删第 1 类（保守，防误删全部日程）。
+    ⚠️ ``live_sessions`` 应由调用方从 ``live_sessions_from_sources()`` 取；
+       读库失败就地报错，不在这里吞。
+    """
+    out: Dict[str, Any] = {
+        "ok": True, "removed": [], "errors": [], "dry_run": bool(dry_run),
+    }
+    targets = {str(s).strip() for s in (sessions or []) if str(s).strip()}
+    live = {str(s).strip() for s in (live_sessions or []) if str(s).strip()}
+    if not targets and not live:
+        out["ok"] = False
+        out["errors"].append("缺少目标会话与有效会话清单，跳过日程清理（防误删）")
+        return out
+
+    backed = 0
+    for work in bot_dirs or []:
+        schedules_dir = Path(work) / "data" / "schedules"
+        if not schedules_dir.is_dir():
+            continue
+        for path in sorted(schedules_dir.glob("*.json")):
+            sid = path.stem
+            if sid not in targets and not (live and sid not in live):
+                continue
+            try:
+                if backup_dir is not None and not dry_run:
+                    Path(backup_dir).mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(path, Path(backup_dir) / path.name)
+                    backed += 1
+                if not dry_run:
+                    path.unlink()
+                out["removed"].append(str(path))
+            except OSError as exc:
+                out["errors"].append(f"删除日程失败 {path.name}：{exc}")
+    out["count"] = len(out["removed"])
+    out["backed_up"] = backed
+    if out["errors"]:
+        out["ok"] = False
+    return out
+
+
+# ---------------------------------------------------------------------------
 # 目标解析（账本反查，不依赖 service 的内存状态）
 # ---------------------------------------------------------------------------
 
@@ -440,6 +546,21 @@ def preview_cleanup(
                 conn.close()
     except sqlite3.Error as exc:
         report["errors"].append(f"记忆库预检失败 {memory_db}：{exc}")
+        report["ok"] = False
+
+    # 日程 JSON 也纳入预检（2026-12-04）：dry_run 只读，口径与 execute_cleanup 一致
+    try:
+        live_preview = live_sessions_from_sources(ledger_path, [bot_work_dir])
+        sched_preview = forget_schedules(
+            [bot_work_dir], sessions=list(target.get("sessions") or []),
+            live_sessions=sorted(live_preview), dry_run=True,
+        )
+        report["counts"]["schedule_files"] = len(sched_preview.get("removed") or [])
+        report["errors"].extend(sched_preview.get("errors") or [])
+        if not sched_preview.get("ok"):
+            report["ok"] = False
+    except Exception as exc:  # noqa: BLE001
+        report["errors"].append(f"日程预检失败：{exc}")
         report["ok"] = False
 
     total = sum(v for v in report["counts"].values() if isinstance(v, int))
@@ -952,19 +1073,22 @@ def execute_cleanup(
         report["errors"].extend(result.get("errors") or [])
         report["warnings"].extend(result.get("warnings") or [])
 
-    # ③ 会话级 schedules 文件（删前已随主库备份目录之外单列，不影响回滚判断）
-    schedules_dir = bot_work_dir / "data" / "schedules"
-    removed_files = 0
-    if schedules_dir.is_dir():
-        for sid in target.get("sessions") or []:
-            candidate = schedules_dir / f"{sid}.json"
-            try:
-                if candidate.is_file():
-                    candidate.unlink()
-                    removed_files += 1
-            except OSError as exc:
-                report["errors"].append(f"删除会话计划失败 {candidate}：{exc}")
-    report["counts"]["schedule_files"] = removed_files
+    # ④ 会话级 schedules 文件：删目标会话 + 主库/账本都认不出的孤儿（2026-12-04）
+    #    旧实现只按 target.sessions 删 ⇒ 房间/成员先被删掉后 sid 反推不出来，
+    #    日程 JSON 就成了没人认领的孤儿，反复「重置数据」也清不掉。
+    try:
+        live = live_sessions_from_sources(ledger_path, [bot_work_dir])
+        sched = forget_schedules(
+            [bot_work_dir], sessions=list(target.get("sessions") or []),
+            live_sessions=sorted(live), backup_dir=backup_dir / "schedules",
+        )
+    except Exception as exc:  # noqa: BLE001
+        sched = {"ok": False, "removed": [], "errors": [f"读取有效会话失败：{exc}"]}
+    report["schedules"] = sched
+    report["counts"]["schedule_files"] = len(sched.get("removed") or [])
+    report["errors"].extend(sched.get("errors") or [])
+    if not sched.get("ok"):
+        report["ok"] = False
 
     report["ok"] = not report["errors"]
     return report
