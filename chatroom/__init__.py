@@ -88,11 +88,22 @@ def __getattr__(name: str) -> Any:
     ``ChatroomApiMixin`` 住在 ``api.py``，而 ``api.py`` 依赖 ``maibot_sdk``。
     做成惰性 ⇒ ``import chatroom``（或离线单测 service / mock_data / ledger / hostinfo）
     不会把宿主 SDK 拖进来。
-    """
-    if name == "ChatroomApiMixin":
-        from .api import ChatroomApiMixin
 
-        return ChatroomApiMixin
+    ⚠️⚠️ **绝对不能在函数体里写 ``from . import xxx``**（2026-12-06 实测事故）：
+    ``from . import X`` 会先 ``getattr(本包, 'X')`` ⇒ 属性还不存在 ⇒ 又触发本函数
+    ⇒ 再 ``from . import X`` ⇒ **无限递归**。实测报
+    ``旁听记忆补写失败：RecursionError('maximum recursion depth exceeded')``，
+    「静默 Bot 记住发生了什么」这个功能因此**一次都没生效过**。
+    ⇒ 一律用 ``importlib.import_module`` 按全名导入子模块。
+    """
+    import importlib
+
+    if name == "ChatroomApiMixin":
+        return importlib.import_module(f"{__name__}.api").ChatroomApiMixin
+    if name == "memory_write":
+        # 2026-12-05：记忆补写由 plugin.py 的旁听钩子取用（包名不是 chatroom，
+        # 外部不能写 ``from .chatroom.memory_write import``，只能走包属性）。
+        return importlib.import_module(f"{__name__}.memory_write")
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 

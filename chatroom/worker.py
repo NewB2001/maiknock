@@ -23,15 +23,39 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from typing import Any, Dict, Optional
 
+from .identity import session_id_for_group
+
 _log = logging.getLogger("plugin.maiknock.webui_companion")
+
+#: 「只进流、不接话」的单（2026-12-06「一条通道」改造后只有两类）：
+#: 1. ``see_<turn_id>_<message_id>_<bot_id>`` —— **先看单 / 看全单**：
+#:    把别的 Bot 的发言作为一条独立消息投进我的聊天流（发言人显示对方）。
+#:    后答者开口前先看前面波次；静默者等本轮全部说完再看全轮。
+#: 2. ``<segment_id>_listen<seq>_<bot_member_id>`` —— service 投的**用户台词旁听单**：
+#:    在场但没被排进本轮的 Bot 也要看见用户/旁白说了什么。
+#: ⚠️ 必须用**精确判断**而不是 ``"_listen" in delivery_id`` ——
+#: 实测 ``line_no_listen_tag`` 这类普通接话单恰好含 ``_listen`` 子串。
+_SEE_RE = re.compile(r"^see_[0-9A-Za-z_]+$")
+_LISTEN_LINE_RE = re.compile(r"_listen\d+_[0-9A-Za-z_]+$")
+#: 旧版（12-05）遗留的 peer 回灌单标记 —— 已不再生成，历史遗留单照旧收口。
+_LISTEN_PEER_RE = re.compile(r"_listen_peer_[0-9A-Za-z]+$")
 
 #: 领单间隔（秒）。太小会空转刷日志，太大会让"点了发送"迟迟没反应。
 DEFAULT_POLL_INTERVAL = 2.0
 
 #: 递话失败最多重试几次（超过就标超时）
 DEFAULT_MAX_ATTEMPTS = 3
+
+#: 每次取待办**往前看几条**（2026-12-06 修「队首堵死」）。
+#: 取回来的是「这轮轮到」的单、按 seq 升序，worker 只递第 0 条。
+#: 以前只看 1 条 ⇒ 队首那条这轮不该递（要等前面波次说完）就整轮空转，
+#: 后面已经完全轮到的台词被一起卡住。多看几条只是为了**跳过**不该递的，
+#: 不改变「一次只递一条」「按顺序递」「等前面的人说完」这些老规矩。
+#: 一轮的任务量本来就只有几个 Bot，50 足够宽。
+_SCAN_LIMIT = 50
 
 
 class DeliveryWorker:
@@ -48,6 +72,7 @@ class DeliveryWorker:
         log: Optional[logging.Logger] = None,
         valve: Any = None,
         rpc_allowed: Optional[Any] = None,
+        on_listen_delivered: Optional[Any] = None,
     ) -> None:
         self._ledger = ledger
         self._gateway = gateway
@@ -65,6 +90,11 @@ class DeliveryWorker:
         # ⚠️ **RPC 闸门**：阀门下发是「插件→宿主」的 RPC，与宿主→插件的组件调用
         #    抢同一条 IPC 通道 ⇒ 组件调用进行中时不递话（下轮再试，单在 pending 丢不了）。
         self._rpc_allowed = rpc_allowed
+        # ★ 2026-12-05「只看不说」记忆补写钩子：旁听单递成功后调用，
+        #   由插件侧把「谁说了什么」写成说话人名下的人物事实（宿主只在 Bot 自己
+        #   开口时才写记忆 ⇒ 静默者永远记不住）。签名见 deliver_once 里的调用。
+        #   ⚠️ 同步/异步都接受；任何异常只记日志，绝不影响投递主链路。
+        self._on_listen_delivered = on_listen_delivered
 
     # ---- 统计 ----
 
@@ -77,53 +107,142 @@ class DeliveryWorker:
     def running(self) -> bool:
         return self._task is not None and not self._task.done()
 
-    # ---- 主循环 ----
+    # ---- 阀门 ----
+    #
+    # ⚠️ **递台词前开阀**（``_open_valve_for_line``）：阀门关着时消息会被宿主
+    #   「静默接收」⇒ 她不回答，台词白递。
+    # ⚠️ **静默者只读不回**（``_deliver_silent``）：消息要进她的聊天流（她得读到），
+    #   但绝不能让她开口 ⇒ 递前关阀核实 + 剥掉对她的 @ + 递后立刻再关核实。
+    #   ★ 2026-12-06 用户拍板：「静默者是只读不回，不是不读不回」。
+    #   实测坑（04:08 那一轮）：宿主聊天流实例是**第一条消息进流时才建的**，
+    #   实例建好前关阀下发会空转 ⇒ 那时投递 = 静默者当场开口；
+    #   另有「@提及 = 强制查看，无视频率」（日志 `调度=强制查看`）⇒ 必须剥 @。
+    #   阀门休眠的永久跳过已改成 30 秒节流重试（talkvalve.py）。
 
-    async def deliver_once(self) -> int:
-        """处理**一条**待办。返回 1 = 递出去了；0 = 没有或失败。
+    def _has_line_inflight(self, room_id: str) -> bool:
+        """本 Bot 在该房间有没有还没进终态的台词单（= 本轮要不要说话）。
 
-        ⚠️ **一次只领一条** —— 这是同一 Bot 内串行的保证。
+        ⚠️ 查不到就按「要说话」处理 —— 宁可照旧投递，也不能把该说的台词吞掉。
         """
         try:
-            pendings = self._ledger.pending_deliveries(self._bot_id, limit=1)
+            return bool(self._ledger.bot_inflight_line_in_room(self._bot_id, room_id))
         except Exception as exc:  # noqa: BLE001
-            self._log.warning("[聊天室] 领单失败（Bot %s）：%r", self._bot_id[:12], exc)
-            return 0
-        if not pendings:
-            return 0
-        task: Dict[str, Any] = pendings[0]
-        delivery_id = str(task.get("delivery_id") or "")
-        sender_account = str(task.get("sender_account") or "")
-        if sender_account.startswith("peer.") or delivery_id.startswith("peer_"):
-            # 旧版待发的 peer 回灌不再投进群流，避免升级后触发额外回复。
-            try:
-                self._ledger.cancel_pending_peer_delivery(delivery_id, self._bot_id)
-            except Exception as exc:  # noqa: BLE001
-                self._log.warning("[聊天室] 收口旧 peer 投递失败（%s）：%r", delivery_id, exc)
-            return 0
-        raw_group_id = str(task.get("group_id") or "")
-        is_line = bool(str(task.get("turn_id") or ""))
-        # ⚠️ **开阀要在抢占之前**：开阀失败就这轮不领（单还在 pending，下轮再试），
-        #    避免「领了单、开阀失败、话递出去被吞」的窗口。
-        if self._valve is not None and raw_group_id and is_line:
-            if self._rpc_allowed is not None and not self._rpc_allowed():
-                return 0
-            try:
-                opened = await self._valve.ensure_group(raw_group_id, True)
-            except Exception as exc:  # noqa: BLE001
-                opened = False
-                self._log.warning("[聊天室] 开阀异常（Bot %s）：%r", self._bot_id[:12], exc)
-            if not opened:
-                return 0
-        # ⚠️ 抢占是**原子**的（条件 UPDATE）⇒ 两个实例不会递同一条
-        if not self._ledger.claim_delivery(delivery_id, self._bot_id):
-            return 0
+            self._log.warning("[聊天室] 查在途台词单失败（room=%s）：%r", str(room_id)[:24], exc)
+            return True
+
+    def _self_names(self) -> list:
+        """我自己的称呼（display_name / member_id）—— 剥 @ 用。"""
+        try:
+            member_id = self._ledger.find_member_by_bot_id(self._bot_id)
+            member = self._ledger.get_member(member_id) if member_id else None
+        except Exception as exc:  # noqa: BLE001
+            self._log.warning("[聊天室] 查自己的昵称失败（Bot %s）：%r", self._bot_id[:12], exc)
+            return []
+        names: list = []
+        for key in ("display_name", "member_id"):
+            value = str((member or {}).get(key) or "").strip()
+            if value and value not in names:
+                names.append(value)
+        return names
+
+    def _strip_self_mentions(self, task: Dict[str, Any]) -> Dict[str, Any]:
+        """把内容里对「我自己」的 ``@`` 剥掉（``@雏田`` → ``雏田``）。
+
+        ⚠️ 宿主对 **@提及是强制查看**（日志 `调度=强制查看 外部频率=1.000`），
+        频率拧到 0 也拦不住 ⇒ 静默者一旦被 @ 就一定会开口。
+        ⚠️ 带 ``segments`` 的单（图片投递）不动 —— 静默单目前都不带 segments。
+        """
         content = str(task.get("content") or "")
+        if not content or "@" not in content or str(task.get("segments") or ""):
+            return task
+        names = self._self_names()
+        if not names:
+            return task
+        new = content
+        for name in names:
+            new = new.replace(f"@{name} ", f"{name} ").replace(f"@{name}", name)
+        if new == content:
+            return task
+        out = dict(task)
+        out["content"] = new
+        return out
+
+    async def _close_valve_for_silent(self, group_id: str) -> bool:
+        """静默者投递前/后关阀并**回读核实**。True = 已核实关上。"""
+        if self._valve is None or not group_id:
+            return True
+        if self._rpc_allowed is not None and not self._rpc_allowed():
+            return False
+        try:
+            return bool(await self._valve.ensure_group(group_id, False))
+        except Exception as exc:  # noqa: BLE001
+            self._log.warning("[聊天室] 静默关阀异常（Bot %s）：%r", self._bot_id[:12], exc)
+            return False
+
+    def _valve_dormant(self, group_id: str) -> bool:
+        """这个群对应的会话是不是「宿主还没建聊天流实例」。"""
+        if self._valve is None or not group_id:
+            return False
+        try:
+            return bool(self._valve.is_dormant(session_id_for_group(group_id)))
+        except Exception:  # noqa: BLE001
+            return False
+
+    async def _deliver_silent(self, task: Dict[str, Any], group_id: str) -> bool:
+        """静默者「只读不回」：消息照常进她的聊天流，但保证她不开口。
+
+        三道闸：
+        ① 递前关阀并回读核实 —— 核实不上**且不是休眠** ⇒ 这轮不投（单留 pending）；
+           是休眠（宿主实例还没建，只有消息进流才建）⇒ 只能先投、投完立刻关；
+        ② 剥掉内容里对「我自己」的 @（@提及 = 强制查看，无视频率）；
+        ③ 投完立刻再关一次阀并核实，sweep 继续兜底。
+        """
+        did = str(task.get("delivery_id") or "")
+        closed = await self._close_valve_for_silent(group_id)
+        if not closed:
+            if not self._valve_dormant(group_id):
+                self._log.info("[聊天室] 静默者关阀未核实，本轮不投（单留 pending）：%s", did[:40])
+                return False
+            self._log.info(
+                "[聊天室] 静默者首投（宿主聊天流实例未建，投完立即关阀）：%s", did[:40]
+            )
+        if not await self._send_one(self._strip_self_mentions(task)):
+            return False
+        if not await self._close_valve_for_silent(group_id):
+            self._log.warning("[聊天室] 静默者投后关阀未核实（有开口风险）：%s", did[:40])
+        await self._notify_heard(task)
+        return True
+
+    async def _open_valve_for_line(self, group_id: str) -> bool:
+        """递台词前开阀（失败就这轮不领，单留 pending 下轮再试）。"""
+        if self._valve is None or not group_id:
+            return True
+        if self._rpc_allowed is not None and not self._rpc_allowed():
+            return False
+        try:
+            opened = bool(await self._valve.ensure_group(group_id, True))
+        except Exception as exc:  # noqa: BLE001
+            self._log.warning("[聊天室] 开阀异常（Bot %s）：%r", self._bot_id[:12], exc)
+            return False
+        if not opened:
+            self._log.info(
+                "[聊天室] 开阀未就位，本轮不递（Bot %s，group=%s）",
+                self._bot_id[:12], str(group_id)[:24],
+            )
+        return opened
+
+    # ---- 递送 ----
+
+    async def _send_one(self, task: Dict[str, Any]) -> bool:
+        """把**一条**单递出去（不动阀门）。True = 宿主确认收到。
+
+        ⚠️ 「确认递到」就靠这个返回值 —— 先看单必须返回 True 才继续递台词单。
+        """
+        delivery_id = str(task.get("delivery_id") or "")
+        content = str(task.get("content") or "")
+        raw_group_id = str(task.get("group_id") or "")
         # ⚠️ **group_id 为空 ⇒ 私聊**（宿主按 group_info 是否为 None 分私聊/群聊）。
-        #    群聊任务一定带 group_id；只有私聊任务留空 ⇒ 传 None 让信封不带 group_info。
         send_group_id = raw_group_id if raw_group_id else None
-        # ⚠️ 消息段（2026-11-29 用户发图）：segments 非空 ⇒ 递 seglist
-        #    （text/image 段，图前带「[图N]」标号）；空 = 纯文本老路。
         segments_raw = str(task.get("segments") or "")
         segments = None
         if segments_raw:
@@ -132,6 +251,8 @@ class DeliveryWorker:
             except Exception:  # noqa: BLE001
                 self._log.warning("[聊天室] 投递 %s 的消息段不是合法 JSON，按纯文本递", delivery_id)
                 segments = None
+        if not self._ledger.claim_delivery(delivery_id, self._bot_id):
+            return False
         try:
             if segments:
                 ok = await self._gateway.send_segments(
@@ -153,21 +274,16 @@ class DeliveryWorker:
                 )
         except Exception as exc:  # noqa: BLE001
             ok = False
-            self._log.warning(
-                "[聊天室] 递话给 Bot %s 时出错：%r", self._bot_id[:12], exc
-            )
+            self._log.warning("[聊天室] 递话给 Bot %s 时出错：%r", self._bot_id[:12], exc)
         if ok:
             self._delivered += 1
-            self._log.info(
-                "[聊天室] 已递话（Bot %s）：%s", self._bot_id[:12], content[:40]
-            )
-            return 1
-        # 失败 ⇒ 放回待办（次数用尽才标超时）
+            self._log.info("[聊天室] 已递话（Bot %s）：%s", self._bot_id[:12], content[:40])
+            return True
         try:
             requeued = self._ledger.requeue_delivery(delivery_id, self._max_attempts)
         except Exception as exc:  # noqa: BLE001
             self._log.warning("[聊天室] 回填投递状态失败：%r", exc)
-            return 0
+            return False
         if requeued:
             self._log.warning(
                 "[聊天室] 递话失败，已放回待办（Bot %s）：%s", self._bot_id[:12], content[:40]
@@ -177,7 +293,132 @@ class DeliveryWorker:
                 "[聊天室] 递话连续失败 %d 次，标记超时（Bot %s）：%s",
                 self._max_attempts, self._bot_id[:12], content[:40],
             )
-        return 0
+        return False
+
+    async def _deliver_see_before_line(self, room_id: str) -> bool:
+        """递台词单**之前**，把本房间的「先看单」全部递完 —— 这就是「先看后答」。
+
+        ★ 2026-12-06 用户拍板：**不等固定时间**，而是**确认「看到」那条已经递到**
+        （gateway 返回 True）再发台词那条。
+
+        ⚠️ 为什么要**紧接着**递（而不是留到下一轮）：两条消息要落在宿主的
+        防抖窗口（2.5~6 秒）内，宿主才会合成一批处理 ⇒ 她只思考一次、只说一次，
+        且上下文里已经有对方的话。留到下一轮（2 秒后）就可能被她当成两轮。
+        ⚠️ 任一条先看单没递成功 ⇒ 这轮**不递台词**（单留 pending，下轮重来），
+        绝不让她「没看到就先答」。
+        """
+        try:
+            sees = self._ledger.pending_see_deliveries(self._bot_id, room_id)
+        except Exception as exc:  # noqa: BLE001
+            self._log.warning("[聊天室] 查先看单失败（Bot %s）：%r", self._bot_id[:12], exc)
+            return True     # 查不到就照常递台词（别把她卡住）
+        if not sees:
+            return True
+        for row in sees:
+            did = str(row.get("delivery_id") or "")
+            if not await self._send_one(row):
+                self._log.info(
+                    "[聊天室] 先看单未递成功 ⇒ 本轮不递台词（Bot %s）：%s",
+                    self._bot_id[:12], did[:40],
+                )
+                return False
+            await self._notify_heard(row)
+        self._log.info(
+            "[聊天室] 已先看 %d 条发言，再递台词（Bot %s）", len(sees), self._bot_id[:12]
+        )
+        return True
+
+    async def _notify_heard(self, task: Dict[str, Any]) -> None:
+        """静默/旁听来的消息进了流，宿主不会写记忆 ⇒ 插件补一条「谁说了什么」。
+
+        ★ 2026-12-05 缺口二：宿主只在 Bot **自己开口**时才写记忆。
+        ⚠️ 任何异常只记日志 —— 记忆补写失败绝不能把已递出的话判成失败。
+        """
+        if self._on_listen_delivered is None:
+            return
+        try:
+            result = self._on_listen_delivered(task)
+            if asyncio.iscoroutine(result):
+                await result
+        except Exception as exc:  # noqa: BLE001
+            self._log.warning(
+                "[聊天室] 旁听记忆补写异常（Bot %s）：%r", self._bot_id[:12], exc
+            )
+
+    # ---- 主循环 ----
+
+    async def deliver_once(self) -> int:
+        """处理**一条**待办。返回 1 = 递出去一条；0 = 没有或失败。
+
+        ⚠️ **一次只递一条台词** —— 这是同一 Bot 内串行的保证。
+        ★ 2026-12-06「先看后答」：递台词之前会先把本房间的先看单**紧接着**递完
+        （那几条不算"台词"，不破坏串行）。
+        ★ 2026-12-06「只读不回」：静默者（未勾选）的单**照常投进她的聊天流**，
+        但走三道闸保证她不开口（见 ``_deliver_silent``）。
+
+        **选单口径**：往前多看几条（``_SCAN_LIMIT``），跳过这轮不该递的，
+        直接递第一条该递的 —— 队首那条若这轮不该递（要等前面波次说完），
+        后面已经轮到的台词不该被一起卡住（实测踩过「一直思考中」的死锁）。
+        """
+        try:
+            pendings = self._ledger.pending_deliveries(self._bot_id, limit=_SCAN_LIMIT)
+        except Exception as exc:  # noqa: BLE001
+            self._log.warning("[聊天室] 领单失败（Bot %s）：%r", self._bot_id[:12], exc)
+            return 0
+        if not pendings:
+            return 0
+        task: Optional[Dict[str, Any]] = None
+        is_see = False
+        for cand in pendings:
+            cand_id = str(cand.get("delivery_id") or "")
+            cand_sender = str(cand.get("sender_account") or "")
+            cand_is_see = bool(_SEE_RE.match(cand_id) or _LISTEN_LINE_RE.search(cand_id))
+            # 旧版遗留的裸 peer 回灌单（12-05 那套）已废 ⇒ 收口，不再投进群流。
+            if (
+                cand_sender.startswith("peer.") or cand_id.startswith("peer_")
+            ) and not cand_is_see and not _LISTEN_PEER_RE.search(cand_id):
+                try:
+                    self._ledger.cancel_pending_peer_delivery(cand_id, self._bot_id)
+                except Exception as exc:  # noqa: BLE001
+                    self._log.warning("[聊天室] 收口旧 peer 投递失败（%s）：%r", cand_id, exc)
+                continue
+            # ★ 2026-12-06：本 Bot 在这个房间**有台词单在途**时，先看单**不在这里单独递**——
+            #   留给「递台词前先看」（``_deliver_see_before_line``）：那条路径**先开阀**再递，
+            #   两条消息落在宿主同一个防抖窗口里 ⇒ 她只思考一次、且真的看得到。
+            #   单独递的话阀门此刻是关的，宿主会「静默接收」⇒ 看了等于没看。
+            if cand_is_see and not str(cand.get("turn_id") or ""):
+                cand_room = str(cand.get("room_id") or "")
+                if cand_room and self._has_line_inflight(cand_room):
+                    continue
+            task = cand
+            is_see = cand_is_see
+            break
+        if task is None:
+            return 0
+        raw_group_id = str(task.get("group_id") or "")
+        room_id = str(task.get("room_id") or "")
+        is_line = bool(str(task.get("turn_id") or ""))
+        # ★ 2026-12-06「只读不回」（用户拍板）：静默者是**只读不回，不是不读不回**。
+        #   只进流不接话的单（看全单/用户台词旁听单）如果属于一个「本轮没有台词单
+        #   在途」的 Bot ⇒ 它是静默者 ⇒ 消息**照常投进它的聊天流**（她得读到），
+        #   但走三道闸保证她不开口（递前关阀核实 / 剥掉对她的 @ / 递后立刻再关核实）。
+        #   ⚠️ 有台词单在途的 Bot（后答者）不受影响：先看单照常递，先看后答不变。
+        if is_see and not is_line and room_id and not self._has_line_inflight(room_id):
+            return 1 if await self._deliver_silent(task, raw_group_id) else 0
+        # ★ 递台词单：开阀 → **先看** → 递台词（顺序不能反）
+        if is_line:
+            if not await self._open_valve_for_line(raw_group_id):
+                return 0
+            if not await self._deliver_see_before_line(str(task.get("room_id") or "")):
+                return 0
+        # ⚠️ 走到这里的「只进流不接话」的单只剩一种：**有台词单在途**的先看单
+        #   （静默者的已经在上面走三道闸递了）。它由后台 sweep 保证阀门开着
+        #   （本 Bot 有台词单在途 ⇒ 开），这里**一条阀门指令都不发**。
+        if not await self._send_one(task):
+            return 0
+        if is_see:
+            await self._notify_heard(task)
+        return 1
 
     async def run_forever(self) -> None:
         """后台循环：每隔 ``poll_interval`` 领一条单。"""

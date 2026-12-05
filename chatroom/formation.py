@@ -70,6 +70,28 @@ STRATEGY_EXPLICIT = "explicit"
 STRATEGY_RANDOM = "random"
 
 
+def ordered_unique(items: Sequence[Any]) -> List[str]:
+    """**保序**去重（去掉空串）。
+
+    ★ 2026-12-06 修「勾选顺序被 set 吃掉」：用户拍板「勾选了则指定串行且
+    **顺序 = 勾选顺序**」，而 ``service.py`` 旧写法是
+    ``named = {str(item) for item in speakers}`` —— set 的迭代顺序由字符串
+    哈希决定 ⇒ 勾「1雏田 2小樱」结果小樱先开口（账本 plan 里 speakers 反了）。
+    这里统一走保序去重，**任何地方都别再用 set 装勾选名单**。
+    """
+    out: List[str] = []
+    seen: set = set()
+    for item in items or ():
+        if item is None:
+            continue
+        text = str(item)
+        if not text or text in seen:
+            continue
+        seen.add(text)
+        out.append(text)
+    return out
+
+
 @dataclass
 class FormationPlan:
     """一轮的调度计划（**可存档、可复现**）。

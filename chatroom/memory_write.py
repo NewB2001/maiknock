@@ -35,6 +35,9 @@ _log = logging.getLogger(__name__)
 _SELF_SCOPE_ID = "self"
 _FACT_KEY = "maiknock_plot_appointment"
 _REASON = "maiknock-timeline-add"
+# 「只看不说」旁听补写（2026-12-05）：静默 Bot 听到的话，写在**说话人**名下。
+_HEARD_FACT_KEY = "maiknock_heard_utterance"
+_HEARD_REASON = "maiknock-listen-only"
 # 通用剧情框架：明确是「待演出的设定」，不是「发生过」，也不预设「约定」场景。
 _APPOINTMENT_PREFIX = "【剧情设定·待演出】"
 
@@ -127,13 +130,36 @@ class MemoryWriteManager:
         except Exception as exc:  # noqa: BLE001
             return None, f"{type(exc).__name__}: {exc}"
 
+    def _metadata_db(self) -> Optional[Path]:
+        """这个 Bot 的记忆元数据库路径。
+
+        ⚠️ 2026-12-05：一号（directory="."）的记忆库在 ``<ws>/data/a-memorix/...``，
+        二号在 ``<ws>/bots/<id>/data/a-memorix/...`` —— 旧版硬编码根目录 data，
+        于是**跨 Bot 写记忆时读的是一号的库**（查 person_id 查错人）。
+        这里按 registry 的 ``directory`` 字段定位本 Bot 真正的库。
+        """
+        try:
+            from .hostinfo import bot_working_dir, read_bots
+        except Exception:  # noqa: BLE001
+            return None
+        root = self.workspace
+        try:
+            for row in read_bots(root):
+                if str(row.get("bot_id") or "") == self.bot_id:
+                    root = bot_working_dir(root, str(row.get("directory") or "."))
+                    break
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[聊天室][写记忆] 读 Bot 名单失败，退回工作区根：%r", exc)
+        path = root / "data" / "a-memorix" / "metadata" / "metadata.db"
+        return path if path.is_file() else None
+
     def _resolve_self_person_id(self) -> str:
         """从 person_identities 找 bot 自己的 person_id（platform=internal / user_id=self）。"""
-        path = self.workspace / "data" / "a-memorix" / "metadata" / "metadata.db"
-        if not path.is_file():
+        path = self._metadata_db()
+        if path is None:
             return ""
         try:
-            con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5.0)
+            con = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5.0)
             try:
                 row = con.execute(
                     "SELECT person_id FROM person_identities "
@@ -146,6 +172,30 @@ class MemoryWriteManager:
             _log.warning("[聊天室][写记忆] 查 self person_id 失败：%r", exc)
             return ""
 
+    def _resolve_person_id(self, platform: str, user_id: str) -> str:
+        """按「平台 + 账号」查这个人在**本 Bot 记忆库**里的 person_id。
+
+        查不到就返回空串 —— 宿主是在**消息进流时**登记陌生人身份的，
+        刚投递的那一瞬间可能还没落库；宁可这一轮不写，也不写错人。
+        """
+        path = self._metadata_db()
+        if path is None or not platform or not user_id:
+            return ""
+        try:
+            con = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5.0)
+            try:
+                row = con.execute(
+                    "SELECT person_id FROM person_identities "
+                    "WHERE platform=? AND user_id=? LIMIT 1",
+                    (str(platform), str(user_id)),
+                ).fetchone()
+                return str(row[0]) if row else ""
+            finally:
+                con.close()
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[聊天室][写记忆] 查 %s/%s 的 person_id 失败：%r", platform, user_id, exc)
+            return ""
+
     # ---------------- 对外操作 ----------------
 
     def collect_appointments(self, after_ts: float) -> List[str]:
@@ -155,11 +205,11 @@ class MemoryWriteManager:
         """
         if not after_ts or after_ts <= 0:
             return []
-        path = self.workspace / "data" / "a-memorix" / "metadata" / "metadata.db"
-        if not path.is_file():
+        path = self._metadata_db()
+        if path is None:
             return []
         try:
-            con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5.0)
+            con = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5.0)
             try:
                 rows = con.execute(
                     "SELECT claim_id FROM fact_claims "
@@ -234,8 +284,99 @@ class MemoryWriteManager:
         )
         return report
 
+    # ---------------- 「只看不说」的静默记忆补写（2026-12-05）----------------
+
+    def write_heard(
+        self,
+        *,
+        speaker_platform: str,
+        speaker_account: str,
+        speaker_name: str,
+        text: str,
+        scene: str = "",
+    ) -> Dict[str, Any]:
+        """把「别人刚在群里说的话」写成**说话人名下**的人物事实。
+
+        为什么需要（2026-12-05 用户实机发现）：宿主的聊天摘要写回与人物事实写回
+        **都挂在「Bot 自己发出消息」这个事件上** ⇒ 全程静默旁听的 Bot 虽然消息
+        进了它的群流，却一个字记忆都不会写（实测：雏田不说 ⇒ 记忆与画像全无变化）。
+        插件侧这里主动补一条「谁说了什么」的人物事实，写完宿主自动排队重算画像
+        ⇒ 旁听者既知道发生了什么，也真正把说话人当成「他者」记住。
+
+        ⚠️ 写在**说话人的 person_id** 名下（不是自己名下）—— 这样宿主重算的是
+        那个人的画像，静默者的人物画像里才会出现小樱/鸣人这些人。
+        ⚠️ 说话人身份查不到（宿主还没登记）就**这一轮不写**，绝不写错人。
+        ⚠️ 任何失败只写日志、返回报告，绝不阻断投递主链路。
+        """
+        report: Dict[str, Any] = {
+            "ok": False, "written": 0, "claim_id": "", "reason": "",
+        }
+        body = str(text or "").strip()
+        if not body:
+            report["ok"] = True
+            report["reason"] = "无内容可写"
+            return report
+        person_id = self._resolve_person_id(speaker_platform, speaker_account)
+        if not person_id:
+            report["reason"] = f"说话人身份未登记（{speaker_platform}/{speaker_account}）"
+            _log.info("[聊天室][写记忆] %s，本轮跳过", report["reason"])
+            return report
+        who = str(speaker_name or speaker_account or "某人").strip()
+        prefix = f"【{scene}】" if scene else ""
+        payload: Dict[str, Any] = {
+            "scope_type": "person",
+            "scope_id": person_id,
+            "fact_key": _HEARD_FACT_KEY,
+            "value_text": f"{prefix}{who}说：{body}"[:2000],
+            "polarity": "positive",
+            # ★ 2026-12-06：必须是 ``stable`` —— 宿主的画像投影查询
+            # （A_memorix/core/storage/metadata_fact.py:952-961）**只收
+            # stability='stable'**（外加一种 uncertain 组合），写 temporal 的
+            # claim 一条都进不了画像 ⇒ 人物画像永远全「暂无」（实测小樱名下
+            # 6 条 active claim，画像 7 个 section 全空）。
+            # 写 temporal 时那句「说过的话会过期」的顾虑由 profile_section=
+            # recent_interactions 承担（渲染成「近期互动」，不进「稳定了解」）。
+            "stability": "stable",
+            "profile_section": "recent_interactions",
+            "authority": "manual",
+            "confidence": 1.0,
+            "reason": _HEARD_REASON,
+            "updated_by": "maiknock",
+            "valid_from": float(time.time()),
+        }
+        opener = self._login()
+        if opener is None:
+            report["reason"] = "宿主登录失败"
+            return report
+        status, resp = self._request(opener, "/memory/facts", "POST", payload)
+        if status != 200:
+            report["reason"] = f"写入失败 HTTP {status}: {str(resp)[:200]}"
+            _log.warning("[聊天室][写记忆] 旁听补写 %s", report["reason"])
+            return report
+        try:
+            data = json.loads(resp)
+        except (ValueError, TypeError):
+            data = {}
+        if data.get("success") is False:
+            report["reason"] = f"写入被拒：{str(data.get('error'))[:200]}"
+            _log.warning("[聊天室][写记忆] 旁听补写 %s", report["reason"])
+            return report
+        claim_id = str(
+            data.get("claim_id") or data.get("id")
+            or (data.get("data") or {}).get("claim_id") or ""
+        )
+        report["ok"] = True
+        report["written"] = 1
+        report["claim_id"] = claim_id
+        _log.info(
+            "[聊天室][写记忆] 旁听补写 person=%s claim=%s 画像重算=%s：%s",
+            str(person_id)[:12], claim_id or "-",
+            bool(data.get("refresh_queued") or data.get("profile_refresh_queued")),
+            body[:30],
+        )
+        return report
+
     def retract(self, claim_id: str) -> Dict[str, Any]:
-        """撤回一条约定事实（back 时精确撤销 add 写进去的东西）。"""
         report: Dict[str, Any] = {"ok": False, "reason": ""}
         cid = str(claim_id or "").strip()
         if not cid:

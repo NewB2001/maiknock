@@ -33,6 +33,7 @@
   "capabilities": [
     "maisaka.proactive.trigger",
     "maisaka.context.append",
+    "maisaka.context.resolve_image",
     "message.get_recent",
     "send.text",
     "chat.get_private_streams",

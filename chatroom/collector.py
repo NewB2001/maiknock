@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from .identity import (
+    DEFAULT_PLATFORM,
     session_id_for_group, session_id_for_private, virtual_group_id,
 )
 
@@ -484,10 +485,302 @@ class ReplyCollector:
             return found or f"bot_{bot_id}"
         return account
 
+    # ★ 2026-12-06「一条通道」改造：旧的无差别回灌 ``_fanout_to_peer_bots`` 已删除。
+    #   它是「每说一句就投给房间里**所有**其他 Bot」—— 自嗨的燃料：
+    #   被勾选的 Bot 也会收到对方的话 ⇒ 她闸门开着被唤醒 ⇒ 又说一句 ⇒ 又投回去。
+    #   现在只按**轮次规则**投：后答者开口前先看前面波次；静默者等全轮说完再看。
+
+    async def _queue_see_for_later_waves(
+        self,
+        *,
+        room_id: str,
+        turn_id: str,
+        wave: int,
+        message_id: str,
+        text: str,
+        nickname: str,
+    ) -> int:
+        """把本 Bot 刚说的这句话，作为**一条独立发言**投给本轮**后面波次**的 Bot。
+
+        ★ 2026-12-06「先看后答」（用户拍板）：后答的 Bot 必须**真的看到**先答者说了
+        什么，才轮到她说。看见的方式 = 对方的话作为一条独立消息进她的聊天流
+        （发言人显示对方昵称，宿主据此把对方登记成「他者」、建人物画像）。
+
+        ⚠️ 只投给**后面波次、台词单还没进终态**的 Bot：
+        - 同波（并行）的人之间**不互相投** —— 并行语义不变；
+        - 已经说完的人不用再投（她看不到本轮后说的话，这是「先看后答」的定义）。
+
+        ⚠️ 这条单 ``turn_id`` 留空 ⇒ 不参与波次门控、不会被当回复认领、
+           也不会让阀门为它打开（见 ledger.inflight_valve_groups）。
+        ⚠️ 工具占位符（``[图片]``/``[表情包]``/``[语音]``）不投 —— 没有语境价值。
+        ⚠️ 任何异常只记日志，绝不影响本轮采集。
+        """
+        body = str(text or "").strip()
+        if not body or body.startswith(("[图片", "[表情包", "[语音")):
+            return 0
+        if not room_id or not turn_id or str(room_id).startswith("private_"):
+            return 0
+        try:
+            targets = await self._ledger.run(
+                self._ledger.later_wave_bot_ids, turn_id, int(wave or 0)
+            )
+        except Exception as exc:  # noqa: BLE001
+            self._log.warning("[聊天室] 查后续波次失败（turn=%s）：%r", turn_id[:16], exc)
+            return 0
+        targets = [t for t in (targets or []) if t and t != self._bot_id]
+        if not targets:
+            return 0
+        try:
+            room = await self._ledger.run(self._ledger.get_room, room_id)
+        except Exception:  # noqa: BLE001
+            room = None
+        group_id = str((room or {}).get("group_id") or "") or virtual_group_id(room_id)
+        group_name = str((room or {}).get("name") or "")
+        my_member_id = self._member_id_for(HOST_SELF_ACCOUNT)
+        queued = 0
+        for target_bot_id in targets:
+            did = f"see_{turn_id}_{message_id}_{target_bot_id}"
+            try:
+                if await self._ledger.run(self._ledger.delivery_exists, did):
+                    continue        # 幂等：同一条发言不重复投
+                seq = await self._ledger.run(self._ledger.next_delivery_seq)
+                await self._ledger.run(
+                    self._ledger.enqueue_delivery,
+                    delivery_id=did,
+                    target_bot_id=target_bot_id,
+                    content=body,
+                    room_id=room_id,
+                    segment_id="",
+                    sender_member_id=my_member_id,
+                    sender_platform=DEFAULT_PLATFORM,
+                    # ⚠️ 必须是 peer. 前缀：接收方 collector 靠它认出「这是别的 Bot
+                    #    的话」⇒ 不当自己的回复认领、不重复写账本（见 poll 的 peer 分支）。
+                    sender_account=f"{PEER_ACCOUNT_PREFIX}{self._bot_id}",
+                    sender_nickname=str(nickname or my_member_id),
+                    group_id=group_id,
+                    group_name=group_name,
+                    seq=int(seq),
+                    turn_id="",     # ← 不开阀、不参与波次门控、不被认领
+                    wave=0,
+                )
+                queued += 1
+            except Exception as exc:  # noqa: BLE001
+                self._log.warning(
+                    "[聊天室] 排先看单失败（目标 Bot %s）：%r", target_bot_id[:12], exc
+                )
+        if queued:
+            self._log.info(
+                "[聊天室] 已把本 Bot 的发言排给 %d 个后答 Bot 先看：%s",
+                queued, body[:30],
+            )
+        return queued
+
+    async def _queue_see_all_for_silent_bots(self, *, room_id: str, turn_id: str) -> int:
+        """本轮**全部说完**后，把全轮发言按顺序投给**没参与本轮**的 Bot（静默者）。
+
+        ★ 2026-12-06（用户拍板）：静默者「只看不说」，而且是**等大家说完再看**
+        —— 一次性、按发言顺序把全轮发言投进她的聊天流，闸门关着 ⇒ 只进流不开口。
+
+        ⚠️ 一次性投（不是有人说一句就投一句）：中途每投一条都是在赌闸门全程严丝合缝，
+        而实测闸门在「宿主聊天流还没建好」时会设不上 ⇒ 中途投 = 给静默者开口的机会。
+        ⚠️ 每条发言一张单（不是拼成一条）：发言人才能正确显示，画像才建得对。
+        """
+        if not room_id or not turn_id or str(room_id).startswith("private_"):
+            return 0
+        try:
+            replies = await self._ledger.run(self._ledger.turn_replies, turn_id)
+            speakers = set(await self._ledger.run(self._ledger.turn_speaker_bot_ids, turn_id))
+            members = await self._ledger.run(self._ledger.list_room_members, room_id)
+        except Exception as exc:  # noqa: BLE001
+            self._log.warning("[聊天室] 查本轮发言/静默者失败（turn=%s）：%r", turn_id[:16], exc)
+            return 0
+        if not replies:
+            return 0
+        silent = [
+            str(m.get("bot_id") or "")
+            for m in (members or [])
+            if str(m.get("kind") or "") == "bot"
+            and str(m.get("bot_id") or "")
+            and str(m.get("bot_id") or "") not in speakers
+        ]
+        if not silent:
+            return 0
+        try:
+            room = await self._ledger.run(self._ledger.get_room, room_id)
+        except Exception:  # noqa: BLE001
+            room = None
+        group_id = str((room or {}).get("group_id") or "") or virtual_group_id(room_id)
+        group_name = str((room or {}).get("name") or "")
+        queued = 0
+        for target_bot_id in silent:
+            for row in replies:
+                body = str(row.get("content") or "").strip()
+                if not body:
+                    continue
+                mid = str(row.get("message_id") or "")
+                did = f"see_{turn_id}_{mid}_{target_bot_id}"
+                try:
+                    if await self._ledger.run(self._ledger.delivery_exists, did):
+                        continue
+                    seq = await self._ledger.run(self._ledger.next_delivery_seq)
+                    await self._ledger.run(
+                        self._ledger.enqueue_delivery,
+                        delivery_id=did,
+                        target_bot_id=target_bot_id,
+                        content=body,
+                        room_id=room_id,
+                        segment_id="",
+                        sender_member_id=str(row.get("member_id") or ""),
+                        sender_platform=DEFAULT_PLATFORM,
+                        sender_account=f"{PEER_ACCOUNT_PREFIX}{row.get('bot_id') or ''}",
+                        sender_nickname=str(row.get("nickname") or ""),
+                        group_id=group_id,
+                        group_name=group_name,
+                        seq=int(seq),
+                        turn_id="",
+                        wave=0,
+                    )
+                    queued += 1
+                except Exception as exc:  # noqa: BLE001
+                    self._log.warning(
+                        "[聊天室] 排看全单失败（目标 Bot %s）：%r", target_bot_id[:12], exc
+                    )
+        if queued:
+            self._log.info(
+                "[聊天室] 本轮已全部说完 ⇒ 给 %d 个静默 Bot 排了 %d 条看全单",
+                len(silent), queued,
+            )
+        return queued
+
+    async def _queue_see_backfill_for_speakers(self, *, room_id: str, turn_id: str) -> int:
+        """本轮**全部说完**后，给本轮说过话的 Bot 补投「她没看过的后波次发言」。
+
+        ★ 2026-12-06 用户拍板：先答者**下一轮必须知道**后答者说了什么
+        （已查证她不会自动知道 —— 她的流里没有那条消息、记忆里也没有对应事实），
+        但**绝不能让她在本轮再说一次** ⇒ 补投安排在**收口之后**，而且这些单
+        ``turn_id`` 留空、她此刻已无在途台词单 ⇒ worker 自动走「静默者只读不回」
+        三道闸（递前关阀核实 / 剥掉对她的 @ / 递后立刻再关）。
+
+        ⚠️ 只补**排在她后面波次**的发言：前面波次她开口前已经先看过
+        （``_queue_see_for_later_waves``）；**同波并行不补**（并行互不看，用户拍板）；
+        她自己的发言当然不投。
+        ⚠️ 投递单 id 与先看单/看全单同一套（``see_{turn_id}_{消息id}_{bot_id}``）
+        ⇒ ``delivery_exists`` 天然幂等，绝不重复投。
+        ⚠️ 工具占位符（``[图片]``/``[表情包]``/``[语音]``）不投 —— 没有语境价值。
+        """
+        if not room_id or not turn_id or str(room_id).startswith("private_"):
+            return 0
+        try:
+            replies = await self._ledger.run(self._ledger.turn_replies, turn_id)
+        except Exception as exc:  # noqa: BLE001
+            self._log.warning("[聊天室] 查本轮发言失败（补投，turn=%s）：%r", turn_id[:16], exc)
+            return 0
+        if not replies:
+            return 0
+        # 每个发言 Bot 的波次（取她最早那一波）
+        wave_of: Dict[str, int] = {}
+        for row in replies:
+            bid = str(row.get("bot_id") or "")
+            if not bid:
+                continue
+            wave = int(row.get("wave") or 0)
+            if bid not in wave_of or wave < wave_of[bid]:
+                wave_of[bid] = wave
+        if len(wave_of) < 2:
+            return 0        # 只有一个人说话（或全在同一波）⇒ 没什么可补的
+        try:
+            room = await self._ledger.run(self._ledger.get_room, room_id)
+        except Exception:  # noqa: BLE001
+            room = None
+        group_id = str((room or {}).get("group_id") or "") or virtual_group_id(room_id)
+        group_name = str((room or {}).get("name") or "")
+        queued = 0
+        for target_bot_id, my_wave in wave_of.items():
+            for row in replies:
+                if int(row.get("wave") or 0) <= my_wave:
+                    continue        # 前面波次她已先看过；同波并行互不看
+                if str(row.get("bot_id") or "") == target_bot_id:
+                    continue        # 自己的话不投
+                body = str(row.get("content") or "").strip()
+                if not body or body.startswith(("[图片", "[表情包", "[语音")):
+                    continue
+                mid = str(row.get("message_id") or "")
+                if not mid:
+                    continue
+                did = f"see_{turn_id}_{mid}_{target_bot_id}"
+                try:
+                    if await self._ledger.run(self._ledger.delivery_exists, did):
+                        continue    # 幂等：先看单/看全单已经投过就不再补
+                    seq = await self._ledger.run(self._ledger.next_delivery_seq)
+                    await self._ledger.run(
+                        self._ledger.enqueue_delivery,
+                        delivery_id=did,
+                        target_bot_id=target_bot_id,
+                        content=body,
+                        room_id=room_id,
+                        segment_id="",
+                        sender_member_id=str(row.get("member_id") or ""),
+                        sender_platform=DEFAULT_PLATFORM,
+                        # ⚠️ 必须 peer. 前缀：接收方 collector 靠它认出「这是别的 Bot 的话」
+                        sender_account=f"{PEER_ACCOUNT_PREFIX}{row.get('bot_id') or ''}",
+                        sender_nickname=str(row.get("nickname") or ""),
+                        group_id=group_id,
+                        group_name=group_name,
+                        seq=int(seq),
+                        turn_id="",     # ← 不开阀、不参与波次门控、不被认领
+                        wave=0,
+                    )
+                    queued += 1
+                except Exception as exc:  # noqa: BLE001
+                    self._log.warning(
+                        "[聊天室] 排先答者补投单失败（目标 Bot %s）：%r",
+                        target_bot_id[:12], exc,
+                    )
+        if queued:
+            self._log.info(
+                "[聊天室] 本轮已全部说完 ⇒ 给先答者补投了 %d 条后答发言（下一轮她才看得到）",
+                queued,
+            )
+        return queued
+
+    async def _settle_turns_for_room(self, room_id: str) -> None:
+        """检查本房间还没收口的轮次：全部说完 ⇒ 标 done，并给静默者排「看全单」。
+
+        ⚠️ ``mark_turn_done`` 返回「是不是这次标的」⇒ 保证看全单**只排一次**，
+        不会每个实例每 2 秒重复排一遍。
+        """
+        if not room_id:
+            return
+        try:
+            turns = await self._ledger.run(self._ledger.open_turns_of_room, room_id)
+        except Exception as exc:  # noqa: BLE001
+            self._log.warning("[聊天室] 查未收口轮次失败（room=%s）：%r", room_id, exc)
+            return
+        for turn in turns or []:
+            turn_id = str((turn or {}).get("turn_id") or "")
+            if not turn_id:
+                continue
+            try:
+                if not await self._ledger.run(self._ledger.turn_all_settled, turn_id):
+                    continue
+                if not await self._ledger.run(self._ledger.mark_turn_done, turn_id):
+                    continue        # 别的实例已经标过 ⇒ 不重复排
+            except Exception as exc:  # noqa: BLE001
+                self._log.warning("[聊天室] 轮次收口失败（turn=%s）：%r", turn_id[:16], exc)
+                continue
+            await self._queue_see_all_for_silent_bots(room_id=room_id, turn_id=turn_id)
+            # ★ 2026-12-06：先答者补投后答者的发言（收口后投 ⇒ 她本轮不会再开口）
+            await self._queue_see_backfill_for_speakers(room_id=room_id, turn_id=turn_id)
+
     async def poll(self) -> int:
         """采一轮。返回新收进账本的条数。"""
         if self._ledger is None:
             return 0
+        # ★ 2026-12-06「静默者等大家说完再看」：收口检查必须在**最前面**做。
+        #   ⚠️ 不能放到末尾 —— 下面「没有待收投递就提前 return」的门槛会在
+        #   所有台词单都收口之后**直接返回**，静默者就永远收不到看全单。
+        for _room_id in {str(r) for r in (self._sessions or {}).values() if r}:
+            await self._settle_turns_for_room(_room_id)
         # ⚠️⚠️ **没有待收的投递 ⇒ 不去读群流**。
         #    没有投递就不可能有新回复 ⇒ 这一轮根本不用发「插件→宿主」的 RPC。
         #    这把 RPC 量降了约九成 ⇒ 组件调用与回读撞同一条 IPC 通道的概率大幅下降
@@ -581,26 +874,13 @@ class ReplyCollector:
                 if _seed_probe and not strip_seed_prefix(_seed_probe):
                     continue
                 kind, account, nickname = classify_message(message)
-                # ⚠️ **别的 Bot 的台词（peer.）**：只写账本给前端显示，**不当回复认领**
-                #    （不找归属投递/不标 collected/不接力）——否则会污染波次门控。
+                # ⚠️ **别的 Bot 的台词（peer.）**：**不写账本**、不当回复认领。
+                #    ★ 2026-12-05：这类消息是「缺口一」的回灌产物 —— 说话的那个 Bot
+                #      自己的回读器已经把这条回复写进共享账本了（kind="reply"），
+                #      这里再写一遍会在房间时间线上出现**重复气泡**。
+                #      它的作用只是「让本 Bot 的宿主流里看见这句话、宿主据此把对方
+                #      登记成他者并建画像」，账本侧不需要它。
                 if kind == "peer":
-                    peer_id = str(message.get("message_id") or "")
-                    peer_text = message_text(message)
-                    if peer_id and peer_text:
-                        await self._ledger.run(
-                            self._ledger.append_message,
-                            {
-                                "message_id": peer_id,
-                                "segment_id": "",
-                                "room_id": room_id,
-                                "speaker_member_id": account,
-                                "speaker_name": nickname or account,
-                                "kind": "peer",
-                                "content": peer_text,
-                                "quote": "",
-                                "created_at": message_time(message),
-                            },
-                        )
                     continue
                 if kind != "bot":
                     continue        # 只收 Bot 的回复（我方角色的话是"递出去"的，不回读）
@@ -829,34 +1109,40 @@ class ReplyCollector:
                     self._log.info(
                         "[聊天室] 收到回复（Bot %s）：%s", self._bot_id[:12], text[:40]
                     )
-                    # ── 接力（S8）：串行/复合阵型下，把这句回复带给后续波次 ──
-                    # ⚠️ 只有**新写进去**的才接力（append_message 已按 message_id 去重
-                    #    ⇒ 重复 poll 时 written=False ⇒ 不会重复接力）。
+                    # ★ 2026-12-06「一条通道」：**接力塞正文已废掉**（用户拍板）。
+                    #   现在只走一条通道 —— 把先答者的话作为**独立发言**投进后答者的
+                    #   聊天流（见 ``_queue_see_for_later_waves``）。
+                    #   ⚠️ 只有**新写进去**的才处理（append_message 按 message_id 去重
+                    #      ⇒ 重复 poll 时 written=False ⇒ 不会重复投）。
                     reply_delivery_id = str((reply_delivery or {}).get("delivery_id") or "")
                     turn_id = str((reply_delivery or {}).get("turn_id") or "")
-                    # 2026-12-01：只接力真台词。[图片]/[表情包]/[语音] 这类
-                    # 工具占位符没有语境价值，塞进后答 Bot 的正文只会污染 Planner。
-                    relay_text = str(text or "").strip()
-                    if (
-                        turn_id
-                        and relay_text
-                        and not relay_text.startswith(("[图片", "[表情包", "[语音"))
-                    ):
-                        wave = int((reply_delivery or {}).get("wave") or 0)
-                        relayed = await self._ledger.run(
-                            self._ledger.relay_reply_to_later_waves,
-                            turn_id,
-                            wave,
-                            relay_text,
-                            nickname or member_id,
-                        )
-                        if relayed:
-                            self._log.info(
-                                "[聊天室] 已接力给后续波次（轮=%s，本波=%d，影响 %d 条）：%s",
-                                turn_id[:16], wave, relayed, text[:30],
+                    wave = int((reply_delivery or {}).get("wave") or 0)
+                    # ① 记下「本轮这一波我说了什么」—— 先看单 / 看全单的内容都从这里取
+                    if turn_id:
+                        try:
+                            await self._ledger.run(
+                                self._ledger.record_turn_reply,
+                                message_id=message_id,
+                                turn_id=turn_id,
+                                room_id=room_id,
+                                wave=wave,
+                                bot_id=self._bot_id,
+                                member_id=member_id,
+                                nickname=nickname or member_id,
+                                content=text,
+                                created_at=message_time(message),
                             )
-                    # 并行隔离：回复只进入共享账本，不作为新的 peer 用户消息
-                    # 回灌其他 Bot 的群流。串行/复合的后续波次仍走上面的接力。
+                        except Exception as exc:  # noqa: BLE001
+                            self._log.warning("[聊天室] 记本轮发言失败：%r", exc)
+                        # ② 排「先看单」：给本轮**后面波次**还没说完的 Bot
+                        await self._queue_see_for_later_waves(
+                            room_id=room_id,
+                            turn_id=turn_id,
+                            wave=wave,
+                            message_id=message_id,
+                            text=text,
+                            nickname=nickname or member_id,
+                        )
                     # ── 精确标记这一条投递为已收回 ──
                     # ⚠️⚠️ **原来是「本 Bot 收到任何回复就把所有 delivered 都标 collected」
                     #    ⇒ 会在 Bot 还没真回复时**提前推进波次门控**（实测踩过：
@@ -893,6 +1179,8 @@ class ReplyCollector:
             )
         except Exception:  # noqa: BLE001
             pass
+        # ★ 收口检查已挪到 poll 最前面（见上）—— 放在这里会被「没有待收投递
+        #   就提前 return」的门槛跳过，静默者就永远收不到看全单。
         # ⚠️ **孤儿投递收尾**：被删房间的遮蔽旁白递出并终态后，把行清掉
         #    （用户拍板：删除房间的数据永远消失，不残留）。
         try:

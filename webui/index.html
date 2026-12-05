@@ -2864,7 +2864,8 @@
         ? "该Bot已加入群聊，剧情时间由群聊统一控制"
         : "用旁白推动剧情，可指定时间。";
     }
-    if (hidden && state.tmOpen === "private") { closeTimeMachine(); }
+    // 2026-12-06：私聊/群聊时光机开着时 Bot 进群都要收起（原来只管 private ⇒ 群聊遮罩留着）
+    if (hidden && state.tmOpen) { closeTimeMachine(); }
     return hidden;
   }
   // 群房间里是否有「可用」Bot（沿用旧口径，供别处判断「一个能接话的都没有」）
@@ -5444,7 +5445,8 @@
       if (pr && pr.memory && pr.memory.length) {
         console.info("[时光机] 记忆/画像处理：", pr.memory);
       }
-      if (panel) { panel.hidden = true; state.tmOpen = null; }
+      // 2026-12-06 修复：必须走 closeTimeMachine() 才会连模态遮罩一起关掉
+      closeTimeMachine();
       // ★ 2026-12-04 修复：时光机 add/back 刚拨过剧情时间 ⇒ 必须强制刷新偏移缓存，
       //    否则气泡头时分/幕日期仍按旧 offset（TTL 20s 内）算，add 12h 后还显示现实时刻。
       await ensureStoryOffset("private", true);
@@ -5488,7 +5490,8 @@
         console.info("[时光机] 记忆/画像处理：", result.memory);
       }
       // ⚠️ 生成成功 ⇒ 收起时光机面板（等于再点一次按钮），别让它常驻挡住聊天窗口。
-      if (panel) { panel.hidden = true; state.tmOpen = null; }
+      // 2026-12-06 修复：必须走 closeTimeMachine() 才会连模态遮罩一起关掉
+      closeTimeMachine();
       // ★ 2026-12-04 修复：同私聊 —— add/back 后强制刷新偏移，气泡头时分才跟着变
       await ensureStoryOffset("group", true);
       // ⚠️ 旁白投递走建轮/开阀 ⇒ Bot 会接话 ⇒

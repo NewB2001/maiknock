@@ -48,6 +48,7 @@ from .mock_data import (
     parse_media_triggers,
 )
 from . import botavatar
+from . import warmup as warmup_mod
 from .errorscan import describe_report
 from .hostinfo import bot_working_dir, default_ledger_path, read_bot_config, read_bots
 from .identity import (
@@ -690,8 +691,17 @@ class ChatroomService:
     # 参数刻意**不传** account_id / scope —— 宿主算 session_id 时会多两段，
     # 与插件 identity.py 的公式对不上（见 utils_session.py:32-42）。
     async def ensure_host_chat_streams(self) -> Dict[str, Any]:
-        """确保聊天室已有的角色/房间在宿主侧都有对应聊天流（幂等）。"""
-        result: Dict[str, Any] = {"ok": True, "created": 0, "existing": 0, "failed": 0, "details": []}
+        """确保聊天室已有的角色/房间在宿主侧都有对应聊天流（幂等）。
+
+        ★ 2026-12-06 用户拍板：光有「会话记录」不够 —— 宿主的**运行实例**是
+        第一条消息进流时才建的，实例不在时阀门关不上（``frequency.set_adjust``
+        空转、``get_adjust`` 恒读 1.0）⇒ 静默者在全新房间里必然开口。
+        所以建流成功后**立刻预热运行实例并关阀核实**（见 ``warmup.py``）。
+        """
+        result: Dict[str, Any] = {
+            "ok": True, "created": 0, "existing": 0, "failed": 0, "details": [],
+            "warmed": 0, "warm_skipped": 0, "warm_failed": 0, "valve_closed": 0,
+        }
         # mock = 假数据模式，不碰宿主真实数据
         try:
             if await self._data_source() != "real":
@@ -729,6 +739,9 @@ class ChatroomService:
                 "group_id": virtual_group_id(room_id),
             }))
 
+        async def _cap_call(name: str, **kwargs):
+            return await ctx.call_capability(name, **kwargs)
+
         for label, args in targets:
             try:
                 res = await ctx.call_capability("chat.open_session", **args)
@@ -747,16 +760,57 @@ class ChatroomService:
                 result["created"] += 1
             else:
                 result["existing"] += 1
-            result["details"].append({
+            # ⚠️ 宿主没回 session_id 就按 identity.py 的公式自己算（参数口径与宿主一致）
+            sid = str(res.get("session_id") or "").strip()
+            if not sid:
+                platform = str(args.get("platform") or DEFAULT_PLATFORM)
+                sid = (
+                    session_id_for_group(str(args.get("group_id") or ""), platform)
+                    if args.get("chat_type") == "group"
+                    else session_id_for_private(str(args.get("user_id") or ""), platform)
+                )
+            detail: Dict[str, Any] = {
                 "target": label,
                 "created": bool(res.get("created")),
-                "session_id": str(res.get("session_id") or ""),
-            })
+                "session_id": sid,
+            }
+            # ★ 2026-12-06：预热运行实例 + 立刻关阀核实（失败只记日志，不影响建流结果）
+            try:
+                warm = await warmup_mod.warm_stream(
+                    _cap_call, sid,
+                    already_warmed=sid in self._warmed_sessions(),
+                    log=_log,
+                )
+            except Exception as exc:  # noqa: BLE001
+                warm = {"warmed": False, "skipped": False, "failed": True,
+                        "valve_closed": False, "reason": repr(exc)}
+                _log.warning("[聊天室][预热] %s 预热异常：%r", label, exc)
+            if warm.get("warmed"):
+                result["warmed"] += 1
+                self._warmed_sessions().add(sid)
+            elif warm.get("skipped"):
+                result["warm_skipped"] += 1
+            else:
+                result["warm_failed"] += 1
+            if warm.get("valve_closed"):
+                result["valve_closed"] += 1
+            detail["warm"] = warm
+            result["details"].append(detail)
         _log.info(
-            "[聊天室][自动建流] 完成：新建=%d 已存在=%d 失败=%d",
+            "[聊天室][自动建流] 完成：新建=%d 已存在=%d 失败=%d｜预热=%d 已在=%d 预热失败=%d 关阀核实=%d",
             result["created"], result["existing"], result["failed"],
+            result["warmed"], result["warm_skipped"], result["warm_failed"],
+            result["valve_closed"],
         )
         return result
+
+    def _warmed_sessions(self) -> set:
+        """本进程已成功预热过的 session_id（探测失准时的去重兜底）。"""
+        warmed = getattr(self, "_warmed_session_ids", None)
+        if warmed is None:
+            warmed = set()
+            self._warmed_session_ids = warmed
+        return warmed
 
     async def _managed_bot_list(self) -> List[Dict[str, Any]]:
         """宿主受管 Bot 列表（私聊对象的可选范围）。
@@ -3347,6 +3401,28 @@ class ChatroomService:
         ledger = self._ledger()
         if ledger is None:
             return {"ok": False, "error": "共享账本没开，无法作废"}
+        # ★ 2026-12-06 前置校验（用户拍板）：该房间**还有在途投递单**就直接拒绝执行。
+        #   否则时间线已经回退、那一幕已经灰掉，Bot 还会把灰掉那一幕的台词说出来
+        #   （要等 150 秒超时才收口）—— 剧情就乱了。
+        #   ⚠️ 前端以后自己封按钮；这里是后端兜底，绕过前端也拦得住。
+        try:
+            inflight = await ledger.run(ledger.room_inflight_deliveries, room_id)
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": f"查在途投递失败：{exc}"}
+        if inflight:
+            detail = "、".join(
+                f"{str(r.get('target_bot_id') or '')[:8]}/{str(r.get('state') or '')}"
+                for r in inflight[:5]
+            )
+            more = f" 等共 {len(inflight)} 条" if len(inflight) > 5 else f" 共 {len(inflight)} 条"
+            return {
+                "ok": False,
+                "error": (
+                    f"还有 {len(inflight)} 条投递没走完，现在不能回到此处"
+                    f"（{detail}{more}）。等这一轮说完再试。"
+                ),
+                "inflight": len(inflight),
+            }
         try:
             # ⚠️ 写账本**必须挪到线程里**（同步 SQLite 写会阻塞事件循环）
             count = await ledger.run(ledger.truncate_from, room_id, cutoff)
@@ -4600,6 +4676,34 @@ class ChatroomService:
                             wave=int(member_wave.get(bot_member_id, 0)),
                         )
                         seq += 1
+                # ★ 2026-12-05「只看不说」：在场但没被排进接话名单的 Bot，
+                #   也要收到这一幕的台词 —— 消息照常进它的宿主聊天流、记忆照常写，
+                #   但 turn_id 留空 ⇒ worker 不开阀 ⇒ 它不接话。
+                #   否则被主动冷落的 Bot 会「错过这期间的剧情」，变成过时角色。
+                #   ⚠️ 只补不发：已在 member_wave 里的 Bot 上面已投过，不重复。
+                #   ⚠️ delivery_id 带 `_listen` 标记，便于排障一眼区分；不参与
+                #      波次/接力（turn_id 空 ⇒ collector 的波次门控拿不到 turn）。
+                for bot in bots:
+                    bot_member_id = str(bot.get("member_id") or "")
+                    if bot_member_id in member_wave:
+                        continue
+                    ledger.enqueue_delivery(
+                        delivery_id=f"{segment_id}_listen{seq}_{bot_member_id}",
+                        target_bot_id=str(bot.get("bot_id") or ""),
+                        content=body,
+                        room_id=str(room["room_id"]),
+                        segment_id=segment_id,
+                        sender_member_id=str(line["member_id"]),
+                        sender_platform=str(line.get("platform") or DEFAULT_PLATFORM),
+                        sender_account=str(line.get("account") or ""),
+                        sender_nickname=str(line["display_name"]),
+                        group_id=group_id,
+                        group_name=str(room.get("name") or ""),
+                        seq=seq,
+                        turn_id="",     # ← 不开阀不接话；消息仍照常进流写记忆
+                        wave=0,
+                    )
+                    seq += 1
                 for bot in bots:
                     bot_member_id = str(bot.get("member_id") or "")
                     if bot_member_id not in member_wave or bot_member_id not in allowed_speakers:
@@ -4674,7 +4778,7 @@ class ChatroomService:
             "formation": plan.formation,
             "formation_label": plan.label,
             "waves": [list(w) for w in plan.waves],
-            "named": sorted(named_in_room),
+            "named": list(named_in_room),
             "expected_bots": [
                 str(bot.get("member_id") or "")
                 for bot in bots
@@ -4724,7 +4828,9 @@ class ChatroomService:
         bots = await self._room_bot_members(room)
         if not bots:
             return {"ok": False, "error": "这个房间里还没有麦麦 Bot，先在左边「群员」里加一个"}
-        named = {str(item) for item in (speakers or [])}
+        # ★ 2026-12-06：**保序**去重 —— 勾选顺序就是接话顺序（用户拍板）。
+        #   旧写法用 set，顺序按字符串哈希随机 ⇒ 勾「1雏田 2小樱」结果小樱先开口。
+        named = formation.ordered_unique(speakers or [])
         pool = self._member_map()
         stamp = time.strftime("%Y-%m-%d %H:%M:%S")
         segment_id = f"seg_{int(time.time() * 1000)}"

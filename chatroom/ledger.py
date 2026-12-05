@@ -56,6 +56,24 @@ ERROR_NOTICE_OVERFLOW_ID = "__error_notice_overflow__"
 #: 旁白成员的固定 member_id（与 `mock_data.NARRATOR` 同一份真源，别抄字面量）
 NARRATOR_MEMBER_ID = str(NARRATOR["member_id"])
 
+#: **只读单 / 静默回退命令单** —— 递出去之后**不期待任何回复**，永远不会让 Bot 开口。
+#: ★ 2026-12-06 用户拍板：它们**不算「在途」**（「回到此处」不该被它们挡住）。
+#:   实测根因：全项目唯一会把投递标 collected 的地方是「有回复归属到这条投递」，
+#:   而这些单**永远不会有回复** ⇒ 它们一律停在 ``delivered`` 熬满 150 秒超时
+#:   ⇒ 把「回到此处」白锁约 150 秒；「回到此处」自己投的 ``/mktl sback``
+#:   回退命令单同理 ⇒ **上一次「回到此处」挡住下一次**（自锁）。
+#: ⚠️ 必须**精确判断**而不是子串（与 ``worker.py`` 同一口径）：
+#:   实测 ``line_no_listen_tag`` 这类普通接话单恰好含 ``_listen`` 子串。
+#: ⚠️ **旁白单不在此列**（``{段}_d{seq}``、turn_id 空）：旁白期待接话，
+#:   她在别的台词单开着阀时收到旁白仍可能开口 ⇒ 照旧算在途、照旧挡住。
+#: ⚠️ 时光机跨 Bot 的 ``_xmktl`` 命令单也**不在此列**：它带剧情正文，
+#:   对方执行后会自己开口 ⇒ 照旧算在途。
+_INFLIGHT_EXEMPT_RES = (
+    re.compile(r"^see_[0-9A-Za-z_]+$"),                 # 先看单 / 看全单 / 先答者补投单
+    re.compile(r"_listen\d+_[0-9A-Za-z_]+$"),           # 用户台词旁听单（未勾选的 Bot）
+    re.compile(r"^truncp?_[0-9]+_sback\d+$"),           # 「回到此处」跨 Bot 静默回退命令单
+)
+
 #: 名单用途（上游的两张表）
 LIST_MY_ROLES = "my_roles"
 LIST_PEERS = "peers"
@@ -365,6 +383,25 @@ SCHEMA: Tuple[str, ...] = (
     )
     """,
     "CREATE INDEX IF NOT EXISTS idx_turn_room ON turn(room_id, created_at)",
+    # ── 本轮发言记录（2026-12-06「先看后答 / 静默者看全」的唯一依据）──────
+    # ⚠️ 为什么要有这张表：后答的 Bot 要「先看」前面波次说了什么，静默者要
+    #    「等大家说完再看全轮」—— 都必须**精确知道「本轮某一波某人说了什么」**。
+    #    单靠 message 表反推不可靠（迟到的回复会跨轮混入）。
+    #    ⇒ collector 收到自己回复入账时顺手记一行；先看单/看全单的内容都从这里取。
+    """
+    CREATE TABLE IF NOT EXISTS turn_reply (
+        message_id  TEXT PRIMARY KEY,
+        turn_id     TEXT NOT NULL DEFAULT '',
+        room_id     TEXT NOT NULL DEFAULT '',
+        wave        INTEGER NOT NULL DEFAULT 0,
+        bot_id      TEXT NOT NULL DEFAULT '',
+        member_id   TEXT NOT NULL DEFAULT '',
+        nickname    TEXT NOT NULL DEFAULT '',
+        content     TEXT NOT NULL DEFAULT '',
+        created_at  TEXT NOT NULL DEFAULT ''
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_turn_reply_turn ON turn_reply(turn_id, wave)",
 )
 
 #: 需要在**已存在的表**上补的列（`CREATE TABLE IF NOT EXISTS` 不会加列）。
@@ -1613,6 +1650,13 @@ class ChatroomLedger:
             ).fetchall()
         return [str(r[0]) for r in rows if r[0]]
 
+    # ★ 2026-12-06 删除 ``listen_inflight_groups()``：
+    #   它是上一版「旁听在途 ⇒ 全房间强制关阀 / 接话单让路」的核心查询，
+    #   而那套设计已经被用户实机证伪（勾选的 Bot 死锁在「思考中」、未勾的 Bot 反而开口）。
+    #   根因：阀门是**每个 Bot 自己宿主进程**里的聊天流乘数，跨 Bot 查旁听单
+    #   只会误伤别人；静默现在由 worker 在旁听单**递出后立刻关阀并核实**保证。
+    #   留着这个函数只会让人再次把它接回去 ⇒ 直接删掉，别留坑。
+
     def recent_collect_targets(self, target_bot_id: str, within_seconds: float = 1800.0) -> List[Dict[str, Any]]:
         """「宽限期」内的**已超时**投递（㉚ 实测修复：迟到回复不许丢）。
 
@@ -1654,6 +1698,26 @@ class ChatroomLedger:
                 "UPDATE delivery SET state = ?, collected_at = ? WHERE delivery_id = ?",
                 (DELIVERY_COLLECTED, _now(), delivery_id),
             )
+
+    def bot_inflight_line_in_room(self, target_bot_id: str, room_id: str) -> bool:
+        """这个 Bot 在该房间里**有没有还没进终态的台词单**（= 它本轮是不是要说话）。
+
+        ★ 2026-12-06「只读不回」：静默者（未勾选 / 沉默落选）要**只读不回**——
+        判定口径就是这一条：有台词单在途 ⇒ 要说话（先看单照常递，阀门照常开）；
+        没有 ⇒ 静默者，消息照常投进它的聊天流，但 worker 走三道闸保证它不开口。
+        ⚠️ 只看 ``turn_id != ''``：旁听单/看全单/种子单/指令单都不算「要说话」。
+        """
+        bid = str(target_bot_id or "")
+        rid = str(room_id or "")
+        if not bid or not rid:
+            return False
+        with self.read() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM delivery WHERE target_bot_id = ? AND room_id = ?"
+                " AND state IN (?, ?) AND turn_id != '' LIMIT 1",
+                (bid, rid, DELIVERY_PENDING, DELIVERY_DELIVERED),
+            ).fetchone()
+        return bool(row)
 
     def cancel_pending_peer_delivery(self, delivery_id: str, target_bot_id: str) -> bool:
         """只收口目标 Bot 的旧版 peer 待发单，不动真实台词或其他 Bot。"""
@@ -2083,78 +2147,216 @@ class ChatroomLedger:
             row = conn.execute(sql, params).fetchone()
         return dict(row) if row else None
 
-    # 接力正文清洗（2026-12-01 根治）：
-    # Bot 的回复是小说体 —— `【内心独白】` + `（动作描写）` + 真台词混在一段。
-    # 接力给后答 Bot 时，前两类**绝不能**当"用户说的话"送进 Planner：
-    # 实测后答 Bot 的 planner 收到 `（这期间 雏田 说：【…内心…】真台词）` 后，
-    # 反复判定"别人已经答过" ⇒ 连续 wait ⇒ 最后 wait() 收场、不回复。
-    _RELAY_INNER_THOUGHT_RE = re.compile(r"【[^】]*】", re.S)
-    _RELAY_STAGE_RE = re.compile(r"（[^）]*）", re.S)
-    _RELAY_MAX_CHARS = 600
+    # ★ 2026-12-06「一条通道」改造：**接力塞正文已彻底删除**。
+    #   用户拍板：接力是旧方案（当时还没意识到「Bot 应该在彼此的聊天流里互相看见」），
+    #   与新的「把对方的话作为一条独立发言投进她的聊天流」撞车 —— 同一句话被听两遍
+    #   = 给 Bot 制造噪音。⇒ 统一只走「独立发言进聊天流」这一条通道。
+    #   原 ``relay_reply_to_later_waves`` / ``_clean_relay_text`` 连同正则一并删除，
+    #   不留半截代码让人再接回去。
 
-    @classmethod
-    def _clean_relay_text(cls, reply_text: str) -> str:
-        """剥掉内心独白/舞台动作，只留可当背景参考的**台词**。"""
-        text = cls._RELAY_INNER_THOUGHT_RE.sub("", str(reply_text or ""))
-        text = cls._RELAY_STAGE_RE.sub("", text)
-        lines: List[str] = []
-        for raw in text.splitlines():
-            line = raw.strip()
-            if not line or line.startswith(("[图片", "[表情包", "[语音")):
-                continue
-            lines.append(line)
-        out = "\n".join(lines).strip()
-        if len(out) > cls._RELAY_MAX_CHARS:
-            out = out[: cls._RELAY_MAX_CHARS].rstrip() + "…"
-        return out
+    # ---- 本轮发言记录（2026-12-06「先看后答 / 静默者看全」的唯一依据）----
 
-    def relay_reply_to_later_waves(
-        self, turn_id: str, from_wave: int, reply_text: str, reply_by: str
-    ) -> int:
-        """把这个 Bot 的回复**接力**到同一轮里**后续波次**的待办任务。
+    def record_turn_reply(
+        self,
+        *,
+        message_id: str,
+        turn_id: str,
+        room_id: str,
+        wave: int,
+        bot_id: str,
+        member_id: str,
+        nickname: str,
+        content: str,
+        created_at: str,
+    ) -> bool:
+        """记一条「本轮某一波某人说了什么」（幂等；返回是否新写入）。
 
-        ⚠️ **为什么需要**（08 §3.3 串行/复合阵型）：后答的 Bot **要看得见**
-        先答的回复。可各 Bot 的群流是**各自独立的副本** ⇒ 先答 Bot 的回复
-        只存在**它自己**的群里，后答 Bot 看不见 ⇒ 必须由中控把这段话
-        **塞进后答 Bot 的投递正文**。
-
-        :param from_wave: 说话的这个 Bot 在第几波
-        :param reply_text: 它到底回了什么
-        :param reply_by: 它的显示名（拼进接力前缀）
-        :returns: 改了几条后续任务
+        ⚠️ 同一 message_id 重复 poll 只记一次 ⇒ 不会重复投「先看单」。
         """
-        clean = self._clean_relay_text(reply_text)
-        if not turn_id or not clean:
-            return 0
-        # 2026-12-01 根治：旧实现把别人的回复**拼在用户原文前面**、还伪装成
-        # "这期间 X 说：…"，等于告诉后答 Bot「用户刚才的问题已被 X 回答」。
-        # 新实现三点：① 明确标注"其他 Bot 的参考发言，非当前提问"；
-        # ② 显式禁止据此判定已答 / 选择 wait；③ **追加在用户原文之后**，
-        # 让用户真实提问始终是正文开头，不再被转述盖住。
-        who = str(reply_by or "其他 Bot").strip()[:40] or "其他 Bot"
-        relay = (
-            "\n\n【聊天室参考·非当前提问】%s（同轮先发言的 Bot）说：\n%s\n"
-            "（这只是背景参考，不是用户对你的新提问，也不表示这条提问已被回答。"
-            "请照常针对当前提问给出你自己的回应，不要因为这段参考而等待。）"
-            % (who, clean)
-        )
-        changed = 0
+        mid = str(message_id or "")
+        tid = str(turn_id or "")
+        if not mid or not tid:
+            return False
         with self.write() as conn:
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO turn_reply"
+                " (message_id, turn_id, room_id, wave, bot_id, member_id, nickname,"
+                "  content, created_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    mid, tid, str(room_id or ""), int(wave or 0), str(bot_id or ""),
+                    str(member_id or ""), str(nickname or ""), str(content or ""),
+                    str(created_at or ""),
+                ),
+            )
+            return cur.rowcount > 0
+
+    def prior_wave_replies(self, turn_id: str, before_wave: int) -> List[Dict[str, Any]]:
+        """本轮里**排在我前面那些波次**已经说完的发言（按波次、时刻升序）。
+
+        这是「先看后答」的内容来源：后答的 Bot 开口之前，必须先把这些发言
+        作为**独立消息**投进她的聊天流。
+        """
+        tid = str(turn_id or "")
+        if not tid:
+            return []
+        with self.read() as conn:
             rows = conn.execute(
-                "SELECT delivery_id, content FROM delivery"
-                " WHERE turn_id = ? AND wave > ? AND state = ?",
-                (turn_id, int(from_wave), DELIVERY_PENDING),
+                "SELECT * FROM turn_reply WHERE turn_id = ? AND wave < ?"
+                " ORDER BY wave ASC, created_at ASC, message_id ASC",
+                (tid, int(before_wave or 0)),
             ).fetchall()
-            for row in rows:
-                content = str(row["content"] or "")
-                if relay in content:       # 幂等：同一句重复 poll 不重复接
-                    continue
-                conn.execute(
-                    "UPDATE delivery SET content = ? WHERE delivery_id = ?",
-                    (content.rstrip() + relay, str(row["delivery_id"])),
-                )
-                changed += 1
-        return changed
+        return [dict(r) for r in rows]
+
+    def turn_replies(self, turn_id: str) -> List[Dict[str, Any]]:
+        """本轮**全部**发言（按波次、时刻升序）—— 静默者「等大家说完再看」用。"""
+        tid = str(turn_id or "")
+        if not tid:
+            return []
+        with self.read() as conn:
+            rows = conn.execute(
+                "SELECT * FROM turn_reply WHERE turn_id = ?"
+                " ORDER BY wave ASC, created_at ASC, message_id ASC",
+                (tid,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def open_turns_of_room(self, room_id: str) -> List[Dict[str, Any]]:
+        """该房间里**还没收口**的轮次（state = open）。"""
+        rid = str(room_id or "")
+        if not rid:
+            return []
+        with self.read() as conn:
+            rows = conn.execute(
+                "SELECT * FROM turn WHERE room_id = ? AND state = 'open'"
+                " ORDER BY created_at ASC",
+                (rid,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def turn_all_settled(self, turn_id: str) -> bool:
+        """本轮的台词单是否**全部进了终态**（collected / timeout / 取消）。
+
+        ⚠️ 本轮一条台词单都没有 ⇒ 不算收口（返回 False）—— 空轮不该触发「看全」。
+        """
+        tid = str(turn_id or "")
+        if not tid:
+            return False
+        with self.read() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS total,"
+                " SUM(CASE WHEN state IN (?, ?, ?) THEN 1 ELSE 0 END) AS settled"
+                " FROM delivery WHERE turn_id = ?",
+                (DELIVERY_COLLECTED, DELIVERY_TIMEOUT, DELIVERY_CANCELLED, tid),
+            ).fetchone()
+        if not row:
+            return False
+        total = int(row["total"] or 0)
+        settled = int(row["settled"] or 0)
+        return total > 0 and settled >= total
+
+    def mark_turn_done(self, turn_id: str) -> bool:
+        """把轮次标成 done（幂等）。返回是否是**这次**标的（保证「看全」只投一次）。"""
+        tid = str(turn_id or "")
+        if not tid:
+            return False
+        with self.write() as conn:
+            cur = conn.execute(
+                "UPDATE turn SET state = 'done' WHERE turn_id = ? AND state = 'open'",
+                (tid,),
+            )
+            return cur.rowcount > 0
+
+    def turn_speaker_bot_ids(self, turn_id: str) -> List[str]:
+        """本轮**有台词单**的 Bot（它们不是静默者）。"""
+        tid = str(turn_id or "")
+        if not tid:
+            return []
+        with self.read() as conn:
+            rows = conn.execute(
+                "SELECT DISTINCT target_bot_id FROM delivery WHERE turn_id = ?",
+                (tid,),
+            ).fetchall()
+        return [str(r[0]) for r in rows if r[0]]
+
+    def later_wave_bot_ids(self, turn_id: str, after_wave: int) -> List[str]:
+        """本轮里**排在我后面波次**、台词单还没进终态的 Bot（先看单要投给它们）。"""
+        tid = str(turn_id or "")
+        if not tid:
+            return []
+        with self.read() as conn:
+            rows = conn.execute(
+                "SELECT DISTINCT target_bot_id FROM delivery"
+                " WHERE turn_id = ? AND wave > ? AND state IN (?, ?)",
+                (tid, int(after_wave or 0), DELIVERY_PENDING, DELIVERY_DELIVERED),
+            ).fetchall()
+        return [str(r[0]) for r in rows if r[0]]
+
+    def delivery_exists(self, delivery_id: str) -> bool:
+        """这条投递单是否已经建过（幂等判据）。"""
+        did = str(delivery_id or "")
+        if not did:
+            return False
+        with self.read() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM delivery WHERE delivery_id = ?", (did,)
+            ).fetchone()
+        return bool(row)
+
+    def pending_see_deliveries(
+        self, target_bot_id: str, room_id: str = ""
+    ) -> List[Dict[str, Any]]:
+        """派给我的、还没递出的「先看单 / 看全单」（delivery_id 以 ``see_`` 开头）。
+
+        worker 递台词单**之前**必须先把它们递完 —— 这就是「先看后答」。
+        """
+        bid = str(target_bot_id or "")
+        if not bid:
+            return []
+        # ⚠️ 用 substr 而不是 LIKE + ESCAPE：SQLite 对 ESCAPE 表达式挑版本，
+        #    而「前 4 个字符是不是 see_」用 substr 判最直接、零歧义。
+        sql = (
+            "SELECT * FROM delivery WHERE target_bot_id = ? AND state = ?"
+            " AND substr(delivery_id, 1, 4) = 'see_'"
+        )
+        params: List[Any] = [bid, DELIVERY_PENDING]
+        if room_id:
+            sql += " AND room_id = ?"
+            params.append(str(room_id))
+        sql += " ORDER BY seq ASC"
+        with self.read() as conn:
+            rows = conn.execute(sql, tuple(params)).fetchall()
+        return [dict(r) for r in rows]
+
+    def room_inflight_deliveries(self, room_id: str) -> List[Dict[str, Any]]:
+        """该房间里**还没进终态**的投递单（「回到此处」的前置校验用）。
+
+        ⚠️ 有在途单就拒绝执行：否则时间线已经回退，Bot 还会把灰掉那一幕的
+        台词说出来（要等 150 秒超时才收口）。
+
+        ★ 2026-12-06 用户拍板：**只读单 / 静默回退命令单不算在途**
+        （见 :data:`_INFLIGHT_EXEMPT_RES`）—— 它们不期待回复、永远不会让她开口，
+        却会停在 ``delivered`` 熬满 150 秒超时，把「回到此处」白白锁死
+        （含「回到此处」自己投的 sback 命令单 ⇒ 自锁）。
+        ⚠️ **旁白单与台词单照旧算在途**（保护一点不放松）。
+        """
+        rid = str(room_id or "")
+        if not rid:
+            return []
+        with self.read() as conn:
+            rows = conn.execute(
+                "SELECT * FROM delivery WHERE room_id = ? AND state IN (?, ?)"
+                " ORDER BY seq ASC",
+                (rid, DELIVERY_PENDING, DELIVERY_DELIVERED),
+            ).fetchall()
+        out: List[Dict[str, Any]] = []
+        for r in rows:
+            row = dict(r)
+            did = str(row.get("delivery_id") or "")
+            if any(rx.search(did) for rx in _INFLIGHT_EXEMPT_RES):
+                continue        # 只读单 / 静默回退命令单：不会让她开口，不算在途
+            out.append(row)
+        return out
 
     def timeout_stale_deliveries(
         self, target_bot_id: str, older_than_seconds: float = 150.0

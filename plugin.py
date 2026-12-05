@@ -1156,6 +1156,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             ledger, pool, self._chatroom_bot_id,
             valve=self._chatroom_valve,
             rpc_allowed=lambda: getattr(self, "_chatroom_api_busy", 0) == 0,
+            on_listen_delivered=self._chatroom_on_listen_delivered,
         )
         worker.start()
         self._chatroom_worker = worker
@@ -1174,6 +1175,85 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         #    都会连累回读起不来 ⇒ Bot 思考了、回复却永远进不了账本、页面一直等待。
         #    回读是采集主链路，不能被错误提示这种附属功能牵连。
         await self._chatroom_start_collector()
+
+    async def _chatroom_on_listen_delivered(self, task: dict) -> None:
+        """旁听单递成功后的记忆补写（2026-12-05「只看不说」缺口二）。
+
+        宿主的聊天摘要写回与人物事实写回**都挂在「Bot 自己发出消息」上**
+        ⇒ 全程静默旁听的 Bot 虽然消息进了群流，却一个字记忆都不写
+        （实测：雏田不说 ⇒ 记忆与画像全无变化）。
+
+        这里主动把「谁说了什么」写成**说话人名下**的人物事实，宿主写完会自动
+        排队重算那个人的画像 ⇒ 静默者既知道发生了什么，也真正把对方当「他者」记住。
+
+        ⚠️ 只对旁听单触发（接话单由宿主自己写记忆，插件不重复插一脚）。
+        ⚠️ 同步 SQLite + urllib 必须挪到线程里，别阻塞事件循环。
+        ⚠️ 任何失败只记日志 —— 记忆补写绝不能影响投递主链路。
+        """
+        workspace = getattr(self, "_chatroom_workspace", None)
+        bot_id = str(getattr(self, "_chatroom_bot_id", "") or "")
+        if workspace is None or not bot_id:
+            return
+        content = str(task.get("content") or "").strip()
+        if not content:
+            return
+        try:
+            # ⚠️ 聊天室子包按 ``maichat_chatroom`` 注册进 sys.modules（不是 chatroom）
+            #    ⇒ 这里只能走包属性取惰性子模块，不能写相对 import。
+            manager = mk_chatroom.memory_write.MemoryWriteManager(workspace, bot_id)
+            report = await asyncio.to_thread(
+                manager.write_heard,
+                speaker_platform=str(task.get("sender_platform") or "webui"),
+                speaker_account=str(task.get("sender_account") or ""),
+                speaker_name=str(task.get("sender_nickname") or ""),
+                text=content,
+                scene=str(task.get("group_name") or ""),
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MaiKnock][聊天室] 旁听记忆补写失败：%r", exc)
+            return
+        if report.get("ok"):
+            return
+        # ★ 2026-12-06：宿主是在**消息进流之后**才登记陌生人身份的，而本钩子在
+        #   递出瞬间就触发 ⇒ 第一次见到的角色必然查不到 person_id。
+        #   不重试的话「静默者记住新角色」这条永远落空（实测风险）。
+        #   ⇒ 只在「身份未登记」这一种原因下延后重试；别的失败不重试（避免重复写）。
+        if "身份未登记" not in str(report.get("reason") or ""):
+            return
+        pending = getattr(self, "_chatroom_heard_retry_tasks", None)
+        if pending is None:
+            pending = set()
+            self._chatroom_heard_retry_tasks = pending
+        retry = asyncio.create_task(self._chatroom_retry_heard(manager, task))
+        pending.add(retry)
+        retry.add_done_callback(pending.discard)
+
+    async def _chatroom_retry_heard(self, manager: Any, task: dict) -> None:
+        """旁听记忆补写的延后重试（只针对「说话人身份还没落库」）。"""
+        for delay in (3.0, 8.0):
+            try:
+                await asyncio.sleep(delay)
+            except asyncio.CancelledError:
+                return
+            try:
+                report = await asyncio.to_thread(
+                    manager.write_heard,
+                    speaker_platform=str(task.get("sender_platform") or "webui"),
+                    speaker_account=str(task.get("sender_account") or ""),
+                    speaker_name=str(task.get("sender_nickname") or ""),
+                    text=str(task.get("content") or ""),
+                    scene=str(task.get("group_name") or ""),
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[MaiKnock][聊天室] 旁听记忆补写重试异常：%r", exc)
+                return
+            if report.get("ok"):
+                logger.info("[MaiKnock][聊天室] 旁听记忆补写延后重试成功（%s）",
+                            str(task.get("sender_nickname") or "")[:12])
+                return
+            if "身份未登记" not in str(report.get("reason") or ""):
+                return
+        logger.info("[MaiKnock][聊天室] 旁听记忆补写：说话人身份始终未登记，放弃本条")
 
     async def _chatroom_start_error_watcher(self) -> None:
         """起错误扫描循环：把宿主的 429 等硬错误捡起来，写进共享账本。
@@ -1268,6 +1348,11 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                             self._chatroom_ledger.inflight_valve_groups, self._chatroom_bot_id
                         )
                         open_sessions = {mk_chatroom.session_id_for_group(g) for g in groups if g}
+                        # ★ 2026-12-06（用户实机翻车后重做）：这里**不再**做「旁听在途 ⇒ 强制关阀」。
+                        #   上一版查的是**所有 Bot** 的旁听单，会把本 Bot 自己该开的阀也关掉
+                        #   （跨 Bot 误伤）；而且旁听单的静默已经由 worker 在**递出后立刻关阀并核实**
+                        #   保证（见 chatroom/worker.py）⇒ 这段仲裁既多余又有害，删掉。
+                        #   收口口径回到最原始的一条：**本 Bot 有接话单在途 ⇒ 开，否则关**。
                         await valve.sweep(sessions.keys(), open_sessions)
                     except Exception as exc:  # noqa: BLE001
                         logger.warning("[聊天室] 阀门收口失败：%r", exc)
