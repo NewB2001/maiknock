@@ -1161,6 +1161,17 @@
      容器保留 pointer-events 以便悬浮显示 title 提示「请先创建房间」，只禁内部控件。 */
   #panel-members.is-disabled { cursor: not-allowed; opacity: .5; }
   #panel-members.is-disabled > * { pointer-events: none; }
+  /* ── 冻结操作（2026-12-06 用户要求）──────────────────────────────
+     「停止本轮」出现 = 这个窗口正在等 Bot 回复 ⇒ 把会写数据的入口冻住，
+     直到「停止本轮」消失。JS 负责加/删 .is-frozen，这里只管外观。
+     ⚠ 房间列表只锁「行内按钮」；房间名仍可点（要能切房间逃出冻结态）。 */
+  #panel-members.is-frozen { opacity: .45; }
+  #panel-members.is-frozen > * { pointer-events: none; }
+  #panel-members.is-frozen button { cursor: not-allowed; }
+  #roomlist li.is-current.is-frozen { opacity: .45; }
+  #roomlist li.is-current.is-frozen > button { pointer-events: none; cursor: not-allowed; }
+  button.beat-jump.is-frozen { opacity: .5; cursor: not-allowed; }
+  .maibot-button.is-frozen { opacity: .5; cursor: not-allowed; }
   /* 等待 Bot 回复：只让当前窗口的输入变灰，切换入口照常可点 */
   .script-rows.is-readonly, .script[readonly] { opacity: .5; }
 
@@ -2326,6 +2337,22 @@
     white-space: nowrap;
     cursor: default;
   }
+
+  /* ── 32. 私聊行「回复中」标记（2026-12-06） ──────────────────────
+     这一轮还在等对方回 ⇒ 行上标一个「回复中」。
+     切到别的对象时也一眼看得出「谁还在回、谁不回了」。 */
+  .peer-waiting {
+    flex: 0 0 auto;
+    align-self: center;
+    color: var(--primary);
+    font-size: 11px;
+    line-height: 1;
+    padding: 3px 6px;
+    border: 1px solid var(--primary);
+    border-radius: 999px;
+    white-space: nowrap;
+    cursor: default;
+  }
 </style>
 </head>
 <body class="maibot-page">
@@ -2628,17 +2655,19 @@
     speed: 1,
     turn: null,
     lastTurn: null,
-    privateTurn: null,
-    privateLastTurn: null,
+    // ⚠ 2026-12-06：私聊轮次状态**按「对方 × 我的角色」这一对存**——
+    //   切对象/切角色不再清空 ⇒ 切回来时「已等待 X.Xs」还在（用户要求：
+    //   「一切换聊天对象再回来，等待中就消失」）。
+    //   key = "peer_member_id::my_member_id"；每对各有 turn / lastTurn / lock / token，
+    //   不同对之间互不干扰（可以对 A 等待的同时对 B 递话）。
+    privateTurns: {},
     // ⚠️ 异常/超时后的「持续锁定」（2026-11-28 用户拍板）：
     //    意外中断（Bot 缺人/上游错误）⇒ 提示点「回到此处」重试；
     //    超时（思考慢）⇒ 提示仍是「等待中」，让用户自己查聊天流/日志。
     //    两者都**保持发送窗口禁用**，直到用户点「回到此处」截断剧情（=重试入口）。
     //    按归属存（房间 / 私聊对），不影响其他房间/角色继续发。
     turnLock: null,          // { room_id, kind: "interrupted"|"timeout", note }
-    privateTurnLock: null,   // { peer_member_id, my_member_id, kind, note }
     turnToken: 0,
-    privateTurnToken: 0,
     // 用户发图（2026-11-29）：待发送的图（顺序 = 图N）+ upload_id → 本地 data URI
     //（大图走 push_media 分片上传，本地留一份画时间线/缩略图，不依赖响应回传）
     privateAttach: [],       // [{ upload_id, dataUri, name }]
@@ -2963,11 +2992,15 @@
       composerEl.title = noStageRole ? "没可用角色" : "";
     }
     var timeMachineButton = $("time-machine-btn");
-    if (timeMachineButton) { timeMachineButton.disabled = !hasRoom; }
+    // 2026-12-06「冻结操作」：这一轮还在等 Bot 回复 ⇒ 时光机也要禁
+    //（不能只看 hasRoom，否则冻结态会被这里覆盖掉）
+    if (timeMachineButton) { timeMachineButton.disabled = !hasRoom || freezeGroup(); }
     var membersPanel = $("panel-members");
     if (membersPanel) {
       membersPanel.classList.toggle("is-disabled", !hasRoom);
-      membersPanel.title = !hasRoom ? "请先创建房间" : "";
+      membersPanel.title = !hasRoom
+        ? "请先创建房间"
+        : (freezeGroup() ? "这一轮还在等回复，停止后再操作群员。" : "");
     }
     if (!hasRoom && state.tmGroup) {
       state.tmGroup.hidden = true;
@@ -2975,6 +3008,8 @@
     }
     // 2026-12-05「时刻战备」：私聊发送窗从不可用恢复后，文本框自动就位。
     focusPrivateText();
+    // 2026-12-06「冻结操作」：窗口禁用态算完，统一再刷一遍冻结态
+    syncFreezeUi();
   }
 
   // 私聊文本框「时刻战备」（2026-12-05）：有可聊天角色 + 发送窗可用时自动获得焦点。
@@ -3082,13 +3117,68 @@
 
   // 私聊线程 = 「对方 Bot」× 「我方角色」。切角色下拉时，聊天窗口就换到对应那一对。
   function currentThread() {
-    var peerId = state.currentPeerId;
-    var myId = state.privateSpeaker;
+    return findPrivateThread(state.currentPeerId, state.privateSpeaker);
+  }
+
+  // ── 私聊轮次状态：按「对方 × 我的角色」逐对存 ─────────────────────
+  //   ★ 2026-12-06 用户要求：「一切换聊天对象再回来，等待中就消失」——
+  //     根因是切对象时把 state.privateTurn 直接置 null ⇒ 整轮状态被销毁，
+  //     切回来后前端已经没有任何东西可显示（后端其实还在回）。
+  //   现在每对私聊各存各的：turn（进行中）/ lastTurn（刚结束）/ lock（异常锁定）/
+  //   token（取消用）。不同对互不干扰 ⇒ 切走再回来，状态原样还在。
+  function privatePairKey(peerId, myRoleId) {
+    return String(peerId || "") + "::" + String(myRoleId || "");
+  }
+  function privatePairState(peerId, myRoleId) {
+    var key = privatePairKey(peerId, myRoleId);
+    if (!state.privateTurns[key]) {
+      state.privateTurns[key] = { turn: null, lastTurn: null, lock: null, token: 0 };
+    }
+    return state.privateTurns[key];
+  }
+  function currentPrivatePair() {
+    return privatePairState(state.currentPeerId, state.privateSpeaker);
+  }
+  function privatePairIsCurrent(peerId, myRoleId) {
+    return privatePairKey(peerId, myRoleId)
+      === privatePairKey(state.currentPeerId, state.privateSpeaker);
+  }
+  // 某个私聊对象（不论当前选的是哪一对）是不是还有一轮在等
+  function privatePeerIsWaiting(peerId) {
+    var id = String(peerId || "");
+    var keys = Object.keys(state.privateTurns);
+    for (var i = 0; i < keys.length; i += 1) {
+      var ps = state.privateTurns[keys[i]];
+      if (!ps || !ps.turn) { continue; }
+      if (String(ps.turn.peer_member_id || "") === id) { return true; }
+    }
+    return false;
+  }
+  // 有没有任何一对还在等（⇒ 「已等待」计时器要不要继续跑）
+  function anyPrivateTurnRunning() {
+    var keys = Object.keys(state.privateTurns);
+    for (var i = 0; i < keys.length; i += 1) {
+      var ps = state.privateTurns[keys[i]];
+      if (ps && ps.turn) { return true; }
+    }
+    return false;
+  }
+  // 某个「对方 × 我的角色」的线程（**不依赖当前选择** ⇒ 轮询切走也不串台）
+  function findPrivateThread(peerId, myRoleId) {
     for (var i = 0; i < state.privateThreads.length; i += 1) {
       var thread = state.privateThreads[i];
-      if (thread.peer_member_id === peerId && thread.my_member_id === myId) { return thread; }
+      if (thread.peer_member_id === peerId && thread.my_member_id === myRoleId) { return thread; }
     }
     return null;
+  }
+  // 某一对私聊的时间线段（按对定位 ⇒ 不受当前选择影响）
+  function privateSegmentsOf(peerId, myRoleId) {
+    var key = privatePairKey(peerId, myRoleId);
+    if (!state.privateTimeline[key]) {
+      var thread = findPrivateThread(peerId, myRoleId);
+      state.privateTimeline[key] = thread ? (thread.segments || []).map(cloneSegment) : [];
+    }
+    return state.privateTimeline[key];
   }
 
   // 切到某个私聊对象。视角（当前操作的角色）由「我的角色」面板点选决定，
@@ -3096,12 +3186,11 @@
   function switchPeer(peerId) {
     state.currentPeerId = peerId;
     state.peerPickedByUser = true;   // 用户手动接管选择 ⇒ loadPrivateThreads 不再自动跟随
-    // ★ 2026-12-04 修「本轮耗时串对象」：轮次状态属于「某一对私聊」，
-    //    切对象时必须清干净，否则空态的新对象仍显示上一个的「本轮耗时 X.Xs」。
-    state.privateTurn = null;
-    state.privateLastTurn = null;
-    state.privateTurnLock = null;
-    if (state.privateElapsedTimer) { clearInterval(state.privateElapsedTimer); state.privateElapsedTimer = null; }
+    // ★ 2026-12-06：切对象**不再清空**轮次状态。
+    //   轮次状态按「对方 × 我的角色」逐对存（privateTurns），切走只是切走，
+    //   切回来时这一对的「已等待 X.Xs」原样还在（2026-12-04 那句「切对象时清干净」
+    //   会把状态整个销毁 ⇒ 用户切回来连「对方还在不在回」都看不出来）。
+    //   计时器也不停 ⇒ 切走期间照样在跳。
     if (!allMyRoles().some(function (m) { return m.member_id === state.privateSpeaker; })) {
       state.privateSpeaker = allMyRoles().length ? allMyRoles()[0].member_id : "";
     }
@@ -3225,6 +3314,7 @@
       list.appendChild(li);
     });
     refreshUnreadBadges();
+    syncFreezeUi();   // 2026-12-06：房间行重画后重施冻结（否则行内新按钮可点）
   }
 
   // 导出（2026-12-05）：弹窗外观对齐「重置数据」确认层，保存走后端写文件。
@@ -4929,12 +5019,8 @@
 
   function segmentsOf(scope) {
     if (scope === "private") {
-      var key = (state.currentPeerId || "") + "::" + (state.privateSpeaker || "");
-      if (!state.privateTimeline[key]) {
-        var thread = currentThread();
-        state.privateTimeline[key] = thread ? (thread.segments || []).map(cloneSegment) : [];
-      }
-      return state.privateTimeline[key];
+      // 2026-12-06：按「对方 × 我的角色」这一对定位（与轮次状态同一套 key）
+      return privateSegmentsOf(state.currentPeerId, state.privateSpeaker);
     }
     if (!state.timeline[state.currentRoomId]) {
       state.timeline[state.currentRoomId] = [];
@@ -5101,7 +5187,7 @@
     // ⚠️ 点「回到此处」= 用户主动重试入口 ⇒ 清掉对应窗口的异常/超时锁定
     //    （2026-11-28 用户拍板：剧情截断重来后，才允许继续发送新消息）。
     if (scope === "group") { state.turnLock = null; }
-    else { state.privateTurnLock = null; }
+    else { currentPrivatePair().lock = null; }   // 2026-12-06：逐对存
     updateSubmitButtons();
     renderScope(scope, true);
   }
@@ -5206,7 +5292,7 @@
             if (pr && pr.stage === "real") {
               await loadPrivateThreads();
               var thP = currentThread();
-              if (thP) { await pollPrivateReal(thP, pr, ++state.privateTurnToken); }
+              if (thP) { await pollPrivateReal(thP, pr); }
             }
           } catch (error) {
             showError("让麦麦重新开口失败：" + (error && error.message ? error.message : error));
@@ -5299,7 +5385,7 @@
             if (scope === "private") {
               await loadPrivateThreads();
               var th = currentThread();
-              if (th) { await pollPrivateReal(th, nr, ++state.privateTurnToken); }
+              if (th) { await pollPrivateReal(th, nr); }
             } else {
               var rm = currentRoom();
               if (rm) { await playBeat(rm, nr); }
@@ -5329,7 +5415,7 @@
             if (scope === "private") {
               await loadPrivateThreads();
               var th2 = currentThread();
-              if (th2) { await pollPrivateReal(th2, mr, ++state.privateTurnToken); }
+              if (th2) { await pollPrivateReal(th2, mr); }
             } else {
               var rm2 = currentRoom();
               if (rm2) { await playBeat(rm2, mr); }
@@ -5408,7 +5494,7 @@
 
     var plot = document.createElement("textarea");
     plot.className = "tm-plot";
-    plot.placeholder = "一行一条剧情事件…";
+    plot.placeholder = "此处写入剧情（推荐用旁白视角）…";
     panel.appendChild(plot);
 
     var hint = document.createElement("div");
@@ -5480,7 +5566,7 @@
         await loadPrivateThreads();
         var thread = currentThread();
         if (thread) {
-          await pollPrivateReal(thread, pr, ++state.privateTurnToken);
+          await pollPrivateReal(thread, pr);
         } else {
           await loadPrivateThreads();
         }
@@ -5679,6 +5765,7 @@
       none.textContent = "无可用聊天，请先创建房间。";
       box.appendChild(none);
       restorePlayingVoices(box);
+      syncFreezeUi();   // 2026-12-06：重绘后重施冻结
       return;
     }
 
@@ -5690,6 +5777,7 @@
       box.appendChild(empty);
       renderTruncateBubble("group");   // 重绘后恢复「回到此处」确认气泡（轮询兜底会重绘）
       restorePlayingVoices(box);
+      syncFreezeUi();   // 2026-12-06：重绘后重施冻结
       return;
     }
     pruneVoidedFoldIds("group", segments);
@@ -5704,6 +5792,7 @@
     restorePlayingVoices(box);
     syncUnreadRoom(state.currentRoomId);
     refreshUnreadBadges();
+    syncFreezeUi();   // 2026-12-06：重绘后重施冻结（新画的「回到此处」要重新禁掉）
   }
 
   // 一段的 DOM：分隔线 + 这段的所有消息
@@ -6185,6 +6274,8 @@
     cancel.type = "button";
     cancel.className = "maibot-button";
     cancel.textContent = "取消";
+    // 2026-12-06「冻结操作」：冻结时「取消」仍可点（它只是收起气泡，不写数据）
+    cancel.setAttribute("data-tc-safe", "1");
     // 走 cancelTruncate()，它会**保住滚动位置**。
     // 之前这里直接调 renderScope(scope)（少了 keepScroll），
     // 结果点一下「取消」时间线就被甩到最底端 —— 看着像"点了就跳走"。
@@ -7330,6 +7421,7 @@
       box.appendChild(empty2);
       renderTruncateBubble("private");  // 同群聊：重绘后恢复确认气泡
       restorePlayingVoices(box);
+      syncFreezeUi();   // 2026-12-06：重绘后重施冻结
       return;
     }
     pruneVoidedFoldIds("private", segments);
@@ -7344,6 +7436,7 @@
     restorePlayingVoices(box);
     syncUnreadPeer(state.currentPeerId);
     refreshUnreadBadges();
+    syncFreezeUi();   // 2026-12-06：重绘后重施冻结（新画的「回到此处」要重新禁掉）
   }
 
   // 「最近和当前操作角色聊过」的时间：取该线程最后一条消息的 time（HH:MM），
@@ -7560,6 +7653,35 @@
     updateWindowDisabled();   // 麦麦Bot 列表变化后同步「聊天 + 消息编辑」窗口禁用态
     updateProactiveEntryBtn();  // 「麦麦找你」入口按钮跟着「有没有可用 Bot」联动
     refreshUnreadBadges();
+    syncPrivateWaitingMarks();  // 2026-12-06：刷「回复中」标记
+  }
+
+  // 私聊对象行上的「回复中」标记（2026-12-06）：
+  //   用户切到别的对象时，靠这个一眼看得出「谁还在回」。
+  //   只看 DOM，不动状态（状态在 state.privateTurns 里）。
+  function syncPrivateWaitingMarks() {
+    var rows = document.querySelectorAll("#private-peers > li");
+    for (var i = 0; i < rows.length; i += 1) {
+      var li = rows[i];
+      var peerId = li.getAttribute("data-peer-id") || "";
+      var old = li.querySelector(".peer-waiting");
+      if (privatePeerIsWaiting(peerId)) {
+        if (!old) {
+          var badge = document.createElement("span");
+          badge.className = "peer-waiting";
+          badge.textContent = "回复中";
+          badge.title = "这个 Bot 正在回复，切过去能看到等待时长";
+          var textBox = li.querySelector(".member-text");
+          if (textBox && textBox.parentNode) {
+            textBox.parentNode.insertBefore(badge, textBox.nextSibling);
+          } else {
+            li.appendChild(badge);
+          }
+        }
+      } else if (old) {
+        old.remove();
+      }
+    }
   }
 
   /* ── 提交一幕（群聊）──────────────────────────────────── */
@@ -7598,12 +7720,9 @@
     return lock && lock.room_id === state.currentRoomId ? lock : null;
   }
   function busyPrivate() {
-    var t = state.privateTurn;
-    if (t && t.peer_member_id === state.currentPeerId
-        && t.my_member_id === state.privateSpeaker) { return t; }
-    var lock = state.privateTurnLock;
-    return lock && lock.peer_member_id === state.currentPeerId
-      && lock.my_member_id === state.privateSpeaker ? lock : null;
+    // 2026-12-06：按「对方 × 我的角色」这一对取（状态逐对存，见 privateTurns）
+    var ps = currentPrivatePair();
+    return ps.turn || ps.lock || null;
   }
 
   // 「开演」「发送」在内容为空时直接禁用（不点就没提示）；
@@ -7781,6 +7900,8 @@
       beat_seq: segment.seq,
       strategy: plan.strategy,
       strategy_label: plan.strategy_label,
+      // 2026-12-06：阵型标签（并行 / 随机串行 / 随机复合）——群聊 ≥2 Bot 时显示
+      formation_label: plan.formation_label || "",
       seed: plan.seed,
       silenced: plan.silenced || [],
       ordered: (plan.plan || []).map(function (item) { return item.display_name; }),
@@ -7855,6 +7976,8 @@
       beat_seq: 0,
       strategy: plan.strategy,
       strategy_label: plan.formation_label ? ("调度：" + plan.formation_label) : "等待接话",
+      // 2026-12-06：阵型标签（并行 / 随机串行 / 随机复合）——群聊 ≥2 Bot 时显示
+      formation_label: plan.formation_label || "",
       seed: plan.seed,
       silenced: [],
       ordered: [],
@@ -8216,7 +8339,7 @@
       focusPrivateText();
       // ⚠️ 真模式：私聊已真的递进对方 Bot 的专属私聊流 ⇒ 轮询账本线程等回复。
       if (result && result.stage === "real") {
-        await pollPrivateReal(thread, result, ++state.privateTurnToken);
+        await pollPrivateReal(thread, result);
         return;
       }
       await playPrivate(thread, result);
@@ -8228,10 +8351,15 @@
   }
 
   async function playPrivate(thread, plan) {
-    var token = ++state.privateTurnToken;
+    // 2026-12-06：轮次状态逐对存 ⇒ 这一轮绑死在发起时的「对方 × 我的角色」上，
+    //   切走再回来都不串台，也不跟别的对抢 token。
+    var peerId = state.currentPeerId;
+    var myRoleId = state.privateSpeaker;
+    var ps = privatePairState(peerId, myRoleId);
+    var token = ++ps.token;
     var box = $("private-timeline");
 
-    var segments = segmentsOf("private");
+    var segments = privateSegmentsOf(peerId, myRoleId);
     var segment = {
       seq: nextSeq(segments),
       kind: "normal",
@@ -8284,26 +8412,29 @@
 
     var turn = {
       thread_id: thread.thread_id,
+      // 2026-12-06：补上归属（mock 路径原来没有 ⇒ 逐对存之后认不出是哪一对）
+      peer_member_id: peerId,
+      my_member_id: myRoleId,
       peer_name: plan.peer_name,
       seed: plan.seed,
       ordered: (plan.plan || []).map(function (item) { return item.display_name; }),
       started_at: Date.now()
     };
-    state.privateTurn = turn;
+    ps.turn = turn;
     syncStopPrivateTurnButton();
     renderPrivateTurnState();
-    state.privateElapsedTimer = setInterval(updatePrivateElapsed, 250);
+    startPrivateElapsedTimer();
 
     for (var i = 0; i < (plan.plan || []).length; i += 1) {
-      if (token !== state.privateTurnToken) { return; }
+      if (token !== ps.token) { return; }
       var item = plan.plan[i];
       var waiter = waitingRow(item.display_name);
       if (wrap && wrap.isConnected) { wrap.appendChild(waiter); }
       scrollToBottom(box);
 
       var deadline = Date.now() + item.delay_seconds * 1000 / state.speed;
-      await waitUntil(deadline, token, "private");
-      if (token !== state.privateTurnToken) { return; }
+      await waitUntil(deadline, token, "private", peerId, myRoleId);
+      if (token !== ps.token) { return; }
 
       if (waiter.parentNode) { waiter.parentNode.removeChild(waiter); }
       (item.lines || []).forEach(function (line) {
@@ -8332,7 +8463,7 @@
       scrollToBottom(box);
     }
 
-    finishPrivateTurn(token, null);
+    finishPrivateTurn(token, null, peerId, myRoleId);
   }
 
   function waitingRow(name) {
@@ -8373,11 +8504,12 @@
   // 按时间戳算，切回来时会直接补上落后的那一段。
   // scope 决定用哪个 token 判定「这一轮被取消了」——
   // 群聊用 turnToken，私聊用 privateTurnToken，两个不能混。
-  function waitUntil(deadline, token, scope) {
+  function waitUntil(deadline, token, scope, peerId, myRoleId) {
     return new Promise(function (resolve) {
       var timer = setInterval(function () {
+        // 2026-12-06：私聊的取消 token 逐对存（对 A 等待不会取消对 B 的等待）
         var alive = scope === "private"
-          ? token === state.privateTurnToken
+          ? token === privatePairState(peerId, myRoleId).token
           : token === state.turnToken;
         if (!alive) { clearInterval(timer); resolve(); return; }
         if (Date.now() >= deadline) { clearInterval(timer); resolve(); }
@@ -8428,19 +8560,142 @@
     var btn = $("stop-turn");
     if (!btn) { return; }
     btn.hidden = !turnBelongsHere(state.turn);
+    syncFreezeUi();   // 2026-12-06：按钮出现/消失 ⇒ 冻结态跟着开/关
   }
 
   // ★ 2026-12-05：私聊「停止本轮」也要认主 —— 轮次属于「某一对私聊」
   //   （peer + 我的角色），切对象/切角色后必须隐藏，别跑到别人的窗口里。
-  function privateTurnBelongsHere(turn) {
-    return !!(turn && turn.peer_member_id === state.currentPeerId
-      && turn.my_member_id === state.privateSpeaker);
-  }
-
+  // ★ 2026-12-06：轮次状态改成**逐对存**（state.privateTurns）⇒ 这里直接取
+  //   「当前这一对」的在途轮次；切走再回来时它还在，按钮也就还在。
   function syncStopPrivateTurnButton() {
     var btn = $("stop-private-turn");
     if (!btn) { return; }
-    btn.hidden = !privateTurnBelongsHere(state.privateTurn);
+    btn.hidden = !currentPrivatePair().turn;
+    syncFreezeUi();   // 2026-12-06：同上
+  }
+
+  /* ── 冻结操作（2026-12-06 用户要求）──────────────────────────────
+     「停止本轮」按钮可见 = 这个窗口正在等 Bot 回复 ⇒ 把会**写数据**的入口
+     冻住，免得用户又跑去点别的写入操作，把正在跑的这一轮搅乱、放大 bug。
+     冻结到「停止本轮」消失为止（群聊 state.turn 清空 / 私聊那一对的 turn 结束）。
+
+     判据与按钮可见性共用同一份归属判据（群聊 turnBelongsHere / 私聊逐对状态），
+     所以不会出现「按钮没了但还在冻」或「按钮在却没冻」的错位。
+
+     冻结范围（按用户原话「对应聊天窗口（房间窗口选中的房间）」）：
+       群聊这一轮在跑 ⇒ ①群聊「时光机」②群聊时间线的「回到此处」
+                          ③群员窗口（整个窗口）④房间窗口当前选中的那一行
+       私聊这一轮在跑 ⇒ ①私聊「时光机」②私聊时间线的「回到此处」
+
+     ⚠️ 房间列表的**房间名仍可点**（只锁行内的改名/导出/删除）：
+        列表必须能切房间，否则用户被锁死在当前房间出不来
+        （本文件既有原则：「列表始终可点，才能切到别的 Bot 逃离禁用态」）。 */
+  function freezeGroup() {
+    return turnBelongsHere(state.turn);
+  }
+  function freezePrivate() {
+    // 2026-12-06：逐对存 ⇒ 取「当前这一对」的在途轮次
+    return !!currentPrivatePair().turn;
+  }
+
+  // 冻结/解冻一组控件：冻结时记下它原本的 disabled 状态，解冻时原样还回去
+  //（免得把「上移」这类本来就该禁用的按钮误开）。
+  function setFrozen(els, frozen) {
+    for (var i = 0; i < els.length; i += 1) {
+      var el = els[i];
+      if (frozen) {
+        if (el.getAttribute("data-freeze-was-disabled") === null) {
+          el.setAttribute("data-freeze-was-disabled", el.disabled ? "1" : "0");
+        }
+        el.disabled = true;
+        el.classList.add("is-frozen");
+      } else {
+        var was = el.getAttribute("data-freeze-was-disabled");
+        if (was !== null) {
+          el.disabled = was === "1";
+          el.removeAttribute("data-freeze-was-disabled");
+        }
+        el.classList.remove("is-frozen");
+      }
+    }
+  }
+
+  // 时间线里的「回到此处」+ 截断确认气泡里的「抹除剧情 / 重放剧情」
+  // ⚠️ 只冻「回到此处」（.beat-jump），**不冻**置灰幕的折叠开关（.beat-fold）
+  //    —— 折叠只是本地显示切换，不是写入操作。
+  function applyFreezeToTimeline(boxId, frozen) {
+    var box = $(boxId);
+    if (!box) { return; }
+    var jumps = box.querySelectorAll("button.beat-jump:not(.beat-fold)");
+    for (var i = 0; i < jumps.length; i += 1) {
+      jumps[i].disabled = frozen;
+      jumps[i].classList.toggle("is-frozen", frozen);
+      jumps[i].title = frozen
+        ? "这一轮还在等回复，停止后再操作。"
+        : "让剧情回到这里，点击打开详情。";
+    }
+    // 「抹除剧情 / 重放剧情」是写入 ⇒ 冻；「取消」只收起气泡 ⇒ 不冻
+    var acts = box.querySelectorAll(".tc-actions button:not([data-tc-safe])");
+    for (var j = 0; j < acts.length; j += 1) {
+      acts[j].disabled = frozen;
+      acts[j].classList.toggle("is-frozen", frozen);
+    }
+  }
+
+  // 冻结态总开关：所有「停止本轮」出现/消失的路径都会走到这里。
+  function syncFreezeUi() {
+    var groupFrozen = freezeGroup();
+    var privateFrozen = freezePrivate();
+
+    // ① 时光机（窗口级）：禁按钮；面板正好开着就收掉（生成剧情也是写入操作）
+    var tmGroup = $("time-machine-btn");
+    if (tmGroup) {
+      tmGroup.disabled = groupFrozen || !currentRoom();
+      tmGroup.classList.toggle("is-frozen", groupFrozen);
+      tmGroup.title = groupFrozen
+        ? "这一轮还在等 Bot 回复，停止后再用时光机。"
+        : "用旁白推动剧情，可指定时间。";
+    }
+    var tmPrivate = $("time-machine-private-btn");
+    if (tmPrivate) {
+      tmPrivate.disabled = privateFrozen;
+      tmPrivate.classList.toggle("is-frozen", privateFrozen);
+      tmPrivate.title = privateFrozen
+        ? "这一轮还在等对方回复，停止后再用时光机。"
+        : (peerInGroup(state.currentPeerId)
+          ? "该Bot已加入群聊，剧情时间由群聊统一控制"
+          : "用旁白推动剧情，可指定时间。");
+    }
+    if (state.tmOpen === "group" && groupFrozen) { closeTimeMachine(); }
+    else if (state.tmOpen === "private" && privateFrozen) { closeTimeMachine(); }
+
+    // ② 时间线里的「回到此处」（含截断气泡里的抹除/重放）
+    applyFreezeToTimeline("timeline", groupFrozen);
+    applyFreezeToTimeline("private-timeline", privateFrozen);
+
+    // ③ 群员窗口（整个窗口）
+    var members = $("panel-members");
+    if (members) {
+      members.classList.toggle("is-frozen", groupFrozen);
+      setFrozen(members.querySelectorAll("button, input, select, textarea"), groupFrozen);
+      if (groupFrozen) {
+        members.title = "这一轮还在等回复，停止后再操作群员。";
+      } else if (!currentRoom()) {
+        members.title = "请先创建房间";
+      } else {
+        members.title = "";
+      }
+    }
+
+    // ④ 房间窗口当前选中的那一行（只锁行内写入按钮，房间名仍可点 ⇒ 还能切房间）
+    var list = $("roomlist");
+    if (list) {
+      var currentRow = list.querySelector("li.is-current");
+      if (currentRow) {
+        currentRow.classList.toggle("is-frozen", groupFrozen);
+        setFrozen(currentRow.querySelectorAll("button, input"), groupFrozen);
+      }
+    }
   }
 
   function finishTurn(token, note) {
@@ -8471,7 +8726,11 @@
     var box = $("timeline");
     var waiting = box.querySelectorAll(".kind-waiting");
     for (var i = 0; i < waiting.length; i += 1) { waiting[i].remove(); }
-    if (state.turn) { state.lastTurn = state.turn; }
+    if (state.turn) {
+      // 2026-12-06：手动停止 ⇒ 耗时在停止那一刻定格（同上）
+      state.turn.final_elapsed = (Date.now() - state.turn.started_at) * state.speed / 1000;
+      state.lastTurn = state.turn;
+    }
     state.turn = null;
     syncStopTurnButton();
     renderTurnState("本轮已手动停止。");
@@ -8488,13 +8747,26 @@
     box.innerHTML = "";
     state.elapsedNode = null;
     if (turn) {
-      // ⚠️ 2026-12-02 用户拍板：群聊状态条连「策略」也不显示（单 Bot 时
-      //    随机阵型恒为并行，显示它只会误导；效果与串行相同）。
-      //    strategy_label / seed / 顺序仍完整存在 plan 与账本 turn 表里，
-      //    排障照样能查，只是不占界面。
-      //    「沉默」项保留：FR-09 要求沉默只在调试面板体现，不进时间线。
-      state.elapsedNode = addState(box, "已等待",
-        (turn.final_elapsed !== undefined ? turn.final_elapsed : 0).toFixed(1) + "s");
+      // ★ 2026-12-06 用户要求：**房间里有 2 个及以上 Bot 时**把接话策略显示回来。
+      //   2026-12-02 撤掉它的理由是「单 Bot 时随机阵型恒为并行，显示只会误导」——
+      //   那个判断对 1 个 Bot 依然成立，但对 2 个 Bot 不成立：
+      //   2 人时是「并行 50% / 随机串行 50%」（见 chatroom/formation.py），
+      //   阵型真的会影响接话效果 ⇒ 必须让人看得见。
+      //   1 个 Bot 时仍旧不显示（维持 2026-12-02 的口径）。
+      var _botCount = botMembers().length;
+      if (_botCount >= 2) {
+        var _strategyText = turn.formation_label
+          ? ("调度：" + turn.formation_label)
+          : (turn.strategy_label || "");
+        if (_strategyText) { addState(box, "策略", _strategyText); }
+      }
+      // 「沉默」项保留：FR-09 要求沉默只在调试面板体现，不进时间线。
+      // ★ 2026-12-06：等待中按墙上时钟现算（原来写死 0 ⇒ 切回房间先闪一下 0.0s）
+      var _gDone = turn.final_elapsed !== undefined;
+      var _gSecs = _gDone
+        ? turn.final_elapsed
+        : (Date.now() - turn.started_at) * state.speed / 1000;
+      state.elapsedNode = addState(box, "已等待", _gSecs.toFixed(1) + "s");
       if (turn.silenced && turn.silenced.length) {
         addState(box, "沉默（不进时间线）", turn.silenced.join("、"));
       }
@@ -8527,26 +8799,35 @@
 
   // ⚠️ 真模式私聊：台词已递进对方 Bot 的专属私聊流，回复由她异步产生
   //    ⇒ 轮询账本线程直到出现回复（清私有缓存让 segmentsOf 从最新 thread.segments 重建）。
-  async function pollPrivateReal(thread, plan, token) {
-    state.privateTurn = {
-      peer_member_id: state.currentPeerId,
-      my_member_id: state.privateSpeaker,
+  // ★ 2026-12-06：轮询**绑死在发起时的那一对**（peer × 我的角色）——
+  //    原来它读的是「当前选择」的线程，用户切走期间就去看别人的线程了 ⇒
+  //    轮到别人的旧回复就把这一轮误判成结束。现在按对读，切走也只看自己那条。
+  async function pollPrivateReal(thread, plan) {
+    var peerId = state.currentPeerId;
+    var myRoleId = state.privateSpeaker;
+    var ps = privatePairState(peerId, myRoleId);
+    var token = ++ps.token;
+    ps.turn = {
+      peer_member_id: peerId,
+      my_member_id: myRoleId,
       started_at: Date.now(),
       index: 0,
       real: true
     };
     syncStopPrivateTurnButton();
     renderPrivateTurnState();   // 等待中只显示「已等待 X.Xs」（用户拍板 2026-11-27）
-    state.privateElapsedTimer = setInterval(updatePrivateElapsed, 250);
+    startPrivateElapsedTimer();
     updateSubmitButtons();   // 开始等 ⇒ 锁住这一对的发送框
     // ⚠️ **封顶 300 秒**（原 160 秒）+ **2 秒一轮**（原 3 秒）：理由同群聊 pollRealBeat ——
     //    宿主回复链路（planner+回复器）实测 60~120 秒很常见，160s 封顶会让
     //    迟到的回复不再自动出现。回显延迟 = 采集器(≤2s) + 本轮询(≤2s) ≈ 4 秒内。
     var deadline = Date.now() + 300000 / Math.max(state.speed || 1, 0.1);
-    while (token === state.privateTurnToken && Date.now() < deadline) {
+    while (token === ps.token && Date.now() < deadline) {
       state.privateTimeline = {};          // 清缓存 ⇒ 下次 segmentsOf 重建
       await loadPrivateThreads();
-      var segs = segmentsOf("private");
+      // 2026-12-06：读**发起时那一对**的线程（不是「当前选择」的那一对）⇒
+      //   用户切走期间也不会把别人的旧回复当成这一轮的回复。
+      var segs = privateSegmentsOf(peerId, myRoleId);
       var last = segs.length ? segs[segs.length - 1] : null;
       // ⚠️ 只把「真正的角色台词」当回复：排除 F2 种子消息（插件投的中性占位，
       //    collector 通常已跳过它，这里再兜一道，避免它提前收尾）。
@@ -8562,31 +8843,36 @@
     }
     // ⚠️ 300s 封顶：没收到真回复 ⇒ 中断/超时（用户拍板 2026-11-28）
     //    不再无脑报「已结束」——那会让用户在 Bot 缺人时误以为聊完了。
-    if (token === state.privateTurnToken && !hasRealReply) {
+    if (token === ps.token && !hasRealReply) {
       var _pAbort = hadUpstreamError();
-      state.privateTurnLock = {
-        peer_member_id: state.currentPeerId,
-        my_member_id: state.privateSpeaker,
+      ps.lock = {
+        peer_member_id: peerId,
+        my_member_id: myRoleId,
         kind: _pAbort ? "interrupted" : "timeout",
         note: _pAbort ? privateAbortNote() : privateTimeoutNote()
       };
-      finishPrivateTurn(token, state.privateTurnLock.note);
+      finishPrivateTurn(token, ps.lock.note, peerId, myRoleId);
     } else {
-      state.privateTurnLock = null;
-      finishPrivateTurn(token, token === state.privateTurnToken ? "本轮接话已结束，可以开始发送新消息。" : null);
+      ps.lock = null;
+      finishPrivateTurn(token,
+        token === ps.token ? "本轮接话已结束，可以开始发送新消息。" : null,
+        peerId, myRoleId);
     }
   }
 
-  function finishPrivateTurn(token, note) {
-    if (token !== state.privateTurnToken) { return; }
+  function finishPrivateTurn(token, note, peerId, myRoleId) {
+    // 2026-12-06：逐对收尾（状态存哪一对就收哪一对 ⇒ 别的对不受影响）
+    var ps = privatePairState(peerId, myRoleId);
+    if (token !== ps.token) { return; }
     // 2026-12-05：用户已切到别的对象 ⇒ 别把这一对的收尾结论写到别人窗口
-    var here = privateTurnBelongsHere(state.privateTurn);
-    if (state.privateTurn) {
-      state.privateTurn.final_elapsed = (Date.now() - state.privateTurn.started_at) * state.speed / 1000;
-      state.privateLastTurn = state.privateTurn;
+    var here = privatePairIsCurrent(peerId, myRoleId);
+    if (ps.turn) {
+      ps.turn.final_elapsed = (Date.now() - ps.turn.started_at) * state.speed / 1000;
+      ps.lastTurn = ps.turn;
     }
-    state.privateTurn = null;
-    if (state.privateElapsedTimer) { clearInterval(state.privateElapsedTimer); state.privateElapsedTimer = null; }
+    ps.turn = null;
+    // 2026-12-06：还有别的对在等 ⇒ 计时器别停（切走的那对照样在跳）
+    if (!anyPrivateTurnRunning()) { stopPrivateElapsedTimer(); }
     syncStopPrivateTurnButton();
     renderPrivateTurnState(here ? (note || "本轮接话已结束，可以开始发送新消息。") : null);
     renderPrivatePeers(); // 刚聊过，把对方排到最上面
@@ -8594,14 +8880,21 @@
   }
 
   function stopPrivateTurn() {
-    if (!state.privateTurn) { return; }
-    state.privateTurnToken += 1;
-    if (state.privateElapsedTimer) { clearInterval(state.privateElapsedTimer); state.privateElapsedTimer = null; }
+    // 2026-12-06：只停「当前这一对」的在途轮次（逐对存）
+    var ps = currentPrivatePair();
+    if (!ps.turn) { return; }
+    ps.token += 1;
     var box = $("private-timeline");
     var waiting = box.querySelectorAll(".kind-waiting");
     for (var i = 0; i < waiting.length; i += 1) { waiting[i].remove(); }
-    if (state.privateTurn) { state.privateLastTurn = state.privateTurn; }
-    state.privateTurn = null;
+    if (ps.turn) {
+      // 2026-12-06：手动停止 ⇒ 耗时在停止那一刻定格
+      //（不定格的话，切回来会看到「已等待」又从墙上时钟接着跳）
+      ps.turn.final_elapsed = (Date.now() - ps.turn.started_at) * state.speed / 1000;
+      ps.lastTurn = ps.turn;
+    }
+    ps.turn = null;
+    if (!anyPrivateTurnRunning()) { stopPrivateElapsedTimer(); }
     syncStopPrivateTurnButton();
     renderPrivateTurnState("本轮已手动停止。");
     updateSubmitButtons();   // 手动停止 ⇒ 解锁这一对
@@ -8609,10 +8902,15 @@
 
   function renderPrivateTurnState(note) {
     var box = $("private-turnstate");
-    var turn = state.privateTurn || state.privateLastTurn;
-    // 2026-12-05：轮次不属于当前这一对 ⇒ 不画它的耗时，也别弹它的收尾 note
-    if (turn && !privateTurnBelongsHere(turn)) { turn = null; }
-    if (!turn && !note) { box.hidden = true; state.privateElapsedNode = null; return; }
+    // 2026-12-06：取「当前这一对」的状态（逐对存 ⇒ 切走再回来原样还在）
+    var ps = currentPrivatePair();
+    var turn = ps.turn || ps.lastTurn;
+    if (!turn && !note) {
+      box.hidden = true;
+      state.privateElapsedNode = null;
+      syncPrivateWaitingMarks();
+      return;
+    }
     box.hidden = false;
     box.innerHTML = "";
     state.privateElapsedNode = null;
@@ -8622,16 +8920,18 @@
       //    seed 与对方仍完整存在账本里，排障能查，只是不占界面。
       // ⚠️ 结束态（有 final_elapsed）改叫「本轮耗时」——都结束了还写「已等待」会误导
       //    （2026-11-28 用户拍板）；等待中才叫「已等待」。
+      // ★ 2026-12-06：等待中**按墙上时钟现算**（原来写死 0 ⇒ 切回来先闪一下 0.0s）
       var _done = turn.final_elapsed !== undefined;
+      var _secs = _done
+        ? turn.final_elapsed
+        : (Date.now() - turn.started_at) * state.speed / 1000;
       state.privateElapsedNode = addState(box, _done ? "本轮耗时" : "已等待",
-        (_done ? turn.final_elapsed : 0).toFixed(1) + "s");
+        _secs.toFixed(1) + "s");
     }
     // ⚠️ 锁定期间无参重绘（切角色/重载）也要把提示留在状态条上
     var shownNote = note;
-    if (!shownNote && state.privateTurnLock
-        && state.privateTurnLock.peer_member_id === state.currentPeerId
-        && state.privateTurnLock.my_member_id === state.privateSpeaker) {
-      shownNote = state.privateTurnLock.note;
+    if (!shownNote && ps.lock) {
+      shownNote = ps.lock.note;
     }
     if (shownNote) {
       // 收尾结论用独立的 note 节点（不叫「说明」，跟群聊状态条一致）
@@ -8640,12 +8940,27 @@
       noteNode.textContent = shownNote;
       box.appendChild(noteNode);
     }
+    syncPrivateWaitingMarks();
   }
 
   function updatePrivateElapsed() {
-    if (!state.privateElapsedNode || !state.privateTurn) { return; }
-    var scaled = (Date.now() - state.privateTurn.started_at) * state.speed / 1000;
+    // 2026-12-06：只刷「当前这一对」的计时节点（切走的那对不显示，但计时继续在跑）
+    var ps = currentPrivatePair();
+    if (!state.privateElapsedNode || !ps.turn) { return; }
+    var scaled = (Date.now() - ps.turn.started_at) * state.speed / 1000;
     state.privateElapsedNode.textContent = scaled.toFixed(1) + "s";
+  }
+
+  // 「已等待」计时器：只要还有任何一对在等就一直跑 ⇒ 切走再回来时长是准的
+  function startPrivateElapsedTimer() {
+    if (state.privateElapsedTimer) { return; }
+    state.privateElapsedTimer = setInterval(updatePrivateElapsed, 250);
+  }
+  function stopPrivateElapsedTimer() {
+    if (state.privateElapsedTimer) {
+      clearInterval(state.privateElapsedTimer);
+      state.privateElapsedTimer = null;
+    }
   }
 
   function addState(box, key, value) {
@@ -8928,7 +9243,9 @@
         }
       } catch (error) { /* 群聊时间线 */ }
       try {
-        if (!state.privateTurn) { await loadPrivateThreads(); }
+        // 2026-12-06：逐对存 ⇒ 判据改成「有没有任何一对还在等」
+        //（原口径：全局只有一个 privateTurn 槽，非空就不重复拉）
+        if (!anyPrivateTurnRunning()) { await loadPrivateThreads(); }
       } catch (error) { /* 私聊线程 */ }
     } finally {
       backgroundRefreshBusy = false;
@@ -10323,6 +10640,8 @@
           room_id: activeTurn.room_id || state.currentRoomId,
           turn_id: activeTurn.turn_id,
           strategy_label: activeTurn.label || "等待接话",
+          // 2026-12-06：后端存的是「调度：<阵型>」⇒ 剥掉前缀留阵型本身
+          formation_label: String(activeTurn.label || "").replace(/^调度：/, ""),
           started_at: activeTurn.started_ms,
           expected: activeTurn.expected_bots || [],   // 收尾要按「本轮该回的 Bot」全员到齐判定
           segment_id: activeTurn.segment_id || "",
