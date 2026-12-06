@@ -818,7 +818,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                     # 503 时等 2/4/8 秒重试，不直连写库（会被宿主快照覆盖）。
                     await svc.sync_sharing_group(retry_on_not_ready=3)
                     # 启动后记录基线签名，并起轮询：其他 Bot 改共享账本时本 Bot 自动跟上。
-                    self._chatroom_sg_sig = self._chatroom_sg_members_signature()
+                    self._chatroom_sg_sig = await self._chatroom_sg_members_signature()
                     if self._chatroom_sg_poll_task is None:
                         self._chatroom_sg_poll_task = asyncio.create_task(
                             self._chatroom_sg_poll_loop()
@@ -828,8 +828,14 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             except Exception as exc:  # noqa: BLE001
                 logger.warning("[MaiKnock][聊天室][自动建流/相通组] 启动补齐失败：%r", exc)
 
-    def _chatroom_sg_members_signature(self) -> Optional[tuple]:
-        """共享账本里「角色账号 + 房间 id」的稳定签名（只读内存缓存，零 IO）。"""
+    async def _chatroom_sg_members_signature(self) -> Optional[tuple]:
+        """共享账本里「角色账号 + 房间 id」的稳定签名。
+
+        ⚠️ **房间部分必须读账本实时快照**，不能用本进程内存态 ``svc._rooms``：
+        别的进程删了房间时，本进程内存里还留着 ⇒ 签名不变 ⇒ 永远不会触发同步
+        ⇒ 本 Bot 的相通组里会一直留着已删会话（``member_ids`` 只收宿主已存在的
+        session_id，留着就是坏成员）。
+        """
         svc = self._svc()
         if svc is None:
             return None
@@ -839,8 +845,11 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 for m in svc._member_pool()
                 if str((m or {}).get("kind") or "") == "user_role"
             ))
+            snapshot = await svc._room_snapshot()
+            if not snapshot:
+                snapshot = svc._rooms_snapshot_fallback()
             rooms = tuple(sorted(
-                str((r or {}).get("room_id") or "") for r in svc._rooms
+                str((r or {}).get("room_id") or "") for r in snapshot
             ))
             return roles, rooms
         except Exception as exc:  # noqa: BLE001
@@ -857,12 +866,32 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         while True:
             try:
                 await asyncio.sleep(10.0)
-                sg_sig = self._chatroom_sg_members_signature()
+                sg_sig = await self._chatroom_sg_members_signature()
                 if sg_sig is None or sg_sig == self._chatroom_sg_sig:
                     continue
                 svc = self._svc()
                 if svc is None:
                     continue
+                # ⚠️ 组件调用正在进行（写操作在飞）⇒ 本轮跳过：
+                #    restore_state 会用账本覆盖内存态，别在写操作中间插一脚。
+                if int(getattr(self, "_chatroom_api_busy", 0) or 0) > 0:
+                    continue
+                # 账本变了（别的进程改了房间/角色）⇒ 先刷新本进程内存态，
+                # 页面上的房间列表才不会一直显示已经被解散的房间。
+                try:
+                    await svc.restore_state()
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("[聊天室][相通组] 刷新内存态失败（不阻断同步）：%r", exc)
+                # ⚠️ 2026-12-06 P1「防孤儿」：**先补建聊天流，再同步相通组**。
+                #    相通组的 member_ids 只收宿主**确实存在**的 session；宿主里
+                #    还没建的流（房间刚建、群流实例未创建）会被宿主打回
+                #    409「聊天流不存在：xxx」⇒ **整次同步失败** ⇒ 本 Bot 的
+                #    相通组从此更新不了（**已删会话也去不掉**）⇒ 孤儿。
+                #    只在签名变化时走这条路，频率低（平时零开销）。
+                try:
+                    await svc.ensure_host_chat_streams()
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("[聊天室][相通组] 补建聊天流失败（可能同步不通）：%r", exc)
                 report = await svc.sync_sharing_group()
                 if report.get("ok"):
                     self._chatroom_sg_sig = sg_sig
@@ -1442,6 +1471,38 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         if cached:
             return dict(cached)
         return {}
+
+    async def _chatroom_own_line_inflight(self, session_id: str) -> bool:
+        """这个聊天流对应的房间里，**本 Bot** 有没有还没进终态的**台词单**。
+
+        ★ 2026-12-06「同一幕只说一句」（实测 bug 修复）：
+        群聊时光机**同一幕**会给同一个 Bot 两个开口触发源——
+        ① 排阵产出的**台词单**（``turn_id`` 非空）⇒ 她在正常轮里接话；
+        ② 跨 Bot 的 **/mktl hi 命令** ⇒ 命令执行时又主动开口一次。
+        ②比①晚到（命令是投给对方进程的），宿主此时已经跑完第一轮 ⇒
+        **同一幕说两遍**，而且第二遍的 reply_target 是**她自己的上一条**
+        （宿主拿最近一条消息当 target）⇒ 变成「自己回复自己」。
+
+        判据用账本 ``bot_inflight_line_in_room``（只看 ``turn_id != ''``）：
+        - 私聊 / 非房间流 ⇒ 查不到房间 ⇒ False ⇒ 主动开口照旧
+          （「麦麦找你」、用户手敲 ``/mk hi`` 一概不受影响）；
+        - 读不到账本 ⇒ False ⇒ 宁可多开口，也不让 Bot 哑掉。
+        """
+        ledger = getattr(self, "_chatroom_ledger", None)
+        bot_id = str(getattr(self, "_chatroom_bot_id", "") or "")
+        if ledger is None or not bot_id or not session_id:
+            return False
+        try:
+            sessions = await self._chatroom_room_sessions_async()
+            room_id = str((sessions or {}).get(session_id) or "")
+            if not room_id:
+                return False
+            return bool(await ledger.run(
+                ledger.bot_inflight_line_in_room, bot_id, room_id
+            ))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MaiKnock] 台词单在途核对失败（按「没有」处理）：%r", exc)
+            return False
 
     async def _chatroom_error_loop(self) -> None:
         """定期扫错误快照 → 写账本。"""
@@ -2901,6 +2962,20 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         #    跟 _cmd_timeline 同款修法：触发前投一条中性种子消息当 target。
         #    collector 按精确文本跳过它 ⇒ 不当假台词、不提前收尾。
         #    真人手敲 WebUI 私聊的旧命令（internal_account:*）不需要——命令自己就是 target。
+        # ★ 2026-12-06「同一幕只说一句」（实测 bug）：群聊时光机同一幕会给
+        #   同一个 Bot **两个开口触发源** —— 排阵的台词单（她会接话）＋
+        #   跨 Bot 的 /mktl hi 命令（命令执行时再主动开口一次）。
+        #   命令比台词单晚到（投给别的进程），宿主那会儿已经跑完第一轮 ⇒
+        #   同一幕说两遍，第二遍的 reply_target 还是**她自己的上一条**
+        #   ⇒「自己回复自己」。
+        #   ⇒ 我这个房间已经有台词单在途 ⇒ 命令只负责改时间/写设定，
+        #     **不投种子、不触发开口**（种子也是顶着 Bot 名号进聊天流的）。
+        if await self._chatroom_own_line_inflight(target):
+            logger.info(
+                "[MaiKnock] 本轮已有台词单在途 ⇒ 跳过主动开口（同一幕只说一句，stream=%s）",
+                target[:12],
+            )
+            return "触发成功！"
         if str(user_id_hint or "").startswith("user.") or str(user_id_hint or "").startswith("g1_narrator"):
             if not await self._send_text("（剧情时间已更新）", target):
                 return "触发失败：种子消息投递失败（聊天室流需要一条真实消息当回复目标）"
@@ -3446,6 +3521,18 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             #    没带提示词 ⇒ 只改时间、不开口（老行为）。
             prompt = str(narrative or "").strip()
             if prompt and stream_id:
+                # ★ 2026-12-06「同一幕只说一句」（实测 bug）：跨 Bot 的
+                #   /mktl add/back/set 带剧情正文也会触发主动开口，而同一幕
+                #   排阵已经给这个 Bot 排了台词单 ⇒ 同一幕说两遍，第二遍
+                #   还会自己回复自己。
+                #   ⇒ 已经有台词单在途 ⇒ 只改时间/写设定，不投种子、不开口。
+                #   （私聊 / 非房间流查不到台词单 ⇒ 照旧开口，行为不变。）
+                if await self._chatroom_own_line_inflight(stream_id):
+                    logger.info(
+                        "[MaiKnock] 本轮已有台词单在途 ⇒ 跳过主动开口（同一幕只说一句，stream=%s）",
+                        stream_id[:12],
+                    )
+                    return f"{action}完成。\n{desc}"
                 # ⚠️ Planner 的 reply_target_message 取自聊天历史里最后一条
                 #    「非通知 SessionBackedMessage」。聊天室投递的命令消息被宿主
                 #    标 is_command ⇒ 不被当 target ⇒ 报「没有可回复的真实消息」

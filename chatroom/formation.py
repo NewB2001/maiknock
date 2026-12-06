@@ -169,38 +169,16 @@ def pick_formation(rng: random.Random, bot_count: int = 0) -> str:
     return FORMATION_COMPOSITE
 
 
-#: 无勾选轮次里，单个 Bot「这轮不发言」的概率（2026-11-27 用户拍板 5%）
-DEFAULT_SILENCE_RATE = 0.05
-
-
-def apply_silence_roll(
-    rng: random.Random,
-    candidates: Sequence[str],
-    rate: float = DEFAULT_SILENCE_RATE,
-) -> List[str]:
-    """无勾选轮次：先挨个掷「不发言」骰子，再返回留下来的接话者。
-
-    ⚠️ 用户口径（2026-11-27）：
-    - 每个 Bot 独立按 ``rate`` 概率沉默（不递话 ⇒ 它根本没看见这轮台词）；
-    - **全军覆没则重掷**（递归重试，直到至少留一个）——绝不允许整轮没人说话；
-    - 留下来的才参与后面的三种阵型随机。
-
-    ⚠️ 重演可复现：rng 是同一 seed 建立的，重掷消耗它的序列，
-    同一 seed 必得同一结果（FR-05）。
-    """
-    items = [str(x) for x in (candidates or []) if str(x)]
-    if not items:
-        return []
-    rate = max(0.0, min(1.0, float(rate)))
-    while True:
-        kept = [m for m in items if rng.random() >= rate]
-        if kept:
-            return kept
-        # 全军覆没 ⇒ 重掷（rate=1.0 的病态输入会死循环，兜底留第一个）
-        if rate >= 1.0:
-            return [items[0]]
-
-
+# ★ 2026-12-06 用户拍板：**去掉「无勾选轮次 5% 沉默掷骰」**。
+#   原 ``apply_silence_roll`` / ``DEFAULT_SILENCE_RATE`` 已删除（别再接回去）：
+#   - 老口径（2026-11-27）：每个 Bot 独立按 5% 概率沉默 → 落选者没台词单
+#     ⇒ 退化成静默者（只读不回）。实测 2026-12-06 18:55：雏田骰值 0.0037
+#     被筛掉 ⇒ 第二幕整幕不发言，而状态条只显示阵型「并行」⇒ 看着像 bug。
+#   - 新口径：**接话者 = 点名的（有则按勾选顺序）或全部在场的**；
+#     随机的是「**怎么接**」（阵型 + 顺序 + 分波），不是「谁接」。
+#     ⇒ 无勾选轮次里**不再有静默者**，在场 Bot 全部接话。
+#   - 静默者机制本身（只读不回）**照旧**：来源只剩「被勾选之外的 Bot」
+#     （导演制点名）与「禁言的 Bot」（永久静默者）。
 def split_into_waves(rng: random.Random, speakers: Sequence[str]) -> List[List[str]]:
     """**随机复合**的分波（2026-11-28 用户重新拍板的完整算法）。
 
@@ -278,6 +256,10 @@ def plan_formation(
     formation: Optional[str] = None,
 ) -> FormationPlan:
     """规划一轮的阵型。
+
+    ★ 2026-12-06 用户拍板：**接话者 = 点名的（有则按勾选顺序）或全部在场的**；
+      随机的是「**怎么接**」（阵型 + 顺序 + 分波）⇒ 本函数**不再**自己掷骰子
+      剔除人（那套 5% 沉默掷骰已删，见上方注释）。
 
     :param seed: 随机种子（**同一个 seed 必得同一个计划**）
     :param candidates: 候选接话者（member_id）

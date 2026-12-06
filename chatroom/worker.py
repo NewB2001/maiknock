@@ -119,6 +119,31 @@ class DeliveryWorker:
     #   另有「@提及 = 强制查看，无视频率」（日志 `调度=强制查看`）⇒ 必须剥 @。
     #   阀门休眠的永久跳过已改成 30 秒节流重试（talkvalve.py）。
 
+    async def _still_in_room(self, task: Dict[str, Any]) -> bool:
+        """核对：这条单的目标房间还在不在、**我还在不在这个房间里**。
+
+        ⚠️ **退群后零投递**（2026-12-06）：别的进程把她移出房间后，本进程内存
+        里的成员名单还是旧的 ⇒ 照旧递 ⇒ 她的群聊记忆继续增长 ⇒ 这里查**账本**
+        （共享真相源）核一次。
+
+        ⚠️ **只在真实的群聊房间上校验**：私聊（``room_id`` 以 ``private_`` 开头）、
+        非房间类投递（``align_*`` 之类）一律放行，别误杀。
+        读不到账本 ⇒ 放行（宁可递也不误杀）。
+        """
+        room_id = str(task.get("room_id") or "")
+        if not room_id or room_id.startswith("private_"):
+            return True
+        try:
+            still = await self._ledger.run(
+                self._ledger.room_has_bot, room_id, self._bot_id
+            )
+        except Exception as exc:  # noqa: BLE001
+            self._log.warning("[聊天室] 核对房间成员失败（%s）：%r", room_id, exc)
+            return True
+        if still is None:
+            return True      # 不是房间类投递（房间被删时投递行本身也会被清掉）
+        return bool(still)
+
     def _has_line_inflight(self, room_id: str) -> bool:
         """本 Bot 在该房间有没有还没进终态的台词单（= 本轮要不要说话）。
 
@@ -150,22 +175,72 @@ class DeliveryWorker:
 
         ⚠️ 宿主对 **@提及是强制查看**（日志 `调度=强制查看 外部频率=1.000`），
         频率拧到 0 也拦不住 ⇒ 静默者一旦被 @ 就一定会开口。
-        ⚠️ 带 ``segments`` 的单（图片投递）不动 —— 静默单目前都不带 segments。
+
+        ★ 2026-12-06「一幕只接一次」：接话 Bot 的**其余行**现在也走静默单，
+        而且静默单**带图片**了（segments 非空）。所以这里改成：
+        **静默单一律剥**（正文 + segments 里的文字段都剥）——
+        否则静默单里残留的「@我自己」会让宿主强制查看 ⇒ 又多嘴一次。
+        台词单（turn_id 非空）带图时保持原行为不剥（它本来就要接话）。
         """
         content = str(task.get("content") or "")
-        if not content or "@" not in content or str(task.get("segments") or ""):
+        segs_raw = str(task.get("segments") or "")
+        is_silent = not str(task.get("turn_id") or "")
+        if not is_silent:
+            # 台词单：原行为 —— 带 segments 的不动；不带图的照旧剥正文
+            if not content or "@" not in content or segs_raw:
+                return task
+        elif "@" not in content and "@" not in segs_raw:
             return task
         names = self._self_names()
         if not names:
             return task
-        new = content
-        for name in names:
-            new = new.replace(f"@{name} ", f"{name} ").replace(f"@{name}", name)
-        if new == content:
+
+        def _strip(text: str) -> str:
+            out = text
+            for name in names:
+                out = out.replace(f"@{name} ", f"{name} ").replace(f"@{name}", name)
+            return out
+
+        new_content = _strip(content)
+        new_segs_raw = segs_raw
+        if is_silent and segs_raw:
+            try:
+                segs = json.loads(segs_raw)
+            except Exception:  # noqa: BLE001
+                segs = None
+            if isinstance(segs, list):
+                changed = False
+                for seg in segs:
+                    if isinstance(seg, dict) and str(seg.get("type") or "") == "text":
+                        old = str(seg.get("data") or "")
+                        new = _strip(old)
+                        if new != old:
+                            seg["data"] = new
+                            changed = True
+                if changed:
+                    new_segs_raw = json.dumps(segs, ensure_ascii=False)
+        if new_content == content and new_segs_raw == segs_raw:
             return task
         out = dict(task)
-        out["content"] = new
+        out["content"] = new_content
+        if new_segs_raw != segs_raw:
+            out["segments"] = new_segs_raw
         return out
+
+    def _strip_mentions_if_silent(self, task: Dict[str, Any]) -> Dict[str, Any]:
+        """★ 2026-12-06「堵死台词里的 @」（用户拍板）：**只有不开口的单**才剥 @ 我自己。
+
+        为什么单独包一层：``_deliver_silent`` 只管「这一幕压根不说话」的 Bot；
+        可**这一幕要开口的 Bot**，她的第二句、第三句台词（旁听单 / 先看单）是在
+        她台词单在途时投的，走的是下面 ``_send_one`` 这条普通路 ⇒ 原来不剥 ⇒
+        她第二句里手打的「@小樱」被宿主当成**强制查看** ⇒ 她又多嘴一次。
+
+        台词单（``turn_id`` 非空）**一个字不动** —— 右下角「接话顺序」勾选时
+        插件自己加的「@雏田」就写在那条正文前面，剥了「偷偷@」就没了。
+        """
+        if str(task.get("turn_id") or ""):
+            return task
+        return self._strip_self_mentions(task)
 
     async def _close_valve_for_silent(self, group_id: str) -> bool:
         """静默者投递前/后关阀并**回读核实**。True = 已核实关上。"""
@@ -316,7 +391,7 @@ class DeliveryWorker:
             return True
         for row in sees:
             did = str(row.get("delivery_id") or "")
-            if not await self._send_one(row):
+            if not await self._send_one(self._strip_mentions_if_silent(row)):
                 self._log.info(
                     "[聊天室] 先看单未递成功 ⇒ 本轮不递台词（Bot %s）：%s",
                     self._bot_id[:12], did[:40],
@@ -390,6 +465,19 @@ class DeliveryWorker:
                 cand_room = str(cand.get("room_id") or "")
                 if cand_room and self._has_line_inflight(cand_room):
                     continue
+            # ⚠️ **退群后零投递**（2026-12-06）：别的进程把她移出房间后，本进程
+            #    内存里的名单还是旧的 ⇒ 领单时必须**查账本**核一次「我还在这个
+            #    房间吗」。不在 ⇒ 这条单取消，不再递给她（她的记忆不再增长）。
+            if not await self._still_in_room(cand):
+                try:
+                    await self._ledger.run(
+                        self._ledger.cancel_delivery, cand_id, self._bot_id
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    self._log.warning(
+                        "[聊天室] 取消退群后的投递失败（%s）：%r", cand_id, exc
+                    )
+                continue
             task = cand
             is_see = cand_is_see
             break
@@ -414,7 +502,7 @@ class DeliveryWorker:
         # ⚠️ 走到这里的「只进流不接话」的单只剩一种：**有台词单在途**的先看单
         #   （静默者的已经在上面走三道闸递了）。它由后台 sweep 保证阀门开着
         #   （本 Bot 有台词单在途 ⇒ 开），这里**一条阀门指令都不发**。
-        if not await self._send_one(task):
+        if not await self._send_one(self._strip_mentions_if_silent(task)):
             return 0
         if is_see:
             await self._notify_heard(task)

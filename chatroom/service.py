@@ -16,7 +16,7 @@ import random
 import re
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from .mediaref import (
     build_image_delivery_segments,
@@ -124,11 +124,10 @@ class ChatroomService:
         # 只有最近没操作过任何角色才选前排）。iframe 沙箱没有 localStorage，
         # 跨重载只能记在共享账本的 meta 表里（提交台词时顺手写入，见 _real_submit_*）。
         self._last_used_role: str = ""
+        # 禁言（房间 × Bot）：内存态一份 —— mock 模式下共享账本是**只读**的
+        # （写事务回滚），靠它保证当次会话内生效；real 模式另存共享账本（跨进程可见）。
+        self._room_mutes: Dict[str, Set[str]] = {}
 
-        # 删房间的遮蔽旁白文案（用户拍板「先发旁白、后删除」；想改口径只动这里）
-        self._room_delete_narration: str = (
-            "（这段剧情到此为止：此前发生的事已成为过往，不必再提起。）"
-        )
         # 「私聊对象」是另一个上游名单（Bot 群员）。
         # 层级：**我的角色 / 私聊对象（上游） → 房间群员（下游）**，
         # 下游只能用上游已经有的角色。
@@ -614,8 +613,99 @@ class ChatroomService:
             return True
         return bool(mc.get("heuristic_memory_cross_chat_enabled", True))
 
-    def _host_stream_ids(self) -> List[str]:
-        """账本里所有角色/房间对应的宿主 session_id（与自动建流同口径）。"""
+    async def _room_snapshot(self) -> List[Dict[str, Any]]:
+        """**账本实时**房间快照（跨进程真相源）；读不到回退本进程内存态。
+
+        ⚠️ 内存态 ``self._rooms`` 只是本进程缓存：别的进程删了房间后，
+        本进程还留着旧房间 ⇒ 算相交集会多算、相通组会留坏成员。
+        账本是共享的，读它才是"此刻到底有哪些房间"。
+        """
+        ledger = self._ledger()
+        if ledger is None:
+            return []
+        try:
+            rows = await ledger.run(ledger.list_rooms_with_members)
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[聊天室][房间快照] 读账本失败，回退本进程内存态：%r", exc)
+            return []
+        return list(rows or [])
+
+    def _rooms_snapshot_fallback(self) -> List[Dict[str, Any]]:
+        """账本不可用时的兜底快照：拿本进程内存态拼一份同结构的。"""
+        pool = self._member_map()
+        out: List[Dict[str, Any]] = []
+        for room in self._rooms or []:
+            bots = []
+            for member_id in (room.get("member_ids") or []):
+                member = pool.get(str(member_id)) or {}
+                if str(member.get("kind") or "") != "bot":
+                    continue
+                bots.append({
+                    "member_id": str(member_id),
+                    "display_name": str(member.get("display_name") or ""),
+                    "bot_id": str(member.get("bot_id") or ""),
+                })
+            out.append({
+                "room_id": str(room.get("room_id") or ""),
+                "name": str(room.get("name") or ""),
+                "bots": bots,
+            })
+        return out
+
+    @staticmethod
+    def _connected_room_ids(
+        snapshot: List[Dict[str, Any]], room_id: str,
+    ) -> List[str]:
+        """快照里的**交集连坐房间**（传递闭包，只认共有 Bot）；含源房间。
+
+        ⚠️ 口径与 ``_rooms_connected_to`` 完全一致（BFS、传递闭包、
+        **共有「我的角色」不算连通、没有 Bot 的房间不参与连通**），
+        区别只是数据来源：这里吃账本实时快照，不吃本进程内存态。
+
+        返回 room_id 列表，源房间排第一个。
+        """
+        rooms = {
+            str(r.get("room_id") or ""): r
+            for r in (snapshot or [])
+            if str(r.get("room_id") or "")
+        }
+        source = rooms.get(str(room_id or ""))
+        if source is None:
+            return []
+
+        def bots_of(room: Dict[str, Any]) -> set:
+            return {
+                str(b.get("member_id") or "")
+                for b in (room.get("bots") or [])
+                if str(b.get("member_id") or "")
+            }
+
+        source_bots = bots_of(source)
+        if not source_bots:
+            # 没有 Bot 的房间不参与连通 ⇒ 它自己一个，也不牵连别人。
+            return [str(room_id)]
+        seen = {str(room_id)}
+        order = [str(room_id)]
+        queue = [source]
+        while queue:
+            cur = queue.pop(0)
+            cur_bots = bots_of(cur)
+            for rid, room in rooms.items():
+                if rid in seen:
+                    continue
+                if bots_of(room) & cur_bots:
+                    seen.add(rid)
+                    order.append(rid)
+                    queue.append(room)
+        return order
+
+    async def _host_stream_ids(self) -> List[str]:
+        """账本里所有角色/房间对应的宿主 session_id（与自动建流同口径）。
+
+        ⚠️ **房间部分读账本实时快照**，不用本进程内存态 ``self._rooms``：
+        别的进程删了房间时，本进程内存里还留着 ⇒ 相通组会把已删会话当成员
+        留着（``member_ids`` 只收宿主已存在的 session_id，留着就是坏成员）。
+        """
         ids: List[str] = []
         for member in self._member_pool():
             if str(member.get("kind") or "") != "user_role":
@@ -625,8 +715,10 @@ class ChatroomService:
                 ids.append(session_id_for_private(
                     account, str(member.get("platform") or DEFAULT_PLATFORM)
                 ))
-        for room in self._rooms:
-            ids.append(session_id_for_group(virtual_group_id(str(room.get("room_id") or ""))))
+        for room in await self._room_snapshot():
+            room_id = str(room.get("room_id") or "")
+            if room_id:
+                ids.append(session_id_for_group(virtual_group_id(room_id)))
         return ids
 
     async def sync_sharing_group(self, retry_on_not_ready: int = 0) -> Dict[str, Any]:
@@ -656,7 +748,7 @@ class ChatroomService:
             manager = SharingGroupManager(workspace, bot_id)
             # 网络请求放线程池，别阻塞事件循环
             import asyncio
-            members = self._host_stream_ids()
+            members = await self._host_stream_ids()
             report = await asyncio.to_thread(manager.sync, members)
             attempts = max(0, min(int(retry_on_not_ready), 3))
             for round_no in range(attempts):
@@ -822,7 +914,7 @@ class ChatroomService:
 
     # ---- 状态持久化（重载不丢房间与群员）--------------------------------
 
-    async def restore_state(self) -> bool:
+    async def restore_state(self, strict: bool = False) -> bool:
         """从账本恢复房间/群员/名单。
 
         ⚠️ **为什么必须做**：插件每次被宿主重载（改 .py、配置变更、崩溃重启）
@@ -831,13 +923,24 @@ class ChatroomService:
 
         账本里还没有 ⇒ 把当前的出厂假数据**迁进去**（第一次 real 模式时的快照）。
         返回 True = 从账本恢复了；False = 用出厂数据并已写入账本。
+
+        ★ 2026-12-06 方案 A「写前先刷新」：``strict=True`` 专给**要落盘之前**的
+        刷新用 —— 读账本**失败就抛异常**、内存一个字节都不动，让调用方中止本次
+        操作。默认 ``strict=False`` 保持既有行为（读失败按「账本为空」处理）。
+
+        ⚠️ **为什么必须分开**：``_alread`` 把异常吞成 None ⇒「读失败」和「账本
+        从没存过」混成同一条路 ⇒ 会把内存房间清空 ⇒ 紧接着 persist_state 就是把
+        **空表**写回账本（房间 / 角色 / 群员全没）。所以写前刷新绝不能用它。
         """
         # 2026-12-01 改：mock 也读真实账本（房间/角色继承 real），只是账本只读、
         # 写不落盘。这样页面能测到真实数据，切回 real 又是同一份，不再串台。
         ledger = self._ledger()
         if ledger is None:
             return False
-        state = await self._alread(ledger.load_state)
+        if strict:
+            state = await ledger.run(ledger.load_state)   # 读失败 ⇒ 抛出去
+        else:
+            state = await self._alread(ledger.load_state)
         self._state_restored = True   # 防止「未恢复的出厂内存态」被写操作落库
         if not state:
             # 账本为空就不带出厂演示房间（演示房间只属于老的纯 mock 模式）。
@@ -891,6 +994,9 @@ class ChatroomService:
                     1 for m in self._members.values()
                     if m.get("kind") == "user_role" and str(m.get("account") or "").startswith("user.custom")
                 ))
+            # 禁言状态挂到房间上（前端据此显示禁言态）；禁言本体在账本里，
+            # 不进 room 表（save_state 只写固定字段）。
+            await self._apply_mutes_to_rooms()
             return True
         # ⚠️ 第一次写账本（迁移）必须在「按真实名单清理完假 Bot」**之后**做
         #    —— 否则账本里会存下一份带假 Bot 的出厂数据。
@@ -925,6 +1031,25 @@ class ChatroomService:
             )
         except Exception:  # noqa: BLE001
             return
+
+    async def refresh_before_write(self) -> None:
+        """★ 2026-12-06 方案 A「写前先刷新」：要动内存并落盘之前，先对齐账本。
+
+        **为什么**：落盘是**整份覆盖**（``save_state`` 先清表、再按内存整张插回）。
+        本进程的内存只是账本的一份缓存 —— 别的进程刚做的改动（把某个 Bot 移出
+        房间、新建「我的角色」）如果还没进本进程缓存，本进程一落盘就把它们**盖掉**：
+        群员复活、别的进程新建的角色消失。房间删除有墓碑挡着，群员和角色没有。
+
+        动手前先读一遍账本 ⇒ 落盘内容 = 账本最新 + 本次改动 ⇒ 不会覆盖别人。
+
+        ⚠️ 读失败**抛异常**、内存不动（见 ``restore_state(strict=True)``）——
+        调用方必须中止本次操作，不许接着写。
+        ⚠️ 演示模式（mock）跳过：演示账本只读（写不落盘）且按 Bot 隔离，本来就没有
+        跨进程覆盖问题；反过来刷新会把沙箱里刚做的改动回退掉。
+        """
+        if await self._data_source() != "real":
+            return
+        await self.restore_state(strict=True)
 
     # ---- 真实名单（real 模式）-------------------------------------------
 
@@ -1288,6 +1413,64 @@ class ChatroomService:
     async def _room_bot_members(self, room: Dict[str, Any]) -> List[Dict[str, Any]]:
         """某个房间里的麦麦 Bot（本轮接话的候选范围）。"""
         return [member for member in await self._room_members(room) if member["kind"] == "bot"]
+
+    async def _room_bot_members_live(self, room: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """房间里**当前**的 Bot 成员（读共享账本实时成员表 ⇒ 跨进程正确）。
+
+        ⚠️ **为什么不能只用内存名单**：``room.member_ids`` 只是**本进程缓存** ——
+        别的进程把她移出房间后，本进程还留着 ⇒ 照旧给她投递 ⇒ 她的群聊记忆
+        继续增长（用户实测撞到）。账本是共享真相源，读它才是"此刻谁在房里"。
+
+        读不到账本 ⇒ 回退内存名单；读到了就**以账本为准**（它能否决陈旧内存态）。
+        """
+        room_id = str((room or {}).get("room_id") or "")
+        ledger = self._ledger()
+        if not room_id or ledger is None:
+            return await self._room_bot_members(room)
+        try:
+            live_ids = await self._alread(ledger.list_room_member_ids, room_id)
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[聊天室][实时名单] 读账本失败（room=%s）：%r", room_id, exc)
+            return await self._room_bot_members(room)
+        if live_ids is None:
+            return await self._room_bot_members(room)   # 房间不在账本里（罕见）⇒ 回退
+        # 与本进程内存名单**取交集**：账本能**否决**内存（别的进程把她移出房间 ⇒
+        # 立刻不投递），但不会引入本进程根本不认识的人（保持既有行为、不误伤）。
+        mem_ids = {str(m or "") for m in (room.get("member_ids") or [])}
+        live_ids = [mid for mid in live_ids if str(mid) in mem_ids]
+        pool = self._member_map()
+        out: List[Dict[str, Any]] = []
+        for mid in live_ids:
+            member = pool.get(str(mid))
+            if not member:
+                continue          # 本进程没登记这个成员（别的进程加的）⇒ 保守跳过
+            if str(member.get("kind") or "") != "bot":
+                continue
+            out.append(await self._resolve_member(member))
+        return out
+
+    async def _room_bot_member_ids_live(self, room: Dict[str, Any]) -> List[str]:
+        """房间里**当前**的 Bot member_id（实时名单；口径同 _room_bot_members_live）。"""
+        room_id = str((room or {}).get("room_id") or "")
+        ledger = self._ledger()
+        if not room_id or ledger is None:
+            return self._room_bot_member_ids(room)
+        try:
+            live_ids = await self._alread(ledger.list_room_member_ids, room_id)
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[聊天室][实时名单] 读账本失败（room=%s）：%r", room_id, exc)
+            return self._room_bot_member_ids(room)
+        if live_ids is None:
+            return self._room_bot_member_ids(room)
+        mem_ids = {str(m or "") for m in (room.get("member_ids") or [])}
+        live_ids = [mid for mid in live_ids if str(mid) in mem_ids]
+        pool = self._member_map()
+        out: List[str] = []
+        for mid in live_ids:
+            member = pool.get(str(mid)) or {}
+            if str(member.get("kind") or "") == "bot":
+                out.append(str(mid))
+        return out
 
     @staticmethod
     def _parse_script(script: str) -> List[Dict[str, str]]:
@@ -1763,6 +1946,10 @@ class ChatroomService:
 
         ⚠️ 「我的角色」（我自建的）不受影响 —— 那是用户自己的角色，不归宿主管。
         """
+        # ★ 2026-12-06 方案 A：本方法在成员池有变动时会**整份落盘**（见下方 stale）。
+        #    落盘前先把内存对齐账本 —— 否则别的进程刚移出房间的群员会被本进程过期的
+        #    内存盖回去（群员复活 / 别的进程新建的角色消失）。
+        await self.refresh_before_write()
         roster = await self._real_roster()
         if not roster:
             return
@@ -1785,6 +1972,11 @@ class ChatroomService:
             (member_id, str(pool[member_id].get("bot_id") or ""))
             for member_id in stale
         ]
+        # ★ 2026-12-06：名单结构变动就落盘，不再只盯 stale。
+        #    新建 Bot 只会「增成员 + 补 peer_order」、没有 stale，旧条件
+        #    永远不落盘 ⇒ member 表没有这行 ⇒ 私聊时光机查不到 peer、
+        #    账本清理器又把她的发言当孤儿反复清掉（实测新 Bot「测试」）。
+        changed = bool(stale)
         for member_id in stale:
             pool.pop(member_id, None)
             self._peer_order = [item for item in self._peer_order if item != member_id]
@@ -1896,6 +2088,8 @@ class ChatroomService:
                 "editable": False,
                 "custom": True,
             }
+            if existing is None:
+                changed = True
             member.update(
                 {
                     "display_name": profile.get("display_name") or entry["bot_name"],
@@ -1917,18 +2111,21 @@ class ChatroomService:
             #    顺序表与真实名单保持一致：新来的追加到末尾，已有的保持原顺序。
             if member_id not in self._peer_order:
                 self._peer_order.append(member_id)
+                changed = True
 
-        # ★ 2026-12-04 修「重建 Bot 后陈旧成员死灰复燃」：
+        # ★ 2026-12-04 修「重建 Bot 后陈旧成员死灰复燃」；
+        #   ★ 2026-12-06 扩到「新建 Bot 也要落盘」：
         #    上面 ① 摘死 ID / ② 建新成员只改了内存 pool；若本次调用来自 query
-        #    （不走 api.py 的写后 persist_state），账本 member 表仍留着旧 ID，
-        #    下次 restore_state 又读回来 ⇒ 私聊对象 member_id 解析到已删 Bot，
-        #    私聊时光机把命令投给错的 Bot（实测：重建 Bot2 后对 Bot2 set 却改了 Bot1）。
-        #    成员池有变动就立即落盘，保证账本与真实 roster 一致。
-        if stale:
+        #    （不走 api.py 的写后 persist_state），账本 member 表仍留着旧 ID /
+        #    缺着新 ID —— 旧 ID 死灰复燃（时光机投错 Bot），新 ID 永久缺席
+        #    （时光机报「私聊对象不可用」+ 清理器把她的发言当孤儿清掉）。
+        #    名单结构有变动就立即落盘，保证账本与真实 roster 一致；
+        #    稳态（只有 status 等字段刷新）仍不写，避免读路径反复抢锁。
+        if changed:
             try:
                 await self.persist_state()
             except Exception as exc:  # noqa: BLE001
-                _log.warning("[聊天室] 陈旧 Bot 成员清理后落盘失败：%r", exc)
+                _log.warning("[聊天室] 真实名单变动后落盘失败：%r", exc)
 
     # ── 按 Bot 清理数据（2026-11-30）────────────────────────────────────
     # 用户口径：「Bot 清理之后就回到它没进入过聊天室的状态」。
@@ -2532,6 +2729,16 @@ class ChatroomService:
         if member_id not in member_ids:
             return {"ok": False, "error": "该群员不在这个房间里"}
         member_ids.remove(member_id)
+        # ⚠️ 退群 ⇒ 这条禁言记录跟着消失（铁律 8：群员删除解除禁言）。
+        #    这**不是**"自动解除"：成员关系没了，禁言本就没有意义。
+        ledger = self._ledger()
+        if ledger is not None:
+            try:
+                await ledger.run(ledger.clear_room_mutes, str(room_id), str(member_id))
+            except Exception as exc:  # noqa: BLE001
+                _log.warning("[聊天室] 清退群成员的禁言记录失败：%r", exc)
+        self._room_mutes.get(str(room_id), set()).discard(str(member_id))
+        await self._apply_mutes_to_rooms()
         pool = [await self._resolve_member(item) for item in self._member_pool()]
         return {"ok": True, "rooms": self._rooms, "member_pool": pool, "changed_id": member_id}
 
@@ -2581,58 +2788,168 @@ class ChatroomService:
             "changed_id": new_member_id,
         }
 
-    async def shell_delete_room(self, room_id: str) -> Dict[str, Any]:
-        """删掉一个房间；有过剧情内容才发遮蔽旁白，再物理删除数据。
+    # ---- 禁言（房间 × Bot）→ 永久静默者 --------------------------------
 
-        - 允许删到零；删除即永远消失，房间自己的剧情数据物理删除。
-        - 空房间从未产生聊天内容时不发旁白，避免删除动作本身在 Bot 聊天流里
-          创建一个用户从未开始过的群聊会话。
-        - 有过内容时，仍先给在场 Bot 入队遮蔽旁白，再删除剧情；旁白投递保留到
-          递出终态后由回读循环清走。
+    async def _muted_member_ids(self, room_id: str) -> set:
+        """这个房间里被禁言的 Bot（**账本实时** ⇒ 跨进程可见）。
+
+        ⚠️ 必须读账本，不能只读进程内存：禁言是「房间 × Bot」的共享状态，
+        别的 Bot 进程也要知道（它可能负责排候选 / 投台词单）。
+        内存态那一份是**补充**（mock 模式账本只读时靠它生效）。
         """
+        room_id = str(room_id or "")
+        if not room_id:
+            return set()
+        ids = set(self._room_mutes.get(room_id) or ())
+        ledger = self._ledger()
+        if ledger is None:
+            return ids
+        try:
+            rows = await self._alread(ledger.list_muted_member_ids, room_id)
+            ids |= {str(x) for x in (rows or []) if str(x)}
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[聊天室][禁言] 读禁言名单失败（room=%s）：%r", room_id, exc)
+        return ids
+
+    async def _apply_mutes_to_rooms(self) -> None:
+        """把禁言名单挂到内存态房间上（前端据此显示禁言态）。"""
+        ledger = self._ledger()
+        mutes: Dict[str, Set[str]] = {
+            rid: set(mids) for rid, mids in (self._room_mutes or {}).items()
+        }
+        if ledger is not None:
+            try:
+                for row in (await self._alread(ledger.list_room_mutes) or []):
+                    rid = str(row.get("room_id") or "")
+                    mid = str(row.get("member_id") or "")
+                    if rid and mid:
+                        mutes.setdefault(rid, set()).add(mid)
+            except Exception as exc:  # noqa: BLE001
+                _log.warning("[聊天室][禁言] 读禁言表失败：%r", exc)
+        for room in self._rooms or []:
+            rid = str(room.get("room_id") or "")
+            room["muted_member_ids"] = sorted(mutes.get(rid, set()))
+
+    async def shell_set_room_mute(
+        self, room_id: str, member_id: str, muted: bool = True,
+    ) -> Dict[str, Any]:
+        """给房间里的某只 Bot **禁言 / 解除禁言**。
+
+        语义 = **永久静默者**（只读不回）：她看得见所有人说的话、记忆照常补写，
+        但绝不开口。实现方式是**不给她生成台词单** ⇒ 她本轮没有台词单在途 ⇒
+        自动落进现成的静默者只读通道（旁听单 / 看全单 / 补投单），
+        **不另造机制**。
+
+        ⚠️ 禁言**只对群聊房间里的 Bot**：「我的角色」（用户本人）、私聊窗口、
+        「麦麦找你」都不受影响。开关**纯手动**，没有任何自动逻辑。
+        """
+        room_id = str(room_id or "")
+        member_id = str(member_id or "")
         room = self._room_by_id(room_id)
         if room is None:
             return {"ok": False, "error": f"房间不存在：{room_id}"}
+        member = (self._member_map() or {}).get(member_id) or {}
+        if not member:
+            return {"ok": False, "error": f"群员不存在：{member_id}"}
+        if str(member.get("kind") or "") != "bot":
+            return {"ok": False, "error": "只能禁言麦麦 Bot（不是「我的角色」）"}
+        if member_id not in (room.get("member_ids") or []):
+            return {"ok": False, "error": "这个 Bot 不在这个房间里"}
         ledger = self._ledger()
+        if ledger is None:
+            return {"ok": False, "error": "共享账本没开，无法记录禁言"}
+        try:
+            await ledger.run(ledger.set_room_mute, room_id, member_id, bool(muted))
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": f"记录禁言失败：{exc}"}
+        # 内存态同步：mock 模式下共享账本是**只读**的（写事务回滚），
+        # 靠它保证当次会话内禁言照样生效（跟退群等操作在 mock 下的做法一致）。
+        mutes = self._room_mutes.setdefault(room_id, set())
+        if muted:
+            mutes.add(member_id)
+        else:
+            mutes.discard(member_id)
+        await self._apply_mutes_to_rooms()
+        return {
+            "ok": True,
+            "rooms": self._rooms,
+            "room_id": room_id,
+            "member_id": member_id,
+            "muted": bool(muted),
+        }
+
+    async def shell_preview_delete_room(self, room_id: str) -> Dict[str, Any]:
+        """删房间前的**预演**：将被解散的房间 + 每个房间对应的 Bot。
+
+        口径：源房间 + 所有交集连坐房间（传递闭包，**只认共有 Bot**），
+        按**账本实时快照**算（跨进程真相源，见 ``_room_snapshot``）。
+
+        返回：``{"ok": True, "group_size": n, "rooms": [{"room_id", "name", "bots": [...]}]}``
+        """
+        room_id = str(room_id or "")
+        snapshot = await self._room_snapshot()
+        if not snapshot:
+            snapshot = self._rooms_snapshot_fallback()
+        group_ids = self._connected_room_ids(snapshot, room_id)
+        if not group_ids:
+            return {"ok": False, "error": f"房间不存在：{room_id}"}
+        by_id = {str(r.get("room_id") or ""): r for r in snapshot}
+        rooms: List[Dict[str, Any]] = []
+        for rid in group_ids:
+            room = by_id.get(rid) or {}
+            rooms.append({
+                "room_id": rid,
+                "name": str(room.get("name") or rid),
+                "bots": [
+                    {
+                        "member_id": str(b.get("member_id") or ""),
+                        "display_name": str(b.get("display_name") or ""),
+                        "bot_id": str(b.get("bot_id") or ""),
+                    }
+                    for b in (room.get("bots") or [])
+                ],
+            })
+        return {"ok": True, "group_size": len(rooms), "rooms": rooms}
+
+    async def shell_delete_room(self, room_id: str) -> Dict[str, Any]:
+        """**解散房间组**：源房间 + 所有交集连坐房间（传递闭包，只认共有 Bot）。
+
+        业务语义 = 现实里的"解散群聊"（群员只是没房间聊天了，不必遗忘房间里的故事）：
+
+        - **只删聊天流**：账本房间数据、宿主会话、页面聊天记录、该房间日程 / 冷却键。
+          房间没了，**所有 Bot 宿主里这个房间的群流都要删**——含**中途退群、
+          现在已不在房里的 Bot**（她们已经没机会回去，不删就成孤儿数据）。
+        - **不删任何 Bot 的记忆**、**不动剧情时间**、**不动私聊**。
+        - **不发遮蔽旁白**、**不备份**。
+        """
+        room_id = str(room_id or "")
+        snapshot = await self._room_snapshot()
+        if not snapshot:
+            snapshot = self._rooms_snapshot_fallback()
+        group_ids = self._connected_room_ids(snapshot, room_id)
+        if not group_ids:
+            return {"ok": False, "error": f"房间不存在：{room_id}"}
+        by_id = {str(r.get("room_id") or ""): r for r in snapshot}
+        ledger = self._ledger()
+
+        # 每个房间一条宿主群流（session_id 由 room_id 纯函数派生）。
+        sids = [session_id_for_group(virtual_group_id(rid)) for rid in group_ids]
+
         narration_sent = 0
         purged: Dict[str, int] = {}
-        # 三份报告必须在 real 分支**之外**初始化（2026-12-01 修复）：
-        # mock 模式不进真模式分支，原实现下面 return 时读未定义变量 ⇒
-        # 删房间直接 UnboundLocalError，页面一直报「删除失败」。
+        # 报告必须在 real 分支**之外**初始化（2026-12-01 修复：mock 分支
+        # 下 return 时读未定义变量 ⇒ 删房间直接 UnboundLocalError）。
         host_report: Dict[str, Any] = {"ok": True, "skipped": True}
         memory_report: Dict[str, Any] = {"ok": True, "skipped": True}
         timeline_report: Dict[str, Any] = {"ok": True, "skipped": True}
         schedule_report: Dict[str, Any] = {"ok": True, "skipped": True}
-        if await self._data_source() == "real" and ledger is not None:
-            # 只查一行就够：避免把大型聊天记录读进服务层；作废内容也算发生过剧情，
-            # 因为它们仍代表这个房间曾经真实开过聊。
-            def _room_has_chat_history() -> bool:
-                with ledger.read() as conn:
-                    return conn.execute(
-                        "SELECT 1 FROM message WHERE room_id = ? LIMIT 1",
-                        (room_id,),
-                    ).fetchone() is not None
-
-            try:
-                has_chat_history = await ledger.run(_room_has_chat_history)
-            except Exception as exc:  # noqa: BLE001
-                return {"ok": False, "error": f"检查房间聊天记录失败（房间未删）：{exc}"}
-
-            bots = await self._room_bot_members(room) if has_chat_history else []
-
-            # ── ①-a 清宿主的会话 + Bot 的会话记忆（2026-12-04 修）──
-            # 原实现只删账本 + 发旁白 ⇒ Bot 的 a-memorix 里这个虚拟群的摘要还在，
-            # 下次聊天她还会提起老房间剧情（用户实测撞到）。
-            # ★ 2026-12-04 修「删房间留一堆旧聊天流」：清理**不再看 has_chat_history**——
-            #   ensure_host_chat_streams() 在启动/每次写操作后给所有房间（含空房间）
-            #   建宿主流，空房间不清理就成孤儿（宿主左侧「群聊webui_vi... 暂无消息」）。
-            #   has_chat_history 只留给下面的「发遮蔽旁白」判断。
-            # bot_ids 改成所有在册 Bot（跟删「我的角色」同款）：房间流可能散落在
-            # 别的 Bot 库里，只删在场 Bot 会漏。
-            # 顺序依旧「API 先删+清内存 → 直连补删」，反了会被宿主 300 秒写回覆盖。
-            sid = session_id_for_group(virtual_group_id(room_id))
+        if await self._data_source() == "real":
             workspace = self._workspace()
             if workspace is not None:
+                # ── ① 清宿主聊天流（所有在册 Bot 都删这条群流）──
+                # bot_ids 改成所有在册 Bot（跟删「我的角色」同款）：房间流可能散落在
+                # 别的 Bot 库里，只删在场 Bot 会漏（含中途退群、已不在房里的 Bot）。
+                # 顺序依旧「API 先删+清内存 → 直连补删」，反了会被宿主 300 秒写回覆盖。
                 from .hostinfo import bot_working_dir, read_bots
                 all_bots = read_bots(Path(workspace))
                 bot_dirs = [
@@ -2640,46 +2957,45 @@ class ChatroomService:
                     for b in all_bots
                 ] or [Path(workspace)]
 
-                def _forget_room() -> Dict[str, Any]:
+                def _forget_rooms() -> Dict[str, Any]:
+                    """解散房间组：清宿主群流 + 死账本 + 日程（**不碰记忆**）。"""
                     return {
+                        # ② 宿主群流：所有在册 Bot 都删（含中途退群的 Bot）。
                         "host": self._delete_host_sessions_with_fallback(
-                            workspace=Path(workspace), sessions=[sid],
+                            workspace=Path(workspace), sessions=list(sids),
                             bot_ids=[str(b.get("bot_id") or "") for b in all_bots],
                             bot_dirs=bot_dirs,
                         ),
-                        "memory": cleanup_mod.purge_session_memory(
-                            bot_dirs=bot_dirs, sessions=[sid]
-                        ),
-                        # ③ 按流隔离的时间线账本随房间一起删（防孤儿，2026-11-30）：
-                        #    宿主会话没了，tl_<会话>.json 留着就是死账本。
+                        # ⚠️ **不删记忆**：房间删除 = 解散群聊，"不必遗忘房间里的故事"。
+                        #    （原实现在这里调 purge_session_memory 真删了会话摘要，已去掉。）
+                        # ③ 按流隔离的时间线死账本随房间一起清（tl_<会话>.json）；
+                        #    **不动她那份整条时间**（tl_self.json）。
                         "timeline": cleanup_mod.forget_timelines(
-                            bot_dirs=bot_dirs, sessions=[sid]
+                            bot_dirs=bot_dirs, sessions=list(sids)
                         ),
-                        # ④ 桌宠日程 JSON 随房间会话一起删（含孤儿；2026-12-04）
+                        # ④ 桌宠日程 JSON 随房间会话一起删（含孤儿）
+                        #    ⚠️ backup_dir 传 None：删房间**不备份**（铁律 5）。
                         "schedules": cleanup_mod.forget_schedules(
-                            bot_dirs=bot_dirs, sessions=[sid],
+                            bot_dirs=bot_dirs, sessions=list(sids),
                             live_sessions=sorted(cleanup_mod.live_sessions_from_sources(
                                 default_ledger_path(Path(workspace)), bot_dirs
                             )),
-                            backup_dir=cleanup_mod.make_backup_dir(Path(workspace)) / "schedules",
+                            backup_dir=None,
                         ),
                     }
 
                 try:
-                    reports = await ledger.run(_forget_room) if ledger is not None else _forget_room()
+                    reports = await ledger.run(_forget_rooms) if ledger is not None else _forget_rooms()
                     host_report = reports["host"]
-                    memory_report = reports["memory"]
                     timeline_report = reports.get("timeline") or {"ok": True, "skipped": True}
                     schedule_report = reports.get("schedules") or {"ok": True, "skipped": True}
                     host_report["skipped"] = False
-                    memory_report["skipped"] = False
-                    if (not host_report.get("ok") or not memory_report.get("ok")
-                            or not timeline_report.get("ok") or not schedule_report.get("ok")):
-                        errors = ((host_report.get("errors") or []) + (memory_report.get("errors") or [])
-                                  + (timeline_report.get("errors") or [])
+                    if (not host_report.get("ok") or not timeline_report.get("ok")
+                            or not schedule_report.get("ok")):
+                        errors = ((host_report.get("errors") or []) + (timeline_report.get("errors") or [])
                                   + (schedule_report.get("errors") or []))
-                        _log.error("[聊天室] 删房间「%s」的宿主记忆清理失败：%s",
-                                   room.get("name"), "；".join(str(e) for e in errors)[:500])
+                        _log.error("[聊天室] 解散房间组「%s」的清理失败：%s",
+                                   room_id, "；".join(str(e) for e in errors)[:500])
                         # 失败不静默：写进前端提示栏；但不阻断房间删除
                         try:
                             import uuid
@@ -2687,7 +3003,7 @@ class ChatroomService:
                                 "report_id": f"room_forget_{uuid.uuid4().hex[:16]}",
                                 "bot_id": str(getattr(self._plugin, "_chatroom_bot_id", "") or ""),
                                 "kind": "room_forget_failed",
-                                "task": "删房间时清理宿主记忆",
+                                "task": "解散房间组时清理宿主聊天流",
                                 "message": "；".join(str(e) for e in errors)[:500],
                                 "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
                             })
@@ -2695,68 +3011,68 @@ class ChatroomService:
                             pass
                 except Exception as exc:  # noqa: BLE001
                     host_report = {"ok": False, "skipped": False, "errors": [str(exc)]}
-                    memory_report = {"ok": False, "skipped": False, "errors": [str(exc)]}
+                    timeline_report = {"ok": False, "skipped": False, "errors": [str(exc)]}
                     schedule_report = {"ok": False, "skipped": False, "errors": [str(exc)]}
-                    _log.exception("[聊天室] 删房间时清理宿主记忆异常")
+                    _log.exception("[聊天室] 解散房间组时清理宿主聊天流异常")
 
-                # ③-b runtime_state 里按会话记的「上次主动开口」冷却键随房间一起清
-                #     （防孤儿，2026-11-30 用户指出；失败只告警，不挡房间删除）
+                # ⑤ runtime_state 里按会话记的「上次主动开口」冷却键随房间一起清
+                #    （防孤儿；失败只告警，不挡房间删除）
                 try:
-                    self._plugin.prune_runtime_sessions([sid])
+                    self._plugin.prune_runtime_sessions(list(sids))
                 except Exception as exc:  # noqa: BLE001
-                    _log.warning("[聊天室] 清理 runtime_state 会话键失败（room=%s）：%r", room_id, exc)
+                    _log.warning("[聊天室] 清理 runtime_state 会话键失败（rooms=%s）：%r",
+                                 ",".join(group_ids), exc)
 
-            if bots:
-                # ── ① 只有房间确实聊过，才给所有在场 Bot 入队遮蔽旁白 ──
-                segment_id = f"seg_del_{int(time.time() * 1000)}"
-                narrator_member = dict(NARRATOR)
-                group_id = virtual_group_id(room_id)
-                group_name = str(room.get("name") or "")
-                farewell_text = self._room_delete_narration
-
-                def _enqueue_farewell() -> int:
-                    """所有账本写集中在一个同步函数里，由 ledger.run 挪到线程。"""
-                    seq = ledger.next_delivery_seq()
-                    queued = 0
-                    for bot in bots:
-                        ledger.enqueue_delivery(
-                            delivery_id=f"{segment_id}_d{seq}",
-                            target_bot_id=str(bot.get("bot_id") or ""),
-                            content=farewell_text,
-                            room_id=room_id,
-                            segment_id=segment_id,
-                            sender_member_id=str(narrator_member["member_id"]),
-                            sender_platform=str(narrator_member.get("platform") or "webui"),
-                            sender_account=str(narrator_member.get("account") or "g1_narrator"),
-                            sender_nickname=str(narrator_member["display_name"]),
-                            group_id=group_id,
-                            group_name=group_name,
-                            seq=seq,
-                            # 遮蔽旁白同剧情旁白：不建轮次、不分波
-                            turn_id="",
-                            wave=0,
-                        )
-                        seq += 1
-                        queued += 1
-                    return queued
-
-                try:
-                    narration_sent = await ledger.run(_enqueue_farewell)
-                except Exception as exc:  # noqa: BLE001
-                    return {"ok": False, "error": f"发遮蔽旁白失败（房间未删）：{exc}"}
-            # ── ② 后物理删房间数据（空房不会因此向宿主群流发消息）──
+            # ── ② 后物理删房间数据（组内每个房间都删）──
+            #    ⚠️ **不发遮蔽旁白**（铁律 4）：删房间就是解散群聊，不需要"告别"。
             try:
-                purged = await ledger.run(ledger.delete_room_data, room_id)
+                for rid in group_ids:
+                    one = await ledger.run(ledger.delete_room_data, rid) if ledger is not None else {}
+                    for key, val in (one or {}).items():
+                        purged[key] = int(purged.get(key) or 0) + int(val or 0)
             except Exception as exc:  # noqa: BLE001
                 return {"ok": False, "error": f"删除房间数据失败：{exc}"}
-        self._rooms = [item for item in self._rooms if item["room_id"] != room_id]
+            # ③ 记墓碑：挡住别的进程用**陈旧内存态**把已解散的房间写回来
+            #    （save_state 是覆盖式写，不记墓碑就会出现"页面还在、聊天流没了"的幽灵房间）。
+            try:
+                if ledger is not None:
+                    await ledger.run(ledger.mark_rooms_deleted, group_ids)
+            except Exception as exc:  # noqa: BLE001
+                _log.warning("[聊天室] 写解散房间墓碑失败（rooms=%s）：%r",
+                             ",".join(group_ids), exc)
+        # 本进程内存态：被解散的房间（含相交房间）全部移除
+        group_set = set(group_ids)
+        for rid in group_ids:
+            self._room_mutes.pop(rid, None)
+        self._rooms = [
+            item for item in self._rooms
+            if str(item.get("room_id") or "") not in group_set
+        ]
+        deleted_rooms = [
+            {
+                "room_id": rid,
+                "name": str((by_id.get(rid) or {}).get("name") or rid),
+                "bots": [
+                    {
+                        "member_id": str(b.get("member_id") or ""),
+                        "display_name": str(b.get("display_name") or ""),
+                        "bot_id": str(b.get("bot_id") or ""),
+                    }
+                    for b in ((by_id.get(rid) or {}).get("bots") or [])
+                ],
+            }
+            for rid in group_ids
+        ]
         return {
             "ok": True,
             "rooms": self._rooms,
-            "deleted": room,
+            "deleted": deleted_rooms[0] if deleted_rooms else None,
+            "deleted_rooms": deleted_rooms,
+            "group_size": len(deleted_rooms),
             "narration_sent": narration_sent,
             "purged": purged,
             "host_session_deleted": host_report,
+            # ⚠️ 恒为 skipped：房间删除**不删记忆**（"不必遗忘房间里的故事"）。
             "memory_purged": memory_report,
             "timeline_forgotten": timeline_report,
             "schedules_forgotten": schedule_report,
@@ -3435,7 +3751,7 @@ class ChatroomService:
         # ★ 2026-12-05 P0-3：受影响 Bot = 源房间 Bot ∪ 连坐房间 Bot，**不看宿主**。
         #   口径与群聊时光机（P0-1）完全一致 —— 宿主 Bot 哪怕根本不在这些房间里，
         #   也不许被扫幕 / 拨表针 / 删记忆（那会污染她的时间线和记忆）。
-        bots = await self._room_bot_members(room) if room is not None else []
+        bots = await self._room_bot_members_live(room) if room is not None else []
         affected_bids: List[str] = []
         seen_bids = set()
         # 每只 Bot 记「它被找到的那个房间」⇒ 跨 Bot 投递要有合法的房间/群上下文
@@ -3448,7 +3764,7 @@ class ChatroomService:
                 bot_room[_bid] = room or {}
         related_rooms = self._rooms_connected_to(str(room_id))
         for linked_room in related_rooms:
-            for mid in self._room_bot_member_ids(linked_room):
+            for mid in await self._room_bot_member_ids_live(linked_room):
                 member = (self._member_map() or {}).get(mid) or {}
                 _bid = str(member.get("bot_id") or "")
                 if _bid and _bid not in seen_bids:
@@ -3557,7 +3873,7 @@ class ChatroomService:
                 linked_id = str(linked_room.get("room_id") or "")
                 linked_gid = str(linked_room.get("group_id") or "") or virtual_group_id(linked_id)
                 self._write_bot_timeline_archive(
-                    self._room_bot_member_ids(linked_room),
+                    await self._room_bot_member_ids_live(linked_room),
                     session_id_for_group(linked_gid),
                     story_ts=archive_story_ts,
                 )
@@ -4556,7 +4872,7 @@ class ChatroomService:
         为什么要共用（2026-11-27 时光机哑巴修复）：旁白原本不走建轮/开阀，
         导致 worker 判定 `turn_id` 为空 ⇒ 不开阀 ⇒ 宿主频率 0 时旁白被静默吞掉。
         用户拍板「旁白 = 我的角色发的一条消息」⇒ 接话走默认语义
-        （5% 沉默掷骰 + 阵型随机、不带 @）⇒ 两种发送必须同一套排阵代码，
+        （在场 Bot 全接话 + 阵型随机、不带 @）⇒ 两种发送必须同一套排阵代码，
         否则以后改默认语义只改了一边又会漂移。
 
         :param lines: 已解析的发言行，每项含 ``member_id`` / ``display_name`` /
@@ -4572,15 +4888,22 @@ class ChatroomService:
              种子走同一条 gateway（带 group_id）⇒ 进群聊流，不像 ctx.send.text 进私聊流。
         :returns: 排阵/建轮结果（seed / turn_id / expected_bots / waves ...）
         """
-        # ① 排阵：默认语义 = 先 5% 沉默掷骰（全中重掷）再抽阵型（50/30/20）。
+        # ① 排阵：默认语义 = **在场 Bot 全接话**，再抽阵型（怎么接）。
         #    有勾选才走导演制（指定串行 + 藏 @）—— 与剧本窗口「啥也不勾」同款。
+        #    ★ 2026-12-06 用户拍板：**去掉 5% 沉默掷骰**（原来无勾选轮次会
+        #    按 5% 概率把某个 Bot 踢出接话名单 ⇒ 她退化成静默者、整幕不说话，
+        #    而状态条只显示阵型「并行」⇒ 看着像 bug）。阵型随机仍在
+        #    ``formation.plan_formation`` 内部用同一个 seed ⇒ 可复现不变。
         seed = await self._next_turn_seed()
-        rng = random.Random(seed)
-        rand_candidates = (
-            list(member_wave_source)
-            if named_in_room
-            else formation.apply_silence_roll(rng, member_wave_source)
-        )
+        # ⚠️ **禁言的 Bot 一律不许接话**（永久静默者）：把她从点名名单和候选池
+        #    里剔掉 ⇒ 她本轮没有台词单在途 ⇒ 自动落进现成的静默者只读通道
+        #    （旁听单 / 看全单 / 补投单）：看得见、记忆照常补写、绝不开口。
+        #    这一处覆盖群聊发言 + 旁白 + 时光机开口（它们都走这套排阵）。
+        muted = await self._muted_member_ids(str(room.get("room_id") or ""))
+        if muted:
+            named_in_room = [mid for mid in named_in_room if mid not in muted]
+            member_wave_source = [mid for mid in member_wave_source if mid not in muted]
+        rand_candidates = list(member_wave_source)
         plan = formation.plan_formation(seed, rand_candidates, named_in_room)
         allowed_speakers = set(rand_candidates)
         member_wave: Dict[str, int] = {}
@@ -4685,12 +5008,30 @@ class ChatroomService:
                 #      波次/接力（turn_id 空 ⇒ collector 的波次门控拿不到 turn）。
                 for bot in bots:
                     bot_member_id = str(bot.get("member_id") or "")
-                    if bot_member_id in member_wave:
-                        continue
+                    in_wave = bot_member_id in member_wave
+                    if in_wave and index == 0:
+                        continue      # 第一行的接话者 ⇒ 留给下面第二趟的台词单
+                    # ★ 2026-12-06「一幕只接一次」：接话者的**其余行**也走旁听单
+                    #   —— 她要看全这一幕再一次性回。图片必须照发 ⇒ 静默单带 segments
+                    #   （worker 递话那层本来就认 segments，见 worker._send_one）。
+                    #   ⚠️ 本来就不接话的 Bot 保持原状**不带图**（不额外烧 token）。
+                    listen_segments = ""
+                    if in_wave:
+                        listen_pairs = line.get("image_pairs") or []
+                        if listen_pairs:
+                            listen_segments = json.dumps(
+                                build_image_delivery_segments(
+                                    body,
+                                    [data_uri_to_b64(uri) or "" for _uid, uri in listen_pairs],
+                                    start=img_starts[index],
+                                ),
+                                ensure_ascii=False,
+                            )
                     ledger.enqueue_delivery(
                         delivery_id=f"{segment_id}_listen{seq}_{bot_member_id}",
                         target_bot_id=str(bot.get("bot_id") or ""),
                         content=body,
+                        segments=listen_segments,
                         room_id=str(room["room_id"]),
                         segment_id=segment_id,
                         sender_member_id=str(line["member_id"]),
@@ -4704,22 +5045,35 @@ class ChatroomService:
                         wave=0,
                     )
                     seq += 1
+            # ★ 2026-12-06「一幕只接一次」第二趟：只给**第一行**投台词单。
+            #   ⚠️ 顺序要紧：上面第一趟已把所有旁听单投完（seq 小、先递）⇒
+            #   她被这一张台词单触发时，整幕台词都已在历史里 ⇒ 一次看全、一次回复。
+            #   ⚠️ 根因（2026-12-06 实测 21:05）：原来**每行**都给接话 Bot 一张台词单 ⇒
+            #   两张单同时在途 ⇒ 第一张回完阀门还开着（plugin.py:1384「有在途台词单就开」）
+            #   ⇒ 宿主把她自己刚发的那条当新消息 ⇒ 又跑一轮 ⇒ 同一幕说两次、白烧 token。
+            if lines:
+                first_line = lines[0]
+                first_body = (
+                    str(deliver_texts[0])
+                    if deliver_texts and len(deliver_texts) > 0
+                    else first_line["text"]
+                )
                 for bot in bots:
                     bot_member_id = str(bot.get("member_id") or "")
                     if bot_member_id not in member_wave or bot_member_id not in allowed_speakers:
                         continue
                     use_at = bool(use_mention and bot_member_id in named_in_room)
-                    content = body
+                    content = first_body
                     if use_at and mention_name_of is not None:
                         content = f"@{mention_name_of(bot_member_id)} {content}"
-                    image_pairs = line.get("image_pairs") or []
+                    image_pairs = first_line.get("image_pairs") or []
                     if image_pairs:
                         # 带图 ⇒ 合成**一条** seglist 投递（正文 + [图N] + 图，
                         # 标号接全局续号）——麦麦据此把「第 3 张图片」钉到具体哪张。
                         segs = build_image_delivery_segments(
                             content,
                             [data_uri_to_b64(uri) or "" for _uid, uri in image_pairs],
-                            start=img_starts[index],
+                            start=img_starts[0],
                         )
                         ledger.enqueue_delivery(
                             delivery_id=f"{segment_id}_d{seq}",
@@ -4728,10 +5082,10 @@ class ChatroomService:
                             segments=json.dumps(segs, ensure_ascii=False),
                             room_id=str(room["room_id"]),
                             segment_id=segment_id,
-                            sender_member_id=str(line["member_id"]),
-                            sender_platform=str(line.get("platform") or DEFAULT_PLATFORM),
-                            sender_account=str(line.get("account") or ""),
-                            sender_nickname=str(line["display_name"]),
+                            sender_member_id=str(first_line["member_id"]),
+                            sender_platform=str(first_line.get("platform") or DEFAULT_PLATFORM),
+                            sender_account=str(first_line.get("account") or ""),
+                            sender_nickname=str(first_line["display_name"]),
                             group_id=group_id,
                             group_name=str(room.get("name") or ""),
                             seq=seq,
@@ -4745,10 +5099,10 @@ class ChatroomService:
                             content=content,
                             room_id=str(room["room_id"]),
                             segment_id=segment_id,
-                            sender_member_id=str(line["member_id"]),
-                            sender_platform=str(line.get("platform") or DEFAULT_PLATFORM),
-                            sender_account=str(line.get("account") or ""),
-                            sender_nickname=str(line["display_name"]),
+                            sender_member_id=str(first_line["member_id"]),
+                            sender_platform=str(first_line.get("platform") or DEFAULT_PLATFORM),
+                            sender_account=str(first_line.get("account") or ""),
+                            sender_nickname=str(first_line["display_name"]),
                             group_id=group_id,
                             group_name=str(room.get("name") or ""),
                             seq=seq,
@@ -4825,7 +5179,9 @@ class ChatroomService:
             return {"ok": False, "error": resolved}
         if not resolved:
             return {"ok": False, "error": "这一幕还没有台词"}
-        bots = await self._room_bot_members(room)
+        # ⚠️ **实时名单**（退群后零投递）：别的进程把她移出房间后，本进程内存
+        #    名单还是旧的 ⇒ 照旧投递 ⇒ 她的群聊记忆继续增长。
+        bots = await self._room_bot_members_live(room)
         if not bots:
             return {"ok": False, "error": "这个房间里还没有麦麦 Bot，先在左边「群员」里加一个"}
         # ★ 2026-12-06：**保序**去重 —— 勾选顺序就是接话顺序（用户拍板）。
@@ -5323,6 +5679,19 @@ class ChatroomService:
             return sub, (tail if keep_narrative else "")
         return sub, tail
 
+    @staticmethod
+    def _skip_hi_command(has_line_inflight: bool, cmd_sub: str) -> bool:
+        """跨 Bot 时光机：这个命令要不要**不投**给目标 Bot。
+
+        ★ 2026-12-06「同一幕只说一句」：本轮排阵已经给该 Bot 排了台词单
+        （她会在这轮的正常轮里接话）⇒ 再投一条 "hi" 命令（纯开口）就是
+        **同一幕说两遍**，而且第二遍的 reply_target 是**她自己的上一条**
+        ⇒「自己回复自己」（实测 2026-12-06 18:52 雏田第一幕）。
+        ⇒ 有台词单在途 ⇒ 不投 hi；
+          改时间的 add/back/set **照投**（那是跨 Bot 时间同步，不该丢）。
+        """
+        return bool(has_line_inflight) and str(cmd_sub or "") == "hi"
+
     async def _real_submit_narrator(
         self,
         room_id: str,
@@ -5345,7 +5714,8 @@ class ChatroomService:
         room = self._room_by_id(room_id)
         if room is None:
             return {"ok": False, "error": f"房间不存在：{room_id}"}
-        bots = await self._room_bot_members(room)
+        # ⚠️ **实时名单**（退群后零投递）：同 _real_submit_beat。
+        bots = await self._room_bot_members_live(room)
         if not bots:
             return {"ok": False, "error": "这个房间里还没有麦麦 Bot，先加一个"}
         # 2026-12-03 用户定案：命令行入口整体取消（防误操作）。
@@ -5441,7 +5811,7 @@ class ChatroomService:
                 affected_bids.append(_bid)
         related_rooms = self._rooms_connected_to(str(room.get("room_id") or ""))
         for linked_room in related_rooms:
-            for mid in self._room_bot_member_ids(linked_room):
+            for mid in await self._room_bot_member_ids_live(linked_room):
                 member = (self._member_map() or {}).get(mid) or {}
                 _bid = str(member.get("bot_id") or "")
                 if _bid and _bid not in seen_bids:
@@ -5555,12 +5925,53 @@ class ChatroomService:
         #   把 /mktl 命令投递给它们各自执行（改自己的时间线、自己开口）。
         #   当前 Bot 已由上面的 apply_timeline_direct 直调改过，不重复投。
         #   命令执行方会自己投中性种子当 reply_target，这里只投命令本体。
+        # ⚠️ **禁言的 Bot 不许被时光机点名开口**（按**源房间**口径）。
+        muted_src = await self._muted_member_ids(str(room.get("room_id") or ""))
+        if muted_src:
+            other_bots = [
+                bot for bot in (other_bots or [])
+                if str(bot.get("member_id") or "") not in muted_src
+            ]
         if other_bots and mktl_texts:
+            # ★ 2026-12-06「同一幕只说一句」（实测 bug 修复）：
+            #   群聊时光机同一幕里，本 Bot 的台词单（排阵产出，turn_id 非空）
+            #   已经让她在正常轮里接话；跨 Bot 的 "hi" 命令又触发一次主动开口
+            #   ⇒ **同一幕说两遍**，而且第二遍的 reply_target 是**她自己的上一条**
+            #   ⇒「自己回复自己」（实测 2026-12-06 18:52 雏田第一幕）。
+            #   ⇒ 本轮已有台词单的 Bot **不投 "hi" 命令**；
+            #     改时间的 add/back/set 照投（那是跨 Bot 时间同步，不该丢）。
+            cmd_subs = [self._split_mk_for_direct(c)[0] for c in command_texts]
+            hi_idx = {i for i, s in enumerate(cmd_subs) if s == "hi"}
+            skip_hi_bots: Set[str] = set()
+            if hi_idx:
+                for bot in other_bots:
+                    bid = str(bot.get("bot_id") or "")
+                    if not bid:
+                        continue
+                    try:
+                        has_line = bool(await ledger.run(
+                            ledger.bot_inflight_line_in_room,
+                            bid, str(room.get("room_id") or ""),
+                        ))
+                    except Exception as exc:  # noqa: BLE001
+                        _log.warning("[聊天室] 查台词单在途失败（Bot %s）：%r", bid[:12], exc)
+                        has_line = False
+                    if has_line:
+                        skip_hi_bots.add(bid)
+                if skip_hi_bots:
+                    _log.info(
+                        "[聊天室] 群聊时光机：本轮已有台词单 ⇒ 不再投 hi 命令给 %d 个 Bot"
+                        "（同一幕只说一句，避免自己回复自己）",
+                        len(skip_hi_bots),
+                    )
+
             def _do_cross() -> int:
                 seq = ledger.next_delivery_seq()
                 for bot in other_bots:
                     bid = str(bot.get("bot_id") or "")
-                    for cmd_text in mktl_texts:
+                    for idx, cmd_text in enumerate(mktl_texts):
+                        if self._skip_hi_command(bid in skip_hi_bots, cmd_subs[idx]):
+                            continue
                         ledger.enqueue_delivery(
                             delivery_id=f"{segment_id}_xmktl{seq}",
                             target_bot_id=bid,
@@ -5610,7 +6021,7 @@ class ChatroomService:
                 linked_id = str(linked_room.get("room_id") or "")
                 linked_gid = str(linked_room.get("group_id") or "") or virtual_group_id(linked_id)
                 linked_name = str(linked_room.get("name") or "")
-                for mid in self._room_bot_member_ids(linked_room):
+                for mid in await self._room_bot_member_ids_live(linked_room):
                     member = (self._member_map() or {}).get(mid) or {}
                     bid = str(member.get("bot_id") or "")
                     if not bid or bid in handled:
@@ -5632,7 +6043,7 @@ class ChatroomService:
                 #   ⇒ 必须关掉本地回退，宁可不写也不能拿宿主时间顶替。
                 if archive_story_ts > 0:
                     self._write_bot_timeline_archive(
-                        self._room_bot_member_ids(linked_room),
+                        await self._room_bot_member_ids_live(linked_room),
                         session_id_for_group(linked_gid),
                         story_ts=archive_story_ts,
                     )
@@ -5739,7 +6150,9 @@ class ChatroomService:
         rng = random.Random(seed)
 
         # 接话候选 = **这个房间里的**麦麦 Bot（不是全局所有 Bot）
-        bots = await self._room_bot_members(room)
+        # ⚠️ **实时名单**（退群后零投递）：别的进程把她移出房间后，本进程内存
+        #    名单还是旧的 ⇒ 照旧投递 ⇒ 她的群聊记忆继续增长。
+        bots = await self._room_bot_members_live(room)
         bot_ids = {member["member_id"] for member in bots}
         member_map = self._member_map()
         picked = [

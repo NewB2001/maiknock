@@ -78,21 +78,50 @@ class ChatroomApiMixin:
             # persist_state 会把假房间落进 mock 库（实测串台）。写前先确保已从账本恢复。
             if not getattr(svc, "_state_restored", False):
                 await svc.restore_state()
+            if name in self._MUTATING:
+                # ★ 2026-12-06 方案 A「写前先刷新」：改动类操作**动手前**把内存对齐
+                #    账本。落盘是整份覆盖，本进程过期的内存会把别的进程刚做的改动
+                #    盖掉（群员复活 / 别的进程新建的角色消失）。
+                # ⚠️ 读账本失败 ⇒ **中止本次操作**，内存和账本都一个字节不动，
+                #    失败如实回给页面（不许接着写，否则会把空表写进账本）。
+                try:
+                    await svc.refresh_before_write()
+                except Exception as exc:  # noqa: BLE001
+                    _log.warning("[聊天室][写前刷新] 读账本失败，本次操作已中止：%r", exc)
+                    return {
+                        "ok": False,
+                        "error": "读账本失败，本次操作已中止（没有改动任何数据）：%s" % (exc,),
+                    }
             result = await getattr(svc, name)(*args, **kwargs)
             if name in self._MUTATING and isinstance(result, dict) and result.get("ok"):
                 await svc.persist_state()
+                # ⚠️ 2026-12-06 P1「失败不静默」：改动**成功**但收尾没成
+                #   （宿主聊天流补建失败 / 相通组同步失败）时，把失败**如实
+                #   带给前端**（写进结果里的 warnings），由前端写进提示栏；
+                #   插件日志照旧记一份。**不把 ok 改成 false** ——
+                #   数据本身（房间/群员/禁言）已经改成功了，失败的是收尾。
+                warnings = []
                 # 2026-12-02：改动成功后确保宿主侧有对应聊天流（跨流记忆前置件）。
                 # 只补建、不删流；失败只记日志，绝不影响本次操作的成功返回。
                 try:
                     await svc.ensure_host_chat_streams()
                 except Exception as exc:  # noqa: BLE001
                     _log.warning("[聊天室][自动建流] 变更触发失败：%r", exc)
+                    warnings.append("宿主聊天流补建失败：%s" % (exc,))
                 # 2026-12-02：流齐了再同步相通组成员（建组/更新/删成员），
                 # 失败只记日志，绝不影响本次操作成功返回。
                 try:
-                    await svc.sync_sharing_group()
+                    report = await svc.sync_sharing_group()
+                    if not report.get("ok"):
+                        detail = str(report.get("errors") or report.get("error") or "")[:200]
+                        _log.warning("[聊天室][相通组] 变更触发失败：%s", detail)
+                        warnings.append("相通组同步失败：%s" % (detail or "未知原因"))
                 except Exception as exc:  # noqa: BLE001
                     _log.warning("[聊天室][相通组] 变更触发失败：%r", exc)
+                    warnings.append("相通组同步失败：%s" % (exc,))
+                if warnings:
+                    result = dict(result)
+                    result["warnings"] = warnings
             return result
         finally:
             self._chatroom_api_busy = max(0, getattr(self, "_chatroom_api_busy", 1) - 1)
@@ -488,12 +517,32 @@ class ChatroomApiMixin:
         """本轮结束 / 手动停止时清掉快照，防止重载后冒出旧的「已等待」。"""
         return await self._svc_call("shell_clear_active_turn", turn_id)
 
-    @API("shell_delete_room", description="删除一个剧本房间（假数据）", version="1")
-    async def shell_delete_room(self, room_id: str) -> Dict[str, Any]:
-        """删掉一个房间。
+    @API("shell_preview_delete_room", description="删房间前的预演：将被解散的房间与对应 Bot", version="1")
+    async def shell_preview_delete_room(self, room_id: str) -> Dict[str, Any]:
+        """删房间是**解散整个交集房间组**（源房间 + 所有交集连坐房间）。
 
-        房间删了之后，时间线里那些发言也跟着没（房间的存档本来就是房间自己的）。
-        至少要留一个房间 —— 全删了页面就没舞台了。
+        这个接口只算范围、只读不删：前端拿它渲染确认弹窗（列出房间 +
+        每个房间对应的 Bot），用户确认后才调 ``shell_delete_room``。
+        """
+        return await self._svc_call("shell_preview_delete_room", room_id)
+
+    @API("shell_set_room_mute", description="给房间里的某只 Bot 禁言 / 解除禁言", version="1")
+    async def shell_set_room_mute(
+        self, room_id: str, member_id: str, muted: bool = True,
+    ) -> Dict[str, Any]:
+        """禁言 = **永久静默者**（只读不回）：看得见所有人说的话、记忆照常补写，
+        但绝不开口。
+
+        ⚠️ 只对**群聊房间里的 Bot**有效；「我的角色」、私聊窗口不受影响。
+        开关**纯手动**，没有任何自动逻辑。
+        """
+        return await self._svc_call("shell_set_room_mute", room_id, member_id, muted)
+
+    @API("shell_delete_room", description="解散一个剧本房间组（源房间 + 所有交集连坐房间）", version="1")
+    async def shell_delete_room(self, room_id: str) -> Dict[str, Any]:
+        """解散房间组：只删聊天流，不删记忆、不动剧情时间、不动私聊。
+
+        波及范围 = 源房间 + 所有交集连坐房间（传递闭包，只认共有 Bot）。
         """
         return await self._svc_call("shell_delete_room", room_id)
 

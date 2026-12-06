@@ -252,6 +252,17 @@ SCHEMA: Tuple[str, ...] = (
         PRIMARY KEY (room_id, member_id)
     )
     """,
+    # ── 禁言（房间 × Bot，2026-12-06）────────────────────────────────────
+    #    放**共享账本**而不是进程内存：禁言是「房间 × Bot」的共享状态，
+    #    别的 Bot 进程也要看得见（它得知道自己该闭嘴了）。
+    """
+    CREATE TABLE IF NOT EXISTS room_mute (
+        room_id   TEXT NOT NULL,
+        member_id TEXT NOT NULL,
+        muted_at  TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY (room_id, member_id)
+    )
+    """,
     # ── 段（时间线的分段单位）────────────────────────────────────────────
     """
     CREATE TABLE IF NOT EXISTS segment (
@@ -1160,6 +1171,123 @@ class ChatroomLedger:
             row = conn.execute("SELECT value FROM meta WHERE key = ?", (str(key),)).fetchone()
         return str(row["value"]) if row else ""
 
+    def list_rooms_with_members(self) -> List[Dict[str, Any]]:
+        """**实时**房间快照：房间 + 它的 Bot 成员（跨进程真相源）。
+
+        ⚠️ **为什么不能用服务层的内存态 ``self._rooms``**：那是**本进程缓存**。
+        别的进程删了房间时，本进程内存里还留着 ⇒ ① 算相交集会多算；
+        ② 相通组会把已删会话当成员留着（``member_ids`` 只收宿主已存在的
+        session_id，留着就是坏成员）。账本是共享的，这里读到的就是当下真相。
+
+        返回：``[{"room_id", "name", "bots": [{"member_id", "display_name", "bot_id"}]}]``
+        —— ``bots`` 只含 ``kind == 'bot'`` 的成员；「我的角色」不算连通依据。
+        """
+        with self.read() as conn:
+            rooms = [
+                dict(r) for r in conn.execute(
+                    "SELECT room_id, name FROM room ORDER BY created_at, room_id"
+                ).fetchall()
+            ]
+            rows = conn.execute(
+                "SELECT rm.room_id AS room_id, rm.member_id AS member_id, "
+                "       m.kind AS kind, m.display_name AS display_name, m.bot_id AS bot_id "
+                "  FROM room_member rm "
+                "  LEFT JOIN member m ON m.member_id = rm.member_id "
+                " ORDER BY rm.room_id, rm.sort_order"
+            ).fetchall()
+        grouped: Dict[str, List[Dict[str, Any]]] = {}
+        for row in rows:
+            if str(row["kind"] or "") != "bot":
+                continue
+            grouped.setdefault(str(row["room_id"]), []).append({
+                "member_id": str(row["member_id"] or ""),
+                "display_name": str(row["display_name"] or ""),
+                "bot_id": str(row["bot_id"] or ""),
+            })
+        return [
+            {
+                "room_id": str(room["room_id"] or ""),
+                "name": str(room["name"] or ""),
+                "bots": grouped.get(str(room["room_id"] or ""), []),
+            }
+            for room in rooms
+        ]
+
+    # ── 禁言（房间 × Bot）───────────────────────────────────────────────
+
+    def set_room_mute(
+        self, room_id: str, member_id: str, muted: bool = True,
+    ) -> Dict[str, Any]:
+        """给某个房间里的某个 Bot 设/解除禁言。
+
+        ⚠️ **只记状态，不做别的**：禁言的语义是「不给她生成台词单」，
+        由 service 层在排候选时剔除她 ⇒ 她自动走现成的静默者只读通道。
+        """
+        room_id = str(room_id or "").strip()
+        member_id = str(member_id or "").strip()
+        if not room_id or not member_id:
+            return {"ok": False, "error": "缺少房间或成员"}
+        with self.write() as conn:
+            if muted:
+                conn.execute(
+                    "INSERT OR REPLACE INTO room_mute(room_id, member_id, muted_at)"
+                    " VALUES (?,?,?)",
+                    (room_id, member_id, _now()),
+                )
+            else:
+                conn.execute(
+                    "DELETE FROM room_mute WHERE room_id = ? AND member_id = ?",
+                    (room_id, member_id),
+                )
+        return {"ok": True, "room_id": room_id, "member_id": member_id, "muted": bool(muted)}
+
+    def list_room_mutes(self) -> List[Dict[str, Any]]:
+        """所有禁言记录：``[{"room_id", "member_id", "muted_at"}]``（只读）。"""
+        with self.read() as conn:
+            rows = conn.execute(
+                "SELECT room_id, member_id, muted_at FROM room_mute ORDER BY room_id, member_id"
+            ).fetchall()
+        return [
+            {
+                "room_id": str(r["room_id"] or ""),
+                "member_id": str(r["member_id"] or ""),
+                "muted_at": str(r["muted_at"] or ""),
+            }
+            for r in rows
+        ]
+
+    def list_muted_member_ids(self, room_id: str) -> List[str]:
+        """某个房间里被禁言的 member_id 列表（只读）。"""
+        room_id = str(room_id or "").strip()
+        if not room_id:
+            return []
+        with self.read() as conn:
+            rows = conn.execute(
+                "SELECT member_id FROM room_mute WHERE room_id = ? ORDER BY member_id",
+                (room_id,),
+            ).fetchall()
+        return [str(r["member_id"] or "") for r in rows]
+
+    def clear_room_mutes(self, room_id: str = "", member_id: str = "") -> Dict[str, Any]:
+        """清禁言记录（房间被解散 / 群员退群时跟着清）。
+
+        ⚠️ 这**不是**"自动解除"：成员关系没了，那条禁言记录本就没有意义
+        （铁律 8：房间删除 / 群员删除都会解除禁言）。
+        """
+        with self.write() as conn:
+            if room_id and member_id:
+                cur = conn.execute(
+                    "DELETE FROM room_mute WHERE room_id = ? AND member_id = ?",
+                    (str(room_id), str(member_id)),
+                )
+            elif room_id:
+                cur = conn.execute(
+                    "DELETE FROM room_mute WHERE room_id = ?", (str(room_id),),
+                )
+            else:
+                cur = conn.execute("DELETE FROM room_mute")
+        return {"ok": True, "removed": int(cur.rowcount or 0)}
+
     # ── 房间删除（2026-11-26 用户拍板：删除即永远消失，无回收站）─────────
 
     def delete_room_data(self, room_id: str) -> Dict[str, int]:
@@ -1184,6 +1312,8 @@ class ChatroomLedger:
             )
             counts["deliveries"] = int(cur.rowcount or 0)
             cur = conn.execute("DELETE FROM room_member WHERE room_id = ?", (room_id,))
+            # 禁言记录跟着房间一起走（成员关系没了，禁言就没意义了）。
+            cur = conn.execute("DELETE FROM room_mute WHERE room_id = ?", (room_id,))
             cur = conn.execute("DELETE FROM room WHERE room_id = ?", (room_id,))
             counts["rooms"] = int(cur.rowcount or 0)
         return counts
@@ -1203,7 +1333,95 @@ class ChatroomLedger:
             )
             return int(cur.rowcount or 0)
 
+    def list_room_member_ids(self, room_id: str) -> Optional[List[str]]:
+        """某个房间里**当前**的成员 member_id（按排好的顺序）。
+
+        ⚠️ **这是「退群后零投递」的真源**：服务层的内存名单（``room.member_ids``）
+        只是**本进程缓存** —— 别的进程把她移出房间后，本进程还留着 ⇒
+        照旧给她投递 ⇒ 她的记忆继续增长。账本是共享的，这里读到的才是当下真相。
+
+        房间不存在 ⇒ 返回 ``None``（区别于「房间存在但没人」的空列表）。
+        """
+        room_id = str(room_id or "").strip()
+        if not room_id:
+            return None
+        with self.read() as conn:
+            exists = conn.execute(
+                "SELECT 1 FROM room WHERE room_id = ?", (room_id,)
+            ).fetchone()
+            if not exists:
+                return None
+            rows = conn.execute(
+                "SELECT member_id FROM room_member WHERE room_id = ? ORDER BY sort_order",
+                (room_id,),
+            ).fetchall()
+        return [str(r["member_id"] or "") for r in rows]
+
+    def list_room_bot_ids(self, room_id: str) -> Optional[List[str]]:
+        """某个房间里**当前**的 Bot 的 bot_id（接收端核对"我还在这个房间吗"用）。"""
+        room_id = str(room_id or "").strip()
+        if not room_id:
+            return None
+        with self.read() as conn:
+            exists = conn.execute(
+                "SELECT 1 FROM room WHERE room_id = ?", (room_id,)
+            ).fetchone()
+            if not exists:
+                return None
+            rows = conn.execute(
+                "SELECT m.bot_id FROM room_member rm "
+                "  JOIN member m ON m.member_id = rm.member_id "
+                " WHERE rm.room_id = ? AND m.kind = 'bot' AND m.bot_id != ''",
+                (room_id,),
+            ).fetchall()
+        return [str(r["bot_id"] or "") for r in rows]
+
+    def room_has_bot(self, room_id: str, bot_id: str) -> Optional[bool]:
+        """某个房间里现在**还有没有**这个 Bot（接收端核对"我还在这个房间吗"）。
+
+        ⚠️ 返回 ``None`` = **不是房间类投递**（房间不存在）⇒ 调用方放行。
+        """
+        room_id = str(room_id or "").strip()
+        bot_id = str(bot_id or "").strip()
+        if not room_id or not bot_id:
+            return None
+        with self.read() as conn:
+            exists = conn.execute(
+                "SELECT 1 FROM room WHERE room_id = ?", (room_id,)
+            ).fetchone()
+            if not exists:
+                return None
+            row = conn.execute(
+                "SELECT 1 FROM room_member rm "
+                "  JOIN member m ON m.member_id = rm.member_id "
+                " WHERE rm.room_id = ? AND m.bot_id = ? LIMIT 1",
+                (room_id, bot_id),
+            ).fetchone()
+        return row is not None
+
+    def cancel_delivery(self, delivery_id: str, target_bot_id: str = "") -> bool:
+        """把一条还没递出去的投递标成取消（退群后她不该再收到）。"""
+        delivery_id = str(delivery_id or "").strip()
+        if not delivery_id:
+            return False
+        with self.write() as conn:
+            if target_bot_id:
+                cur = conn.execute(
+                    "UPDATE delivery SET state = ? WHERE delivery_id = ? AND target_bot_id = ?"
+                    " AND state = ?",
+                    (DELIVERY_CANCELLED, delivery_id, str(target_bot_id), DELIVERY_PENDING),
+                )
+            else:
+                cur = conn.execute(
+                    "UPDATE delivery SET state = ? WHERE delivery_id = ? AND state = ?",
+                    (DELIVERY_CANCELLED, delivery_id, DELIVERY_PENDING),
+                )
+        return bool(cur.rowcount)
+
     # ── 上游名单（我的角色 / 私聊对象）──────────────────────────────────
+    #    ⚠️ 下面这段注释是"群员"侧的：**我的角色**是全局一份、**同一个角色可以
+    #    同时在多个房间里**（壳阶段就是 room.member_ids 的结构）⇒ 一列 room_id
+    #    表达不了 ⇒ 成员是全局登记表，房间归属另用 room_member 关联表。
 
     def list_members_of(self, list_id: str) -> List[Dict[str, Any]]:
         """按名单顺序返回成员（join 登记表）。"""
@@ -2797,23 +3015,78 @@ class ChatroomLedger:
     # ⚠️ 为什么要存：插件**每次重载都会丢内存态**（宿主改 .py 就重载）⇒
     #    用户加的 Bot、建的房间、重排的顺序全没了。
 
+    def mark_rooms_deleted(self, room_ids: Sequence[str]) -> Dict[str, Any]:
+        """记下被解散的房间（**墓碑**），挡住陈旧内存态把它们写回来。
+
+        ⚠️ **为什么需要**：``save_state`` 是覆盖式写（先 DELETE 再全量 INSERT）。
+        别的 Bot 进程的内存里还留着被解散的房间，它们一旦做写操作
+        （``persist_state``），房间就会被**复活** —— 幽灵房间：页面还在，
+        宿主聊天流已经删了。⇒ 墓碑只增不减（room_id 唯一，重建同名房间也是新 id）。
+        """
+        ids: List[str] = []
+        for rid in room_ids or []:
+            rid = str(rid or "").strip()
+            if rid and rid not in ids:
+                ids.append(rid)
+        if not ids:
+            return {"ok": True, "marked": []}
+        with self.write() as conn:
+            row = conn.execute(
+                "SELECT value FROM meta WHERE key = 'deleted_rooms'"
+            ).fetchone()
+            try:
+                current = list(json.loads(str(row["value"] or ""))) if row else []
+            except (TypeError, ValueError):
+                current = []
+            merged = list(current)
+            for rid in ids:
+                if rid not in merged:
+                    merged.append(rid)
+            merged = merged[-500:]  # 只留最近 500 条，防无限增长
+            conn.execute(
+                "INSERT OR REPLACE INTO meta(key, value) VALUES ('deleted_rooms', ?)",
+                (json.dumps(merged, ensure_ascii=False),),
+            )
+        return {"ok": True, "marked": ids}
+
     def save_state(self, state: Dict[str, Any]) -> None:
-        """把聊天室的房间/群员/名单整体写进账本（覆盖式）。"""
+        """把聊天室的房间/群员/名单整体写进账本（覆盖式）。
+
+        ⚠️ **被解散的房间不许被陈旧内存态写回来**（跨进程）：
+        账本里的房间行被物理删掉后，别的 Bot 进程的 ``self._rooms`` 还留着它；
+        那些进程一旦做写操作，覆盖式写会把房间**复活** ⇒ 用墓碑拦（见
+        ``mark_rooms_deleted``），写回时直接跳过它们。
+        """
         rooms = state.get("rooms") or []
         members = state.get("members") or []
         my_roles = state.get("my_role_order") or []
         peers = state.get("peer_order") or []
         with self.write() as conn:
-            conn.execute("DELETE FROM room_member")
+            row = conn.execute(
+                "SELECT value FROM meta WHERE key = 'deleted_rooms'"
+            ).fetchone()
+            try:
+                tombstones = set(json.loads(str(row["value"] or ""))) if row else set()
+            except (TypeError, ValueError):
+                tombstones = set()
             conn.execute("DELETE FROM member_list")
-            conn.execute("DELETE FROM room")
             conn.execute("DELETE FROM member")
             for room in rooms:
+                if str(room.get("room_id") or "") in tombstones:
+                    # 已解散的房间：陈旧内存态带来的复活请求，忽略。
+                    continue
+                # ⚠️ **只覆盖本进程自己那份房间的行**（2026-12-06，不再整表清空）：
+                #    账本是**多进程共享**的 ⇒ 整表 DELETE 会把别的进程新建的房间、
+                #    别的进程加的群员**抹掉**（跨进程丢房间 / 丢成员，
+                #    「退群后零投递」会因此误伤别人）。
+                rid = str(room.get("room_id") or "")
+                conn.execute("DELETE FROM room_member WHERE room_id = ?", (rid,))
+                conn.execute("DELETE FROM room WHERE room_id = ?", (rid,))
                 conn.execute(
                     "INSERT OR REPLACE INTO room(room_id, name, mode, group_id, created_at, config_json)"
                     " VALUES (?,?,?,?,?,?)",
                     (
-                        str(room.get("room_id") or ""),
+                        rid,
                         str(room.get("name") or ""),
                         str(room.get("mode") or "stage"),
                         str(room.get("group_id") or ""),

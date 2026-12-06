@@ -181,6 +181,35 @@
             }
           }
         },
+        "set_room_mute": {
+          "api": "shell_set_room_mute",
+          "parameters": {
+            "room_id": {
+              "type": "string",
+              "required": true,
+              "max_length": 64
+            },
+            "member_id": {
+              "type": "string",
+              "required": true,
+              "max_length": 64
+            },
+            "muted": {
+              "type": "boolean",
+              "required": true
+            }
+          }
+        },
+        "delete_room_preview": {
+          "api": "shell_preview_delete_room",
+          "parameters": {
+            "room_id": {
+              "type": "string",
+              "required": true,
+              "max_length": 64
+            }
+          }
+        },
         "delete_room": {
           "api": "shell_delete_room",
           "parameters": {
