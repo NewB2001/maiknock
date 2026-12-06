@@ -491,6 +491,11 @@
     color: var(--muted);
     margin: 10px 0 6px;
   }
+  /* 2026-12-07：「麦麦 Bot」分组标题上方加横线，跟群员标题下的横线同款 */
+  #bot-group-title {
+    border-top: 1px solid var(--border);
+    padding-top: 10px;
+  }
 
   .memberlist { list-style: none; margin: 0; padding: 0; }
 
@@ -1404,13 +1409,19 @@
     display: grid;
     /* 六列：角色 / 台词 / 插入图片 / ↑ / ↓ / ✕（2026-11-29 行带图，行挤只放图标）；
        角色列 2026-11-30 收窄 30%（92→64px）：只露三个汉字，长名省略号 + 悬浮 title 全名 */
-    grid-template-columns: 64px minmax(0, 1fr) 20px 20px 20px 20px;
+    grid-template-columns: 64px minmax(0, 1fr) 76px 20px 20px 20px;
     gap: 4px;
     align-items: center;
   }
 
   .script-row .icon-btn { padding: 3px 2px; font-size: 11px; line-height: 1; }
   .script-row .icon-btn svg { display: block; margin: 0 auto; }
+  /* 2026-12-07：图片按钮图标 + 「选择图片」横排（原来 20px 窄列导致文字竖排） */
+  .script-row .row-img-btn {
+    display: inline-flex; align-items: center; justify-content: center;
+    gap: 3px; white-space: nowrap; padding: 3px 5px;
+  }
+  .script-row .row-img-btn svg { margin: 0; flex: 0 0 auto; }
 
   /* 行带图：略缩图条挂在这一行下面，跨整行换行显示（图N 角标跨行全局续号） */
   .script-row .attach-strip { grid-column: 1 / -1; }
@@ -2135,7 +2146,9 @@
   .script-row {
     /* 2026-12-05：前三列 34→26px，角色下拉跨 3 列约 78px（比原来 102px 短 30%），
        省出的位置给台词文本框；第二行四个图标按钮在 26px 列里仍放得下。 */
-    grid-template-columns: 26px 26px 26px 26px minmax(0, 1fr) !important;
+    /* 2026-12-07：第一列 26→78px —— 图片按钮要放「选择图片」文字，
+       26px 列会竖排。角色跨前三列变宽一点，台词列 1fr 自动收缩。 */
+    grid-template-columns: 78px 26px 26px 26px minmax(0, 1fr) !important;
     row-gap: 4px;
   }
   /* 第一行：角色跨前 3 列（约 78px），台词占后 2 列 */
@@ -2429,7 +2442,7 @@
         <div class="member-add-row" id="member-add-row"></div>
         <div class="group-title">我的角色</div>
         <ul class="memberlist" id="members-user"></ul>
-        <div class="group-title">麦麦 Bot</div>
+        <div class="group-title" id="bot-group-title">麦麦 Bot</div>
         <ul class="memberlist" id="members-bot"></ul>
         <div class="picker" id="member-picker" hidden></div>
       </section>
@@ -2995,6 +3008,15 @@
       return m.kind === "user_role" || !isPeerUnavailable(m.member_id);
     });
   }
+  // 2026-12-07：房间里有没有可用的 Bot 角色。
+  // 只有「我的角色」没有 Bot ⇒ 群聊接不了话，聊天窗 + 剧本窗整窗禁用。
+  function roomHasBot() {
+    var room = currentRoom();
+    if (!room) { return false; }
+    return roomMembers(room).some(function (m) {
+      return m.kind === "bot" && !isPeerUnavailable(m.member_id);
+    });
+  }
   // 统一刷新两处窗口的禁用态：私聊看当前对方，群聊看当前房间。
   // 左栏列表不在这里动 —— 列表始终可点，才能切到别的 Bot 逃离禁用态。
   function updateWindowDisabled() {
@@ -3010,13 +3032,15 @@
     var privateTitle = $("private-title");
     if (privateTitle && noPrivatePair) { privateTitle.textContent = "无可用私聊"; }
     // 2026-12-03：无房间 / 房间里没有可用角色 ⇒ 整窗禁用
+    // 2026-12-07：没有 Bot 角色（只有我的角色）⇒ 也整窗禁用
     var noGroupMembers = !roomHasAvailableMember();
+    var noGroupBot = !roomHasBot();
     var stageView = $("stage-view");
     if (stageView) {
-      stageView.classList.toggle("is-unavailable", noGroupMembers || roomHasDisabledBot());
+      stageView.classList.toggle("is-unavailable", noGroupMembers || noGroupBot || roomHasDisabledBot());
     }
     var stageTitle = $("stage-room-name");
-    if (stageTitle && noGroupMembers) { stageTitle.textContent = "无可用群聊"; }
+    if (stageTitle && (noGroupMembers || noGroupBot)) { stageTitle.textContent = "无可用群聊"; }
     // 2026-12-01 用户要求：当前房间没有「我的角色」（以群员窗口为准）⇒ 整个剧本窗口禁用
     var noStageRole = hasRoom && !roomMembers(currentRoom()).some(function (m) {
       return m.kind === "user_role";
@@ -3026,10 +3050,10 @@
     var composerEl = $("composer");
     if (composerEl) {
       composerEl.classList.toggle(
-        "is-unavailable", noGroupMembers || roomHasDisabledBot() || noStageRole || allBotsMuted
+        "is-unavailable", noGroupMembers || noGroupBot || roomHasDisabledBot() || noStageRole || allBotsMuted
       );
       composerEl.title = allBotsMuted ? "所有 Bot 都已禁言"
-        : (noStageRole ? "没可用角色" : "");
+        : (noGroupBot ? "这个房间还没有 Bot 角色" : (noStageRole ? "没可用角色" : ""));
     }
     var timeMachineButton = $("time-machine-btn");
     // 2026-12-06「冻结操作」：这一轮还在等 Bot 回复 ⇒ 时光机也要禁
@@ -4754,6 +4778,10 @@
       + '<path d="M21 11.5V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7.5"></path>'
       + '<path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"></path>'
       + '<circle cx="9" cy="9" r="2"></circle></svg>';
+    // 2026-12-07：图标后加文字「选择图片」（用户要求，跟私聊发送图片按钮同款）
+    var imgLabel = document.createElement("span");
+    imgLabel.textContent = "选择图片";
+    imgBtn.appendChild(imgLabel);
     imgBtn.onclick = function () {
       state.scriptAttachTarget = row;
       var picker = $("script-attach-input");
@@ -11293,7 +11321,18 @@
     if (sel.disabled !== wrap.classList.contains("is-disabled")) {
       wrap.classList.toggle("is-disabled", sel.disabled);
     }
-    if (wrap._wxCount !== sel.options.length) rebuild(sel);
+    // 2026-12-07：不能只比数量——「我的角色→麦麦Bot」切换时选项数一样（都是2），
+    // 内容却从「天天/井野」变成「雏田/小樱」，旧菜单不重建 ⇒ 显示旧选项、点中却是新值。
+    // 用 value+text 拼指纹，内容变了就重建。
+    var fp = "";
+    Array.prototype.forEach.call(sel.options, function (opt) {
+      fp += String(opt.value) + "\u0001" + label(opt) + "\u0002";
+    });
+    if (wrap._wxFingerprint !== fp) {
+      wrap._wxFingerprint = fp;
+      wrap._wxCount = sel.options.length;
+      rebuild(sel);
+    }
   }
 
   function enhance(sel) {

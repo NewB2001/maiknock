@@ -1143,6 +1143,20 @@ class ReplyCollector:
                             int((reply_delivery or {}).get("wave") or 0),
                             self._bot_id,
                         )
+                    # ⚠️ **判过复读必须留痕**（2026-12-07 实测）：这条**不写账本**，
+                    #   不留痕的话回读每轮重扫历史都会再判一次、再打一条日志 ——
+                    #   实测 01:15 那条复读从 03:54 起每 2 秒刷一次、刷了几千行。
+                    #   并进 merged_message 表（target 记哨兵值，不指向任何真实消息）
+                    #   ⇒ 上面「持久双胞胎去重」那一步直接跳过它，从此不再判、不再刷。
+                    #   ⚠️ 这条本来就没写 message 表，所以时间线过滤不会误伤任何气泡。
+                    try:
+                        await self._ledger.run(
+                            self._ledger.record_merged_message, message_id, "echo_blocked"
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        self._log.warning(
+                            "[聊天室] 记复读标记失败（下一轮会重判一次）：%r", exc
+                        )
                     continue
                 written = await self._ledger.run(
                     self._ledger.append_message,

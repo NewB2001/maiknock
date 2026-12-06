@@ -1438,7 +1438,8 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         self._chatroom_sessions_cache = dict(out)
         # ⚠️ **维护 bot_config 的提及触发配置**（房间集合变了才写文件）：
         #    ㉚ 起不再写「查看频率=0」规则（那会把整条流焊死，实测两个 Bot 全哑巴），
-        #    改为清掉历史写过的静音规则 + 确保 mentioned_bot_reply=true；
+        #    改为清掉历史写过的静音规则（2026-12-07 起**不再**托管
+        #    mentioned_bot_reply —— 那是宿主全局开关，由用户自己关）；
         #    「平时闭嘴、递话才开口」由频率阀门（talkvalve）在运行时拧。
         #    文件 IO 挪线程（bot_config 是 600ms 热重载，改完即生效）。
         try:
@@ -1454,7 +1455,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                     )
                     if changed:
                         logger.info(
-                            "[MaiKnock][聊天室] 已清理 bot_config 的静音规则并确保提及触发（%d 个房间）：%s",
+                            "[MaiKnock][聊天室] 已清理 bot_config 的静音规则（%d 个房间）：%s",
                             len(room_ids), cfg_path,
                         )
         except Exception as exc:  # noqa: BLE001
@@ -3930,7 +3931,16 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                     name = str(fn.get("name") or "").strip()
                 else:
                     name = str(tool.get("name") or "").strip() if isinstance(tool, dict) else ""
-                if chatroom_stream and name == "wait":
+                # ★ 2026-12-07「关掉闹钟」（用户拍板）：聊天室里**不许她给自己排日程**。
+                #   宿主把「日程到期」当强制唤醒 —— 到点直接把指令塞进她的思考队列，
+                #   既不经过插件投递、也不看说话频率 ⇒ 插件的「一幕只说一次」管不到它。
+                #   实测 2026-12-07 03:55 私聊：她排了条「按人设待命，暂不发言」，
+                #   到点时间设成 1 秒后 ⇒ 反而把她叫起来多说了第二轮。
+                #   ⚠️ 这是**从源头不让她排**，不是「排了之后不看」。
+                #   ⚠️ 只摘聊天室的（群聊 + 聊天室私聊）；普通聊天照旧。
+                #   ⚠️ 已经排在宿主 data/schedules 里**未完成**的条目仍会到期触发
+                #     （那条路完全不经过插件），需要时用插件的清理能力删掉。
+                if chatroom_stream and name in ("wait", "schedule"):
                     continue
                 kept_tools.append(tool)
             if state is not None and state.has_hidden_window() and mk_planner is not None:
@@ -3945,8 +3955,8 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 filtered_tools = kept_tools
                 if chatroom_stream:
                     logger.info(
-                        "[MaiKnock][聊天室] Planner 已摘除 wait"
-                        "（防发言指导被工具调用吞掉，session=%s）",
+                        "[MaiKnock][聊天室] Planner 已摘除 wait / schedule"
+                        "（防发言指导被工具调用吞掉 + 禁排日程，session=%s）",
                         session_id[:8],
                     )
 

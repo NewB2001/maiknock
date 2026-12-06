@@ -213,6 +213,9 @@ def main() -> int:
     ))
 
     # ---- 补丁 7：peer 投递不触发昵称提及（scenes/group/mentions.py）----
+    # ★ 2026-12-07：补丁 7 **已搁置**（改用宿主自带开关「提及必回复」关闭）。
+    #   本项改为**状态检查**：「已打入」与「未打入（搁置）」都算通过，
+    #   只有半打半留（守卫在、辅助函数没了之类）才算失败 —— 方便日后随时重打。
     p7 = base / "scenes" / "group" / "mentions.py"
     if p7.is_file():
         t7 = read(p7)
@@ -220,11 +223,19 @@ def main() -> int:
         n_helper = t7.count("def _is_peer_delivery")
         n_guard = t7.count("if not _is_peer_delivery(message):")
         n_raw = t7.count(chr(10) + "    is_mentioned = detect_text_mention(context, is_mentioned)")
-        ok7 = (n_peer_const == 1) and (n_helper == 1) and (n_guard == 1) and (n_raw == 0)
+        applied = (n_peer_const == 1) and (n_helper == 1) and (n_guard == 1) and (n_raw == 0)
+        pristine = (n_peer_const == 0) and (n_helper == 0) and (n_guard == 0) and (n_raw == 1)
+        ok7 = applied or pristine
+        if applied:
+            state = "已打入"
+        elif pristine:
+            state = "未打入（搁置，改用宿主开关）"
+        else:
+            state = "状态异常"
         results.append((
             "补丁7 peer不触发提及", ok7,
-            f"peer 前缀 {n_peer_const} 处 / 判定函数 {n_helper} 处 / 守卫 {n_guard} 处，"
-            f"裸调用残留 {n_raw} 处" + ("" if ok7 else "（scenes/group/mentions.py）"),
+            f"{state}：peer 前缀 {n_peer_const} 处 / 判定函数 {n_helper} 处 / "
+            f"守卫 {n_guard} 处 / 裸调用 {n_raw} 处",
         ))
     else:
         results.append(("补丁7 peer不触发提及", False, f"未找到 {p7}"))
