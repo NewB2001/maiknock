@@ -1102,9 +1102,6 @@
     text-overflow: ellipsis;
     cursor: pointer;
   }
-  /* 纯表情包行：头像留位不显示（2026-12-05） */
-  .msg .avatar.is-hidden-avatar { visibility: hidden; }
-
   /* 双击引用定位到原文后的短暂高亮 */
   .msg.quote-target > .msg-main > .bubble {
     outline: 2px solid var(--primary) !important;
@@ -7037,8 +7034,11 @@
     // 纯表情包（没台词）才用透明气泡；有台词就保留正常气泡样式
     if (!hasBody) {
       bubble.classList.add("is-sticker");
-      // 2026-12-05：纯表情包行前面不显示绿头像（保留占位，不塌布局）
-      if (avatar) { avatar.classList.add("is-hidden-avatar"); }
+      // ⚠️ 2026-12-07：这里**不再隐藏头像**。
+      //   原来（2026-12-05）纯图行前面不画头像，是因为那时候合并出来的
+      //   ghost 行会显示成绿色实心方块（.avatar.is-bot 盖掉了 is-ghost 的
+      //   transparent）⇒ 干脆整行藏掉。绿色方块本身已修（CSS 钉死 ghost 透明），
+      //   用户要求「每条消息必须有头像、裸图和文字+图各自带头像」⇒ 恢复显示。
     }
     var caption = null;
     if (hasBody && !isNumberOnly) {
@@ -9098,14 +9098,13 @@
     box.innerHTML = "";
     state.elapsedNode = null;
     if (turn) {
-      // ★ 2026-12-06 用户要求：**房间里有 2 个及以上 Bot 时**把接话策略显示回来。
-      //   2026-12-02 撤掉它的理由是「单 Bot 时随机阵型恒为并行，显示只会误导」——
-      //   那个判断对 1 个 Bot 依然成立，但对 2 个 Bot 不成立：
-      //   2 人时是「并行 50% / 随机串行 50%」（见 chatroom/formation.py），
-      //   阵型真的会影响接话效果 ⇒ 必须让人看得见。
-      //   1 个 Bot 时仍旧不显示（维持 2026-12-02 的口径）。
-      var _botCount = botMembers().length;
-      if (_botCount >= 2) {
+      // ★ 2026-12-07 终版：按「用户有没有勾接话人」决定——
+      //   勾了人 = 我要指定谁接话、不要随机 ⇒ 策略无意义，不显示；
+      //   一个没勾 = 让系统按房间 Bot 随机 ⇒ 策略照旧显示（原口径 Bot 数≥2）。
+      //   ⚠️ expected 不能用：没勾选时后端也会把在场 Bot 全填进 expected。
+      var _picked = state.speakerOrder && state.speakerOrder.length > 0;
+      var _showStrategy = !_picked && botMembers().length >= 2;
+      if (_showStrategy) {
         var _strategyText = turn.formation_label
           ? ("调度：" + turn.formation_label)
           : (turn.strategy_label || "");

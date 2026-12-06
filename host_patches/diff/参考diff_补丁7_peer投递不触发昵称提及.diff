@@ -1,0 +1,44 @@
+--- whl/src/maisaka/scenes/group/mentions.py	2026-12-07 01:15:00.000000000 +0800
++++ target/scenes/group/mentions.py	2026-12-07 02:20:00.000000000 +0800
+@@ -12,6 +12,25 @@ from src.maisaka.scenes.mentions import detect_text_mention, mention_context
+ logger = get_logger("chat_utils")
+ 
+ 
++#: 聊天室插件投给「别的 Bot 的话」时用的账号前缀
++#: （见 maiknock/chatroom/collector.py 的 ``PEER_ACCOUNT_PREFIX``）。
++#: peer. 账号的消息 = 同伴 Bot 的发言，**不是「叫到你了」**。
++PEER_ACCOUNT_PREFIX = "peer."
++
++
++def _is_peer_delivery(message: SessionMessage) -> bool:
++    """这条消息是不是「别的 Bot 递过来的话」（peer.<bot_id> 账号）。
++
++    ⚠️ 只对聊天室虚拟群有意义：``peer.`` 前缀是 maiknock 插件的投递约定，
++    真实平台（QQ/微信…）永远不会出现 ⇒ 对真实群零影响。
++    """
++    try:
++        account = str(message.message_info.user_info.user_id or "")
++    except Exception:
++        return False
++    return account.startswith(PEER_ACCOUNT_PREFIX)
++
++
+ def detect_mentions(message: SessionMessage) -> Tuple[bool, bool, float]:
+     context = mention_context(message)
+     text, platform, current_accounts = context.text, context.platform, context.current_accounts
+@@ -75,7 +94,14 @@ def detect_mentions(message: SessionMessage) -> Tuple[bool, bool, float]:
+                 is_mentioned = True
+                 break
+ 
+-    is_mentioned = detect_text_mention(context, is_mentioned)
++    # ★ 补丁7（2026-12-07）：peer 投递的消息（聊天室插件投给本 Bot 的「别的 Bot 的话」）
++    #    **不参与昵称/别名提及判定** —— 否则前一个 Bot 在句子里提到后一个 Bot 的名字，
++    #    就会把后一个 Bot 从排阵里拽出来、让她去回复那句**已经答完**的话 ⇒ 复读串台。
++    #    （实测 2026-12-07 01:15：雏田说「小樱那样认真地夸我」⇒ 小樱被判「被提及」
++    #     ⇒ 回复概率 100% ⇒ 逐字复述雏田那段 ⇒ 两个 Bot 说了同一段话。）
++    #    显式 @ 仍然照旧生效（上面的 1)~5) 步不受影响）。
++    if not _is_peer_delivery(message):
++        is_mentioned = detect_text_mention(context, is_mentioned)
+ 
+     # 8) 概率设置
+     reply_timing_config = global_config.chat.reply_timing

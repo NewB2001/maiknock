@@ -28,7 +28,9 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import difflib
 import logging
+import re
 import sqlite3
 import time
 from pathlib import Path
@@ -55,6 +57,33 @@ PEER_ACCOUNT_PREFIX = "peer."
 #:    —— 实测（2026-11-26）：一号在群里的回复 ``user_id='self'``、``account_id='self'``、
 #:    ``user_nickname='日向雏田'``。只按 ``bot.`` 前缀判会把 Bot 的回复全当"其它"丢掉。
 HOST_SELF_ACCOUNT = "self"
+
+#: ⚠️ **复读串台判定**（2026-12-07）：同轮里**别的 Bot**刚说过一句几乎一字不差的话
+#:   ⇒ 这条是复读（后答 Bot 把先答 Bot 那段话原样背了一遍），不是她自己的发言。
+#:   归一化（去空白/标点）后逐字比对，阈值 0.90；正文太短（<20 字）不判复读
+#:   ——「好的」「嗯」这种短句撞车很正常。
+ECHO_SIMILARITY_THRESHOLD = 0.90
+ECHO_MIN_CHARS = 20
+
+#: 归一化时剔掉的字符：空白 + 常见中英标点 + 省略号（"嗯……" 与 "嗯" 只差一个省略号）
+ECHO_STRIP_RE = re.compile(
+    r"[\s\u3000，,。.！!？?、;；:：~～…—－\-_\u0022'\u201c\u201d\u2018\u2019"
+    r"（）()【】\[\]《》〈〉<>/|\\*#]+"
+)
+
+
+def echo_similarity(a: str, b: str) -> float:
+    """两句的「复读相似度」（0~1）：去空白标点后逐字比对。
+
+    ⚠️ 任一句归一化后短于 ECHO_MIN_CHARS ⇒ 返回 0（不参与复读判定）。
+    """
+    na = ECHO_STRIP_RE.sub("", str(a or ""))
+    nb = ECHO_STRIP_RE.sub("", str(b or ""))
+    if not na or not nb:
+        return 0.0
+    if min(len(na), len(nb)) < ECHO_MIN_CHARS:
+        return 0.0
+    return difflib.SequenceMatcher(None, na, nb).ratio()
 
 #: ⚠️ 剥引用时"无条件认可"的最短长度（2026-11-29）。
 #:    ``reply_quote_candidates`` 会把房间最近消息都列为候选，短台词
@@ -1069,6 +1098,52 @@ class ReplyCollector:
                                 same_id[:24],
                             )
                             continue
+                # ⚠️ **复读串台护栏**（2026-12-07）：
+                #   同轮里**别的 Bot**刚说过一句几乎一字不差的话 ⇒ 这条是复读
+                #   （后答 Bot 把先答 Bot 那段话原样背了一遍）⇒ 不是她自己的发言
+                #   ⇒ **不写账本**（不生成那条一模一样的气泡）+ 记日志。
+                #   实测（2026-12-07 01:15 汤屋）：雏田说「小樱那样认真地夸我…」，
+                #   小樱被判「被提及」强制唤起 ⇒ 逐字复述 ⇒ 两个 Bot 说了同一段话。
+                #   ⚠️ 本护栏是**兜底**：宿主侧的根因补丁见 host_patches/补丁7。
+                blocked_echo = False
+                _turn_id = str((reply_delivery or {}).get("turn_id") or "")
+                if _turn_id and kind == "bot":
+                    try:
+                        _rows = await self._ledger.run(self._ledger.turn_replies, _turn_id)
+                    except Exception as exc:  # noqa: BLE001
+                        self._log.warning("[聊天室] 查本轮发言失败（复读判定跳过）：%r", exc)
+                        _rows = []
+                    for _row in (_rows or []):
+                        if str(_row.get("bot_id") or "") == self._bot_id:
+                            continue        # 自己说的不算复读
+                        _ratio = echo_similarity(str(_row.get("content") or ""), text)
+                        if _ratio >= ECHO_SIMILARITY_THRESHOLD:
+                            blocked_echo = True
+                            self._log.warning(
+                                "[聊天室] 检测到复读串台：Bot %s 复读了 %s 的话（相似度 %.2f）"
+                                " ⇒ 不写账本（message=%s）",
+                                self._bot_id[:12],
+                                str(_row.get("nickname") or _row.get("bot_id") or "")[:12],
+                                _ratio,
+                                message_id[:24],
+                            )
+                            break
+                if blocked_echo:
+                    # ⚠️ 仍然收口：她**确实开口了**（平台消息已经发出去），只是内容是复读
+                    #   ⇒ 不写账本、不排先看单（免得把复读再传给下一个 Bot），
+                    #   但这一波要算她答过了（否则波次门控白等 150 秒超时）。
+                    _reply_delivery_id = str((reply_delivery or {}).get("delivery_id") or "")
+                    if _reply_delivery_id:
+                        await self._ledger.run(
+                            self._ledger.mark_collected, _reply_delivery_id
+                        )
+                        await self._ledger.run(
+                            self._ledger.mark_wave_answered,
+                            _turn_id,
+                            int((reply_delivery or {}).get("wave") or 0),
+                            self._bot_id,
+                        )
+                    continue
                 written = await self._ledger.run(
                     self._ledger.append_message,
                     {
