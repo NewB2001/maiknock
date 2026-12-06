@@ -36,7 +36,7 @@
 | 2 | 资源清单与 schema 同构 | `src\maisaka\reply_supplement.py` | `indices` 引发整轮 ValidationError | 未修复（1.4.8 起自带） |
 | 3 | 连续相同工具调用熔断 | `src\maisaka\runtime.py` / `mode_policy.py` / `reasoning_engine.py` | 同参数空结果循环至 16 轮后静默丢消息 | 未修复，[#2564](https://github.com/Mai-with-u/MaiBot/issues/2564) |
 | 4 | 表情检索走语义匹配 | `src\plugin_runtime\capabilities\data.py` | 按描述找表情相似度常年 0.0000，0 分仍随机硬选 | 已提交，[#2571](https://github.com/Mai-with-u/MaiBot/issues/2571) |
-| 5 | 跨流记忆剧情事实写回（附：群聊回复模板场景中性化） | 5 个 prompt + `person_profile_service.py` + `person_fact_verifier.py` | 宿主摘要提示词排除角色扮演 → 跨流记忆完全不生效；群聊回复模板偏向网络群聊 → 破坏沉浸式 RP | 已提交，[#2578](https://github.com/Mai-with-u/MaiBot/issues/2578) |
+| 5 | 跨流记忆剧情事实写回（附：群聊回复模板角色扮演专属化） | 5 个 prompt + `person_profile_service.py` + `person_fact_verifier.py` | 宿主摘要提示词排除角色扮演 → 跨流记忆完全不生效；群聊回复模板偏向网络群聊 → 破坏沉浸式 RP。2026-12-06 由「中性 + 共存」改版为「角色扮演专属」 | 已提交，[#2578](https://github.com/Mai-with-u/MaiBot/issues/2578) |
 | 6 | 表情复读修复 | `src\maisaka\reply_supplement.py` | 反复引用 Bot 自己刚发的表情 | 未修复，[#2544](https://github.com/Mai-with-u/MaiBot/issues/2544) |
 
 ### 体检命令（一键）
@@ -145,7 +145,7 @@ uv 工具方式安装的默认路径（最常见）：
 - `patches/补丁3-连续相同工具调用熔断.md`
 - `patches/补丁6-表情复读修复.md`（与补丁 1/2 同一个文件，务必在补丁 2 之后）
 - `patches/补丁4-表情检索语义匹配.md`
-- `patches/补丁5-跨流记忆剧情事实写回.md`（改 5 个 prompt + 2 个 py，其中后 2 个 prompt 是 2026-12-05 并入的「场景中性化」附项；⚠️ 判定口径必须按文档写，不可改回「纯闲聊式 RP 仍排除」）
+- `patches/补丁5-跨流记忆剧情事实写回.md`（改 5 个 prompt + 2 个 py，其中后 2 个 prompt 是 2026-12-05 并入、2026-12-06 改为「角色扮演专属」的附项；⚠️ 判定口径必须按文档写，不可改回「纯闲聊式 RP 仍排除」；当前版本的提示词全文见 `patches/补丁5草稿/`，文档末尾附「从旧中性版升级到角色扮演专属版」对照表）
 
 如果某个补丁的锚点找不到，先跑一遍 `verify_patches.py`——很可能这个补丁已经打过了（跳过即可）。
 
@@ -206,3 +206,5 @@ uv 工具方式安装的默认路径（最常见）：
 ## 附 3：diff 目录
 
 `diff/` 存有「纯净 1.4.9 → 打完补丁后」的参考 diff（行号基于纯净文件，仅供 AI 比对参考；**打补丁请以 `patches/` 文档的查找替换为准**，不要直接套 diff）。宿主升级后补丁会被覆盖，按本目录重打；新版本是否还需要这些补丁，先看总览表的上游 issue 是否已修复关闭。
+
+> ⚠️ `diff\参考diff_补丁5_跨流记忆剧情事实写回.diff` 对应的是 **2026-12-05 中性/共存版**，不是当前的「角色扮演专属」版（2026-12-06 改版）。以 `patches\补丁5-跨流记忆剧情事实写回.md` 和 `patches\补丁5草稿\` 为准。

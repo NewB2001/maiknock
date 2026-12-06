@@ -13,8 +13,12 @@
   真实 QQ 群友（platform=qq 等）画像/事实仍不动，按 person_id 精确区分。
 - **不跨 Bot 清记忆**：只清**目标 Bot 自己工作目录**下的主库 / 记忆库；
   别的 Bot 记得它说过什么属于别的 Bot 的记忆，动它就算误伤（报告里如实提示）。
-- **备份先行**：三个库全部用 sqlite backup API 在线备份成功才动手；
+- **备份先行（2026-12-06 暂时封存）**：三个库全部用 sqlite backup API 在线备份成功才动手；
   任一库失败只回滚该库，错误进报告，绝不静默假装成功。
+  ⚠️ 用户 2026-12-06 要求暂时禁用「重置数据」的备份功能：三处备份点
+  （execute_cleanup 的库备份 / reset_timeline 的时间线复制 / forget_schedules
+  的日程 JSON 复制）都用 `if False:` 关掉，恢复时把三处 False 改回 True 即可。
+  封存期间重置不产生任何备份，删除动作不可回滚。
 - **日程孤儿**（2026-12-04）：桌宠待办存在 ``data/schedules/<session_id>.json``，
   与聊天流是两套存储；删会话不会带走它，房间/成员先删后连 sid 都反推不出来。
   清理时按「指定会话 + 主库/账本都认不出的孤儿」删，删前备份 JSON，失败不静默。
@@ -121,11 +125,15 @@ def preview_timeline(bot_work_dir: Path) -> Dict[str, Any]:
 
 
 def reset_timeline(bot_work_dir: Path, backup_dir: Path) -> Dict[str, Any]:
-    """备份并清空这个 Bot 的剧情时间线（旧全局文件 + 全部按流账本）。
+    """清空这个 Bot 的剧情时间线（旧全局文件 + 全部按流账本）。
 
-    2026-11-30 按流隔离 ⇒ 「重置」= 把非默认的账本文件整份备份到 backup_dir
-    后**删除**（文件不存在 = 时间线关闭，比写回默认态更干净）。
+    2026-11-30 按流隔离 ⇒ 「重置」= 把非默认的账本文件**删除**
+    （文件不存在 = 时间线关闭，比写回默认态更干净）。
     全部都已是默认态 ⇒ 无事可做（reset=False）。
+
+    ⚠️ 2026-12-06 暂时封存备份功能：原先的「先整份复制到 backup_dir 再删」已停用，
+    现在直接删。恢复时把循环里的 `if False:` 改回 True，并把 backup_dir.mkdir
+    那段 try/except 搬回循环之前即可。
     """
     root = Path(bot_work_dir)
     out: Dict[str, Any] = {
@@ -140,19 +148,18 @@ def reset_timeline(bot_work_dir: Path, backup_dir: Path) -> Dict[str, Any]:
     targets = [Path(f["path"]) for f in info.get("files", []) if f.get("default") is False]
     if not targets:
         return out
-    try:
-        backup_dir.mkdir(parents=True, exist_ok=True)
-    except OSError as exc:
-        out["ok"] = False
-        out["error"] = f"创建时间线备份目录失败：{exc}"
-        return out
     stamp = time.strftime("%Y%m%d_%H%M%S")
     errors: List[str] = []
     removed = 0
     for path in targets:
         try:
-            backup = backup_dir / f"timeline_{stamp}_{path.name}"
-            shutil.copy2(path, backup)
+            # ⚠️ 2026-12-06 用户要求：暂时封存「重置数据」的备份功能。
+            #    时间线账本的「复制到 backup_dir」已停用（if False），
+            #    恢复时把 False 改回 True 即可。
+            if False:
+                backup_dir.mkdir(parents=True, exist_ok=True)
+                backup = backup_dir / f"timeline_{stamp}_{path.name}"
+                shutil.copy2(path, backup)
             path.unlink()
             removed += 1
         except OSError as exc:
@@ -332,10 +339,14 @@ def forget_schedules(
             if sid not in targets and not (live and sid not in live):
                 continue
             try:
-                if backup_dir is not None and not dry_run:
-                    Path(backup_dir).mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(path, Path(backup_dir) / path.name)
-                    backed += 1
+                # ⚠️ 2026-12-06 用户要求：暂时封存「重置数据」的备份功能。
+                #    日程 JSON 的「复制到 backup_dir 再删」已停用（if False），
+                #    恢复时把 False 改回 True 即可。
+                if False:
+                    if backup_dir is not None and not dry_run:
+                        Path(backup_dir).mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(path, Path(backup_dir) / path.name)
+                        backed += 1
                 if not dry_run:
                     path.unlink()
                 out["removed"].append(str(path))
@@ -1007,18 +1018,30 @@ def execute_cleanup(
     memory_db = bot_work_dir / "data" / "a-memorix" / "metadata" / "metadata.db"
 
     # ① 备份先行：失败就整个不干
-    backup = backup_databases(
-        backup_dir=backup_dir, ledger_path=ledger_path,
-        main_db=main_db, memory_db=memory_db,
-    )
-    report["backup"] = backup
-    if not backup["ok"]:
-        report["ok"] = False
-        report["errors"].extend(backup["errors"])
-        return report
+    # ⚠️ 2026-12-06 用户要求：暂时封存「重置数据」的备份功能。
+    #    这段（三个库在线备份 + 「备份失败就不干」的关卡）用 if (False) 整体关掉，
+    #    恢复时把 False 改回 True 即可。封存期间重置不产出任何数据库备份，
+    #    删除动作不可回滚。
+    if False:
+        backup = backup_databases(
+            backup_dir=backup_dir, ledger_path=ledger_path,
+            main_db=main_db, memory_db=memory_db,
+        )
+        report["backup"] = backup
+        if not backup["ok"]:
+            report["ok"] = False
+            report["errors"].extend(backup["errors"])
+            return report
+    else:
+        report["backup"] = {"ok": True, "paths": [], "errors": [], "skipped": True}
+        report["warnings"].append(
+            "备份功能暂时封存（2026-12-06 用户要求）：本次重置未产生数据库备份，删除不可回滚。"
+        )
 
     if dry_run:
-        report["warnings"].append("dry_run：已完成备份，未删任何数据")
+        report["warnings"].append(
+            "dry_run：仅预检，未删任何数据（备份功能暂时封存，本次未产生备份）"
+        )
         return report
 
     # ③ 剧情时间线状态：备份后写回默认态。它是按实例存的插件文件，

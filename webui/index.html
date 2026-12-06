@@ -453,7 +453,9 @@
   /* 重放剧情：抹除后原地重演。
      2026-12-04 二改：按钮本身也带 maibot-button-danger 类 —— 形状/圆角/字体/
      padding 全部跟「抹除剧情」走同一套，这里只覆盖背景色和字色（绿底白字）。
-     不自己写 border-radius，免得跟抹除剧情的圆角对不上（用户要求外观只差颜色）。 */
+     不自己写 border-radius，免得跟抹除剧情的圆角对不上（用户要求外观只差颜色）。
+     ⚠️ 2026-12-06：用户要求「重放剧情」改成普通灰按钮，已不再引用本类；
+        这段样式暂时留着，要回退外观时把 maibot-button-replay 加回去即可。 */
   button.maibot-button-replay {
     background: #2e7d32;
     border-color: #2e7d32;
@@ -1702,7 +1704,8 @@
     color: #bbb;
   }
   button.maibot-button-danger { background: #333; color: var(--danger); border-color: #5a3a3a; }
-  /* 重放按钮沿用主绿，跟微信的「发送/重发」同一视觉语言 */
+  /* 重放按钮沿用主绿，跟微信的「发送/重发」同一视觉语言
+     （2026-12-06 起「重放剧情」已改成普通灰按钮，本规则暂无引用） */
   button.maibot-button-replay { background: var(--primary); border-color: var(--primary); color: #fff; }
   #bot-edit-sync.maibot-button-danger {
     background: var(--danger); border-color: var(--danger); color: #fff;
@@ -1897,6 +1900,27 @@
   }
   button.maibot-button-primary:hover,
   button.maibot-button.maibot-button-primary:hover {
+    background: #454545 !important;
+    border-color: var(--primary) !important;
+    color: var(--fg) !important;
+  }
+
+  /* ── 16b. 普通按钮（2026-12-06 用户要求） ─────────────────────── */
+  /* 「停止本轮」「抹除剧情」「重放剧情」原本带 maibot-button-danger / -replay，
+     会被**宿主注入样式**（.maibot-button.maibot-button-danger）描一圈红边，
+     在深色主题下很跳。用户要求改成「像添加消息那样的普通灰按钮」。
+     这套声明与上面「添加消息」(maibot-button-primary) 完全一致，用 !important
+     压住宿主注入的 danger 配色；只作用于这三个按钮，不动「确认删除」「同步」。 */
+  button.maibot-button-plain,
+  button.maibot-button.maibot-button-plain {
+    background: #3a3a3a !important;
+    border: 1px solid #4a4a4a !important;
+    color: var(--fg) !important;
+    box-shadow: none !important;
+    border-radius: 8px !important;
+  }
+  button.maibot-button-plain:hover,
+  button.maibot-button.maibot-button-plain:hover {
     background: #454545 !important;
     border-color: var(--primary) !important;
     color: var(--fg) !important;
@@ -2388,7 +2412,8 @@
           <span class="head-notice" id="script-error" hidden></span>
           <button class="alert-bell" type="button" id="alert-bell-group" hidden
                   title="后台有故障（点击查看）"></button>
-          <button class="maibot-button maibot-button-danger" type="button" id="stop-turn" hidden>停止本轮</button>
+          <!-- 2026-12-06 用户要求：普通灰按钮（跟「添加消息」一样），不再描红边 -->
+          <button class="maibot-button maibot-button-plain" type="button" id="stop-turn" hidden>停止本轮</button>
         </div>
         <div id="tm-slot-group"></div>
         <div class="timeline" id="timeline"></div>
@@ -2403,7 +2428,8 @@
           <span class="head-notice" id="private-script-error" hidden></span>
           <button class="alert-bell" type="button" id="alert-bell-private" hidden
                   title="后台有故障（点击查看）"></button>
-          <button class="maibot-button maibot-button-danger" type="button" id="stop-private-turn" hidden>停止本轮</button>
+          <!-- 2026-12-06 同上：私聊的「停止本轮」也改成普通灰按钮 -->
+          <button class="maibot-button maibot-button-plain" type="button" id="stop-private-turn" hidden>停止本轮</button>
         </div>
         <div id="tm-slot-private"></div>
         <div class="timeline" id="private-timeline"></div>
@@ -6139,16 +6165,18 @@
     actions.className = "tc-actions";
     var ok = document.createElement("button");
     ok.type = "button";
-    ok.className = "maibot-button maibot-button-danger";
+    // 2026-12-06 用户要求：普通灰按钮（跟「添加消息」一样），不再用 danger 红边
+    ok.className = "maibot-button maibot-button-plain";
     ok.textContent = "抹除剧情";
     ok.onclick = function () { confirmTruncate(scope, target.index); };
     actions.appendChild(ok);
     // ★ 2026-12-04「重放剧情」：抹除 + 把作废段的「我的角色 / 旁白」原文重新投一遍。
-    //   用途：想回到这一幕，但懒得把台词再敲一遍。绿色 = 抹除后原地重演。
+    //   用途：想回到这一幕，但懒得把台词再敲一遍。
+    //   2026-12-06：外观也改成普通灰按钮（与「抹除剧情」完全一致），不再绿底白字。
     var replay = document.createElement("button");
     replay.type = "button";
-    // 带 danger 基类 ⇒ 形状/圆角/字体与「抹除剧情」完全一致，只靠 replay 类换绿底白字
-    replay.className = "maibot-button maibot-button-danger maibot-button-replay";
+    // 与「抹除剧情」同一个 plain 类 ⇒ 形状/底色/边框完全一致
+    replay.className = "maibot-button maibot-button-plain";
     replay.textContent = "重放剧情";
     replay.title = "抹除剧情后，把这一幕的台词和旁白重新说一遍，让 Bot 重新接话";
     replay.onclick = function () { replayTruncate(scope, target.index); };
