@@ -1620,11 +1620,18 @@
      按钮贴「消息编辑」窗口右下（composer-foot 右端）；图标=lucide
      image-plus（照搬宿主私聊输入栏同款素材，download 旁边那颗）。
      选中的图按「图1、图2…」编号平铺成一条附件带，点 × 移除。 */
+  /* 2026-12-08：只留图片图标，按钮跟「发送消息」一样高的正方形，图标几乎撑满 */
   #attach-images {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    justify-content: center;
+    width: 33px;
+    height: 33px;
+    min-width: 33px;
+    padding: 0;
+    gap: 0;
   }
+  #attach-images svg { width: 24px; height: 24px; }
   #attach-images svg { display: block; flex: none; }
   .attach-strip {
     display: flex;
@@ -2667,7 +2674,7 @@
         <div class="composer-foot">
           <button class="maibot-button maibot-button-primary" type="button" id="submit-private">发送消息</button>
           <span class="spacer"></span>
-          <button class="maibot-button maibot-button-secondary" type="button" id="attach-images">
+          <button class="maibot-button maibot-button-secondary" type="button" id="attach-images" title="选择图片">
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor"
                  stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M16 5h6"></path>
@@ -2676,7 +2683,6 @@
               <path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"></path>
               <circle cx="9" cy="9" r="2"></circle>
             </svg>
-            <span>选择图片</span>
           </button>
           <input type="file" id="attach-input" accept="image/*" multiple hidden>
         </div>

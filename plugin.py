@@ -570,12 +570,10 @@ class ChatroomConfig(PluginConfigBase):
         default=False,
         description="打开后聊天室功能才启用。关掉 = 插件只剩「时间线/回复格式」那部分，行为跟没装聊天室一样。",
         json_schema_extra={"label": "启用麦麦聊天室"})
-    data_source: Literal["mock", "real", "custom"] = Field(
+    data_source: Literal["mock", "real"] = Field(
         default="mock",
         description="mock = 演示模式，全部是假数据、不连接任何 Bot（出厂状态）；"
-        "real = 正式模式，真的递话、真的收回复。出问题时把它切回 mock 就是一个总后门；"
-        "custom = 自定义样板间（只读）：读 chatroom/mock_media/script.json 里自己编的聊天数据，"
-        "支持图片/语音相对路径，改剧本文件后重启即生效，操作不会写回剧本和真库。",
+        "real = 正式模式，真的递话、真的收回复。出问题时把它切回 mock 就是一个总后门。",
         json_schema_extra={"label": "数据来源"})
     # 账本路径与消息服务 Key 都自动推导（见 _chatroom_init / _chatroom_gateway_bootstrap），
     # 不暴露给用户：账本按工作区根算 ⇒ 各 Bot 天然一致；Key 读本 Bot 的 bot_config.toml ⇒ 凭据不散落。
@@ -956,7 +954,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         切换后把 service 实例置空 ⇒ 下次组件调用重建并从新账本恢复内存态。
         """
         source = str(cfg.get("data_source") or "mock").strip().lower()
-        if source not in ("mock", "real", "custom"):
+        if source not in ("mock", "real"):
             source = "mock"
 
         # ⚠️⚠️ **整段串行化**（2026-12-01 事故根因）：宿主每次配置变更会连发
@@ -983,9 +981,6 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         mock_path = mk_chatroom.hostinfo.mock_ledger_path(
             workspace, getattr(self, "_chatroom_bot_id", "")
         )
-        custom_path = mk_chatroom.hostinfo.custom_ledger_path(
-            workspace, getattr(self, "_chatroom_bot_id", "")
-        )
 
         # ⚠️ **顺序铁律（2026-12-01 事故）**：必须先停掉所有持有旧账本引用的
         #    运行时组件（worker / collector / error watcher / 网关），再关旧账本。
@@ -1002,15 +997,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 pass
             self._chatroom_ledger = None
 
-        if source == "custom":
-            # 2026-12-07：样板间——独立临时库，不克隆真库；数据由 script.json 灌入，
-            # 页面操作只落这个临时库，碰不到真库和剧本文件。
-            mk_chatroom.ledger.remove_ledger_files(custom_path)
-            mk_chatroom.ledger.remove_ledger_files(mock_path)
-            logger.info("[MaiKnock][聊天室] 切到 custom：清空临时库 %s（数据来自 script.json）", custom_path)
-            ledger_path = custom_path
-            readonly = False
-        elif source == "mock":
+        if source == "mock":
             cloned = mk_chatroom.ledger.clone_ledger(real_path, mock_path)
             logger.info(
                 "[MaiKnock][聊天室] 切到 mock：%s真库快照 → %s",
@@ -1020,8 +1007,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             readonly = False            # mock 库可写 —— 写落临时库，不碰真库
         else:
             mk_chatroom.ledger.remove_ledger_files(mock_path)
-            mk_chatroom.ledger.remove_ledger_files(custom_path)
-            logger.info("[MaiKnock][聊天室] 切到 real：已清空 mock/custom 库")
+            logger.info("[MaiKnock][聊天室] 切到 real：已清空 mock 库 %s", mock_path)
             ledger_path = real_path
             readonly = False
 
