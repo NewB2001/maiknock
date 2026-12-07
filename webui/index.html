@@ -1187,10 +1187,16 @@
     font-family: var(--maibot-font-mono, ui-monospace, Consolas, monospace);
     display: flex;
     flex-wrap: wrap;
+    align-items: center;   /* 2026-12-07：按钮和等待提示文字垂直居中对齐，不一上一下 */
     gap: 4px 14px;
     flex: 0 0 auto;
   }
 
+  /* 2026-12-07：「停止本轮」挪到状态条，跟后面的等待提示隔一个字 */
+  .turnstate .stop-turn-btn {
+    padding: 3px 10px; font-size: 12px;
+    margin-right: 1em;
+  }
   .turnstate b { color: var(--fg); font-weight: 600; }
   .turnstate .turn-note {
     color: var(--muted);
@@ -2542,12 +2548,13 @@
           <span class="head-notice" id="script-error" hidden></span>
           <button class="alert-bell" type="button" id="alert-bell-group" hidden
                   title="后台有故障（点击查看）"></button>
-          <!-- 2026-12-06 用户要求：普通灰按钮（跟「添加消息」一样），不再描红边 -->
-          <button class="maibot-button maibot-button-plain" type="button" id="stop-turn" hidden>停止本轮</button>
         </div>
         <div id="tm-slot-group"></div>
         <div class="timeline" id="timeline"></div>
-        <div class="turnstate" id="turnstate" hidden></div>
+        <!-- 2026-12-07：「停止本轮」挪到底部通知栏（等待提示前面，隔一个字） -->
+        <div class="turnstate" id="turnstate" hidden>
+          <button class="maibot-button maibot-button-plain stop-turn-btn" type="button" id="stop-turn" hidden>停止本轮</button>
+        </div>
       </section>
 
       <section class="stage" id="private-view">
@@ -2564,12 +2571,13 @@
           <span class="head-notice" id="private-script-error" hidden></span>
           <button class="alert-bell" type="button" id="alert-bell-private" hidden
                   title="后台有故障（点击查看）"></button>
-          <!-- 2026-12-06 同上：私聊的「停止本轮」也改成普通灰按钮 -->
-          <button class="maibot-button maibot-button-plain" type="button" id="stop-private-turn" hidden>停止本轮</button>
         </div>
         <div id="tm-slot-private"></div>
         <div class="timeline" id="private-timeline"></div>
-        <div class="turnstate" id="private-turnstate" hidden></div>
+        <!-- 2026-12-07：「停止本轮」挪到底部通知栏（等待提示前面，隔一个字） -->
+        <div class="turnstate" id="private-turnstate" hidden>
+          <button class="maibot-button maibot-button-plain stop-turn-btn" type="button" id="stop-private-turn" hidden>停止本轮</button>
+        </div>
       </section>
 
       <!-- 剧本群聊的剧本窗口 -->
@@ -5656,6 +5664,21 @@
     var after = segmentsOf(scope);
     if (!after[index] || !after[index].voided) { return; }
 
+    // ★ 2026-12-07 用户拍板：「重放剧情」= 原班人马，**不看**面板上勾了谁。
+    //   所以重放一旦真的开始（抹除已成功），就把「接话顺序」多选框**全部清空**，
+    //   回到「不勾选=随机接话」的默认状态 —— 面板不再留着上一轮的勾选，
+    //   免得你以为重放也按那个名单来。
+    //   ⚠️ 实测 2026-12-07 09:56：面板勾着小樱，点「重放剧情」后雏田也开口了
+    //      （重放这条路的投递固定是「一个都不点名」⇒ 后端按随机让在场 Bot 全接话）。
+    //      行为本身不改，只让面板如实反映「这次是随机」。
+    //   ⚠️ 只在群聊做（私聊没有接话顺序面板；清了会白丢群聊那边的勾选）。
+    //   ⚠️ 放在「抹除成功」之后 —— 抹除失败时不该白丢用户的勾选。
+    if (scope === "group") {
+      state.speakerOrder = [];
+      renderSpeakerChecks();
+      updateTurnHint();
+    }
+
     // ② 重新发言：旁白归旁白 action，我的角色台词归普通发送 action。
     //    群聊/私聊各走各的投递链，与手动发送完全同款（含 Bot 接话轮询）。
     var narratorTexts = replayItems.filter(function (it) { return it.role === "narrator"; })
@@ -5853,7 +5876,7 @@
     generate.id = "tm-generate";   // 2026-12-05：跟「发送消息」同款绿底白字
     generate.textContent = "生成剧情";
     generate.onclick = function () {
-      generatePlot(scope, number.value, unit.value, plot.value, panel, direction.value);
+      generatePlot(scope, number.value, unit.value, plot.value, panel, direction.value, plot);
     };
     panel.appendChild(generate);
 
@@ -5862,7 +5885,11 @@
     return panel;
   }
 
-  async function generatePlot(scope, numberText, unit, plotText, panel, direction) {
+  async function generatePlot(scope, numberText, unit, plotText, panel, direction, plotEl) {
+    // 2026-12-07：生成成功后清空剧情编辑框（失败/校验不过时保留用户写的内容）
+    var clearPlot = function () {
+      if (plotEl && typeof plotEl.value === "string") { plotEl.value = ""; }
+    };
     var hasNumber = String(numberText || "").trim().length > 0;
     var amount = parseInt(numberText, 10);
     // ★ 2026-12-03 新口径：单位下拉恒有值（默认「时」），**空状态只看数字框**——
@@ -5903,6 +5930,7 @@
         console.info("[时光机] 记忆/画像处理：", pr.memory);
       }
       sfx.play("action", .8);   // 2026-12-06：生成剧情成功
+      clearPlot();   // 2026-12-07：生成成功后清空剧情编辑框
       // 2026-12-06 修复：必须走 closeTimeMachine() 才会连模态遮罩一起关掉
       closeTimeMachine();
       // ★ 2026-12-04 修复：时光机 add/back 刚拨过剧情时间 ⇒ 必须强制刷新偏移缓存，
@@ -5948,6 +5976,7 @@
         console.info("[时光机] 记忆/画像处理：", result.memory);
       }
       sfx.play("action", .8);   // 2026-12-06：生成剧情成功
+      clearPlot();   // 2026-12-07：生成成功后清空剧情编辑框
       // ⚠️ 生成成功 ⇒ 收起时光机面板（等于再点一次按钮），别让它常驻挡住聊天窗口。
       // 2026-12-06 修复：必须走 closeTimeMachine() 才会连模态遮罩一起关掉
       closeTimeMachine();
@@ -5987,6 +6016,7 @@
       });
     });
     insertSegment(segments, segment);
+    clearPlot();   // 2026-12-07：生成成功后清空剧情编辑框
     clearError();
     renderScope(scope);
   }
@@ -6278,7 +6308,7 @@
     return d.getFullYear() + "/" + (d.getMonth() + 1) + "/" + d.getDate();
   }
 
-  // 消息行「角色名后面的时分」（message.time = HH:MM，现实时钟）→ 剧情时分。
+  // 消息行「角色名后面的时分」（message.time = HH:MM:SS，现实时钟）→ 剧情时分。
   // 与 storyDate 同一套 offset：只显示 HH:MM，跨天只取换算后的时分。
   function storyClock(raw, offset) {
     // 2026-12-06：兼容 HH:MM 与 HH:MM:SS（本地消息现在带秒了，老账本还是 HH:MM）
@@ -7981,7 +8011,7 @@
     syncFreezeUi();   // 2026-12-06：重绘后重施冻结（新画的「回到此处」要重新禁掉）
   }
 
-  // 「最近和当前操作角色聊过」的时间：取该线程最后一条消息的 time（HH:MM），
+  // 「最近和当前操作角色聊过」的时间：取该线程最后一条消息的 time（HH:MM:SS），
   // 没聊过返回空串 —— 排序时空串沉底，再按首字母兜底。
   function lastChatTime(peerMemberId) {
     var myId = state.privateSpeaker;
@@ -8002,7 +8032,7 @@
 
   // 「当前操作的角色最近聊过哪个 Bot」：取该角色名下所有私聊线程里最后一条消息
   // 时刻最晚的那个 peer；没聊过返回空串（调用方保持当前选择不变）。
-  // 与 lastChatTime 同口径（HH:MM 字典序），但显式按传入角色算，不依赖 state.privateSpeaker。
+  // 与 lastChatTime 同口径（HH:MM:SS 字典序），但显式按传入角色算，不依赖 state.privateSpeaker。
   function latestPeerFor(myRoleId) {
     if (!myRoleId) { return ""; }
     var bestPeer = "";
@@ -9291,7 +9321,11 @@
     if (!turnBelongsHere(turn)) { turn = null; }
     if (!turn && !note) { box.hidden = true; state.elapsedNode = null; return; }
     box.hidden = false;
+    // ⚠️ 2026-12-07 修复：必须**先**取按钮引用再 innerHTML 清空——
+    // 清空会把按钮从 DOM 移除，之后再 getElementById 就是 null，插不回来了（按钮消失）。
+    var stopBtn = $("stop-turn");
     box.innerHTML = "";
+    if (stopBtn) { box.insertBefore(stopBtn, box.firstChild); }
     state.elapsedNode = null;
     if (turn) {
       // ★ 2026-12-07 终版：按「用户有没有勾接话人」决定——
@@ -9458,7 +9492,10 @@
       return;
     }
     box.hidden = false;
+    // ⚠️ 2026-12-07 修复：同群聊——先取引用再清空，否则按钮被 innerHTML 删掉找不回来
+    var stopBtnP = $("stop-private-turn");
     box.innerHTML = "";
+    if (stopBtnP) { box.insertBefore(stopBtnP, box.firstChild); }
     state.privateElapsedNode = null;
     if (turn) {
       // ⚠️ 2026-11-27 用户拍板精简：私聊等待中只留「已等待 X.Xs」——
@@ -10798,10 +10835,14 @@
       var from = ids.indexOf(dragId);
       var to = ids.indexOf(row.getAttribute(idAttr));
       if (from < 0 || to < 0) { return; }
+      var beforeIds = ids.join("|");
       ids.splice(from, 1);
       if (from < to) { to -= 1; }
       if (after) { to += 1; }
       ids.splice(to, 0, dragId);
+      // 2026-12-07：拖拽换位置也要有换行音效（原来只有单击/键盘有）。
+      // 只有真的换了顺序才响——拖回原位不响。
+      if (ids.join("|") !== beforeIds) { sfx.play("tick", .3); }
       onReorder(ids);
       dragend();
     });

@@ -99,6 +99,7 @@ VOIDED_FOLD_KEY = "voided_fold_chatroom"
 # ---------------------------------------------------------------------------
 
 _HHMM_RE = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
+_CLOCK_RE = re.compile(r"(\d{1,2}):([0-5]\d)(?::([0-5]\d))?")
 
 
 def _clamp_int(value: Any, lo: int, hi: int, default: int) -> int:
@@ -113,6 +114,23 @@ def _norm_hhmm(value: Any) -> str:
     """HH:MM 字符串；非法返回空串（调用方按「无效时段」跳过）。"""
     text = str(value or "").strip()
     return text if _HHMM_RE.match(text) else ""
+
+
+def _page_clock(raw: Any) -> str:
+    """消息的时刻（``HH:MM:SS``；老数据只有分钟就只给 ``HH:MM``）。
+
+    ⚠️ 2026-12-07：**不能截到分钟**。原来这里砍成 ``HH:MM`` ⇒ 同一分钟里的
+    几个气泡在页面上显示成同一个时刻，看着像「这一幕的台词是同时说的」。
+    账本里的 ``created_at`` 本来就带秒（Bot 回复取宿主消息时间戳、
+    插件投递取发出时刻），这里原样带出秒即可。
+    """
+    m = _CLOCK_RE.search(str(raw or ""))
+    if not m:
+        return ""
+    hh, mm, ss = m.group(1), m.group(2), m.group(3)
+    if not ss:
+        return f"{int(hh):02d}:{mm}"
+    return f"{int(hh):02d}:{mm}:{ss}"
 
 
 def default_proactive_config() -> Dict[str, Any]:
@@ -3061,7 +3079,7 @@ class ChatroomLedger:
             # ⚠️ 表情包图片（2026-11-28）：前端据此渲染图片而非情感标签
             "emoji_data": emoji if is_inline(emoji) else "",
             "voice_id": m.get("voice_id") or "",
-            "time": str(m.get("created_at") or "")[-8:-3],
+            "time": _page_clock(m.get("created_at")),
         }
         if emoji and not is_inline(emoji):
             row.update(pack_media(emoji, f"msg:{mid}", prefix="emoji_"))
