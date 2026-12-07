@@ -5625,7 +5625,10 @@ class ChatroomService:
         my_bot_id = str(getattr(self._plugin, "_chatroom_bot_id", "") or "")
         cross_bot = bool(target_bot_id and my_bot_id and target_bot_id != my_bot_id)
         # 内部命令：用户手敲不出来（/mk 无注册），只有时光机投递用 /mktl。
-        mktl_texts = [str(c).replace("/mk ", "/mktl ", 1) for c in command_texts]
+        # ★ 2026-12-07「设定卡只活一幕」：带上**所属幕 id** ⇒ 接收侧把卡绑在这一幕。
+        mktl_texts = [
+            str(c).replace("/mk ", f"/mktl@{segment_id} ", 1) for c in command_texts
+        ]
 
         def _do() -> int:
             # ★ 2026-12-03 硬隔离：剧情原文只写进账本「页面时间线」展示，
@@ -5752,6 +5755,7 @@ class ChatroomService:
                         await plugin.apply_timeline_direct(
                             sub, rest, session_id, "g1_narrator_private",
                             hide_boundary if sub in ("back", "set") else -1.0,
+                            segment_id,
                         )
                     except Exception as exc:  # noqa: BLE001
                         _log.warning("[聊天室] 私聊时光机直调改时间失败（%s）：%r", sub, exc)
@@ -5971,7 +5975,16 @@ class ChatroomService:
         ) or [""]
         # 仍用 build_mk_lines 复用「前进→set 绝对时刻 / 后退→back / 不选→hi」的换算，
         # 但产出的命令文本只用来解析出 (sub, rest)，不再投递给宿主执行。
-        command_texts = narrator.build_mk_lines(clean_lines, anchor, number, unit, direction)
+        # ★ 2026-12-07（用户拍板「每个 Bot 待遇一样」）：命令里的剧情位**与私聊同源** ——
+        #   用户写了剧情就用剧情原文；没写但选了时间 ⇒ 用报时文案（「时间来到2天后」）。
+        #   以前这里喂的是 clean_lines（空）⇒ 命令是裸的 ⇒ 跨进程 Bot 拿不到设定卡、
+        #   宿主 Bot 的设定卡还被清空（阴阳合同）。
+        cmd_lines = clean_lines
+        if not cmd_lines:
+            _clock_for_cmd = narrator.build_clock_text(number, unit, direction)
+            if _clock_for_cmd:
+                cmd_lines = [_clock_for_cmd]
+        command_texts = narrator.build_mk_lines(cmd_lines, anchor, number, unit, direction)
         # ★ 2026-12-04 恢复跨 Bot 指挥：房间内 bot_id ≠ 当前进程的 Bot，
         #   把 /mktl 命令投递给它们，由各自进程改自己的时间线、自己开口。
         #   （旧版投递 /mk 命令的原路，前缀换成用户手敲不出来的 /mktl。）
@@ -5980,7 +5993,13 @@ class ChatroomService:
             bot for bot in bots
             if str(bot.get("bot_id") or "") and str(bot.get("bot_id") or "") != my_bot_id
         ]
-        mktl_texts = [str(c).replace("/mk ", "/mktl ", 1) for c in command_texts]
+        # ★ 2026-12-07「设定卡只活一幕」：幕 id 必须在命令之前定好（命令要带它）。
+        segment_id = f"seg_{int(time.time() * 1000)}"
+        # ★ 2026-12-07：内部命令带上**所属幕 id**（/mktl@<幕id> set …）⇒
+        #   接收侧把设定卡绑在这一幕上，翻篇即失效。
+        mktl_texts = [
+            str(c).replace("/mk ", f"/mktl@{segment_id} ", 1) for c in command_texts
+        ]
 
         # ⚠️ 群聊旁白按房间独立身份（2026-11-27 用户拍板）：每个虚拟群一个账号
         #    ⇒ 麦麦的长期记忆按 person_id 隔离，汤屋/学校的剧情互不串台。
@@ -5990,7 +6009,6 @@ class ChatroomService:
         room_name = str(room.get("name") or "")
         narrator_member["display_name"] = narrator.narrator_display_for_room(room_name)
         stamp = time.strftime("%Y-%m-%d %H:%M:%S")
-        segment_id = f"seg_{int(time.time() * 1000)}"
         # ⚠️ 旁白平台/账号/昵称按房间生成，不查真名单。它现在被当成「我的角色」
         #    的一句话 ⇒ 必须跟台词走同一套排阵/建轮/投递，才不会again出现「不开阀⇒静默吞掉」。
         lines_for_plan = [
@@ -6072,36 +6090,48 @@ class ChatroomService:
         plugin = self._plugin
         if plugin is not None and hasattr(plugin, "apply_timeline_direct"):
             for cmd in command_texts:
-                sub, rest = self._split_mk_for_direct(cmd)
-                # hi（不选时间）不改时间，开口统一交给投递的剧情原文，直调跳过
-                if sub not in ("set", "back", "add"):
+                # ★ 2026-12-07（用户拍板「每个 Bot 待遇一样」）：本地直调与跨进程命令
+                #   **用同一份「时刻+剧情」**（keep_narrative=True）⇒ 宿主这个 Bot 也拿到
+                #   设定卡，不再被清空。hi 也要走（它负责把设定卡写进去）。
+                sub, rest = self._split_mk_for_direct(cmd, keep_narrative=True)
+                if sub not in ("set", "back", "add", "hi"):
                     continue
                 # ★ 2026-12-05 铁律：宿主 Bot 不在「源房间 ∪ 连坐房间」里 ⇒
                 #   本进程**不许**直调改时间。旧版无条件直调 ⇒ 宿主 Bot 的表针
                 #   每次都被拨（真正根因：这段不看 affected_bids）。
-                if not host_affected:
+                #   ⚠️ 这里只是「本进程代劳自己的 Bot」（省一趟 RPC），口径与命令完全一致；
+                #   记忆层不受它影响（那是对**房间里每个 Bot** 的，与宿主无关）。
+                if host_affected:
+                    try:
+                        await plugin.apply_timeline_direct(
+                            sub, rest, target_session, narrator_member["account"],
+                            hide_boundary if sub in ("back", "set") else -1.0,
+                            segment_id,
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        _log.warning("[聊天室] 时光机直调改时间失败（%s）：%r", sub, exc)
+                else:
                     _log.info(
                         "[聊天室] 群聊时光机：宿主 Bot %s 不在源房间/连坐房间，"
                         "本进程不直调改时间（不拨宿主表针）", (my_bot_id or "?")[:12],
                     )
-                    continue
-                try:
-                    await plugin.apply_timeline_direct(
-                        sub, rest, target_session, narrator_member["account"],
-                        hide_boundary if sub in ("back", "set") else -1.0,
-                    )
-                except Exception as exc:  # noqa: BLE001
-                    _log.warning("[聊天室] 时光机直调改时间失败（%s）：%r", sub, exc)
-                    continue
                 # ★ 记忆层：add/set 写剧情设定；back 的「灰 + 忘」已在
                 #   _swept_for_bot 里按被扫幕干完（灰到哪忘到哪），这里不重复。
-                #   群聊剧情原文走投递链（见下方 deliver_texts），这里取 display 原文。
-                narrative = "\n".join(clean_lines)
-                target_ts = self._timeline_target_ts(sub, rest)
                 if sub == "back":
                     continue
-                report = await self._timeline_memory_apply(sub, narrative, target_ts)
-                memory_reports.append({"sub": sub, **report})
+                # ★ 2026-12-07（用户拍板「每个 Bot 待遇一样」）：记忆约定**写给源房间
+                #   每一个 Bot**（以前只写给宿主 Bot）。剧情原文与设定卡同源（cmd_lines），
+                #   保证「设定卡」与「长期记忆」两处口径一致。
+                narrative = "\n".join(cmd_lines)
+                target_ts = self._timeline_target_ts(sub, rest)
+                for bot in bots:
+                    bid = str(bot.get("bot_id") or "")
+                    if not bid:
+                        continue
+                    report = await self._timeline_memory_apply(
+                        sub, narrative, target_ts, bot_id=bid
+                    )
+                    memory_reports.append({"sub": sub, "bot_id": bid, **report})
             # ★ 2026-12-04：群聊时间变更后，把剧情时间写进房间内所有 Bot 的档案。
             #   连坐房间也要写**同一个浮点值**：档案校验精确到秒，隔几秒各读一次
             #   本地 story_now 会把本来同步的 Bot 判成「时间不同」。

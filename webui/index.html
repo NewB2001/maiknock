@@ -82,6 +82,7 @@
     color: var(--muted);
     font: inherit;
     font-size: 13px;
+    font-weight: 700;   /* 2026-12-07：拨片文字加粗（私聊/群聊更醒目） */
     padding: 5px 16px;
     border-radius: 999px;
     cursor: pointer;
@@ -305,8 +306,13 @@
   }
   .proactive-pair.is-disabled { opacity: .6; }
   .proactive-pair-head { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 11px; }
-  .proactive-pair-remove { margin-left: auto; }
-  .proactive-pair-head .proactive-pair-expand { font-size: 20px; line-height: 1; padding: 0 4px; }
+  /* 2026-12-07：标题行三个按钮（停用勾选 / 展开 / 删除）统一右间距，别挤成一团 */
+  .proactive-pair-head > button,
+  .proactive-pair-head > label { margin-right: 10px; }
+  .proactive-pair-remove { margin-left: auto; margin-right: 0; }
+  .proactive-pair-head .proactive-pair-expand { font-size: 12px; line-height: 1; padding: 2px 6px; }
+  /* 2026-12-07：配对栏内各行操作项上下留 5px，别太紧凑 */
+  .proactive-pair-body { display: flex; flex-direction: column; gap: 5px; }
   .proactive-pair-toggle {
     display: inline-flex;
     align-items: center;
@@ -777,31 +783,36 @@
     padding: 14px 16px;
   }
 
+  /* 2026-12-07：幕分隔符改两行 grid —— 第一行「幕号（日期）+ 右侧按钮」，第二行通栏横线 */
   .beat-divider {
-    display: flex;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);   /* 幕号居中（中列），按钮靠右（右列） */
+    grid-template-rows: auto auto;
     align-items: center;
-    gap: 10px;
+    column-gap: 10px;
+    row-gap: 5px;
     margin: 16px 0 10px;
     color: var(--muted);
     font-size: 12px;
   }
-
-  /* 用 order 把「回到此处」排到分割线右边（伪元素也是 flex item，可以排） */
-  .beat-divider::before { order: 1; }
-  .beat-divider .beat-label { order: 2; }
-  .beat-divider::after { order: 3; }
+  .beat-divider .beat-label { grid-row: 1; grid-column: 2; }
+  .beat-divider .beat-skip { grid-row: 1; grid-column: 3; justify-self: start; }
+  .beat-divider .beat-jump { grid-row: 1; grid-column: 3; justify-self: end; }
+  .beat-divider::before { grid-row: 2; grid-column: 1 / -1; }
 
   /* 分隔符的日期后缀（2026-12-01）：「第 3 幕（2026/12/1）」里的日期
      比幕号淡一档 —— 补的是时间信息，不该抢「第 N 幕」的主视觉。 */
   .beat-divider .beat-date { opacity: .72; }
-  .beat-divider .beat-jump { order: 4; }
 
+  /* 2026-12-07：只留一条通栏横线在第二行；原来的 ::after 右半段横线作废 */
   .beat-divider::before, .beat-divider::after {
     content: "";
-    flex: 1;
     height: 1px;
     background: var(--border);
   }
+  .beat-divider::after { display: none; }
+  /* 置灰幕的隐形占位（旧 flex 布局用来对齐幕号）——grid 下不再需要 */
+  .beat-divider .beat-spacer { display: none; }
 
   .beat-divider:first-child { margin-top: 0; }
 
@@ -1222,6 +1233,10 @@
   /* Bot 不可用（2026-11-28）：所属聊天窗口 + 剧本窗口整块禁用（半透明 + 不可交互）。
      ⚠️ 聊天窗口也禁 —— 用户明确要求「直到恢复正常」才可再用。 */
   .stage.is-unavailable, .composer.is-unavailable { pointer-events: none; opacity: .45; }
+  /* 2026-12-07：聊天窗禁用时保留容器 hover——光标变禁止符 + title 提示「房间有禁用 Bot」，
+     只禁内部控件（否则 pointer-events:none 会让鼠标事件穿透，光标和 title 都失效）。 */
+  #stage-view.is-unavailable { pointer-events: auto; cursor: not-allowed; }
+  #stage-view.is-unavailable > * { pointer-events: none; }
   /* 剧本窗口没「我的角色」（2026-12-01）：容器保留 hover 才能显示 title「没可用角色」，
      只禁内部控件（同私聊发送窗的写法）。 */
   #composer.is-unavailable { pointer-events: auto; cursor: not-allowed; opacity: .45; }
@@ -1263,7 +1278,8 @@
      粗体补到和原 .msg-head .name 同级（600），字号仍是标题行的 12px。 */
   .msg.kind-narrator .msg-head .tag { color: #ffd479; font-weight: 600; }
   .beat-divider.is-plot { color: #ffd479; }
-  .beat-divider.is-plot::before, .beat-divider.is-plot::after { background: #6b5620; }
+  /* 2026-12-07：旁白幕的横线跟普通幕一样用灰色，不再金色抢眼（只有幕号文字保留金色） */
+  .beat-divider.is-plot::before, .beat-divider.is-plot::after { background: var(--border); }
   .beat-divider .beat-skip {
     font-size: 11px;
     color: #ffd479;
@@ -1908,8 +1924,9 @@
   /* 幕分隔线：极细暗灰线 + 更浅灰字 */
   .beat-divider, .beat-divider.is-plot { color: var(--muted); }
   .beat-divider::before, .beat-divider::after { background: var(--border); }
-  .beat-divider.is-plot::before, .beat-divider.is-plot::after { background: #4a4228; }
-  .beat-jump { color: var(--muted); }
+  .beat-divider.is-plot::before, .beat-divider.is-plot::after { background: var(--border); }
+  /* 2026-12-07：「回到此处」平时就是绿色（原来只有 hover 才绿）；折叠按钮保持黄色不跟着变 */
+  .beat-jump:not(.beat-fold) { color: var(--primary); }
   .beat-jump:hover { color: var(--primary); background: var(--soft); }
   .beat-jump.beat-fold { color: #c9a227; }
   .beat-jump.beat-fold:hover { color: #d4ae35; background: #33301f; border-color: #4a4228; }
@@ -1931,8 +1948,8 @@
   }
   .alert-pop { color: var(--fg); }
   .alert-list li { border-top-color: #3a3a3a; }
-  .proactive-master { background: #3a2020; border-color: #6a3535; }
-  .proactive-master.is-on { background: #4a2525; }
+  .proactive-master { background: #5D3838; border-color: #6a3535; }
+  .proactive-master.is-on { background: #0DA869; }
   .proactive-field select, .proactive-field input, .proactive-quiet-select { background: #252525; color: var(--fg); }
   .voice-menu { background: #2e2e2e; border-color: #444; color: var(--fg); }
 
@@ -1975,11 +1992,10 @@
   #members-bot li.is-muted { opacity: .5; }
   #members-bot li.is-muted:hover { background: transparent !important; }
   #members-bot li.is-muted .icon-btn:disabled { cursor: not-allowed; opacity: .5; }
-  /* 2026-12-06：已禁言 = 红字（同删除按钮 hover 的 var(--danger)），表示禁言已开启；
-     默认未禁言 = 普通灰字。⚠️ 20:36 修正：之前把红字加在未禁言上，搞反了。 */
-  #members-bot .icon-btn.is-muted-on { color: var(--danger); }
-  /* 2026-12-07：禁言按钮 hover 红字，跟删除按钮 .icon-btn.is-danger:hover 同款 */
-  #members-bot .icon-btn[data-mute-btn]:hover { color: var(--danger); }
+  /* 2026-12-07：三个按钮做成「交通信号灯」——替换=绿、禁言=黄、删除=红。
+     已禁言 = 黄字表示禁言已开启；默认未禁言 = 普通灰字。 */
+  #members-bot .icon-btn.is-muted-on { color: #e8b84b; }
+  #members-bot .icon-btn[data-mute-btn]:hover { color: #e8b84b; }
   /* 私聊对象：原生特意给未选中行设了 transparent，这里覆盖成和其他窗口一样的微亮 */
   #private-peers > li:not(.is-current):hover { background: var(--soft) !important; }
 
@@ -2056,18 +2072,17 @@
     border-bottom-style: solid !important;
   }
 
-  /* ── 19. 麦麦找你总开关对仗配色（2026-12-05 用户要求） ─────────── */
-  /* 勾选=浅红底、未勾选=浅草青底，两色明度接近形成对仗；白字保证可读 */
-  .proactive-master { background: #3e8f7e !important; border-color: #59b09d !important; color: #fff !important; }
-  .proactive-master.is-on { background: #c85454 !important; border-color: #e07070 !important; }
+  /* ── 19. 麦麦找你总开关对仗配色（2026-12-07 用户指定色号） ───────── */
+  /* 未勾选=深棕红 #5D3838（关）、勾选=翠绿 #0DA869（开）；白字保证可读 */
+  .proactive-master { background: #5D3838 !important; border-color: #7a4f4f !important; color: #fff !important; }
+  .proactive-master.is-on { background: #0DA869 !important; border-color: #0DA869 !important; }
 
   /* ── 20. 按钮恢复圆角（2026-12-05 用户要求：窗口仍直角，按钮圆角） ── */
   /* 用 button 覆盖全局通配符 border-radius:0（button 特异性更高） */
   button, button.maibot-button, button.icon-btn { border-radius: 8px !important; }
 
-  /* ── 21. 总开关绿色校准 + 添加按钮字重（2026-12-05 用户要求） ─────── */
-  /* 未勾选的草青底改用用户指定色号 #69bf74 */
-  .proactive-master { background: #69bf74 !important; }
+  /* ── 21. 总开关底色（2026-12-07 合并到 19 的 #5D3838）+ 添加按钮字重 ── */
+  /* 原来这条 #69bf74 会盖掉 19 的新色，删掉覆盖（保留色号在同一处维护） */
   /* 群员区 / 我的角色区的「添加」按钮字体加粗 */
   #member-add-row button.maibot-button,
   #my-role-add-row button.maibot-button { font-weight: 700 !important; }
@@ -2209,9 +2224,17 @@
   }
   .wx-option:last-child { margin-bottom: 0; }
   .wx-option:hover { background: var(--soft); }
-  /* 2026-12-05：键盘上下键移动的高亮项（跟鼠标 hover 同款，不抢 selected 的绿底） */
-  .wx-option.is-focused { background: var(--soft); outline: 1px solid var(--primary); outline-offset: -1px; }
+  /* 2026-12-07：绿底跟着键盘焦点走——上下键只移 is-focused（预览态），
+     回车/空格才改 selected（真实值）。所以绿底给 focused，selected 在菜单打开时让位。 */
   .wx-option.selected { background: var(--primary); color: #fff; }
+  .wx-option.is-focused,
+  .wx-select-menu.open .wx-option.is-focused { background: var(--primary); color: #fff; }
+  /* 菜单打开且有焦点项时，旧的 selected 不再抢绿底（退回普通样式）
+     has-focus 由 focusOption() 加上、closeMenus() 清掉（不用 :has() 求兼容） */
+  .wx-select-menu.has-focus.open .wx-option.selected:not(.is-focused) {
+    background: transparent;
+    color: var(--fg);
+  }
   .wx-option.disabled { color: #6f6f6f; cursor: not-allowed; }
 
   /* ── 26. 剧本台词行：flex 布局（2026-12-07 重构）─────────────────
@@ -2227,8 +2250,8 @@
   }
   .script-row:has(> .attach-strip)::after { display: none; }
 
-  /* ── 27. 置灰幕折叠开关：移到分隔符最左端（2026-12-05） ────────── */
-  .beat-divider .beat-jump.beat-fold { order: 0; }
+  /* ── 27. 置灰幕折叠开关（2026-12-07：跟「回到此处」一样排在幕号右边） ── */
+  .beat-divider .beat-jump.beat-fold { grid-row: 1; grid-column: 3; justify-self: end; }
 
   /* ── 28. 折叠开关淡入淡出（2026-12-05） ────────────────────────── */
   .beat-divider .beat-jump.beat-fold {
@@ -2357,23 +2380,8 @@
     font-weight: 600;
   }
 
-  /* ── 37. 置灰幕分隔符「第N幕」对齐普通幕（2026-12-05） ─────────── */
-  /* 段首的「收起/展开此处」按钮原本占 flex 宽度，把 label 推右 85px。
-     改成绝对定位到左端、不占布局，label 就跟普通幕一样居中。 */
-  /* fold 按钮 absolute 出流，不再挤占 label 的空间；右边补一个等宽隐形占位，
-     让 #divider 的 flex 结构与普通幕（右侧有「回到此处」）完全一致 ⇒ label 真对齐、横线连上。 */
-  .beat-divider.has-fold { position: relative; }
-  .beat-divider.has-fold > .beat-fold {
-    position: absolute; left: 0; top: 50%; transform: translateY(-50%);
-  }
-  .beat-divider .beat-spacer {
-    order: 4;
-    visibility: hidden;
-    flex: 0 0 auto;
-    font: inherit;
-    padding: 4px 15px 4px 6px;   /* 右多 9px，补足与「回到此处」按钮的宽度差 */
-    white-space: nowrap;
-  }
+  /* ── 37. 置灰幕折叠开关（2026-12-07：已并入 grid 布局，跟「回到此处」一样靠右） ── */
+  /* 旧的 absolute:left:0 + 隐形 spacer 是 flex 时代的补丁，grid 下会覆盖靠右定位 ⇒ 删除。 */
 
   /* ── 36. 所有灰色按钮统一背景 #3A3A3A（2026-12-05） ────────────── */
   /* 包括次要按钮、危险按钮、文字小按钮（编辑/删除/上移/刷新/关闭…）、
@@ -2408,6 +2416,15 @@
   .memberlist li.is-unavailable *,
   .memberlist li.is-unavailable.is-current * {
     color: var(--fg) !important;
+  }
+
+  /* 2026-12-07：不可用 Bot 的新红底——只给背景，不锁字色、不加禁止符，
+     这样「删除」按钮 hover 变红的特效才生效（旧 is-unavailable 的 !important 会盖掉） */
+  .memberlist li.is-unavailable-row,
+  .memberlist li.is-unavailable-row:hover,
+  .memberlist li.is-unavailable-row.is-current {
+    background: rgba(214, 82, 82, .28);
+    border-radius: 10px;
   }
 
   /* ── 33. 麦麦找你按钮背景（2026-12-05） ─────────────────────────── */
@@ -2741,6 +2758,7 @@
   </div>
   <div class="proactive-body">
     <div class="proactive-sub">让麦麦在聊天室私聊里主动来找你</div>
+    <div class="proactive-sub" style="color:#e8b84b;">⚠️ 只对私聊生效，群聊里麦麦不会主动开口。</div>
     <label class="proactive-master" id="proactive-master">
       <input type="checkbox" id="proactive-master-check" />
       <span class="proactive-master-label" id="proactive-master-label">开启所有配对</span>
@@ -3166,9 +3184,14 @@
     // 2026-12-07：没有 Bot 角色（只有我的角色）⇒ 也整窗禁用
     var noGroupMembers = !roomHasAvailableMember();
     var noGroupBot = !roomHasBot();
+    var hasDisabledBot = roomHasDisabledBot();
     var stageView = $("stage-view");
     if (stageView) {
-      stageView.classList.toggle("is-unavailable", noGroupMembers || noGroupBot || roomHasDisabledBot());
+      stageView.classList.toggle("is-unavailable", noGroupMembers || noGroupBot || hasDisabledBot);
+      // 2026-12-07：悬浮提醒为什么不能聊——有禁用 Bot 时明确点出来
+      stageView.title = hasDisabledBot
+        ? "当前房间有 Bot 不可用，聊天暂时无法使用。请到「麦麦 Bot」检查状态，或在「群员」里把这个 Bot 移出房间。"
+        : "";
     }
     var stageTitle = $("stage-room-name");
     if (stageTitle && (noGroupMembers || noGroupBot)) { stageTitle.textContent = "无可用群聊"; }
@@ -3181,10 +3204,13 @@
     var composerEl = $("composer");
     if (composerEl) {
       composerEl.classList.toggle(
-        "is-unavailable", noGroupMembers || noGroupBot || roomHasDisabledBot() || noStageRole || allBotsMuted
+        "is-unavailable", noGroupMembers || noGroupBot || hasDisabledBot || noStageRole || allBotsMuted
       );
-      composerEl.title = allBotsMuted ? "所有 Bot 都已禁言"
-        : (noGroupBot ? "这个房间还没有 Bot 角色" : (noStageRole ? "没可用角色" : ""));
+      // 2026-12-07：有禁用 Bot 也要在剧本窗给出明确提示
+      composerEl.title = hasDisabledBot
+        ? "当前房间有 Bot 不可用，暂时不能编辑剧本。请到「麦麦 Bot」检查状态，或在「群员」里把这个 Bot 移出房间。"
+        : (allBotsMuted ? "所有 Bot 都已禁言"
+          : (noGroupBot ? "这个房间还没有 Bot 角色" : (noStageRole ? "没可用角色" : "")));
     }
     var timeMachineButton = $("time-machine-btn");
     // 2026-12-06「冻结操作」：这一轮还在等 Bot 回复 ⇒ 时光机也要禁
@@ -4141,7 +4167,10 @@
       li.classList.add("is-muted");
       rowTip = "已禁言（永久静默者）：看得见、记得住，但绝不开口。";
     } else if (unavailable) {
-      li.classList.add("is-unavailable");
+      // 2026-12-07：保留红底（用户要的视觉警示），但去掉禁止符 + 字色 !important
+      // ——用独立的 is-unavailable-row（只管红底），不用旧的 is-unavailable（带禁止符/字色锁）。
+      // 行内只留「删除」退群入口，删除 hover 能正常变红。
+      li.classList.add("is-unavailable-row");
       rowTip = "当前Bot不可用，请前往宿主侧检查它的状态。";
     } else if (isBot) {
       // 不可用 Bot 优先提示状态，其次才是人设简略
@@ -4200,22 +4229,8 @@
 
     var actions = document.createElement("div");
     actions.className = "member-actions";
-    // ⚠️ 禁言按钮排在最前：禁言态下行内**只有它可点**（其余都 disabled）。
-    if (isBot) {
-      var muteBtn = document.createElement("button");
-      muteBtn.type = "button";
-      // 2026-12-06：文案统一「禁言」——未禁言=删除线表示「当前没禁」，已禁言=正常显示。
-      // 单击直接切换，不再弹确认框。
-      muteBtn.className = "icon-btn" + (isMuted ? " is-muted-on" : "");
-      muteBtn.setAttribute("data-mute-btn", "1");   // 2026-12-07：hover 红字样式用
-      muteBtn.textContent = "禁言";
-      // 2026-12-06：去掉鼠标悬浮提示（用户要求）
-      muteBtn.onclick = function (event) {
-        event.stopPropagation();
-        setRoomMute(member.member_id, !isMuted);
-      };
-      actions.appendChild(muteBtn);
-    }
+    // 2026-12-07：按钮顺序对换为「替换 | 禁言 | 删除」——交通信号灯：绿 | 黄 | 红。
+    // 不可用 Bot 只留「删除」退群入口 ⇒ 禁言/替换都不渲染。
     var replace = document.createElement("button");
     replace.type = "button";
     // 2026-12-05：member-replace-btn 用来标记「带出替换区」的那个按钮（再点一次可收起）
@@ -4226,7 +4241,22 @@
       event.stopPropagation();   // 别被「点替换区外收起」的全局监听当成外部点击
       startReplace(member.member_id);
     };
-    actions.appendChild(replace);
+    if (!unavailable) { actions.appendChild(replace); }   // 2026-12-07：不可用 Bot 不显示「替换」
+    // 禁言排在「替换」之后（交通信号灯：替换绿 → 禁言黄 → 删除红）
+    if (isBot && !unavailable) {
+      var muteBtn = document.createElement("button");
+      muteBtn.type = "button";
+      // 2026-12-06：文案统一「禁言」——未禁言=删除线表示「当前没禁」，已禁言=正常显示。
+      // 单击直接切换，不再弹确认框。
+      muteBtn.className = "icon-btn" + (isMuted ? " is-muted-on" : "");
+      muteBtn.setAttribute("data-mute-btn", "1");
+      muteBtn.textContent = "禁言";
+      muteBtn.onclick = function (event) {
+        event.stopPropagation();
+        setRoomMute(member.member_id, !isMuted);
+      };
+      actions.appendChild(muteBtn);
+    }
     var remove = document.createElement("button");
     remove.type = "button";
     remove.className = "icon-btn is-danger";
@@ -4336,15 +4366,10 @@
     // 下游：从上游挑
     var kindSelect = document.createElement("select");
     kindSelect.className = "mini-select";
-    // 2026-12-04：取消两个下拉框的悬浮提示（用户嫌啰嗦）
-    [["user_role", "我的角色"], ["bot", "麦麦Bot"]].forEach(function (pair) {
-      var option = document.createElement("option");
-      option.value = pair[0];
-      option.textContent = pair[1];
-      kindSelect.appendChild(option);
-    });
+    // 2026-12-07：两个下拉的选项都在 fill() 里按「有没有可添加项」重建——
+    // 没得加时两个都显示「无可用添加项」（旧版第一个还挂着「我的角色」，看着像能选）。
     if (previousKind === "user_role" || previousKind === "bot") {
-      kindSelect.value = previousKind;
+      kindSelect.__restoreKind = previousKind;   // 从「无可用添加项」恢复时回到上次选的种类
     }
     row.appendChild(kindSelect);
     var memberSelect = document.createElement("select");
@@ -4375,13 +4400,34 @@
         });
       }
       var freeByKind = { user_role: freeOf("user_role"), bot: freeOf("bot") };
+      var anyFree = freeByKind.user_role.length || freeByKind.bot.length;
+      // 2026-12-07 修复：chosen 必须在选项重建**之后**读——
+      // 首次 fill 时 select 还没有 option，先读 .value 会得到 "" ⇒
+      // freeByKind[""] 是 undefined ⇒ .length 报错（页面打不开）。
+      // 2026-12-07：没得加时两个下拉都显示「无可用添加项」；有得加时恢复种类选择
+      kindSelect.innerHTML = "";
+      if (!hasRoom || !anyFree) {
+        var noneKind = document.createElement("option");
+        noneKind.value = "";
+        noneKind.textContent = "无可用添加项";
+        kindSelect.appendChild(noneKind);
+      } else {
+        [["user_role", "我的角色"], ["bot", "麦麦Bot"]].forEach(function (pair) {
+          var option = document.createElement("option");
+          option.value = pair[0];
+          option.textContent = pair[1];
+          kindSelect.appendChild(option);
+        });
+        kindSelect.value = (kindSelect.__restoreKind === "bot") ? "bot" : "user_role";
+      }
+      // 选项就绪后再读 chosen，并做「当前种类加完 ⇒ 自动切到另一种」的判断
       var chosen = kindSelect.value;
-      if (hasRoom && !freeByKind[chosen].length) {
+      // ⚠️ 没得加时 chosen 是「无可用添加项」的 ""，freeByKind[""] 不存在 ⇒ 用 (||[]) 兜底
+      if (hasRoom && !(freeByKind[chosen] || []).length) {
         var other = chosen === "user_role" ? "bot" : "user_role";
-        if (freeByKind[other].length) { chosen = other; kindSelect.value = other; }
+        if ((freeByKind[other] || []).length) { chosen = other; kindSelect.value = other; }
       }
       var free = freeByKind[chosen] || [];
-      var anyFree = freeByKind.user_role.length || freeByKind.bot.length;
       kindSelect.disabled = !hasRoom || !anyFree;
       memberSelect.disabled = !hasRoom || !free.length;
       addButton.disabled = !hasRoom || !free.length;
@@ -4393,7 +4439,10 @@
         var botLeftBehind = (state.peers || []).some(function (m) {
           return m && m.kind === "bot" && !inRoom[m.member_id];
         });
-        done.textContent = !hasRoom ? "无房间" : (botLeftBehind ? "全部不可用" : "都已添加");
+        // 2026-12-07：两种上游都没得加 ⇒ 两个下拉统一显示「无可用添加项」；
+        // 只有当前种类没得加（另一种还有）时才说「都已添加」/「全部不可用」。
+        done.textContent = !hasRoom ? "无房间"
+          : (!anyFree ? "无可用添加项" : (botLeftBehind ? "全部不可用" : "都已添加"));
         memberSelect.appendChild(done);
         return;
       }
@@ -6668,16 +6717,16 @@
 
     var card = document.createElement("div");
     card.className = "truncate-confirm";
+    // 2026-12-07：提示语改成两行，每行一句完整说明（数字仍按当前幕动态算）
     var text = document.createElement("div");
     text.className = "tc-text";
-    text.textContent = summary.text;
+    text.textContent = "「抹除剧情」：" + summary.text
+      + "，注意！这会造成麦麦 Bot 不可逆的记忆删除。";
     card.appendChild(text);
-    // 2026-12-04：括号里的「回收站还原」删掉——真删就是真删，别给人还能捞回来的错觉
-    var hint = document.createElement("div");
-    hint.className = "tc-text";
-    hint.style.cssText = "font-size:11px;opacity:.75;margin-top:4px;";
-    hint.textContent = "会造成不可逆的记忆删除。";
-    card.appendChild(hint);
+    var text2 = document.createElement("div");
+    text2.className = "tc-text";
+    text2.textContent = "「抹除剧情」：让麦麦 Bot 按照这一幕的剧情重新回复。";
+    card.appendChild(text2);
 
     var actions = document.createElement("div");
     actions.className = "tc-actions";
@@ -7162,7 +7211,7 @@
     setTimeout(function () { match.classList.remove("quote-target"); }, 1800);
   }
 
-  function messageRow(message, merged, frozenOffset) {
+  function messageRow(message, merged, frozenOffset, hideTime) {
     var member = memberById(message.speaker_member_id);
     var isNarrator = message.speaker_kind === "narrator" || message.kind === "narrator";
     // ⚠️ peer. 前缀 = 别的 Bot 的台词（广播来的）——按 Bot 侧显示，不能当「我方」
@@ -7182,6 +7231,8 @@
       + (isMine ? " is-mine" : "")
       + (merged ? " is-merged" : "");
     row.dataset.speaker = message.speaker_member_id || "";
+    // 2026-12-07：标记是否我方消息，供「每幕只有第一条我方消息显示时间」判据用
+    row.dataset.mine = isMine ? "1" : "";
     // 2026-12-06：Bot 回复音效已移到 syncUnread()（未读气泡出现时才响）。
     // 原来挂在这里，导致自己发的消息/换行重绘也响，串台。
     var avatar = document.createElement("div");
@@ -7231,7 +7282,8 @@
         ? frozenOffset
         : storyOffsetOf(activeClockScope);
       time.textContent = storyClock(message.time, clockOffset) || (message.time || "");
-      head.appendChild(time);
+      // 2026-12-07：同一幕里只有第一条我方消息显示时间（同时发出去的时间都一样，重复显示没意义）
+      if (!(hideTime && isMine)) { head.appendChild(time); }
       main.appendChild(head);
     }
 
@@ -7765,12 +7817,19 @@
     var speaker = message.speaker_member_id || "";
     // 2026-12-06：重排后的组内消息全部强制不合并——用户要每条都保留自己的头像，
     // 否则同 speaker 的文字紧跟图会被 merged 成 ghost 空位（绿方块，头像看着「消失」）。
+    // 2026-12-07：同一幕里「我的角色」只有第一条显示时间——
+    // 容器就是当前幕的 wrap，天然按幕分组；只看已渲染的行，不影响 Bot/旁白。
+    var mineSeen = false;
+    var kids = container.children;
+    for (var k = 0; k < kids.length; k += 1) {
+      if (kids[k].dataset && kids[k].dataset.mine === "1") { mineSeen = true; break; }
+    }
+    var hideTime = mineSeen;
     if (forceNoMerge) {
-      container.appendChild(messageRow(message, false, frozenOffset));
+      container.appendChild(messageRow(message, false, frozenOffset, hideTime));
       return;
     }
     var merged = false;
-    var kids = container.children;
     for (var i = kids.length - 1; i >= 0; i -= 1) {
       if (kids[i].classList && kids[i].classList.contains("msg")) {
         merged = !!speaker && kids[i].dataset.speaker === speaker;
@@ -7782,7 +7841,8 @@
         break;
       }
     }
-    container.appendChild(messageRow(message, merged, frozenOffset));
+    // 2026-12-07：把 hideTime 传下去（普通分支——之前漏传导致我方第二条时间没隐藏）
+    container.appendChild(messageRow(message, merged, frozenOffset, hideTime));
   }
 
   function scrollToBottom(box) {
@@ -10410,12 +10470,9 @@
 
   function proactiveMakeSelect(options, selected, placeholder, disabledSet) {
     var sel = document.createElement("select");
-    if (placeholder) {
-      var ph = document.createElement("option");
-      ph.value = "";
-      ph.textContent = placeholder;
-      sel.appendChild(ph);
-    }
+    // 2026-12-07：不再创建「（选一个…）」占位项——新配对由 proactiveNextFreePair
+    // 自动填充 bot/role，永远有真实值；下方「（已失效）」兜底保留（数据不丢）。
+    void placeholder;
     options.forEach(function (o) {
       var opt = document.createElement("option");
       opt.value = o.value;
@@ -10530,7 +10587,7 @@
     var expand = document.createElement("button");
     expand.type = "button";
     expand.className = "icon-btn proactive-pair-expand";
-    expand.textContent = collapsed ? "▸" : "▾";
+    expand.textContent = collapsed ? "展开" : "收起";
     expand.title = collapsed ? "展开这一对" : "收缩这一对";
     expand.onclick = function (event) {
       event.stopPropagation();
@@ -10538,7 +10595,7 @@
       proactiveCollapsed[pair.id] = collapsed;
       saveProactiveCollapsed();
       body.hidden = collapsed;
-      expand.textContent = collapsed ? "▸" : "▾";
+      expand.textContent = collapsed ? "展开" : "收起";
       expand.title = collapsed ? "展开这一对" : "收缩这一对";
     };
     head.appendChild(expand);
@@ -10546,7 +10603,7 @@
     var remove = document.createElement("button");
     remove.type = "button";
     remove.className = "icon-btn proactive-pair-remove";
-    remove.textContent = "✕";
+    remove.textContent = "删除";
     remove.title = "删除这一对";
     head.appendChild(remove);
     block.appendChild(head);
@@ -10564,7 +10621,7 @@
     var botLabel = document.createElement("label");
     botLabel.textContent = "麦麦Bot";
     botField.appendChild(botLabel);
-    var botSel = proactiveMakeSelect(proactiveBotOptions(), pair.bot_member_id, "（选一个 Bot）", taken.bots);
+    var botSel = proactiveMakeSelect(proactiveBotOptions(), pair.bot_member_id, "", taken.bots);
     botField.appendChild(botSel);
     body.appendChild(botField);
 
@@ -10574,7 +10631,7 @@
     var roleLabel = document.createElement("label");
     roleLabel.textContent = "我的角色";
     roleField.appendChild(roleLabel);
-    var roleSel = proactiveMakeSelect(proactiveRoleOptions(), pair.role_member_id, "（选一个角色）", taken.roles);
+    var roleSel = proactiveMakeSelect(proactiveRoleOptions(), pair.role_member_id, "", taken.roles);
     roleField.appendChild(roleSel);
     body.appendChild(roleField);
 
@@ -11542,9 +11599,10 @@
     var menus = document.querySelectorAll(".wx-select-menu.open");
     for (var i = 0; i < menus.length; i += 1) {
       menus[i].classList.remove("open");
-      Array.prototype.forEach.call(menus[i].querySelectorAll(".wx-option.is-focused"), function (it) {
-        it.classList.remove("is-focused");
-      });
+    Array.prototype.forEach.call(menus[i].querySelectorAll(".wx-option.is-focused"), function (it) {
+      it.classList.remove("is-focused");
+    });
+    menus[i].classList.remove("has-focus");   // 2026-12-07：焦点清掉，selected 恢复绿底
     }
   }
 
@@ -11573,9 +11631,11 @@
       if (!selOptionDisabled(wrap, k)) { pos += 1; }
     }
     Array.prototype.forEach.call(items, function (it) { it.classList.remove("is-focused"); });
+    menu.classList.remove("has-focus");   // 2026-12-07：先撤旧焦点标记
     var target = items[pos];
     if (target) {
       target.classList.add("is-focused");
+      menu.classList.add("has-focus");    // 让 selected 让位，绿底只跟焦点走
       if (target.scrollIntoView) { target.scrollIntoView({ block: "nearest" }); }
     }
     wrap._wxFocus = i;

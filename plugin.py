@@ -723,6 +723,10 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         # ⚠️ 由后台回读循环刷新 ⇒ **分段守卫的 Hook 只读这个** ——
         #    Hook 是同步的（宿主在等它返回）⇒ 不能在里面读账本（同步 SQLite 读会阻塞事件循环）
         self._chatroom_sessions_cache: Dict[str, str] = {}
+        # ★ 2026-12-07「设定卡只活一幕」：每个流的「当前幕窗口」快照
+        #    {session_id: {"latest": 最新幕 id, "inflight": [她手里在途单所属幕]}}
+        #    注入钩子是同步的、不能读账本 ⇒ 由后台循环刷新，钩子只读这份。
+        self._chatroom_card_windows: Dict[str, Dict[str, Any]] = {}
         # 「Bot 资料」（头像文件 / 本 Bot 的 bot_config.toml）的签名缓存：
         # 心跳里比对，变了才重写账本 ⇒ 在宿主私聊窗口换头像/改名字后自动刷新（免重启）。
         self._chatroom_profile_sig: Optional[tuple] = None
@@ -1436,6 +1440,11 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         self._chatroom_private_session_ids = private_sids
         # ⚠️ **刷新快照**（Hook 只能读这个，不能碰账本）
         self._chatroom_sessions_cache = dict(out)
+        # ★ 2026-12-07「设定卡只活一幕」：顺带把「每个流的当前幕窗口」刷进缓存。
+        try:
+            self._chatroom_card_windows = await self._chatroom_refresh_card_windows(out)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MaiKnock][聊天室] 刷新设定卡窗口失败（卡按过期处理）：%r", exc)
         # ⚠️ **维护 bot_config 的提及触发配置**（房间集合变了才写文件）：
         #    ㉚ 起不再写「查看频率=0」规则（那会把整条流焊死，实测两个 Bot 全哑巴），
         #    改为清掉历史写过的静音规则（2026-12-07 起**不再**托管
@@ -1537,6 +1546,84 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         缓存由后台回读循环刷新（见 ``_chatroom_room_sessions_async``）。
         """
         return list(getattr(self, "_chatroom_sessions_cache", {}) or {})
+
+    def _narrative_should_speak(self, stream_id: str) -> bool:
+        """拿到设定卡之后，要不要**因为它**主动开口。
+
+        ★ 2026-12-07 用户拍板：群聊不许时光机替谁做主 —— **群聊不因设定卡开口**，
+        谁说话全归排阵/波次（旁白段已经进了排阵，这一幕自然有人接话）。
+        私聊 / 普通聊天没有排阵 ⇒ 照旧开口（不开口就没人说话）。
+        """
+        try:
+            if stream_id and stream_id in set(self._chatroom_session_ids()):
+                return False
+        except Exception:  # noqa: BLE001
+            pass
+        return True
+
+    async def _chatroom_refresh_card_windows(
+        self, room_sessions: Dict[str, str]
+    ) -> Dict[str, Dict[str, Any]]:
+        """``{session_id: {"latest": 该流最新幕, "inflight": [她手里在途单所属幕]}}``。
+
+        给注入钩子判「这张设定卡还活不活」：
+        - 群聊：session → room_id 直接查账本最新幕；
+        - 私聊：一个 session 可能对应多个线程（同一个「我的角色」对多个 Bot），
+          取**创建时间最新**的那一幕；
+        - 读账本失败 ⇒ 不给条目（钩子按「不注入」处理，宁可不生效）。
+        """
+        out: Dict[str, Dict[str, Any]] = {}
+        ledger = self._chatroom_ledger
+        bot_id = str(getattr(self, "_chatroom_bot_id", "") or "")
+        if ledger is None:
+            return out
+        latest = await ledger.run(ledger.latest_segments)
+        inflight: Dict[str, List[str]] = {}
+        if bot_id:
+            try:
+                inflight = await ledger.run(ledger.inflight_delivery_segments, bot_id)
+            except Exception:  # noqa: BLE001
+                inflight = {}
+
+        def _pack(room_id: str) -> Optional[Dict[str, Any]]:
+            row = latest.get(str(room_id) or "")
+            seg = str((row or {}).get("segment_id") or "")
+            flights = [s for s in (inflight.get(str(room_id) or "") or []) if s]
+            if not seg and not flights:
+                return None
+            return {"latest": seg, "inflight": flights}
+
+        for session_id, room_id in (room_sessions or {}).items():
+            info = _pack(str(room_id) or "")
+            if info:
+                out[str(session_id)] = info
+        # 私聊：session_id_for_private(我的角色账号) ↔ private_<对方Bot>_<我的角色>
+        svc = getattr(self, "_chatroom", None)
+        member_map = getattr(svc, "_members", {}) or {}
+        my_roles = list(getattr(svc, "_my_role_order", []) or [])
+        bot_mids = [
+            str(mid) for mid, member in (member_map or {}).items()
+            if str((member or {}).get("kind") or "") == "bot"
+        ]
+        for role_mid in my_roles:
+            role = member_map.get(role_mid) or {}
+            account = str(role.get("account") or "")
+            if not account or mk_chatroom is None:
+                continue
+            sid = mk_chatroom.session_id_for_private(account)
+            best_at = ""
+            best: Optional[Dict[str, Any]] = None
+            for bot_mid in bot_mids:
+                thread = f"private_{bot_mid}_{role_mid}"
+                info = _pack(thread)
+                if not info:
+                    continue
+                at = str((latest.get(thread) or {}).get("created_at") or "")
+                if best is None or at >= best_at:
+                    best_at, best = at, info
+            if best:
+                out[sid] = best
+        return out
 
     async def _chatroom_refresh_cfg_cache(self) -> None:
         """读一次 [chatroom] 配置段并缓存。
@@ -2379,6 +2466,11 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         parts = text.split(maxsplit=2)  # [命令前缀, 子命令, 其余]
         sub = parts[1].lower() if len(parts) >= 2 else ""
         rest = parts[2].strip() if len(parts) >= 3 else ""
+        # ★ 2026-12-07「设定卡只活一幕」：时光机内部命令可带**所属幕 id**
+        #   （``/mktl@<幕id> set …``）⇒ 接收侧把设定卡绑在这一幕上，翻篇即失效。
+        #   老格式（``/mktl set …``）照旧能收：没带幕 id ⇒ 设定卡按「已过期」处理。
+        _head = parts[0] if parts else ""
+        segment_id = _head[4:] if _head.startswith("/mk@") else ""
 
         # ★ 2026-12-05 P0-3「回到此处」跨 Bot 静默回退（内部通道 /mktl sback <epoch>）。
         #   直接调 apply_timeline_silent_back —— 只改时间线 + 清剧情设定，
@@ -2389,9 +2481,11 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             return await self._cmd_sback(rest, stream_id)
 
         if sub == "hi":
-            reply = await self._cmd_hi(rest, stream_id, user_id)
+            reply = await self._cmd_hi(rest, stream_id, user_id, segment_id)
         elif sub in ("now", "add", "back", "set"):
-            reply = await self._cmd_timeline(sub, rest, stream_id, user_id)
+            reply = await self._cmd_timeline(
+                sub, rest, stream_id, user_id, segment_id=segment_id
+            )
         else:
             reply = (
                 "麦麦聊天室命令：\n"
@@ -2456,6 +2550,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         stream_id: str,
         user_id_hint: str = "g1_narrator",
         hide_boundary: float = -1.0,
+        segment_id: str = "",
     ) -> str:
         """聊天室时光机直接改剧情时间/触发开口——不经过宿主命令分发。
 
@@ -2478,22 +2573,14 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             # 否则 hi 路径的剧情只活在主动开口 intent 的「话头：」里，模型会把它
             # 当成「用户刚说的话」⇒ 第二人称「你决定去…」被当成旁白/第三人发言，
             # Bot 就对着旁白征求意见（用户 18:26 实测）。
-            if tl is not None and stream_id:
-                try:
-                    state = self._load_timeline(stream_id) or tl.TimelineState()
-                    new_state = tl.apply_narrative(state, rest or "")
-                    if not self._save_timeline(new_state, stream_id):
-                        logger.warning("[MaiKnock] hi 剧情提示词写盘失败（流 %s）",
-                                       self._timeline_key(stream_id) or "（空）")
-                except ValueError as exc:
-                    # R6-18：含绝对日期 ⇒ 不写盘，但不阻断主动开口
-                    logger.warning("[MaiKnock] hi 剧情提示词未写入：%s", exc)
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("[MaiKnock] hi 剧情提示词写入异常：%r", exc)
-            return await self._cmd_hi(rest or "", stream_id, user_id_hint)
+            # ★ 2026-12-07：写设定卡统一收进 ``_cmd_hi`` —— 以前只有这条路写，
+            #   跨 Bot 的 ``/mktl hi`` 命令**根本没写**（剧情白扔了）。
+            return await self._cmd_hi(
+                rest or "", stream_id, user_id_hint, segment_id
+            )
         if action in ("now", "add", "back", "set"):
             return await self._cmd_timeline(
-                action, rest or "", stream_id, user_id_hint, hide_boundary
+                action, rest or "", stream_id, user_id_hint, hide_boundary, segment_id
             )
         logger.warning("[MaiKnock] 时光机直调收到未知动作：%s", action)
         return ""
@@ -2952,10 +3039,34 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         self._write_json(self._RUNTIME_FILE, runtime)
         logger.info("[MaiKnock] 触发失败，已回滚锁位（stream=%s manual=%s）", target, manual)
 
-    async def _cmd_hi(self, rest: str, stream_id: str, user_id_hint: str = "") -> str:
+    async def _cmd_hi(
+        self, rest: str, stream_id: str, user_id_hint: str = "",
+        segment_id: str = "",
+    ) -> str:
         target = stream_id
         if not target:
             return "触发失败：找不到目标聊天流。请在 WebUI 私聊窗口里执行 /mk hi"
+
+        # ★ 2026-12-07：设定卡在这里写（本地直调与 /mktl 命令**同一条路**）。
+        #   没带剧情 ⇒ **不碰设定卡**（以前是清空）。
+        topic = str(rest or "").strip()
+        if topic and tl is not None:
+            try:
+                state = self._load_timeline(target) or tl.TimelineState()
+                new_state = tl.apply_narrative(state, topic, segment_id)
+                if not self._save_timeline(new_state, target):
+                    logger.warning("[MaiKnock] hi 剧情提示词写盘失败（流 %s）",
+                                   self._timeline_key(target) or "（空）")
+            except ValueError as exc:
+                # R6-18：含绝对日期 ⇒ 不写盘，但不阻断后面的流程
+                logger.warning("[MaiKnock] hi 剧情提示词未写入：%s", exc)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[MaiKnock] hi 剧情提示词写入异常：%r", exc)
+
+        # ★ 2026-12-07（用户拍板）：**群聊不因设定卡开口** —— 谁说话全归排阵。
+        #   设定卡照写（上面），这里只是不投种子、不触发主动开口。
+        if not self._narrative_should_speak(target):
+            return "触发成功！"
 
         # ⚠️ 聊天室时光机「不选时间」⇒ 不指定时间的旁白（比如「大家正在一起聚餐」）。
         #    命令消息被宿主标 is_command ⇒ 不算 Planner 的 reply_target ⇒ 报
@@ -3465,7 +3576,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
 
     async def _cmd_timeline(
         self, sub: str, rest: str, stream_id: str = "", user_id_hint: str = "",
-        hide_boundary: float = -1.0,
+        hide_boundary: float = -1.0, segment_id: str = "",
     ) -> str:
         """剧情时间线四命令：now 查看 / add 推进 / back 回退 / set 设定。
 
@@ -3492,12 +3603,19 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         # 状态已落盘、命令无回复。⇒ ①幅度上限前置校验；②**先渲染成功再写盘**。
         _MAX_OFFSET_SEC = 100.0 * 365.25 * 86400.0
 
-        async def _apply(new_state, action: str, narrative: str = "") -> str:
+        async def _apply(
+            new_state, action: str, narrative: str = "", segment_id: str = ""
+        ) -> str:
             # R6-18：剧情提示词不得含绝对日期（否则回退后麦麦能读出今天几号）
-            try:
-                new_state = tl.apply_narrative(new_state, narrative)
-            except ValueError as exc:
-                return f"操作已放弃：{exc}"
+            # ★ 2026-12-07（用户拍板）：**没写剧情 ⇒ 不碰设定卡**（既不写也不清）。
+            #   以前无脑 apply_narrative(state, "") = 清空 ⇒ 群聊每拨一次表，
+            #   宿主 Bot 在私聊里设过的剧情就没了（实测）。
+            prompt = str(narrative or "").strip()
+            if prompt:
+                try:
+                    new_state = tl.apply_narrative(new_state, prompt, segment_id)
+                except ValueError as exc:
+                    return f"操作已放弃：{exc}"
             if abs(float(new_state.offset_sec or 0.0)) > _MAX_OFFSET_SEC:
                 return (
                     "操作已放弃：时间偏移超出上限（±100 年）。"
@@ -3520,8 +3638,10 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             #    用户拍板：回到最初设计——命令自带提示词直接说话，不用再补一句普通消息）。
             #    now 不触发（只查看）；hi 本来就是主动开口，不走这里。
             #    没带提示词 ⇒ 只改时间、不开口（老行为）。
-            prompt = str(narrative or "").strip()
             if prompt and stream_id:
+                # ★ 2026-12-07（用户拍板）：**群聊不因设定卡开口** —— 谁说话全归排阵。
+                if not self._narrative_should_speak(stream_id):
+                    return f"{action}完成。\n{desc}"
                 # ★ 2026-12-06「同一幕只说一句」（实测 bug）：跨 Bot 的
                 #   /mktl add/back/set 带剧情正文也会触发主动开口，而同一幕
                 #   排阵已经给这个 Bot 排了台词单 ⇒ 同一幕说两遍，第二遍
@@ -3597,7 +3717,9 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 new_state = tl.plan_forward(state, now, delta)
             except ValueError as exc:
                 return f"推进失败：{exc}"
-            return await _apply(new_state, f"推进 {delta / 3600.0:.2f} 小时", narrative)
+            return await _apply(
+                new_state, f"推进 {delta / 3600.0:.2f} 小时", narrative, segment_id
+            )
 
         # ---- 回退剧情时间 10 小时 [剧情提示词] ----
         if sub == "back":
@@ -3622,7 +3744,9 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 new_state = tl.plan_backward(state, now, -delta, hb)
             except ValueError as exc:
                 return f"回退失败：{exc}"
-            return await _apply(new_state, f"回退 {delta / 3600.0:.2f} 小时", narrative)
+            return await _apply(
+                new_state, f"回退 {delta / 3600.0:.2f} 小时", narrative, segment_id
+            )
 
         # ---- 指定剧情时间 09:00 [剧情提示词] ----
         if sub == "set":
@@ -3649,7 +3773,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 new_state = tl.plan_set_story_time(state, now, target, hb)
             except ValueError as exc:
                 return f"设定失败：{exc}"
-            return await _apply(new_state, "设定故事时间", narrative)
+            return await _apply(new_state, "设定故事时间", narrative, segment_id)
 
         # 无兜底分支：handle_mk 的分发只把 now/add/back/set 传进来，
         # 「未知的子命令」永远不可达（0.2.3 测试报告 F-07：死代码已删）
@@ -3739,15 +3863,19 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         "直接按设定演下去即可，不要复述设定，也不要向设定或用户确认、征求意见。"
     )
 
-    def _f2_inject_memory_guidance(self, items, state):
+    def _f2_inject_memory_guidance(self, items, state, session_id: str = ""):
         """把「剧情提示词 + 防循环说明」注入 items 末尾（planner/replier 两钩子共用）。
 
         2026-11-30 用户拍板「查不到就编」：
         - 带叙事 ⇒ 叙事末尾拼 F2_MEMORY_GUIDANCE（一条 item 说完两件事）；
         - 没带 ⇒ 单独注入一条说明（带魔数前缀 ⇒ inject_declaration 每轮剥旧，不堆积）。
+
+        ★ 2026-12-07（用户拍板「设定卡只活一幕」）：设定卡**只在它所属的那一幕
+        还是当前幕**时才注入 —— 翻篇（用户提交了新的旁白/台词）即失效，
+        不再无限期跟着她。
         """
         narr = (getattr(state, "narrative", "") or "").strip()
-        if narr:
+        if narr and self._narrative_card_alive(state, session_id):
             return mk_decl.inject_declaration(
                 items,
                 narr + "\n" + self.F2_NARRATIVE_ANCHOR + "\n" + self.F2_MEMORY_GUIDANCE,
@@ -3760,6 +3888,24 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             item_id="maiknock-timeline-guidance",
             timestamp=self._f2_now_iso(),
         )
+
+    def _narrative_card_alive(self, state, session_id: str = "") -> bool:
+        """这张设定卡是不是**还在它所属的那一幕里**。
+
+        判据：卡上记的幕 id == 该流最新一幕，**或者**她手里还有属于那一幕的在途单
+        （她可能还在回应上一幕，用户已经开了新一幕 ⇒ 别把卡掐掉）。
+        - 卡上没记幕（老数据 / 不是时光机写的）⇒ 不注入（宁可不生效）。
+        - 该流查不到幕（普通聊天，不在聊天室里）⇒ 不注入。
+        """
+        seg = str(getattr(state, "narrative_segment", "") or "").strip()
+        if not seg:
+            return False
+        info = (getattr(self, "_chatroom_card_windows", {}) or {}).get(str(session_id) or "")
+        if not info:
+            return False
+        if seg == str(info.get("latest") or ""):
+            return True
+        return seg in [str(x) for x in (info.get("inflight") or [])]
 
     def _f2_state_for(self, session_id: str = ""):
         """取**某个聊天流**的时间线状态；不可用/未启用时返回 None（⇒ 本轮不改写）。"""
@@ -4029,7 +4175,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 timestamp=self._f2_now_iso(),
             )
         # 剧情提示词（0.2.3）+「查不到就编」防循环说明（2026-11-30），共用注入器
-        final_items = self._f2_inject_memory_guidance(final_items, state)
+        final_items = self._f2_inject_memory_guidance(final_items, state, session_id)
 
         new_kwargs = dict(kwargs)
         new_kwargs["items"] = final_items
@@ -4172,7 +4318,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 timestamp=self._f2_now_iso(),
             )
         # 剧情提示词 +「查不到就编」防循环说明（2026-11-30），与 planner 侧共用注入器
-        new_items = self._f2_inject_memory_guidance(new_items, state)
+        new_items = self._f2_inject_memory_guidance(new_items, state, stream_id)
 
         new_kwargs = dict(kwargs)
         new_kwargs["items"] = new_items

@@ -111,6 +111,11 @@ class TimelineState:
     #: 剧情提示词（0.2.3 新增）：玩家在时光机里附带的一段叙事，
     #: 每轮注入到声明旁。空串 = 无。**不得含绝对日期**（R6-18，写盘前断言）。
     narrative: str = ""
+    #: ★ 2026-12-07（用户拍板「设定卡只活一幕」）：这张设定卡属于**哪一幕**。
+    #: 空串 = 没记（老数据 / 不是时光机写的）⇒ 注入侧一律按「已过期」处理。
+    #: 注入时只有「它所属的那一幕仍是该流最新幕（或还在她手里有在途单）」才注入
+    #: ⇒ 用户一提交新的一幕，旧卡自动失效，不再无限期跟着她。
+    narrative_segment: str = ""
 
     # -- 序列化 ---------------------------------------------------------
 
@@ -123,6 +128,7 @@ class TimelineState:
             "declaration": self.declaration,
             "declaration_history": list(self.declaration_history),
             "narrative": self.narrative,
+            "narrative_segment": self.narrative_segment,
         }
 
     @classmethod
@@ -159,6 +165,7 @@ class TimelineState:
             declaration=current_decl,
             declaration_history=history,
             narrative=str(raw.get("narrative") or ""),
+            narrative_segment=str(raw.get("narrative_segment") or ""),
         )
 
     # -- 派生量（不落盘） -------------------------------------------------
@@ -328,7 +335,9 @@ def plan_set_story_time(
     return replace(state, mode=new_mode, offset_sec=new_offset)
 
 
-def apply_narrative(state: TimelineState, narrative: str) -> TimelineState:
+def apply_narrative(
+    state: TimelineState, narrative: str, segment_id: str = ""
+) -> TimelineState:
     """把玩家附带的剧情提示词写进 ``state.narrative``（0.2.3 新增）。
 
     - 带文字 ⇒ 设为本次叙事（**替换**旧叙事——上一段的剧情提示不应无限期生效）；
@@ -336,13 +345,17 @@ def apply_narrative(state: TimelineState, narrative: str) -> TimelineState:
     - 正文自动带魔数前缀（R2 强制放行纪律 + strip 自识别）；
     - **写盘前断言无绝对日期**（R6-18）——含日期直接抛 ValueError，
       调用方（plugin.py）把异常转成给用户的「操作已放弃」文案，状态不落盘。
+
+    ★ 2026-12-07（用户拍板「设定卡只活一幕」）：``segment_id`` = 这张卡属于哪一幕。
+    注入侧据此判「还是不是当前幕」⇒ 翻篇即失效。空串 = 没记（老数据）
+    ⇒ 注入侧按「已过期」处理。
     """
     text = (narrative or "").strip()
     if not text:
-        return replace(state, narrative="")
+        return replace(state, narrative="", narrative_segment="")
     marked = f"{DECLARATION_MARKER}\n{text}"
     assert_declaration_has_no_absolute_date(marked)
-    return replace(state, narrative=marked)
+    return replace(state, narrative=marked, narrative_segment=str(segment_id or ""))
 
 
 # ---------------------------------------------------------------------------

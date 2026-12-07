@@ -1625,6 +1625,44 @@ class ChatroomLedger:
             rows = conn.execute(sql, (room_id,)).fetchall()
         return [dict(row) for row in rows]
 
+    def latest_segments(self) -> Dict[str, Dict[str, Any]]:
+        """每个房间/线程**最新一幕**（不含被「回到此处」抹掉的幕）。
+
+        ★ 2026-12-07（用户拍板「设定卡只活一幕」）：注入钩子是**同步**的、
+        不能读账本 ⇒ 由后台循环调这个查询，把「每个流的最新幕」刷进缓存给钩子用。
+        返回 ``{room_id: {"segment_id": ..., "created_at": ...}}``。
+        """
+        with self.read() as conn:
+            # ⚠️ SQLite 语义：只带 MAX() 一个聚合时，裸列取**命中最大值那一行**的值。
+            rows = conn.execute(
+                "SELECT room_id, segment_id, created_at, MAX(seq) FROM segment"
+                " WHERE voided = 0 GROUP BY room_id"
+            ).fetchall()
+        out: Dict[str, Dict[str, Any]] = {}
+        for row in rows:
+            out[str(row[0] or "")] = {
+                "segment_id": str(row[1] or ""),
+                "created_at": str(row[2] or ""),
+            }
+        return out
+
+    def inflight_delivery_segments(self, target_bot_id: str) -> Dict[str, List[str]]:
+        """这个 Bot **在途投递单**所属的幕（按房间分组）。
+
+        ★ 2026-12-07「设定卡只活一幕」：她可能还在回应**上一幕**的单
+        （用户已经开了新的一幕）⇒ 那一幕的设定卡不能掐掉。
+        """
+        with self.read() as conn:
+            rows = conn.execute(
+                "SELECT room_id, segment_id FROM delivery"
+                " WHERE target_bot_id = ? AND state IN (?, ?) AND segment_id != ''",
+                (target_bot_id, DELIVERY_PENDING, DELIVERY_DELIVERED),
+            ).fetchall()
+        out: Dict[str, List[str]] = {}
+        for room_id, seg in rows:
+            out.setdefault(str(room_id or ""), []).append(str(seg or ""))
+        return out
+
     def list_messages(
         self, room_id: str, segment_id: str = "", include_voided: bool = False
     ) -> List[Dict[str, Any]]:
@@ -1912,7 +1950,7 @@ class ChatroomLedger:
     #   留着这个函数只会让人再次把它接回去 ⇒ 直接删掉，别留坑。
 
     def recent_collect_targets(self, target_bot_id: str, within_seconds: float = 1800.0) -> List[Dict[str, Any]]:
-        """「宽限期」内的**已超时**投递（㉚ 实测修复：迟到回复不许丢）。
+        """「宽限期」内的**已超时 / 已递出后被取消**投递（迟到回复不许丢）。
 
         **背景**：回读只在「有 delivered 待收」时才读群流（省 RPC 的门槛）；
         但 Bot 思考可以远超 150 秒（实测回复器一轮 218 秒）——超时一标，
@@ -1920,16 +1958,23 @@ class ChatroomLedger:
         ⇒ 超时后 ``within_seconds`` 秒内，这条单仍算「要盯着的流」，
         迟到的回复照常入账（归属匹配 ``find_delivery_for_reply`` 不看状态，
         会自动挂回正确的段；``mark_collected`` 会把行从 timeout 翻回 collected）。
+
+        ★ 2026-12-07 用户拍板（方案 A）：**已递出后被「停止本轮」取消的单也进这个窗口**。
+        否则「她刚开口、回读还没收口那几秒按了停止」会留下孤儿 —— 群里已经发出去了、
+        她自己的聊天记录里也在，**页面却永远不画**。
+        「停止」只管未来（这一波作废）；要抹掉已经说出口的话用「回到此处-抹除剧情」。
+        ⚠️ 只收 ``delivered_at`` 非空的取消单 —— 话从没递出去的那条（pending 就被取消）
+        她不可能回话，不进窗口、不白盯。
         """
         cutoff = _now_minus(within_seconds)
         with self.read() as conn:
             rows = conn.execute(
-                "SELECT * FROM delivery WHERE target_bot_id = ? AND state = ?"
+                "SELECT * FROM delivery WHERE target_bot_id = ? AND state IN (?, ?)"
                 " AND delivered_at != '' AND delivered_at >= ?"
                 " AND sender_account NOT LIKE 'peer.%'"
                 " AND substr(delivery_id,1,5) != 'peer_'"
                 " ORDER BY seq",
-                (target_bot_id, DELIVERY_TIMEOUT, cutoff),
+                (target_bot_id, DELIVERY_TIMEOUT, DELIVERY_CANCELLED, cutoff),
             ).fetchall()
         return [dict(row) for row in rows]
 
@@ -2045,10 +2090,12 @@ class ChatroomLedger:
         的话，用户按了「停止本轮」那一波照样悬着（要等超时才放行），等于按钮没用。
         ⇒ 用户叫停 = 这一波作废。
         ⇒ **已经发出去的消息不收回、记忆也不抹**（跟「回到此处-抹除剧情」是两回事，
-          后者才会置灰 + 删记忆）：她要是之后还是回话了，那句话已经进群了；
-          能不能进**插件时间线**看回读窗口 —— ``pending_collect_targets`` 只认
-          delivered、``recent_collect_targets`` 只认 timeout ⇒ cancelled 不在其中
-          ⇒ 一般不再入账（``mark_collected`` 确实无条件覆盖，但前提是回读跑到那一轮）。
+          后者才会置灰 + 删记忆）：她要是之后还是回话了，那句话已经进群了。
+        ⇒ **迟到的回复照样补采**（2026-12-07 用户拍板，方案 A）：
+          ``recent_collect_targets`` 现在同时认 timeout 和**已递出后被取消**的单
+          ⇒ 取消后 30 分钟内回读仍盯着这条流，她那句话会如实画到页面上，
+          页面与群里不再对不上（不产生孤儿）。
+          「停止」只管未来（这一波作废）；要抹掉已经说出口的话用「回到此处-抹除剧情」。
         """
         with self.write() as conn:
             cur = conn.execute(
