@@ -28,6 +28,7 @@ from .mediaref import (
     pack_media,
     parse_media_id,
 )
+from . import custom_data as _custom_data
 from .mock_data import (
     DELAY_MAX_SECONDS,
     DELAY_MIN_SECONDS,
@@ -915,6 +916,102 @@ class ChatroomService:
 
     # ---- 状态持久化（重载不丢房间与群员）--------------------------------
 
+    async def _restore_custom_script(self, ledger: Any) -> bool:
+        """custom 样板间（2026-12-07）：把 script.json 剧本灌进**独立临时账本**。
+
+        **只读纪律**：只读剧本文件与素材，永不使用真库、永不写回剧本。
+        所有页面操作只落这个临时库 ⇒ 重启/切模式即还原。
+
+        幂等：用 meta 里的剧本指纹判重，避免每次 bootstrap 重复 append。
+        返回 True = 本次从剧本灌入成功。
+        """
+        data, error = _custom_data.load_script()
+        if error:
+            _log.warning("[custom] 剧本不可用：%s（样板间将显示空数据）", error)
+        script = _custom_data.script_path()
+        try:
+            stamp = str(script.stat().st_mtime_ns)
+        except OSError:
+            stamp = "missing"
+        fingerprint = "%s|%s" % (stamp, script.name)
+        last = await self._alread(ledger.get_meta, "custom_script_fp") or ""
+        if last == fingerprint:
+            return False                    # 已经灌过，别重复追加
+
+        members = data.get("members") or []
+        rooms = data.get("rooms") or []
+        segments = data.get("segments") or []
+        privates = data.get("private") or []
+
+        # ① 房间/成员整份写进临时库（save_state 是覆盖式写，天然幂等）
+        await ledger.run(
+            ledger.save_state,
+            {
+                "rooms": rooms,
+                "members": members,
+                "my_role_order": [m["member_id"] for m in members if m.get("kind") == "user_role"],
+                "peer_order": [m["member_id"] for m in members if m.get("kind") == "bot"],
+                "peer_order_custom": True,
+            },
+        )
+        # ①-b 房间↔群员关系：save_state 只写 room/member 表，**不写 room_member**，
+        # 必须显式 add_to_room，否则房间只有「我」没有 Bot ⇒ 触发「房间无 Bot」禁用。
+        for room in rooms:
+            rid = str(room.get("room_id") or "")
+            for index, mid in enumerate(room.get("member_ids") or []):
+                await ledger.run(ledger.add_to_room, rid, str(mid), index)
+
+        # ② 语音 blob：voice_id → data URI（前端按 id 取，跟真语音同口径）
+        all_groups = [s.get("messages") or [] for s in segments] + [p.get("messages") or [] for p in privates]
+        for group in all_groups:
+            for msg in group:
+                inline = str(msg.get("voice_data") or "")
+                vid = str(msg.get("voice_id") or "")
+                if vid and inline:
+                    await ledger.run(ledger.save_voice, vid, inline)
+        # ③ 群聊段：append_segment 的 seq 是自动续编，剧本里的 seq 只当排序提示
+        for seg in segments:
+            await ledger.run(
+                ledger.append_segment,
+                str(seg.get("room_id") or ""),
+                "custom_seg_%s_%s" % (seg.get("room_id"), seg.get("seq")),
+                str(seg.get("kind") or "normal"),
+                seg.get("messages") or [],
+            )
+        # ③ 私聊段：thread_id 当 room_id；补一条 delivery 供线程反查 (peer, my)
+        by_id = {str(m.get("member_id")): m for m in members}
+        for th in privates:
+            tid = str(th.get("thread_id") or "")
+            peer = by_id.get(str(th.get("peer_member_id") or ""), {})
+            await ledger.run(
+                ledger.append_segment,
+                tid,
+                "custom_private_%s_%s" % (tid, th.get("seq")),
+                "normal",
+                th.get("messages") or [],
+            )
+            await ledger.run(
+                ledger.enqueue_delivery,
+                "custom_delivery_%s" % tid,
+                str(peer.get("bot_id") or ""),
+                "（样板间）",
+                room_id=tid,
+                sender_member_id=str(th.get("my_member_id") or ""),
+                seq=1,
+            )
+        await ledger.run(ledger.set_meta, "custom_script_fp", fingerprint)
+        # ④ 灌内存态（跟 restore_state 的账本恢复同口径）
+        self._rooms = list(rooms)
+        self._members = {str(m.get("member_id")): m for m in members}
+        self._my_role_order = [m["member_id"] for m in members if m.get("kind") == "user_role"]
+        self._peer_order = [m["member_id"] for m in members if m.get("kind") == "bot"]
+        self._peer_order_custom = True
+        self._state_restored = True
+        _log.info("[custom] 剧本已灌入：%d 成员 / %d 房间 / %d 群聊段 / %d 私聊线程%s",
+                  len(members), len(rooms), len(segments), len(privates),
+                  ("（%s）" % error) if error else "")
+        return True
+
     async def restore_state(self, strict: bool = False) -> bool:
         """从账本恢复房间/群员/名单。
 
@@ -938,6 +1035,10 @@ class ChatroomService:
         ledger = self._ledger()
         if ledger is None:
             return False
+        # 2026-12-07 custom 样板间：剧本灌临时库，不碰真库、不写回剧本。
+        if await self._data_source() == "custom":
+            await self._restore_custom_script(ledger)
+            return True
         if strict:
             state = await ledger.run(ledger.load_state)   # 读失败 ⇒ 抛出去
         else:
@@ -1647,7 +1748,7 @@ class ChatroomService:
             pool.append(await self._resolve_member(member))
         payload = {
             "version": CHATROOM_VERSION,
-            "stage": "shell" if source == "mock" else "real",
+            "stage": "shell" if source != "real" else "real",   # custom 也走前端演示态（只读样板间）
             "notice": self._notice(source),
             "member_pool": pool,
             "my_roles": self._my_role_list(),
@@ -1713,14 +1814,19 @@ class ChatroomService:
         return cfg if isinstance(cfg, dict) else {}
 
     async def _data_source(self) -> str:
-        """当前数据来源：mock（演示）或 real（真递话真收话）。"""
+        """当前数据来源：mock（演示）/ real（真递话真收话）/ custom（只读样板间）。"""
         cfg = await self._chatroom_cfg()
         source = str(cfg.get("data_source") or "mock").strip().lower()
-        return source if source in ("mock", "real") else "mock"
+        return source if source in ("mock", "real", "custom") else "mock"
 
     @staticmethod
     def _notice(source: str) -> str:
         """页面顶部那句提示 —— **必须跟当前实际状态一致，不能说假话**。"""
+        if source == "custom":
+            return (
+                "自定义样板间（只读展示）：房间/角色/台词全部来自 chatroom/mock_media/script.json；"
+                "图片、语音填相对该目录的路径。你的操作只改临时数据，不会写回剧本或真库，重启即还原。"
+            )
         if source != "real":
             return (
                 "演示模式（临时沙箱）：进入时从真实账本克隆一份，房间/角色/时间线"
@@ -1983,6 +2089,10 @@ class ChatroomService:
 
         ⚠️ 「我的角色」（我自建的）不受影响 —— 那是用户自己的角色，不归宿主管。
         """
+        # 2026-12-07 custom 样板间：剧本里的 Bot 是假的（bot_id 不在真名单里），
+        # 真名单同步会把它们从房间摘掉 ⇒ 房间只剩「我」、触发禁用。跳过。
+        if await self._data_source() == "custom":
+            return
         # ★ 2026-12-06 方案 A：本方法在成员池有变动时会**整份落盘**（见下方 stale）。
         #    落盘前先把内存对齐账本 —— 否则别的进程刚移出房间的群员会被本进程过期的
         #    内存盖回去（群员复活 / 别的进程新建的角色消失）。

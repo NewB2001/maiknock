@@ -173,6 +173,16 @@ def mock_ledger_path(workspace_root: Path, bot_id: str = "") -> str:
     return str(Path(workspace_root) / "maichat" / f"chatroom_mock{suffix}.db")
 
 
+def custom_ledger_path(workspace_root: Path, bot_id: str = "") -> str:
+    """custom 样板间库的路径（2026-12-07）：跟 mock 库分开的独立临时库。
+
+    custom 的数据来自 ``mock_media/script.json``，**不克隆真库**、
+    不写剧本文件；任何页面操作只落这个临时库，重启即由剧本重新灌入。
+    """
+    suffix = ("_" + str(bot_id or "")[:8]) if bot_id else ""
+    return str(Path(workspace_root) / "maichat" / f"chatroom_custom{suffix}.db")
+
+
 def read_webui_port(workspace_root: Path, default: int = 8001) -> int:
     """读宿主 WebUI 的端口（maim 网关挂在同一个端口上）。
 
