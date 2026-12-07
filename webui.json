@@ -713,6 +713,26 @@
             }
           }
         },
+        "stop_turn": {
+          "api": "shell_stop_turn",
+          "parameters": {
+            "room_id": {
+              "type": "string",
+              "required": false,
+              "max_length": 64
+            },
+            "peer_member_id": {
+              "type": "string",
+              "required": false,
+              "max_length": 64
+            },
+            "my_member_id": {
+              "type": "string",
+              "required": false,
+              "max_length": 64
+            }
+          }
+        },
         "cleanup_preview": {
           "api": "shell_cleanup_preview",
           "parameters": {

@@ -3563,6 +3563,19 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                     logger.warning("[MaiKnock] 剧情提示词主动开口失败：%s", msg)
                 return f"{action}完成。\n{desc}"
 
+            # ★ 2026-12-07（实测崩溃修复）：**没有剧情提示词**时也必须有回执。
+            #   群聊时光机**跨 Bot 指挥**故意把命令正文剥掉，只发
+            #   「/mktl set 2026-12-07 15:51:01」这种裸命令
+            #   （service.py 注释写得很清楚：「/mktl 只带时间参数、去掉剧情正文
+            #   ⇒ 对方 _cmd_timeline 的 _apply 没有 prompt，改完时间就返回」）。
+            #   ⇒ **没有剧情提示词是这条通道的正常形态**，不是异常输入
+            #   （旁白那句「时间来到…」走的是另一条通道：群聊进投递正文、私聊进 rest）。
+            #   但本函数以前这条路上**没有 return** ⇒ 隐式返回 None
+            #   ⇒ handle_mk 里 reply.startswith 抛 AttributeError
+            #     （2026-12-07 18:01:47 实测：组件 mktl 执行异常）。
+            #   ⇒ 补一条同形回执：只改时间/设定、不开口（与带提示词时语义一致）。
+            return f"{action}完成。\n{desc}"
+
         text = (rest or "").strip()
 
         # ---- 查看剧情时间（唯一入口）----

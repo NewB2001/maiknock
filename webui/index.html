@@ -1937,14 +1937,21 @@
   .voice-menu { background: #2e2e2e; border-color: #444; color: var(--fg); }
 
   /* ── 10. 滚动条：细窄深灰，悬浮微亮 ────────────────────────────── */
-  .timeline, .panel, .composer { scrollbar-width: thin; scrollbar-color: #4a4a4a transparent; }
-  .timeline::-webkit-scrollbar, .panel::-webkit-scrollbar, .composer::-webkit-scrollbar { width: 6px; }
-  .timeline::-webkit-scrollbar-thumb, .panel::-webkit-scrollbar-thumb,
+  .panel, .composer { scrollbar-width: thin; scrollbar-color: #4a4a4a transparent; }
+  .panel::-webkit-scrollbar, .composer::-webkit-scrollbar { width: 6px; }
+  .panel::-webkit-scrollbar-thumb,
   .composer::-webkit-scrollbar-thumb { background: #4a4a4a; border-radius: 3px; }
-  .timeline::-webkit-scrollbar-thumb:hover, .panel::-webkit-scrollbar-thumb:hover,
+  .panel::-webkit-scrollbar-thumb:hover,
   .composer::-webkit-scrollbar-thumb:hover { background: #5f5f5f; }
-  .timeline::-webkit-scrollbar-track, .panel::-webkit-scrollbar-track,
+  .panel::-webkit-scrollbar-track,
   .composer::-webkit-scrollbar-track { background: transparent; }
+
+  /* 2026-12-07：聊天窗口滚动条加粗一倍（6→12px）——左栏/右栏保持细 */
+  .timeline { scrollbar-width: auto; scrollbar-color: #4a4a4a transparent; }
+  .timeline::-webkit-scrollbar { width: 12px; }
+  .timeline::-webkit-scrollbar-thumb { background: #4a4a4a; border-radius: 6px; }
+  .timeline::-webkit-scrollbar-thumb:hover { background: #5f5f5f; }
+  .timeline::-webkit-scrollbar-track { background: transparent; }
 
   /* ── 11. 角色名虚线 & 排序箭头（2026-12-05 用户反馈） ───────────── */
   /* 去掉「双击改名」的点状下划线，保留可点击光标 */
@@ -2112,7 +2119,10 @@
     background: var(--soft); color: var(--fg);
   }
   /* 24c. 时光机按钮：字体加粗 + 前面加时钟图标（🕘，Win10 Segoe UI Emoji 必有字形） */
-  #time-machine-btn, #time-machine-private-btn { font-weight: 700 !important; }
+  #time-machine-btn, #time-machine-private-btn {
+    font-weight: 700 !important;
+    margin-left: 12px;   /* 2026-12-07：与左侧房间名拉开一个字的距离 */
+  }
   #time-machine-btn::before, #time-machine-private-btn::before {
     content: "🕘";
     margin-right: 6px;
@@ -2422,16 +2432,35 @@
     cursor: pointer;
   }
 
-  /* ── 31. 已入群 Bot 的私聊行「锁定中」提示（2026-12-05） ────────── */
+  /* ── 31. 已入群 Bot 的私聊行「已入群·时间锁定」提示（2026-12-07 重设计） ── */
   .peer-lock-hint {
     margin-left: auto;
+    margin-right: 8px;                    /* 2026-12-07：行内三个状态标签统一右间距 */
     flex: 0 0 auto;
-    color: var(--muted);
-    font-size: 12px;
+    color: #e8b84b;                       /* 黄色：已入群·时间锁定 */
+    background: rgba(232, 184, 75, .10);
+    border: 1px solid rgba(232, 184, 75, .28);
+    font-size: 11px;
     line-height: 1;
-    padding: 4px 6px;
+    padding: 4px 7px;
+    border-radius: 4px;
     white-space: nowrap;
-    cursor: default;
+    cursor: help;
+  }
+  /* 2026-12-07：不可用标签独立成红色（原来跟「已入群」共用黄色，分不清） */
+  .peer-unavailable-hint {
+    margin-left: auto;
+    margin-right: 8px;
+    flex: 0 0 auto;
+    color: #e05252;
+    background: rgba(224, 82, 82, .10);
+    border: 1px solid rgba(224, 82, 82, .30);
+    font-size: 11px;
+    line-height: 1;
+    padding: 4px 7px;
+    border-radius: 4px;
+    white-space: nowrap;
+    cursor: help;
   }
 
   /* ── 32. 私聊行「回复中」标记（2026-12-06） ──────────────────────
@@ -2439,6 +2468,7 @@
      切到别的对象时也一眼看得出「谁还在回、谁不回了」。 */
   .peer-waiting {
     flex: 0 0 auto;
+    margin-right: 8px;   /* 2026-12-07：行内三个状态标签统一右间距 */
     align-self: center;
     color: var(--primary);
     font-size: 11px;
@@ -8184,7 +8214,7 @@
       if (unavailable) {
         // 2026-12-05：禁用 Bot 整行不可操作 —— 不渲染任何按钮，只显示提示
         var disabledHint = document.createElement("span");
-        disabledHint.className = "peer-lock-hint";
+        disabledHint.className = "peer-unavailable-hint";   // 2026-12-07：红色独立标签
         disabledHint.textContent = "不可用";
         disabledHint.title = "当前Bot不可用，请前往宿主侧检查它的状态。";
         li.appendChild(disabledHint);
@@ -8212,12 +8242,13 @@
         };
         li.appendChild(purge);
       } else {
-        // 2026-12-05：已入群的 Bot —— 原「编辑/重置数据」位置留一句「锁定中」，
-        // 别让行右侧空着；悬浮说明退出群聊后自动解除。纯展示，不影响整行点击切换。
+        // 2026-12-07：已入群的 Bot —— 原「锁定中」太含糊，改成直意的短标签
+        // 「已入群 · 时间锁定」：点明原因（入群）+ 后果（时间锁），悬浮给完整解释。
+        // 纯展示、不影响整行点击切换；退出群聊后自动恢复可编辑。
         var locked = document.createElement("span");
         locked.className = "peer-lock-hint";
-        locked.textContent = "锁定中";
-        locked.title = "退出群聊可解除锁定";
+        locked.textContent = "已入群 · 时间锁定";
+        locked.title = "这个 Bot 已加入群聊，所以私聊里不能改剧情时间（时光机会被禁用）。想编辑剧情时间，请先把 TA 移出群聊——移出后自动解除。";
         li.appendChild(locked);
       }
       box.appendChild(li);
@@ -9294,6 +9325,14 @@
 
   function stopTurn() {
     if (!state.turn) { return; }
+    // ⚠️ 2026-12-07：**必须通知后端**——以前这里只复位 UI，账本里的在途投递
+    //   还在悬着（波次门控照旧等着），用户以为叫停了、其实这一轮还在跑。
+    //   现在插件不再有「等太久就放弃」的保险丝 ⇒ 叫停只能靠这个按钮。
+    //   fire-and-forget：后端失败也不挡 UI 复位（前端复位是用户的第一诉求）。
+    try {
+      window.maibot.action("stop_turn", { room_id: state.currentRoomId })
+        .catch(function () { /* 叫停失败也不影响前端复位 */ });
+    } catch (e) { /* 桥不可用时忽略 */ }
     // ★ 2026-12-05：只允许停「当前房间」的轮次（按钮已按房间隐藏，这里再兜一道，
     //   防旧 Tab / 直接调函数把别的房间的轮次停掉）。
     if (!turnBelongsHere(state.turn)) { return; }
@@ -9463,6 +9502,14 @@
     // 2026-12-06：只停「当前这一对」的在途轮次（逐对存）
     var ps = currentPrivatePair();
     if (!ps.turn) { return; }
+    // ⚠️ 2026-12-07：同 stopTurn —— 叫停要**通知后端**，
+    //   否则私聊那条在途投递还在悬着（插件不再有「等太久就放弃」的保险丝）。
+    try {
+      window.maibot.action("stop_turn", {
+        peer_member_id: state.currentPeerId,
+        my_member_id: state.privateSpeaker
+      }).catch(function () { /* 叫停失败也不影响前端复位 */ });
+    } catch (e) { /* 桥不可用时忽略 */ }
     ps.token += 1;
     var box = $("private-timeline");
     var waiting = box.querySelectorAll(".kind-waiting");

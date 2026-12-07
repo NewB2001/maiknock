@@ -520,6 +520,21 @@ class ChatroomApiMixin:
         """
         return await self._svc_call("shell_replace_member", room_id, old_member_id, new_member_id)
 
+    @API("shell_stop_turn", description="叫停当前这一轮（页面「停止本轮」按钮）", version="1")
+    async def shell_stop_turn(
+        self,
+        room_id: str = "",
+        peer_member_id: str = "",
+        my_member_id: str = "",
+    ) -> Dict[str, Any]:
+        """用户叫停：把在途投递标成取消 ⇒ 这一轮当场收口、后面的波次不再递。
+
+        ⚠️ 版本保持 "1"（同 webui.json 的静态声明口径，见 shell_story_now 的说明）。
+        """
+        return await self._svc_call(
+            "shell_stop_turn", room_id, peer_member_id, my_member_id,
+        )
+
     @API("shell_clear_active_turn", description="清掉进行中轮次快照（状态条收尾用）", version="1")
     async def shell_clear_active_turn(self, turn_id: str = "") -> Dict[str, Any]:
         """本轮结束 / 手动停止时清掉快照，防止重载后冒出旧的「已等待」。"""

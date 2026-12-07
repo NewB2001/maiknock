@@ -1314,15 +1314,15 @@ class ReplyCollector:
                             self._log.warning(
                                 "[聊天室] 气泡合一出错（保留原气泡）：%r", exc
                             )
-        # ⚠️ **超时兜底**：递出去一直不回的投递要标超时，否则波次门控会卡死整轮。
-        try:
-            await self._ledger.run(
-                self._ledger.timeout_stale_deliveries,
-                self._bot_id,
-                150.0,
-            )
-        except Exception:  # noqa: BLE001
-            pass
+        # ⚠️ 2026-12-07：**不再有「等太久了就放弃」的保险丝**（用户拍板）。
+        #   以前这里每轮把「递出去 150 秒还没回话」的投递标成 timeout，
+        #   而波次门控把 timeout 当「这一波说完了」⇒ **下一个 Bot 抢着开口**。
+        #   ⇒ 插件不替用户做主：等待权在用户手里（页面有「停止本轮」随时叫停）。
+        #   ⇒ 现在已递出、还没回话的单一直停在 delivered：
+        #     波次门控继续挡着（不抢话）、阀门保持开（她还能开口）、
+        #     回读持续盯着（迟到的回复随时入账）。
+        #   ⇒ 真要结束这一轮：用户按「停止本轮」⇒ 账本把在途单标成取消
+        #     （见 service.shell_stop_turn / ledger.cancel_deliveries）。
         # ★ 收口检查已挪到 poll 最前面（见上）—— 放在这里会被「没有待收投递
         #   就提前 return」的门槛跳过，静默者就永远收不到看全单。
         # ⚠️ **孤儿投递收尾**：被删房间的遮蔽旁白递出并终态后，把行清掉

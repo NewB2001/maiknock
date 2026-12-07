@@ -1054,6 +1054,42 @@ class ChatroomService:
 
     # ---- 真实名单（real 模式）-------------------------------------------
 
+    async def shell_stop_turn(
+        self,
+        room_id: str = "",
+        peer_member_id: str = "",
+        my_member_id: str = "",
+    ) -> Dict[str, Any]:
+        """**用户叫停这一轮**（页面「停止本轮」按钮）。
+
+        ⚠️ 2026-12-07 用户拍板：「插件不替用户做主」——
+        慢模型不再有「等太久了就放弃、让下一个 Bot 先开口」的保险丝，
+        等待权在用户手里 ⇒ **「停止本轮」必须真的能解开这个等待**。
+        以前这个按钮只是前端的 UI 复位，后端什么都没取消 ⇒ 已递出去、
+        正等回话的那条一直悬着 ⇒ 用户以为叫停了，其实这一轮还在跑。
+
+        ⇒ 这里把该房间（群聊）/ 该对私聊的**在途投递**标成取消：
+        波次门控立刻放行、后面的波次不再递、这一轮当场收口。
+        """
+        ledger = self._ledger()
+        if ledger is None:
+            return {"ok": True, "cancelled": 0}
+        target = str(room_id or "")
+        if not target and peer_member_id and my_member_id:
+            target = f"private_{peer_member_id}_{my_member_id}"
+        if not target:
+            return {"ok": True, "cancelled": 0}
+        try:
+            cancelled = await self._alread(ledger.cancel_deliveries, target)
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[聊天室] 叫停本轮失败（room=%s）：%r", target[:24], exc)
+            return {"ok": False, "cancelled": 0}
+        _log.info(
+            "[聊天室] 用户叫停本轮（room=%s）：取消在途投递 %s 条",
+            target[:24], cancelled,
+        )
+        return {"ok": True, "cancelled": int(cancelled or 0)}
+
     async def shell_clear_active_turn(self, turn_id: str = "") -> Dict[str, Any]:
         """清掉「进行中轮次」快照（前端本轮结束 / 手动停止时调）。
 

@@ -1331,7 +1331,7 @@ class ChatroomLedger:
 
         ⚠️ **保留还没递完的旁白投递** ——「先发遮蔽旁白、后删数据」的顺序里，
         告别旁白可能还在队列中 ⇒ 删了它 Bot 就收不到旁白了。
-        它们递出后由 ``timeout_stale_deliveries`` 收口、``cleanup_orphan_deliveries`` 清走。
+        它们递出后由回读收口（``mark_collected``）、``cleanup_orphan_deliveries`` 清走。
         """
         with self.write() as conn:
             counts: Dict[str, int] = {}
@@ -2038,14 +2038,22 @@ class ChatroomLedger:
             return True
 
     def cancel_deliveries(self, room_id: str) -> int:
-        """「停止本轮」：把该房间还没递出去的任务标成取消。
+        """「停止本轮」：把这个房间里**所有在途**的投递标成取消。
 
-        ⚠️ **已经递出去的那条收不回** —— 只能"不再发后面的"。
+        ⚠️ **pending + delivered 一起取消**（2026-12-07 用户拍板）：
+        已递出去、正等着她回话的那条才是真正卡住波次的那条 —— 只取消 pending
+        的话，用户按了「停止本轮」那一波照样悬着（要等超时才放行），等于按钮没用。
+        ⇒ 用户叫停 = 这一波作废。
+        ⇒ **已经发出去的消息不收回、记忆也不抹**（跟「回到此处-抹除剧情」是两回事，
+          后者才会置灰 + 删记忆）：她要是之后还是回话了，那句话已经进群了；
+          能不能进**插件时间线**看回读窗口 —— ``pending_collect_targets`` 只认
+          delivered、``recent_collect_targets`` 只认 timeout ⇒ cancelled 不在其中
+          ⇒ 一般不再入账（``mark_collected`` 确实无条件覆盖，但前提是回读跑到那一轮）。
         """
         with self.write() as conn:
             cur = conn.execute(
-                "UPDATE delivery SET state = ? WHERE room_id = ? AND state = ?",
-                (DELIVERY_CANCELLED, room_id, DELIVERY_PENDING),
+                "UPDATE delivery SET state = ? WHERE room_id = ? AND state IN (?, ?)",
+                (DELIVERY_CANCELLED, room_id, DELIVERY_PENDING, DELIVERY_DELIVERED),
             )
             return int(cur.rowcount or 0)
 
@@ -2396,7 +2404,18 @@ class ChatroomLedger:
         if reply_at:
             sql += " AND created_at <= ?"
             params.append(str(reply_at))
-        sql += " ORDER BY created_at DESC, seq DESC LIMIT 1"
+        # ⚠️ 2026-12-07：**台词单优先**（turn_id 非空的才算「会引发开口的单」）。
+        #    群聊时光机会给同一个 Bot 同时派**两条同源单**：旁白台词单（turn_id 非空）
+        #    + /mktl 命令单（turn_id 为空），两条的 created_at **完全相同**。
+        #    原来只按 created_at/seq 取最新 ⇒ seq 更大的命令单赢了 ⇒ 回复被挂到
+        #    命令单上 ⇒ 收口那步（turn_id 非空才调）整个跳过 ⇒ 台词单一直悬着 ⇒
+        #    波次门控白等 150 秒超时才放行下一波（实测 2026-12-07 第 9 幕：
+        #    小樱 18:01:53 就回了，雏田 18:04:15 才领到单，隔了 2 分 30 秒）。
+        #    ⇒ 台词单优先；一条台词单都没有时才回退到命令单（/mktl hi 这类）。
+        sql += (
+            " ORDER BY (COALESCE(turn_id,'') != '') DESC,"
+            " created_at DESC, seq DESC LIMIT 1"
+        )
         with self.read() as conn:
             row = conn.execute(sql, params).fetchone()
         return dict(row) if row else None
@@ -2611,46 +2630,6 @@ class ChatroomLedger:
                 continue        # 只读单 / 静默回退命令单：不会让她开口，不算在途
             out.append(row)
         return out
-
-    def timeout_stale_deliveries(
-        self, target_bot_id: str, older_than_seconds: float = 150.0
-    ) -> int:
-        """把本 Bot「递出去了但迟迟没回」的投递标记为超时。
-
-        ⚠️ **为什么必须超时**（FR-09）：串行/复合阵型靠波次门控推进，
-        某一波里的 Bot 一直不回 ⇒ 后面的波永远不放行 ⇒ 整轮卡死。
-        ⇒ 递出超过 ``older_than_seconds`` 还没变成 collected 的，标 timeout
-        （**只记状态，不产消息行**——沉默绝不进时间线）。
-
-        ⚠️ 只动本 Bot 自己的单（别的 Bot 由它们各自的实例管）。
-
-        ⚠️ **旁白与台词同款**（2026-11-27 用户拍板：旁白 = 「我的角色」发的一句话，
-        期待接话）⇒ **旁白单照常按 timeout 收口**，不再特殊对待。
-        原因：collector 的 30 分钟宽限期（``recent_collect_targets``）只认 timeout
-        状态的单——旁白若超窗标 collected，Bot 迟到的回复就永远进不了时间线
-        （㉛ 实测撞过同类问题：回复器一轮 218 秒）。波次门控只要终态，
-        timeout 与 collected 一样放行，故改超时不影响接话节奏。
-
-        ⚠️ **为什么不在「递出成功」当场标 collected**：
-        `pending_collect_targets` 只认 delivered，而采集器**只有它有单时才读群流**
-        ⇒ 当场标 collected 会让采集器提前收工 ⇒ **Bot 的回复收不进来**。
-        所以保留完整的回读窗口（150 秒），只是终点换个状态。
-        """
-        cutoff = time.strftime(
-            "%Y-%m-%d %H:%M:%S", time.localtime(time.time() - float(older_than_seconds))
-        )
-        with self.write() as conn:
-            cur = conn.execute(
-                "UPDATE delivery SET state = ?"
-                " WHERE target_bot_id = ? AND state = ? AND delivered_at <= ?",
-                (
-                    DELIVERY_TIMEOUT,
-                    target_bot_id,
-                    DELIVERY_DELIVERED,
-                    cutoff,
-                ),
-            )
-            return int(cur.rowcount or 0)
 
     def ensure_open_segment(self, room_id: str, story_offset_sec: Optional[float] = None) -> str:
         """给「没有对应投递的回复」开一个兜底段（历史消息、旁白等）。
