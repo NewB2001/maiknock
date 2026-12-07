@@ -26,8 +26,14 @@ _KIND_LABEL = {
 }
 
 
-def _message_line(message: Dict[str, Any]) -> str:
-    """一条消息 → Markdown 行（`时间 发言人：正文`）。"""
+def _message_line(
+    message: Dict[str, Any], media: Optional[Dict[str, str]] = None
+) -> str:
+    """一条消息 → Markdown 行（`时间 发言人：正文`）。
+
+    2026-12-07：有图片/语音时，正文后附上**相对路径**引用
+    （`![](media/image-N.png)` / `[语音](media/voice-N.wav)`）。
+    """
     speaker = str(message.get("speaker_name") or message.get("speaker_member_id") or "（未知）")
     time = str(message.get("time") or message.get("created_at") or "")
     content = str(message.get("content") or "")
@@ -36,13 +42,20 @@ def _message_line(message: Dict[str, Any]) -> str:
     prefix = f"**{speaker}**" + (f"（{tag}）" if tag else "")
     if time:
         prefix = f"`{time}` {prefix}"
-    return f"{prefix}：{content}"
+    line = f"{prefix}：{content}"
+    media = media or {}
+    if media.get("image"):
+        line += f" ![]({media['image']})"
+    if media.get("voice"):
+        line += f" [语音]({media['voice']})"
+    return line
 
 
 def build_markdown(
     timeline: List[Dict[str, Any]],
     room_name: str = "",
     room_id: str = "",
+    media_map: Optional[Dict[str, Dict[str, str]]] = None,
 ) -> str:
     """时间线（段列表）→ Markdown 文本。
 
@@ -70,7 +83,8 @@ def build_markdown(
             parts.append("_（空段）_\n")
             continue
         for message in messages:
-            parts.append("- " + _message_line(message))
+            mid = str(message.get("message_id") or "")
+            parts.append("- " + _message_line(message, (media_map or {}).get(mid)))
         parts.append("")
     return "\n".join(parts).rstrip() + "\n"
 
@@ -79,6 +93,7 @@ def build_json(
     timeline: List[Dict[str, Any]],
     room_name: str = "",
     room_id: str = "",
+    media_map: Optional[Dict[str, Dict[str, str]]] = None,
 ) -> str:
     """时间线 → JSON 文本（结构化，含 voided 标记）。
 
@@ -94,11 +109,15 @@ def build_json(
                 "created_at": segment.get("created_at") or "",
                 "messages": [
                     {
+                        "message_id": str(m.get("message_id") or ""),
                         "speaker_name": m.get("speaker_name") or "",
                         "speaker_member_id": m.get("speaker_member_id") or "",
                         "kind": m.get("kind") or "",
                         "content": m.get("content") or "",
                         "time": m.get("time") or m.get("created_at") or "",
+                        # 2026-12-07：媒体相对路径（没有则空串），绝不带 data URI
+                        "image_path": (media_map or {}).get(str(m.get("message_id") or ""), {}).get("image", ""),
+                        "voice_path": (media_map or {}).get(str(m.get("message_id") or ""), {}).get("voice", ""),
                     }
                     for m in (segment.get("messages") or [])
                 ],

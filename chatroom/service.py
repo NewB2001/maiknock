@@ -4663,16 +4663,103 @@ class ChatroomService:
         except Exception as exc:
             return {"ok": False, "error": f"读取下载目录失败：{exc}"}
 
+    def _media_ext_from_uri(self, uri: str, default: str = "bin") -> str:
+        """data URI → 扩展名（白名单，取不到用 default）。"""
+        head = str(uri or "")[:80]
+        mime = head[5:head.find(";")] if head.startswith("data:") and ";" in head else ""
+        return {
+            "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif",
+            "image/webp": "webp", "image/avif": "avif", "image/bmp": "bmp",
+            "audio/wav": "wav", "audio/x-wav": "wav", "audio/mpeg": "mp3",
+            "audio/mp4": "m4a", "audio/ogg": "ogg", "audio/webm": "webm",
+        }.get(mime, default)
+
+    @staticmethod
+    def _decode_data_uri(uri: str) -> Optional[bytes]:
+        """data URI → bytes；不是合法 base64 data URI 返回 None。"""
+        raw = str(uri or "")
+        if not raw.startswith("data:") or "," not in raw:
+            return None
+        head, _sep, payload = raw.partition(",")
+        if ";base64" not in head:
+            return None
+        try:
+            return base64.b64decode(payload)
+        except Exception:
+            return None
+
+    async def _export_with_media(
+        self, room_id: str, fmt: str
+    ) -> Dict[str, Any]:
+        """导出文本 + 媒体文件清单（2026-12-07 目录导出）。
+
+        从**账本原始行**取 emoji_data / voice_id（不走 _page_message 的分片裁剪），
+        返回 ``content``（已带相对路径引用）、``media_files=[(relpath, bytes)]``。
+        """
+        room = self._room_by_id(room_id)
+        room_name = str((room or {}).get("name") or "")
+        ledger = self._ledger()
+        segments: List[Dict[str, Any]] = []
+        if ledger is not None:
+            segments = await self._alread(ledger.list_timeline, room_id, True) or []
+        # 原始消息行（含完整 emoji_data / voice_id）——按 message_id 索引
+        raw_by_id: Dict[str, Dict[str, Any]] = {}
+        if ledger is not None:
+            for row in await self._alread(ledger.list_messages, room_id, "", True) or []:
+                raw_by_id[str(row.get("message_id") or "")] = row
+
+        media_map: Dict[str, Dict[str, str]] = {}
+        media_files: List[tuple] = []
+        img_no = 0
+        voice_no = 0
+        for seg in segments:
+            for m in (seg.get("messages") or []):
+                mid = str(m.get("message_id") or "")
+                raw = raw_by_id.get(mid) or {}
+                refs: Dict[str, str] = {}
+                # 图片：emoji_data 是 data URI（小图内联 / 大图整串都在账本里）
+                emoji = str(raw.get("emoji_data") or "")
+                if emoji.startswith("data:image/"):
+                    blob = self._decode_data_uri(emoji)
+                    if blob:
+                        img_no += 1
+                        rel = f"media/image-{img_no}.{self._media_ext_from_uri(emoji, 'png')}"
+                        media_files.append((rel, blob))
+                        refs["image"] = rel
+                # 语音：voice_id → voice_blob.data_uri
+                vid = str(raw.get("voice_id") or "")
+                if vid and ledger is not None:
+                    vuri = await self._alread(ledger.get_voice, vid) or ""
+                    vblob = self._decode_data_uri(vuri)
+                    if vblob:
+                        voice_no += 1
+                        rel = f"media/voice-{voice_no}.{self._media_ext_from_uri(vuri, 'wav')}"
+                        media_files.append((rel, vblob))
+                        refs["voice"] = rel
+                if refs:
+                    media_map[mid] = refs
+
+        if fmt == "json":
+            content = export_mod.build_json(segments, room_name, room_id, media_map)
+        else:
+            content = export_mod.build_markdown(segments, room_name, room_id, media_map)
+        msg_count = sum(len(s.get("messages") or []) for s in segments)
+        return {
+            "ok": True, "room_id": room_id, "room_name": room_name,
+            "format": fmt, "content": content, "segments": len(segments),
+            "messages": msg_count, "media_files": media_files,
+            "media_count": len(media_files),
+        }
+
     async def shell_export_save(
         self, room_id: str, fmt: str = "markdown", target_dir: str = ""
     ) -> Dict[str, Any]:
-        """把房间导出写到本地文件（2026-12-05）。
+        """把房间导出写到本地**目录**（2026-12-07 改为目录导出）。
 
-        ⚠️ **路径硬约束**：只允许写进系统下载目录**及其子目录**，
-        扩展名只允许 .md / .json（按 fmt 定）。前端「保存路径」可填子目录，
-        但越界（如 ``C:\\Windows``）一律拒绝——防止 WebUI 调用方覆盖任意文件。
-        ⚠️ 内容由后端按 room_id/fmt **重新生成**（复用 shell_export_room），
-        不经前端回传大文本（避开 API 512 KiB 上限）。
+        目录结构：``<房间名>_<时间戳>/聊天记录.md|json`` + ``media/image-N.*``
+        + ``media/voice-N.*``。文本里用相对路径引用媒体；JSON 里只记相对路径字段。
+
+        ⚠️ **路径硬约束**：只允许写进系统下载目录及其子目录；越界一律拒绝。
         """
         fmt = str(fmt or "markdown").lower()
         if fmt not in ("markdown", "json"):
@@ -4692,24 +4779,41 @@ class ChatroomService:
                 return {"ok": False, "error": "只能保存到系统下载目录内"}
         if not dest_dir.is_dir():
             return {"ok": False, "error": "保存路径不是有效目录"}
-        result = await self.shell_export_room(room_id, fmt)
+
+        result = await self._export_with_media(room_id, fmt)
         if not result.get("ok"):
             return result
-        ext = "json" if fmt == "json" else "md"
-        filename = export_mod.safe_filename(
-            str(result.get("room_name") or ""), room_id, ext
-        )
-        target = dest_dir / filename
+        room_name = str(result.get("room_name") or "")
+        safe_base = export_mod.safe_filename(room_name, room_id, "")
+        folder_name = safe_base.rstrip(".") + "_" + time.strftime("%Y%m%d-%H%M%S")
+        out_dir = dest_dir / folder_name
         try:
-            target.write_text(str(result.get("content") or ""), encoding="utf-8")
+            out_dir.mkdir(parents=True, exist_ok=False)
+        except Exception as exc:
+            return {"ok": False, "error": f"创建导出目录失败：{exc}"}
+        ext = "json" if fmt == "json" else "md"
+        doc_name = "聊天记录." + ext
+        try:
+            (out_dir / doc_name).write_text(
+                str(result.get("content") or ""), encoding="utf-8"
+            )
+            media_dir = out_dir / "media"
+            rels = [rel for rel, _blob in (result.get("media_files") or [])]
+            if rels:
+                media_dir.mkdir(parents=True, exist_ok=True)
+                for rel, blob in (result.get("media_files") or []):
+                    safe_rel = Path(rel).name   # 只取文件名，防路径穿越
+                    (media_dir / safe_rel).write_bytes(blob)
         except Exception as exc:
             return {"ok": False, "error": f"写文件失败：{exc}"}
         return {
             "ok": True,
-            "path": str(target),
-            "filename": filename,
+            "path": str(out_dir),
+            "filename": folder_name,
+            "document": doc_name,
             "format": fmt,
             "messages": result.get("messages", 0),
+            "media_count": result.get("media_count", 0),
         }
 
     async def shell_save_image(

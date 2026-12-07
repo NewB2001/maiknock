@@ -3573,7 +3573,7 @@
 
     var hint = document.createElement("div");
     hint.className = "export-hint";
-    hint.textContent = "只能保存到系统下载目录及其子目录（后缀 .md / .json）";
+    hint.textContent = "将导出一个目录（聊天记录 + 图片/语音），保存到系统下载目录及其子目录";
 
     var area = document.createElement("textarea");
     area.className = "export-text";
@@ -3624,8 +3624,9 @@
       }).then(function (result) {
         saveBtn.disabled = false;
         if (result && result.ok) {
-          hint.textContent = "已保存：" + result.path;
-          showInfo("导出已保存到本地：" + result.filename);
+          var mediaNote = result.media_count ? "（含 " + result.media_count + " 个媒体文件）" : "";
+          hint.textContent = "已保存目录：" + result.path;
+          showInfo("导出目录已保存：" + result.filename + mediaNote);
         } else {
           hint.textContent = "保存失败：" + ((result && result.error) || "未知错误");
         }
