@@ -1259,6 +1259,61 @@ class ReplyCollector:
                             "[聊天室] 工具裸图已入账但不收口（等后续说明文字，message=%s）",
                             message_id[:24],
                         )
+                # ⚠️ **气泡合一兜底**（2026-12-07，用户实测「稀碎的气泡」）：
+                #   宿主把一条回复拆成多个气泡发出来时（插件运行时正被宿主 file_watcher
+                #   重启、钩子不在场的那一两秒），后续分段并进前一条
+                #   ⇒ 聊天室时间线上**仍然只有一个气泡**。
+                #   ⚠️ 只在**刚新建**这一行时并（written=True）⇒ 绝不会重复追加正文；
+                #   ⚠️ 只并**纯文本**（无语音 / 无图片表情 / 无引用）⇒ 语音图片照旧不动；
+                #   ⚠️ 判据在 ledger.find_split_continuation_target：
+                #      同一房间 + 同一发言人 + 同一段 + 同一秒 + send_api 连号且更早。
+                #   ⚠️ 记账（turn_reply / 先看单 / 收口）**照旧按原流程走完** ——
+                #      这里只动「显示成几个气泡」，不改任何投递与接力逻辑。
+                if written and text and not voice_uri and not sticker_data and not quoted:
+                    try:
+                        _merge_target = await self._ledger.run(
+                            self._ledger.find_split_continuation_target,
+                            room_id,
+                            member_id,
+                            segment_id,
+                            message_id,
+                            message_time(message),
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        self._log.warning(
+                            "[聊天室] 查气泡合一目标失败（照常保留气泡）：%r", exc
+                        )
+                        _merge_target = None
+                    if _merge_target and _merge_target != message_id:
+                        try:
+                            _appended = await self._ledger.run(
+                                self._ledger.append_message_content,
+                                _merge_target,
+                                text,
+                            )
+                            if _appended:
+                                # ⚠️ 必须落库记「已并入」：回读每轮都重扫历史，
+                                #   不记的话下一轮会把它当新消息再写一遍。
+                                await self._ledger.run(
+                                    self._ledger.record_merged_message,
+                                    message_id,
+                                    _merge_target,
+                                )
+                                self._log.info(
+                                    "[聊天室] 气泡合一：%s 并入 %s"
+                                    "（分段守卫没生效时的兜底）",
+                                    message_id[:24],
+                                    _merge_target[:24],
+                                )
+                            else:
+                                self._log.warning(
+                                    "[聊天室] 气泡合一失败（正文没接上，保留原气泡）：%s",
+                                    message_id[:24],
+                                )
+                        except Exception as exc:  # noqa: BLE001
+                            self._log.warning(
+                                "[聊天室] 气泡合一出错（保留原气泡）：%r", exc
+                            )
         # ⚠️ **超时兜底**：递出去一直不回的投递要标超时，否则波次门控会卡死整轮。
         try:
             await self._ledger.run(

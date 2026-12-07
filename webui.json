@@ -746,6 +746,34 @@
               "max_length": 65536
             }
           }
+        },
+        "save_image": {
+          "api": "shell_save_image",
+          "parameters": {
+            "upload_id": {
+              "type": "string",
+              "required": true,
+              "max_length": 64
+            },
+            "index": {
+              "type": "integer",
+              "required": false
+            },
+            "total": {
+              "type": "integer",
+              "required": false
+            },
+            "chunk": {
+              "type": "string",
+              "required": true,
+              "max_length": 60000
+            },
+            "target_dir": {
+              "type": "string",
+              "required": false,
+              "max_length": 1024
+            }
+          }
         }
       }
     }

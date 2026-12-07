@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import logging
@@ -4709,6 +4710,95 @@ class ChatroomService:
             "filename": filename,
             "format": fmt,
             "messages": result.get("messages", 0),
+        }
+
+    async def shell_save_image(
+        self,
+        upload_id: str = "",
+        index: int = 0,
+        total: int = 1,
+        chunk: str = "",
+        target_dir: str = "",
+    ) -> Dict[str, Any]:
+        """图片查看器「保存图片」的分片落盘（2026-12-07）。
+
+        宿主 iframe 没有 allow-downloads ⇒ 前端 <a download> 被拦；且 args JSON
+        上限 65536 字节 ⇒ 整张 data URI 一次传不过来。前端按 60000 字符切片，
+        这里攒进独立的 self._image_saves（不碰发图用的 _uploads——那个会被
+        submit 消费掉），最后一片到齐时 base64 解码写到下载目录。
+
+        路径约束同 shell_export_save：只允许写进系统下载目录及其子目录。
+        """
+        uid = str(upload_id or "").strip()
+        if not uid or len(uid) > 64:
+            return {"ok": False, "error": "upload_id 不合法"}
+        if not isinstance(total, int) or isinstance(total, bool) or not (1 <= total <= MAX_UPLOAD_CHUNKS):
+            return {"ok": False, "error": f"total 必须是 1..{MAX_UPLOAD_CHUNKS} 的整数"}
+        if not isinstance(index, int) or isinstance(index, bool) or not (0 <= index < total):
+            return {"ok": False, "error": "index 越界"}
+        piece = str(chunk or "")
+        if not piece or len(piece) > MAX_UPLOAD_CHUNK_CHARS:
+            return {"ok": False, "error": f"单片必须是 1..{MAX_UPLOAD_CHUNK_CHARS} 字符"}
+        self._image_saves = getattr(self, "_image_saves", {}) or {}
+        now = time.time()
+        for key in [k for k, v in self._image_saves.items() if now - float(v.get("at") or 0) > 1800]:
+            self._image_saves.pop(key, None)
+        entry = self._image_saves.get(uid)
+        if entry is None and len(self._image_saves) >= MAX_UPLOADS_LIVE:
+            return {"ok": False, "error": "暂存的保存任务太多，请稍后再试"}
+        if entry is None:
+            entry = {"chunks": {}, "total": total, "at": now, "target_dir": str(target_dir or "")}
+            self._image_saves[uid] = entry
+        if int(entry.get("total") or 0) != total:
+            return {"ok": False, "error": "total 与首片不一致"}
+        entry["chunks"][index] = piece
+        entry["at"] = now
+        if len(entry["chunks"]) < total:
+            return {"ok": True, "done": False, "received": len(entry["chunks"]), "total": total}
+        assembled = "".join(entry["chunks"].get(i, "") for i in range(total))
+        self._image_saves.pop(uid, None)
+        if not assembled.startswith("data:image/"):
+            return {"ok": False, "error": "拼出来的不是 data:image"}
+        head, sep, payload = assembled.partition(",")
+        if not sep or ";base64" not in head:
+            return {"ok": False, "error": "图片数据不是 base64 编码"}
+        mime = head[5:head.find(";")] if ";" in head else "image/png"
+        ext_map = {
+            "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif",
+            "image/webp": "webp", "image/avif": "avif", "image/bmp": "bmp",
+        }
+        ext = ext_map.get(mime)
+        if not ext:
+            return {"ok": False, "error": "不支持的图片格式：" + mime}
+        try:
+            blob = base64.b64decode(payload)
+        except Exception as exc:
+            return {"ok": False, "error": f"图片解码失败：{exc}"}
+        base = self._system_downloads_dir()
+        raw = str(entry.get("target_dir") or "").strip()
+        dest_dir = base
+        if raw:
+            try:
+                dest_dir = Path(os.path.expandvars(raw)).expanduser().resolve()
+            except Exception:
+                return {"ok": False, "error": "保存路径无效"}
+            try:
+                if os.path.commonpath([str(base), str(dest_dir)]) != str(base):
+                    return {"ok": False, "error": "只能保存到系统下载目录内"}
+            except ValueError:
+                return {"ok": False, "error": "只能保存到系统下载目录内"}
+        if not dest_dir.is_dir():
+            return {"ok": False, "error": "保存路径不是有效目录"}
+        filename = "maiknock-image-" + time.strftime("%Y%m%d-%H%M%S") + "-" + \
+            hashlib.md5(blob).hexdigest()[:6] + "." + ext
+        target = dest_dir / filename
+        try:
+            target.write_bytes(blob)
+        except Exception as exc:
+            return {"ok": False, "error": f"写文件失败：{exc}"}
+        return {
+            "ok": True, "done": True, "path": str(target),
+            "filename": filename, "bytes": len(blob),
         }
 
     async def shell_export_room(self, room_id: str, fmt: str = "markdown") -> Dict[str, Any]:

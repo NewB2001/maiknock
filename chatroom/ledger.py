@@ -489,6 +489,24 @@ def _now() -> str:
     return time.strftime("%Y-%m-%d %H:%M:%S")
 
 
+def _send_api_seq(message_id: str) -> Optional[int]:
+    """``send_api_<毫秒数>`` ⇒ 那个毫秒数；不是这个形状返回 ``None``。
+
+    ⚠️ **只认 ``send_api_`` 前缀**：宿主把一条回复拆成多个气泡时，这几个气泡的
+    message_id 是**连号的毫秒时间戳**（实测 07:04:06 那次：
+    ``send_api_1796598246243`` / ``…260`` / ``…271``，彼此差 11~17 毫秒）。
+    别的来源（插件自己造的 ``seg_…_m0``、``see_…``）一律不认
+    ⇒ 绝不会把不相干的消息当成「同一条回复的后续分段」。
+    """
+    mid = str(message_id or "")
+    if not mid.startswith("send_api_"):
+        return None
+    tail = mid[len("send_api_"):]
+    if not tail.isdigit():
+        return None
+    return int(tail)
+
+
 def _normalise_error_time(value: Any) -> str:
     """把快照时间归一成可按字典序比较的本地秒级时刻。"""
     raw = str(value or "").strip().replace("T", " ")[:19]
@@ -2903,6 +2921,78 @@ class ChatroomLedger:
                 (str(message_id),),
             ).fetchone()
         return str(row["target_id"]) if row else None
+
+    def find_split_continuation_target(
+        self,
+        room_id: str,
+        member_id: str,
+        segment_id: str,
+        message_id: str,
+        created_at: str,
+        max_gap_ms: int = 1000,
+    ) -> Optional[str]:
+        """找「这条消息是不是同一条回复被宿主拆出来的后续分段」⇒ 前一条的 id。
+
+        **要解决什么**（2026-12-07 用户实测「稀碎的气泡」）：宿主默认按规则把长回复
+        拆成多个气泡发出来。插件在场时由分段守卫在源头关掉；但插件运行时被宿主
+        file_watcher 重启的那一两秒里钩子不在场 ⇒ 拆开的几段照样发出来。
+        这里是**数据侧兜底**：把后续分段并进前一条，让聊天室时间线上仍然只有一个气泡。
+
+        **判据必须同时满足**（少一条都不并，宁可多留一个气泡也不能错并）：
+        1. 同一房间、同一发言人、同一段、同一秒（``created_at`` 完全相等）；
+        2. 两条都是 ``kind='reply'`` 的**纯文本**：没有引用（``quote``）、
+           没有图片/表情（``emoji_data``）、没有语音（``voice_id``）；
+        3. 两条都没被作废、也都没被并进别的行；
+        4. message_id 都是 ``send_api_<毫秒>``，且前一条的毫秒数**更小**、
+           差距不超过 ``max_gap_ms``（实测 11~17 毫秒）。
+
+        :returns: 前一条的 ``message_id``；不该并则返回 ``None``。
+        """
+        cur_seq = _send_api_seq(message_id)
+        if cur_seq is None:
+            return None
+        if not room_id or not member_id or not segment_id or not created_at:
+            return None
+        with self.read() as conn:
+            rows = conn.execute(
+                "SELECT message_id FROM message"
+                " WHERE room_id = ? AND speaker_member_id = ? AND segment_id = ?"
+                " AND kind = 'reply' AND created_at = ?"
+                " AND quote = '' AND emoji_data = '' AND voice_id = '' AND voided = 0"
+                " AND message_id NOT IN (SELECT message_id FROM merged_message)",
+                (
+                    str(room_id),
+                    str(member_id),
+                    str(segment_id),
+                    str(created_at),
+                ),
+            ).fetchall()
+        best: Optional[tuple] = None
+        for row in rows:
+            candidate = str(row["message_id"] or "")
+            seq = _send_api_seq(candidate)
+            if seq is None or seq >= cur_seq:
+                continue
+            if cur_seq - seq > int(max_gap_ms):
+                continue
+            if best is None or seq > best[0]:
+                best = (seq, candidate)
+        return best[1] if best else None
+
+    def append_message_content(self, message_id: str, extra: str) -> bool:
+        """把一段文字**接在**已有消息的正文后面（气泡合一兜底用）。
+
+        ⚠️ 与 :meth:`update_message_content` 的区别：那个只在正文为空 / 是 ``[图片]``
+        时才写（给裸图补描述），**不能**用来追加正文 —— 追加必须走这里。
+        """
+        if not message_id or not extra:
+            return False
+        with self.write() as conn:
+            cur = conn.execute(
+                "UPDATE message SET content = content || ? WHERE message_id = ?",
+                (str(extra), str(message_id)),
+            )
+        return bool(cur.rowcount)
 
     def append_message(self, message: Dict[str, Any]) -> bool:
         """追加一条消息行。**按 message_id 去重**（同一群消息只收一次）。

@@ -361,6 +361,14 @@ class ChatroomApiMixin:
         """保存导出文件；路径硬约束在下载目录内，内容是后端重新生成的。"""
         return await self._svc().shell_export_save(room_id, fmt, target_dir)
 
+    @API("shell_save_image", description="分片保存图片查看器里的图到本地下载目录", version="1")
+    async def shell_save_image(
+        self, upload_id: str = "", index: int = 0, total: int = 1,
+        chunk: str = "", target_dir: str = ""
+    ) -> Dict[str, Any]:
+        """分片保存图片；最后一片落盘，路径硬约束在下载目录内。"""
+        return await self._svc().shell_save_image(upload_id, index, total, chunk, target_dir)
+
     @API("shell_export_room", description="导出房间剧情（Markdown / JSON，含已作废段）", version="1")
     async def shell_export_room(self, room_id: str, fmt: str = "markdown") -> Dict[str, Any]:
         """导出房间剧情。

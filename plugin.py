@@ -4572,6 +4572,61 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             )
         return result
 
+    # ------------------------------------------------------------------
+    # 麦麦聊天室 · 气泡合一（第二道闸门，2026-12-07）
+    #
+    # ⚠️ **跟上面那道是两道不同的闸门**：
+    #    上面是「回复后处理**前**」让宿主别拆（正常情况下这就够了）；
+    #    这道是「宿主**已经拆完**、准备发出去之前」把分段并回一段。
+    #
+    # ⚠️ **为什么需要第二道**（实测 2026-12-07 07:04:06）：
+    #    那天那条回复被拆成 3 个气泡，日志里**没有**「分段已关」——
+    #    因为那一刻插件运行时正被宿主的 file_watcher 重启（07:04:06 卸载、
+    #    07:04:08 重新加载），钩子整个不在场。
+    #    ⇒ 只要插件在场，这道闸门就能把「已经拆开的分段」重新并成一段；
+    #    插件不在场的那一两秒由回读器的数据侧兜底（见 chatroom/collector.py）。
+    #
+    # ⚠️ **order=EARLY**：必须排在别的 after_split 处理器（宿主内置的错别字插件）
+    #    **前面** —— 先并成一段，后面的处理器才不会把「更正气泡」并进正文里。
+    #    （本机错别字插件已关：config/builtin_plugins/chinese_typo/config.toml）
+    #
+    # ⚠️ **宿主协议很严**（src/maisaka/builtin_tool/context.py:403-428）：
+    #    返回的 segments 必须非空、每项恰好四个键、类型全对，
+    #    **任何一条不满足宿主直接抛 ValueError ⇒ 整条回复报错**。
+    #    所以 splitter_guard.merge_segments 只在能产出合法结果时才动手。
+    # ------------------------------------------------------------------
+
+    @HookHandler(
+        "maisaka.reply.after_split",
+        name="maichat_after_split_merge",  # ⚠️ 全局唯一：宿主组件表按 full_name 索引
+        mode=HookMode.BLOCKING,
+        order=HookOrder.EARLY,
+    )
+    async def _hook_chatroom_after_split_merge(self, **kwargs):
+        """聊天室会话 ⇒ 把宿主拆开的分段并回一段（整条一个气泡）。"""
+        if mk_chatroom is None:
+            return {"action": "continue"}
+        session_id = str(kwargs.get("session_id") or "")
+        if not session_id:
+            return {"action": "continue"}
+        # 房间 → session_id 快照 + 私聊 session（与分段守卫同一份口径）
+        sessions = self._chatroom_room_sessions()
+        private = list(getattr(self, "_chatroom_private_session_ids", []) or [])
+        guard_sessions = dict(sessions)
+        for sid in private:
+            guard_sessions.setdefault(sid, "")
+        result = mk_chatroom.splitter_guard.build_after_split_result(
+            kwargs, session_id, guard_sessions.keys()
+        )
+        if "modified_kwargs" in result:
+            _segs = kwargs.get("segments")
+            logger.info(
+                "[MaiKnock][聊天室] 气泡已合一（session=%s）：%s 段 ⇒ 1 个气泡",
+                session_id[:12],
+                len(_segs) if isinstance(_segs, list) else "?",
+            )
+        return result
+
 
 
 def _mk_item_text(item: Dict[str, Any]) -> str:

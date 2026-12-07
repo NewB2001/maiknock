@@ -143,3 +143,88 @@ def build_hook_result(
     new_kwargs = dict(kwargs)
     new_kwargs["enable_splitter"] = False
     return {"action": "continue", "modified_kwargs": new_kwargs}
+
+
+# ──────────────────────────────────────────────────────────────────────
+# 第二道闸门：``maisaka.reply.after_split``（断句**之后**再并回一段）
+#
+# **为什么有了上面那道还要这道**（2026-12-07 用户实测「稀碎的气泡」）：
+# ``before_post_process`` 只是「让宿主这次别拆」；万一它没生效（钩子链上别的
+# 处理器把 ``modified_kwargs`` 覆盖回去了、或者走的是别的后处理路径），
+# 宿主已经把正文拆成多段了 —— 这时只能在**断句之后**把分段并回一段。
+#
+# **宿主协议（``src/maisaka/builtin_tool/context.py:403-428``）**：
+# 返回的 ``segments`` 必须非空 list，每项**恰好**含
+# ``{"text", "separator", "quote_previous", "is_correction"}`` 四个键，
+# ``text`` 非空字符串、``separator`` 字符串、另外两个是 bool ——
+# **任何一条不满足，宿主直接抛 ValueError ⇒ 整条回复报错**。
+# 所以这里只在「能百分之百产出合法结果」时才动手，否则原样放行。
+# ──────────────────────────────────────────────────────────────────────
+
+#: 分段必须恰好含这四个键（宿主用 ``set(raw) != {...}`` 严格比对）
+SEGMENT_KEYS = ("text", "separator", "quote_previous", "is_correction")
+
+
+def merge_segments(segments: Any) -> Optional[List[Dict[str, Any]]]:
+    """把多个分段并成**一段**；不该并时返回 ``None``（调用方据此原样放行）。
+
+    **拼接规则**：``text + separator`` 顺序接起来 ——
+    宿主发消息时只发 ``text``、**把 ``separator`` 丢了**（实测：拆开后段尾的句号
+    和空格消失）。所以合并必须把每段自己的 ``separator`` 补回去，否则拼出来的
+    正文比原文少标点。
+
+    **什么时候不并**（返回 ``None``）：
+    - 只有一段（本来就是一个气泡，没必要动）；
+    - 任何一段带 ``is_correction``（那是宿主「更正错别字」的**独立气泡**，
+      并进正文会变成「开兴开心」这种鬼话）；
+    - 任何一段带 ``quote_previous``（那是宿主有意做成「引用上一条」的独立气泡）；
+    - 形状不合法（不是 dict / 缺键 / 类型不对）—— 宁可放行也不能让宿主抛错。
+    """
+    if not isinstance(segments, list) or len(segments) <= 1:
+        return None
+    pieces: List[str] = []
+    for segment in segments:
+        if not isinstance(segment, dict):
+            return None
+        if set(segment) != set(SEGMENT_KEYS):
+            return None
+        text = segment.get("text")
+        separator = segment.get("separator")
+        if not isinstance(text, str) or not text.strip():
+            return None
+        if not isinstance(separator, str):
+            return None
+        if segment.get("is_correction") or segment.get("quote_previous"):
+            return None
+        pieces.append(text + separator)
+    merged = "".join(pieces).strip()
+    if not merged:
+        return None
+    return [
+        {
+            "text": merged,
+            "separator": "",
+            "quote_previous": False,
+            "is_correction": False,
+        }
+    ]
+
+
+def build_after_split_result(
+    kwargs: Dict[str, Any],
+    session_id: str,
+    chatroom_session_ids: Iterable[str],
+) -> Dict[str, Any]:
+    """``maisaka.reply.after_split`` 的完整返回值（**含整包复制**）。
+
+    ⚠️ 不是聊天室的会话 ⇒ ``{"action": "continue"}``（不带 ``modified_kwargs``）
+    ⇒ 真群聊 / QQ / 微信**一个字都不会被动**。
+    """
+    if not is_chatroom_session(session_id, chatroom_session_ids):
+        return {"action": "continue"}
+    merged = merge_segments(kwargs.get("segments"))
+    if merged is None:
+        return {"action": "continue"}
+    new_kwargs = dict(kwargs)
+    new_kwargs["segments"] = merged
+    return {"action": "continue", "modified_kwargs": new_kwargs}

@@ -85,6 +85,8 @@
     padding: 5px 16px;
     border-radius: 999px;
     cursor: pointer;
+    /* 2026-12-07：行内布局，让未读气泡跟在文字后面（不再钉右上角裁切） */
+    display: inline-flex; align-items: center;
   }
 
   .viewtab.is-active {
@@ -353,6 +355,22 @@
   #stage-view > .panel-head > #stage-room-name,
   #private-view > .panel-head > #private-title { white-space: nowrap; }
 
+  /* 2026-12-07：翻幕器（聊天窗标题栏里的「第 N 幕 跳转」） */
+  .beat-nav {
+    display: inline-flex; align-items: center; gap: 4px;
+    flex: 0 0 auto; white-space: nowrap; font-size: 12px; color: var(--muted);
+    margin-left: 1em;   /* 2026-12-07：跟时光机保持一个字的距离 */
+  }
+  .beat-nav input {
+    width: 42px; padding: 3px 5px; text-align: center;
+    border: 1px solid var(--border); border-radius: 6px;
+    background: var(--soft); color: var(--fg); font: inherit;
+    -moz-appearance: textfield;   /* 去掉数字 spinner（type=text 本来就无，兜底） */
+  }
+  /* 2026-12-07：「定位到幕」是纯标题文字（不可点），定位动作交给输入框失焦/回车 */
+  .beat-nav-label {
+    color: var(--fg); padding: 2px 3px;
+  }
   /* 标题行两端的文本往中间靠一点点（2026-11-28 用户拍板）：
      左端=房间名/私聊标题，右端=head-notice（上面已加 padding-right）。
      只作用于聊天窗口两套标题行（stage / private），不动侧栏的 panel-head。 */
@@ -949,6 +967,33 @@
     cursor: pointer;
   }
   .img-viewer-save:hover { border-color: var(--primary); }
+  /* 2026-12-07：保存结果提示条 —— 从「保存图片」按钮右侧滑出，常驻不自动消失 */
+  .img-viewer-toast {
+    position: absolute;
+    top: 12px;
+    left: 132px;   /* 紧跟保存按钮右侧（按钮 left12 + 宽约108 + 间距12） */
+    z-index: 11;
+    max-width: min(70vw, 720px);
+    padding: 6px 14px;
+    border-radius: 6px;
+    color: #fff;
+    font-size: 13px;
+    line-height: 1.4;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, .4);
+    pointer-events: none;   /* 不挡翻页按钮/图片操作 */
+  }
+  .img-viewer-toast[hidden] { display: none; }
+  .img-viewer-toast.is-ok { background: #1e8e3e; }   /* 绿底白字 */
+  .img-viewer-toast.is-err { background: #c5221f; }  /* 红底白字 */
+  /* 滑出动画：每次新提示都重放（JS 先移除 class 再强制 reflow 后加回） */
+  .img-viewer-toast.slide-in { animation: toast-slide-in .28s ease-out; }
+  @keyframes toast-slide-in {
+    from { opacity: 0; transform: translateX(-14px); }
+    to   { opacity: 1; transform: translateX(0); }
+  }
   /* 翻页钮（2026-11-29）：对齐官方 prev/next——垂直居中的圆形按钮，
      黑 30% 底、白箭头（内联 SVG 折线，不挂汉字），默认半透明、悬停显形。
      没有上一张/下一张时整颗隐藏（同官方「有才显示」）。 */
@@ -959,8 +1004,8 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    width: 44px;
-    height: 44px;
+    width: 88px;   /* 2026-12-07：翻页按钮放大两倍（44→88） */
+    height: 88px;
     border: none;
     border-radius: 50%;
     background: rgba(0, 0, 0, 0.3);
@@ -1405,21 +1450,44 @@
 
   .script-hint { padding: 10px 2px; }
 
+  /* 2026-12-07：台词行改 flex 三段式（顶部角色/台词 3:7 + 按钮行 + 图条），
+     不再用固定像素 grid 跨列——窗口窄时台词框会被挤成只剩两字。 */
   .script-row {
-    display: grid;
-    /* 六列：角色 / 台词 / 插入图片 / ↑ / ↓ / ✕（2026-11-29 行带图，行挤只放图标）；
-       角色列 2026-11-30 收窄 30%（92→64px）：只露三个汉字，长名省略号 + 悬浮 title 全名 */
-    grid-template-columns: 64px minmax(0, 1fr) 76px 20px 20px 20px;
+    display: flex;
+    flex-direction: column;
     gap: 4px;
-    align-items: center;
+    align-items: stretch;
   }
+  .script-row-top {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .script-row-top .script-speaker { flex: 0 0 30%; min-width: 0; }
+  .script-row-top .script-text { flex: 1 1 70%; min-width: 0; height: 30px; }
+  /* 第二行按钮：flex 横排，不用 grid 列（2026-12-07：顶部留 5px 间距） */
+  .script-row-actions { display: flex; align-items: center; gap: 4px; padding-top: 5px; }
 
-  .script-row .icon-btn { padding: 3px 2px; font-size: 11px; line-height: 1; }
+  .script-row .icon-btn { padding: 3px 2px; font-size: 11px; line-height: 1; white-space: nowrap; }
+  /* 2026-12-07：台词行「上移/下移/删除」改成行内文字按钮（跟群员窗口 Bot 行按钮同款，
+     无边框、无底色），覆盖深色主题的 #3A3A3A !important 灰底 */
+  .script-row-actions .icon-btn {
+    background: transparent !important;
+    border: 0 !important;
+    color: var(--muted);
+    border-radius: 0 !important;
+    position: relative;   /* 竖线 ::after 要相对按钮定位 */
+  }
+  /* 2026-12-07：上移/下移（第2、3个按钮）右侧留 7px，删除按钮不留 */
+  .script-row-actions .icon-btn:nth-of-type(2),
+  .script-row-actions .icon-btn:nth-of-type(3) { padding-right: 7px; }
+  .script-row-actions .icon-btn:hover:not(:disabled) { color: var(--primary); }
+  .script-row-actions .icon-btn.is-danger:hover:not(:disabled) { color: var(--danger); }
   .script-row .icon-btn svg { display: block; margin: 0 auto; }
   /* 2026-12-07：图片按钮图标 + 「选择图片」横排（原来 20px 窄列导致文字竖排） */
   .script-row .row-img-btn {
     display: inline-flex; align-items: center; justify-content: center;
-    gap: 3px; white-space: nowrap; padding: 3px 5px;
+    gap: 3px; white-space: nowrap; padding: 3px 5px 3px 8px;   /* 2026-12-07：padding-left 0→8px */
   }
   .script-row .row-img-btn svg { margin: 0; flex: 0 0 auto; }
 
@@ -1876,18 +1944,6 @@
   /* 去掉「双击改名」的点状下划线，保留可点击光标 */
   .member-name.is-editable { text-decoration: none; }
 
-  /* 把细文字 ↑↓ 换成汉字「上移 / 下移」（纯 CSS，不动 JS / DOM） */
-  button.icon-btn[title^="上移一位"],
-  button.icon-btn[title^="下移一位"] { font-size: 0; line-height: 1; }
-  button.icon-btn[title^="上移一位"]::before,
-  button.icon-btn[title^="下移一位"]::before {
-    font-size: 12px;
-    line-height: 1;
-    vertical-align: middle;
-  }
-  button.icon-btn[title^="上移一位"]::before { content: "上移"; }
-  button.icon-btn[title^="下移一位"]::before { content: "下移"; }
-
   /* ── 12. 全局直角（2026-12-05 用户要求：一律直角） ─────────────── */
   /* 窗口 / 按钮 / 输入框 / 头像 / 角标全部去圆角；气泡尖角是 border 画的三角形，不受影响 */
   *, *::before, *::after { border-radius: 0 !important; }
@@ -2142,32 +2198,14 @@
   .wx-option.selected { background: var(--primary); color: #fff; }
   .wx-option.disabled { color: #6f6f6f; cursor: not-allowed; }
 
-  /* ── 26. 剧本台词行：两行六控件 + 恒定第三行分隔（2026-12-05） ────── */
-  .script-row {
-    /* 2026-12-05：前三列 34→26px，角色下拉跨 3 列约 78px（比原来 102px 短 30%），
-       省出的位置给台词文本框；第二行四个图标按钮在 26px 列里仍放得下。 */
-    /* 2026-12-07：第一列 26→78px —— 图片按钮要放「选择图片」文字，
-       26px 列会竖排。角色跨前三列变宽一点，台词列 1fr 自动收缩。 */
-    grid-template-columns: 78px 26px 26px 26px minmax(0, 1fr) !important;
-    row-gap: 4px;
-  }
-  /* 第一行：角色跨前 3 列（约 78px），台词占后 2 列 */
-  .script-row > .script-speaker { grid-column: 1 / 4; grid-row: 1; }
-  .script-row > .script-text { grid-column: 4 / -1; grid-row: 1; }
-  /* 第二行：图片 / 上移 / 下移 / 删除，紧贴左侧、依次相邻 */
-  .script-row > button.icon-btn:nth-of-type(1) { grid-column: 1; grid-row: 2; }
-  .script-row > button.icon-btn:nth-of-type(2) { grid-column: 2; grid-row: 2; }
-  .script-row > button.icon-btn:nth-of-type(3) { grid-column: 3; grid-row: 2; }
-  .script-row > button.icon-btn:nth-of-type(4) { grid-column: 4; grid-row: 2; }
-  /* 第三行：有图=略缩图条；无图=空行兼与下一台词行的分隔，始终挂着 */
+  /* ── 26. 剧本台词行：flex 布局（2026-12-07 重构）─────────────────
+     顶部角色/台词 3:7 + 按钮行 + 图条/分隔线，全部 flex，无固定像素宽度。 */
   .script-row > .attach-strip {
-    grid-column: 1 / -1; grid-row: 3;
     min-height: 8px;
     border-bottom: 1px solid var(--border);
   }
   .script-row::after {
     content: "";
-    grid-column: 1 / -1; grid-row: 3;
     height: 8px;
     border-bottom: 1px solid var(--border);
   }
@@ -2202,6 +2240,17 @@
     cursor: pointer; box-shadow: 0 4px 12px rgba(0, 0, 0, .35);
   }
   .unread-float:hover { background: #f05a57; }
+  /* 2026-12-07：私聊/群聊拨片上的未读气泡（该视图下所有会话未读之和）
+     跟在文字后面、隔半个字距离，不再钉右上角（原来会被裁切显示不全） */
+  .viewtab .tab-unread {
+    min-width: 16px; height: 16px; padding: 0 4px;
+    display: inline-flex; align-items: center; justify-content: center;
+    margin-left: .5em;
+    border-radius: 999px !important;
+    background: #e64340; color: #fff;
+    font-size: 10px; line-height: 1; font-weight: 700;
+    pointer-events: none;
+  }
 
   /* 2026-12-05：回到底部箭头——跟未读气泡同尺寸，底部中央 */
   .bottom-float {
@@ -2267,7 +2316,9 @@
   /* 竖线：每个按钮右侧画一条（最后一个不画），用 currentColor 自适应选中态白字 */
   #roomlist > li > .icon-btn:not(:last-child)::after,
   .member-actions .icon-btn:not(:last-child)::after,
-  #private-peers > li > .icon-btn:not(:last-child)::after {
+  #private-peers > li > .icon-btn:not(:last-child)::after,
+  /* 2026-12-07：台词行「上移/下移/删除」也要竖线分隔符 */
+  .script-row-actions .icon-btn:not(:last-of-type)::after {
     content: "";
     position: absolute;
     right: 0; top: 50%;
@@ -2282,7 +2333,9 @@
      改成「字体微微上提」——位移 + 轻微加粗，任何底色下都看得见。 */
   #roomlist > li > .icon-btn:hover,
   .member-actions .icon-btn:hover,
-  #private-peers > li > .icon-btn:hover {
+  #private-peers > li > .icon-btn:hover,
+  /* 2026-12-07：台词行按钮也上漂（跟群员行同款） */
+  .script-row-actions .icon-btn:hover:not(:disabled) {
     background: transparent !important;
     transform: translateY(-2px);
     font-weight: 600;
@@ -2480,6 +2533,12 @@
           <span id="stage-room-name">—</span>
           <button class="maibot-button maibot-button-secondary" type="button" id="time-machine-btn" disabled
                   title="用旁白推动剧情，可指定时间。">时光机</button>
+          <!-- 2026-12-07：翻幕器 —— 输入第 N 幕，聊天窗滚到那一幕 -->
+          <span class="beat-nav" id="beat-nav" hidden>
+            <span class="beat-nav-label">定位到幕</span>
+            <input type="text" inputmode="numeric" id="beat-nav-input" placeholder="幕号"
+                   title="输入幕序号后按回车，或移开鼠标即定位">
+          </span>
           <span class="head-notice" id="script-error" hidden></span>
           <button class="alert-bell" type="button" id="alert-bell-group" hidden
                   title="后台有故障（点击查看）"></button>
@@ -2496,6 +2555,12 @@
           <span id="private-title">私聊</span>
           <button class="maibot-button maibot-button-secondary" type="button" id="time-machine-private-btn"
                   title="用旁白推动剧情，可指定时间。">时光机</button>
+          <!-- 2026-12-07：私聊聊天窗的翻幕器（跟群聊同款） -->
+          <span class="beat-nav" id="beat-nav-private" hidden>
+            <span class="beat-nav-label">定位到幕</span>
+            <input type="text" inputmode="numeric" id="beat-nav-private-input" placeholder="幕号"
+                   title="输入幕序号后按回车，或移开鼠标即定位">
+          </span>
           <span class="head-notice" id="private-script-error" hidden></span>
           <button class="alert-bell" type="button" id="alert-bell-private" hidden
                   title="后台有故障（点击查看）"></button>
@@ -2520,7 +2585,7 @@
         <input type="file" id="script-attach-input" accept="image/*" multiple hidden>
 
         <div class="composer-grid">
-          <div>
+          <div id="speaker-checks-wrap">
             <div class="field-title" id="speaker-hint-title">不勾选=随机接话</div>
             <div class="checks" id="speaker-checks"></div>
             <div class="muted" id="turn-hint" style="margin-top:6px"></div>
@@ -2663,6 +2728,8 @@
 
   var state = {
     version: "",
+    // 2026-12-07：导出弹窗的「保存路径」= 全局保存路径（图片保存复用）
+    exportTargetDir: "",
     notice: "",
     timing: {},
     memberPool: [],
@@ -2888,6 +2955,32 @@
       var name = li.querySelector(".member-name");
       if (name) { name.appendChild(badgeEl(count)); }
     });
+    // 2026-12-07：拨片未读气泡 —— 私聊/群聊各自显示该视图下所有会话的未读之和。
+    // 当前正在看的视图不显示气泡（人在这边，消息看得见）。
+    // ⚠️ 放在函数前段：下面有若干提前 return（无未读/非底部），不能让它们跳过拨片刷新。
+    (function refreshTabUnread() {
+      var tabs = document.querySelectorAll(".viewtab");
+      if (!tabs.length) { return; }
+      var pv = $("private-view");
+      var isPrivateNow = !!(pv && !pv.hidden);
+      Array.prototype.forEach.call(tabs, function (tab) {
+        var old = tab.querySelector(".tab-unread");
+        if (old) { old.remove(); }
+        var view = tab.getAttribute("data-view");
+        if (view === (isPrivateNow ? "private" : "stage")) { return; }
+        var dict = view === "private" ? unread.peer : unread.room;
+        var total = 0;
+        for (var k in dict) {
+          if (Object.prototype.hasOwnProperty.call(dict, k)) { total += dict[k] || 0; }
+        }
+        if (!total) { return; }
+        var b = document.createElement("span");
+        b.className = "tab-unread";
+        b.textContent = unreadLabel(total);
+        tab.appendChild(b);
+      });
+    })();
+
     ["stage-view", "private-view"].forEach(function (id) {
       var stage = $(id);
       var old = stage && stage.querySelector(":scope > .unread-float");
@@ -3515,13 +3608,19 @@
     overlay.onclick = function (event) { if (event.target === overlay) { closeExport(); } };
     document.addEventListener("keydown", onExportKey);
 
+    // 2026-12-07：保存路径作为全局值记住（图片保存等复用同一路径）
+    pathInput.onchange = function () {
+      state.exportTargetDir = (pathInput.value || "").trim();
+    };
     saveBtn.onclick = function () {
       saveBtn.disabled = true;
       hint.textContent = "正在保存…";
+      var dir = (pathInput.value || "").trim();
+      state.exportTargetDir = dir;   // 点保存时也记一次
       window.maibot.action("save_export", {
         room_id: room.room_id,
         fmt: typeSelect.value,
-        target_dir: (pathInput.value || "").trim()
+        target_dir: dir
       }).then(function (result) {
         saveBtn.disabled = false;
         if (result && result.ok) {
@@ -4527,11 +4626,13 @@
       box.appendChild(label);
     });
     refreshSpeakerOrder();
-    // 2026-12-06：全部 Bot 禁言 或 只剩一个多选框 ⇒ 「不勾选=随机接话」没意义，隐藏
+    // 2026-12-07：全部 Bot 禁言 或 只剩一个 Bot ⇒ 整个接话顺序组件（标题 + 多选框 + 操作项）
+    // 一起隐藏——标题藏了却留着操作项是半吊子，用户明确要求整块消失。
+    var hideChecks = roomAllBotsMuted() || box.querySelectorAll(".check").length <= 1;
+    var wrap = $("speaker-checks-wrap");
+    if (wrap) { wrap.hidden = hideChecks; }
     var title = $("speaker-hint-title");
-    if (title) {
-      title.hidden = roomAllBotsMuted() || box.querySelectorAll(".check").length <= 1;
-    }
+    if (title) { title.hidden = hideChecks; }
   }
 
   function refreshSpeakerOrder() {
@@ -4725,13 +4826,15 @@
     var el = document.createElement("div");
     el.className = "script-row" + (row.member_id ? "" : " is-unassigned");
 
+    // 2026-12-07：角色 + 台词包一层 .script-row-top（flex 3:7，不再用 grid 跨列）
+    var top = document.createElement("div");
+    top.className = "script-row-top";
+    el.appendChild(top);
+
     var select = document.createElement("select");
     select.className = "script-speaker";
-    var placeholder = document.createElement("option");
-    placeholder.value = "";
-    // 列窄（64px 只露三个汉字）⇒ 占位文案从「— 选角色 —」收成短词，别自己先省略了
-    placeholder.textContent = row.member_id ? "选角色" : "未指派";
-    select.appendChild(placeholder);
+    // 2026-12-07：去掉「未指派 / 选角色」占位噪音——第一个选项就是「我的角色」，
+    // 没角色时整个剧本窗已禁用，不用考虑空列表。
     roles.forEach(function (member) {
       var option = document.createElement("option");
       option.value = member.member_id;
@@ -4747,7 +4850,7 @@
       row.speaker = member ? member.display_name : "";
       renderScriptRows();
     };
-    el.appendChild(select);
+    top.appendChild(select);
 
     var input = document.createElement("input");
     input.type = "text";
@@ -4763,13 +4866,22 @@
       event.preventDefault();
       addRowTo(state.scriptRows);
     };
-    el.appendChild(input);
+    // 2026-12-07：台词框高度 30px（对齐 DevTools 里调出的 element.style）
+    input.style.height = "30px";
+    top.appendChild(input);
+
+    // 2026-12-07：四个按钮包一层 .script-row-actions（flex 横排）
+    var actions = document.createElement("div");
+    actions.className = "script-row-actions";
+    actions.style.paddingTop = "5px";
+    el.appendChild(actions);
 
     // 「插入图片」：行很挤只放图标（lucide image-plus，与私聊「发送图片」同款素材）。
     // 选中的图以略缩图条挂在这一行下方，× 可移除。
     var imgBtn = document.createElement("button");
     imgBtn.type = "button";
     imgBtn.className = "icon-btn row-img-btn";
+    imgBtn.style.paddingLeft = "8px";
     imgBtn.title = "添加图片";
     imgBtn.innerHTML = '<svg viewBox="0 0 24 24" width="12" height="12" fill="none"'
       + ' stroke="currentColor" stroke-width="2" stroke-linecap="round"'
@@ -4787,35 +4899,37 @@
       var picker = $("script-attach-input");
       if (picker) { picker.click(); }
     };
-    el.appendChild(imgBtn);
+    actions.appendChild(imgBtn);
 
     // ↑↓ 调整这一行在剧本里的位置 —— 顺序很重要：
     // 它决定 Bot 读到台词的先后，等同于真实群聊里群友发言的先后。
     var up = document.createElement("button");
     up.type = "button";
     up.className = "icon-btn";
-    up.textContent = "↑";
+    up.style.paddingRight = "7px";
+    up.textContent = "上移";
     up.title = "上移一行";
     up.disabled = index === 0;
     up.onclick = function () { moveRow(list, index, -1); };
-    el.appendChild(up);
+    actions.appendChild(up);
 
     var down = document.createElement("button");
     down.type = "button";
     down.className = "icon-btn";
-    down.textContent = "↓";
+    down.style.paddingRight = "7px";
+    down.textContent = "下移";
     down.title = "下移一行";
     down.disabled = index === list.length - 1;
     down.onclick = function () { moveRow(list, index, 1); };
-    el.appendChild(down);
+    actions.appendChild(down);
 
     var del = document.createElement("button");
     del.type = "button";
     del.className = "icon-btn is-danger";
-    del.textContent = "✕";
+    del.textContent = "删除";
     del.title = "删掉这一行";
     del.onclick = function () { removeRow(row); };
-    el.appendChild(del);
+    actions.appendChild(del);
 
     // 行下略缩图条：选了图才出现，图N 角标接着前面行的张数往下编。
     // 拖拽换位（行内，2026-11-30 三版·Pointer 自实现，实现在 bindAttachStripDrag）：
@@ -4990,7 +5104,7 @@
     var up = document.createElement("button");
     up.type = "button";
     up.className = "icon-btn";
-    up.textContent = "↑";
+    up.textContent = "上移";
     up.title = "上移一位";
     up.disabled = index === 0;
     up.onclick = function (event) { event.stopPropagation(); moveMyRole(index, -1); };
@@ -4999,7 +5113,7 @@
     var down = document.createElement("button");
     down.type = "button";
     down.className = "icon-btn";
-    down.textContent = "↓";
+    down.textContent = "下移";
     down.title = "下移一位";
     down.disabled = index === roles.length - 1;
     down.onclick = function (event) { event.stopPropagation(); moveMyRole(index, 1); };
@@ -6006,7 +6120,7 @@
     if (!segments.length) {
       var empty = document.createElement("div");
       empty.className = "empty";
-      empty.textContent = "这个房间还没有台词。写一幕「选角色 + 台词」，点「发送消息」试试。";
+      empty.textContent = "房间还没有聊天记录。";
       box.appendChild(empty);
       renderTruncateBubble("group");   // 重绘后恢复「回到此处」确认气泡（轮询兜底会重绘）
       restorePlayingVoices(box);
@@ -6746,7 +6860,7 @@
         b.title = isPrev ? "上一张" : "下一张";
         b.setAttribute("aria-label", b.title);
         b.innerHTML =
-          '<svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor"' +
+          '<svg viewBox="0 0 24 24" width="56" height="56" fill="none" stroke="currentColor"' +
           ' stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">' +
           (isPrev
             ? '<polyline points="15 18 9 12 15 6"></polyline>'
@@ -6757,7 +6871,15 @@
       var prevBtn = mkNavBtn(true);
       var nextBtn = mkNavBtn(false);
 
+      // 2026-12-07：保存结果提示条（绿/红底，从按钮右侧滑出，常驻）
+      var saveToast = document.createElement("div");
+      saveToast.className = "img-viewer-toast";
+      saveToast.hidden = true;
+
       v.appendChild(saveBtn);
+      v.__saveBtn = saveBtn;   // 2026-12-07：打开时按图片来源控制显隐
+      v.appendChild(saveToast);
+      v.__saveToast = saveToast;
       v.appendChild(prevBtn);
       v.appendChild(nextBtn);
       v.appendChild(stage);
@@ -6831,21 +6953,57 @@
         resetView();
       });
 
-      // 保存：data URI 直接挂 <a download> 点一下（同官方 maimai-image-时间戳 命名）
-      saveBtn.addEventListener("click", function () {
+      // 2026-12-07：显示保存结果 —— 绿/红底白字，从按钮右侧滑出，常驻不自动消失。
+      // 每次新结果都重放动画（移除 class → 强制 reflow → 加回）。
+      var showSaveToast = function (ok, text) {
+        saveToast.textContent = text;
+        saveToast.className = "img-viewer-toast " + (ok ? "is-ok" : "is-err");
+        saveToast.hidden = false;
+        void saveToast.offsetWidth;   // 强制 reflow 让动画重放
+        saveToast.classList.add("slide-in");
+      };
+      v.__hideSaveToast = function () {
+        saveToast.hidden = true;
+        saveToast.classList.remove("slide-in");
+      };
+
+      // 2026-12-07：保存走后端 —— 宿主 iframe 没有 allow-downloads，
+      // <a download> 被静默拦掉；args JSON 上限 65536 ⇒ 按 60000 字符分片
+      // （同发图 pushUpload），最后一片后端落盘。target_dir 跟随导出弹窗全局路径。
+      saveBtn.addEventListener("click", async function () {
         var uri = String(big.src || "");
         if (uri.indexOf("data:image/") !== 0) { return; }
-        var ext = {
-          "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif",
-          "image/webp": "webp", "image/avif": "avif", "image/svg+xml": "svg",
-          "image/bmp": "bmp"
-        }[uri.slice(5, uri.indexOf(";"))] || "png";
-        var a = document.createElement("a");
-        a.href = uri;
-        a.download = "maimai-image-" + Date.now() + "." + ext;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
+        var CHUNK = 60000;
+        var uid = "save-" + Date.now() + "-" + Math.random().toString(36).slice(2, 8);
+        var total = Math.max(1, Math.ceil(uri.length / CHUNK));
+        var dir = state.exportTargetDir || "";
+        saveBtn.disabled = true;
+        var oldLabel = saveBtn.querySelector("span");
+        if (oldLabel) { oldLabel.textContent = "保存中…"; }
+        try {
+          var result = null;
+          for (var i = 0; i < total; i += 1) {
+            result = await window.maibot.action("save_image", {
+              upload_id: uid,
+              index: i,
+              total: total,
+              chunk: uri.slice(i * CHUNK, (i + 1) * CHUNK),
+              target_dir: dir
+            });
+            var fail = businessError(result);
+            if (fail) { throw new Error(fail); }
+          }
+          if (result && result.ok && result.done) {
+            showSaveToast(true, "保存成功：" + (result.path || result.filename));
+          } else {
+            showSaveToast(false, "保存失败：" + ((result && result.error) || "未知错误"));
+          }
+        } catch (error) {
+          showSaveToast(false, "保存失败：" + (error && error.message ? error.message : error));
+        } finally {
+          saveBtn.disabled = false;
+          if (oldLabel) { oldLabel.textContent = "保存图片"; }
+        }
       });
 
       // 同屏可翻的图（2026-11-29，同日修范围）：只收**当前聊天窗口**内的图——
@@ -6869,6 +7027,8 @@
         big.src = target.__fullUri;
         resetView();
         syncNav();
+        // 2026-12-07：翻页时隐藏保存结果提示（下一张图的提示该重置了）
+        if (v.__hideSaveToast) { v.__hideSaveToast(); }
       };
       // 箭头显隐（对齐官方「有上一张/下一张才显示」）
       var syncNav = function () {
@@ -6900,6 +7060,10 @@
     }
     v.__currentPic = pic;
     v.__big.src = pic.__fullUri;
+    // 2026-12-07：我的角色发的图 = 本来就在本地 ⇒ 不显示「保存图片」
+    if (v.__saveBtn) { v.__saveBtn.hidden = !!pic.__isMine; }
+    // 2026-12-07：每次重新打开放大窗都清掉上一次的保存结果提示
+    if (v.__hideSaveToast) { v.__hideSaveToast(); }
     v.hidden = false;
     v.__syncNav();   // 按当前这张在列表里的位置决定左右箭头显隐
   }
@@ -7078,6 +7242,9 @@
       var pic = document.createElement("img");
       pic.className = isEmojiPic ? "emoji-img" : "sticker-img";
       pic.alt = isEmojiPic ? "表情包" : "图片";
+      // 2026-12-07：标记是不是「我的角色」发的图 ⇒ viewer 里隐藏保存按钮
+      // （自己的图本来就在本地，没必要再存一份）
+      pic.__isMine = isMine;
       if (!isEmojiPic) { pic.title = "点一下放大"; }
       if (sticker.indexOf("data:image/") === 0) {
         pic.src = sticker;
@@ -10017,6 +10184,12 @@
   function switchView(view) {
     state.currentView = view;
     var isPrivate = view === "private";
+    // 2026-12-07：点/切到某个拨片 ⇒ 清掉该视图所有未读（气泡随之消失）
+    var dict = isPrivate ? unread.peer : unread.room;
+    for (var k in dict) {
+      if (Object.prototype.hasOwnProperty.call(dict, k)) { delete dict[k]; }
+    }
+    saveUnread();
     // ⚠️ **私聊线程懒加载**：bootstrap 一次带全部线程会超过宿主 API 上限（512 KiB）
     if (isPrivate && !(state.privateThreads || []).length) { loadPrivateThreads(); }
     // 换视图时把还开着的确认气泡收掉（两个视图各有一份，别串场）
@@ -10213,7 +10386,7 @@
     var del = document.createElement("button");
     del.type = "button";
     del.className = "icon-btn";
-    del.textContent = "✕";
+    del.textContent = "删除";
     del.title = "删除该时段";
     row.appendChild(del);
     return { row: row, start: start, end: end, del: del };
@@ -10969,6 +11142,53 @@
     $("stop-turn").onclick = stopTurn;
     $("time-machine-btn").onclick = function () { toggleTimeMachine("group"); };
     $("time-machine-private-btn").onclick = function () { toggleTimeMachine("private"); };
+    // 2026-12-07：翻幕器（群聊 + 私聊）—— 输入框失焦/回车即定位到指定幕，并清空输入。
+    // 按「从上往下数第几幕」定位（DOM 顺序，不是 seq 号），跟用户看到的一致。
+    function jumpToBeat(inputId, boxId) {
+      var input = $(inputId);
+      var box = $(boxId);
+      if (!input || !box) { return; }
+      var n = parseInt(input.value, 10);
+      var segs = box.querySelectorAll(".segment");
+      if (!isFinite(n) || n < 1) { return; }   // 空/非法值：静默跳过（失焦会清空）
+      if (n > segs.length) { n = segs.length; }
+      var target = segs[n - 1];
+      if (!target) { return; }
+      target.scrollIntoView({ block: "start", behavior: "smooth" });
+    }
+    [["beat-nav-input", "timeline"], ["beat-nav-private-input", "private-timeline"]].forEach(function (pair) {
+      var input = $(pair[0]);
+      if (!input) { return; }
+      // 输入时实时校验：只留数字；<1 钳到 1；>max 钳到 max
+      input.addEventListener("input", function () {
+        var digits = (this.value || "").replace(/\D/g, "");
+        if (!digits) { this.value = ""; return; }
+        var n = parseInt(digits, 10);
+        var max = $(pair[1]).querySelectorAll(".segment").length;
+        if (n < 1) { n = 1; }
+        if (max && n > max) { n = max; }
+        this.value = String(n);
+      });
+      // 失焦 = 定位 + 清空（用户要求）
+      input.addEventListener("blur", function () {
+        jumpToBeat(pair[0], pair[1]);
+        this.value = "";
+      });
+      // 回车也定位（顺手保留，失焦时再清）
+      input.addEventListener("keydown", function (e) {
+        if (e.key === "Enter") { e.preventDefault(); this.blur(); }
+      });
+    });
+    // 幕数 >=1 才显示翻幕器；用轮询跟随渲染（渲染入口太多，逐个挂钩太散）
+    setInterval(function () {
+      [["beat-nav", "timeline"], ["beat-nav-private", "private-timeline"]].forEach(function (pair) {
+        var nav = $(pair[0]);
+        var box = $(pair[1]);
+        if (!nav || !box) { return; }
+        var has = box.querySelectorAll(".segment").length >= 1;
+        if (nav.hidden === has) { nav.hidden = !has; }
+      });
+    }, 150);
     // 2026-12-05：遮罩关闭由已有的「面板外 mousedown」统一处理，这里不重复绑 click
     $("submit-private").onclick = submitPrivate;
     $("stop-private-turn").onclick = stopPrivateTurn;
