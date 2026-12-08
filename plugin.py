@@ -4631,30 +4631,22 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         self._chatroom_media_cache = cache
 
     @HookHandler(
-        "maisaka.replyer.after_response",
-        name="maiknock_media_voice",
+        "maisaka.reply.before_post_process",
+        name="maiknock_media_voice_post",
         mode=HookMode.BLOCKING,
         order=HookOrder.NORMAL,
         timeout_ms=3000,
     )
-    async def _hook_replier_media_voice(self, **kwargs: Any) -> Dict[str, Any]:
-        """语音开关：**把宿主这一轮回复直接换成一条语音气泡**（纯台词 + 播放条）。
+    async def _hook_reply_media_voice_post(self, **kwargs: Any) -> Dict[str, Any]:
+        """语音开启时：回复**不拆段、不注错别字**，并登记「本轮要出语音」。
 
-        ⚠️ 为什么不自己再补发一条语音气泡：
-           宿主正文本身已经是一条消息，插件再发一条就会变成
-           「文字气泡 + 语音气泡」两个气泡 —— 同一段话讲两遍（赘述）。
-        ⇒ 改成在 `send_service.before_send`（真正发出去之前）把这条消息
-           **换成语音段**，台词放气泡 caption —— 与 TTS 插件原生语音路径同款形态，
-           全程只有一个气泡。
+        ⚠️ 登记放在这里而不是 after_response：
+           这里的 response 已经是风格守卫改写后的**最终正文**，
+           气泡文字必须和宿主实际发出来的那条完全一致（小说体原样显示）。
 
-        ⚠️ 为什么合成要调 TTS 插件的公开 API：
-           本机宿主开了 `passive_replyer`（bot_config.toml）⇒ Planner **不调用**
-           reply 工具，而是直接输出正文；宿主再把这段正文当成「回复指导」跑
-           一次 Replyer。此时 output_items 里**没有 FunctionCallItem**，
-           而 plugin_options 由「并行回复补充器」决定 —— 插件**没有**能强制
-           改写它的钩子 ⇒ 老的注入方案在被动模式下必然落空
-           （2026-12-08 实测确认：output_items 只有一条 AssistantMessageItem）。
-        ⇒ 合成与音频格式全部交给 TTS 插件（tts_simple + tts_get_audio）。
+        ⚠️ 形态 = **小说体文字 + 播放条**：
+           气泡文字用原文（caption），音频用剔除内心想法与动作描写后的台词 ——
+           文字是小说体，声音不是小说体。
         """
         session_id = str(kwargs.get("session_id") or "")
         response = str(kwargs.get("response") or "")
@@ -4667,43 +4659,22 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         text = _voice_text_from_reply(response)
         if not text:
             return {"action": "continue"}
-        # ⚠️ 同一个回复可能被重试一次（风格守卫打回重生）⇒ 同一段文字不重复发语音。
-        marker = f"{session_id}::{hash(text)}"
-        seen = getattr(self, "_chatroom_voice_seen", None) or {}
-        now = time.time()
-        if seen.get(marker) and now - float(seen[marker]) < 180.0:
-            return {"action": "continue"}
-        seen[marker] = now
-        self._chatroom_voice_seen = seen
         # 这里只登记「本轮要出语音」；真正的合成与投递放在发送前钩子里做。
+        # caption = 原文（气泡照常显示小说体）；text = 只念的台词。
         pending = getattr(self, "_chatroom_voice_pending", None) or {}
-        pending[session_id] = {"text": text, "created": now}
+        pending[session_id] = {
+            "text": text,
+            "caption": response.strip(),
+            "created": time.time(),
+        }
         self._chatroom_voice_pending = pending
         logger.info(
             "[MaiKnock][媒体开关] 语音开关已开 ⇒ 本轮回复改走语音气泡（session=%s）",
             session_id[:12] or "（空）",
         )
-        return {"action": "continue"}
-
-    @HookHandler(
-        "maisaka.reply.before_post_process",
-        name="maiknock_media_voice_post",
-        mode=HookMode.BLOCKING,
-        order=HookOrder.NORMAL,
-        timeout_ms=3000,
-    )
-    async def _hook_reply_media_voice_post(self, **kwargs: Any) -> Dict[str, Any]:
-        """语音开启时：回复**不拆段、不注错别字** ⇒ 宿主只发一条消息，正好被换成语音气泡。
-
-        ⚠️ 拆段会让宿主连发多条文字消息；替换语音时只会命中第一条，
-           剩下的会漏成文字气泡。错别字则会污染朗读正文。
-        """
-        session_id = str(kwargs.get("session_id") or "")
-        bot_id = str(getattr(self, "_chatroom_bot_id", "") or "")
-        pref = self._chatroom_media_pref(session_id, bot_id)
-        if not session_id or not pref.get("voice_on"):
-            return {"action": "continue"}
         modified = dict(kwargs)
+        # ⚠️ 拆段会让宿主连发多条文字消息；替换语音时只会命中第一条，
+        #    剩下的会漏成文字气泡。错别字则会污染朗读正文与气泡文字。
         modified["enable_splitter"] = False
         modified["enable_chinese_typo"] = False
         return {"action": "continue", "modified_kwargs": modified}
@@ -4716,7 +4687,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         timeout_ms=180000,
     )
     async def _hook_before_send_media_voice(self, **kwargs: Any) -> Dict[str, Any]:
-        """发送前：把宿主这条回复消息换成「纯台词 + 播放条」的语音气泡。
+        """发送前：把宿主这条回复消息换成「小说体文字 + 播放条」的语音气泡。
 
         ⚠️ 命中的判据：会话里有待办语音，且这条消息自己还没有语音段。
            TTS 原生语音路径的消息自带语音段 ⇒ 直接放行，不与它抢同一条消息。
@@ -4727,41 +4698,44 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         raw = message.get("raw_message")
         if not isinstance(raw, list) or not raw:
             return {"action": "continue"}
-        if any(isinstance(seg, dict) and seg.get("type") == "voice" for seg in raw):
-            return {"action": "continue"}
         session_id = str(message.get("session_id") or kwargs.get("stream_id") or "")
         pending = getattr(self, "_chatroom_voice_pending", None) or {}
         item = pending.pop(session_id, None)
         self._chatroom_voice_pending = pending
         if not item:
             return {"action": "continue"}
+        # ⚠️ 这条消息自带语音段 ⇒ 本轮已由 TTS 原生语音路径出声，直接放行。
+        #    但待办必须在这里消费掉，否则它会残留去误伤后面的消息。
+        if any(isinstance(seg, dict) and seg.get("type") == "voice" for seg in raw):
+            return {"action": "continue"}
         if time.time() - float(item.get("created") or 0) > _VOICE_PENDING_TTL:
             logger.warning("[MaiKnock][媒体开关] 待办语音已过期，本轮回退为文字消息")
             return {"action": "continue"}
-        text = str(item.get("text") or "")
-        if not text:
+        spoken = str(item.get("text") or "")
+        caption = str(item.get("caption") or "") or spoken
+        if not spoken:
             return {"action": "continue"}
-        audio_b64 = await self._chatroom_fetch_voice_audio(text)
+        audio_b64 = await self._chatroom_fetch_voice_audio(spoken)
         if not audio_b64:
             logger.warning("[MaiKnock][媒体开关] 语音合成失败，本轮回退为文字消息")
             return {"action": "continue"}
         segment = {
             "type": "voice",
-            "data": text,
+            "data": caption,
             "hash": hashlib.sha256(base64.b64decode(audio_b64)).hexdigest(),
             "binary_data_base64": audio_b64,
         }
         updated = dict(
             message,
             raw_message=[segment],
-            processed_plain_text=text,
+            processed_plain_text=caption,
             is_at=False,
             is_emoji=False,
             is_picture=False,
         )
         logger.info(
-            "[MaiKnock][媒体开关] 本轮回复已换成语音气泡（session=%s 字数=%s）",
-            session_id[:12] or "（空）", len(text),
+            "[MaiKnock][媒体开关] 本轮回复已换成语音气泡（session=%s 文字=%s 朗读=%s）",
+            session_id[:12] or "（空）", len(caption), len(spoken),
         )
         return {"action": "continue", "modified_kwargs": dict(kwargs, message=updated, set_reply=False)}
 
