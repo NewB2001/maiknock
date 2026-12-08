@@ -2508,6 +2508,102 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             logger.error("[MaiKnock] 消息发送失败：%s", exc)
             return False
 
+    async def _ensure_reply_target(self, stream_id: str, text: str) -> bool:
+        """往宿主这条流的历史里追加一条**可回复**的用户消息（当 Planner 的 reply_target）。
+
+        ★ 2026-12-09（用户实机反馈）：**第一幕就用「注入旁白」时麦麦一声不吭**
+        （旁白那一幕账本里有、她就是没接话）。根因链条：
+
+        1. 剧情提示词走「插件主动聊天任务」触发（`maisaka.proactive.trigger`）；
+        2. 宿主 Planner 需要一个 **reply_target** = 这条流历史里最后一条
+           **收到的**非通知消息（`maisaka/reasoning_engine.py:733`）；
+        3. 插件投的「（剧情时间已更新）」种子是**出站**消息（`ctx.send.text`）
+           ⇒ 宿主 `_chat_history` 里**根本没有它**（出站消息只进平台，不进历史）；
+        4. ⇒ **第一幕**（会话里还没有任何收到的用户消息）就找不到 reply_target
+           ⇒ Planner 直接失败「没有可回复的真实消息」⇒ 沉默。
+           （第二幕往后正常，是因为上一条用户消息垫底当 target。）
+
+        修法：用宿主官方能力 `maisaka.context.append`（`replyable=True`）往这条流
+        的历史里追加一条**可回复**的用户消息 —— 它**只追加历史、不触发入站回复**
+        （不会让麦麦多回一句），但让 Planner 有落点。
+        ⚠️ 失败不抛：只是回退到旧行为（沉默），不能把整个流程带崩。
+        """
+        if not stream_id:
+            return False
+        try:
+            user_info = await self._reply_target_user_info(stream_id)
+            result = await self.ctx.call_capability(
+                "maisaka.context.append",
+                timeout_ms=15000,
+                stream_id=str(stream_id),
+                segments=[{"type": "text", "data": str(text or "")}],
+                visible_text=str(text or ""),
+                message_id="mk_reply_target_%d" % int(time.time() * 1000),
+                user_info=user_info,
+                source_kind="plugin:maiknock.webui_companion",
+                replyable=True,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "[MaiKnock] 追加可回复上下文失败（stream=%s）：%r",
+                str(stream_id)[:12], exc,
+            )
+            return False
+        ok = bool(isinstance(result, dict) and result.get("success"))
+        if not ok:
+            logger.warning(
+                "[MaiKnock] 追加可回复上下文被拒（stream=%s）：%s",
+                str(stream_id)[:12],
+                (result.get("error") if isinstance(result, dict) else repr(result)),
+            )
+        return ok
+
+    async def _reply_target_user_info(self, stream_id: str = "") -> Dict[str, Any]:
+        """reply_target 用的「我方角色」身份（宿主要求 user_id / user_nickname 都非空）。
+
+        ★ 2026-12-09（实机抓包后修正）：**必须按这条流反推角色**，
+        不能拿「最近使用的角色」凑数 —— 那玩意儿是「上次在窗口里操作过的角色」，
+        用注入旁白时可能停在别的角色上。
+        实测：天天那条流被署成「井野」⇒ planner 里渲染成 user="井野"，
+        麦麦的回复也跟着署「回复了井野的消息」⇒ 认错人。
+
+        私聊的 session_id = md5(f"{platform}_{account}_private")（chatroom/identity.py）
+        ⇒ 拿每个「我的角色」的账号反算一遍，谁对上就是谁。
+        对不上（群聊流 / 角色已被删）⇒ 退回「最近使用的角色」，再不行给中性身份。
+        """
+        try:
+            members = await self._chatroom_member_map()
+        except Exception:  # noqa: BLE001
+            members = {}
+        members = members or {}
+        sid = str(stream_id or "")
+        if sid and mk_chatroom is not None:
+            for member in members.values():
+                if str(member.get("kind") or "") != "user_role":
+                    continue
+                account = str(member.get("account") or "").strip()
+                if not account:
+                    continue
+                platform = str(member.get("platform") or "webui")
+                try:
+                    if mk_chatroom.session_id_for_private(account, platform) != sid:
+                        continue
+                except Exception:  # noqa: BLE001
+                    continue
+                return {
+                    "user_id": account,
+                    "user_nickname": str(member.get("display_name") or "") or account,
+                    "platform": platform,
+                }
+        svc = self._svc()
+        role_id = str(getattr(svc, "_last_used_role", "") or "") if svc is not None else ""
+        member = members.get(role_id) or {}
+        return {
+            "user_id": str(member.get("account") or "") or "user.maiknock",
+            "user_nickname": str(member.get("display_name") or "") or "对方",
+            "platform": str(member.get("platform") or "webui"),
+        }
+
     # ---- 命令入口（仿绘卷 /dr：单一入口 + 子命令分发） ----
     # B-7：命令前缀固定（pattern 由 @Command 静态声明，无法跟随配置动态生成，
     # 故不提供可改前缀的配置项，避免「改了不生效」的误导）。
@@ -3198,6 +3294,9 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         if str(user_id_hint or "").startswith("user.") or str(user_id_hint or "").startswith("g1_narrator"):
             if not await self._send_text("（剧情时间已更新）", target):
                 return "触发失败：种子消息投递失败（聊天室流需要一条真实消息当回复目标）"
+            # ★ 2026-12-09：出站种子**当不了** reply_target（它不在宿主历史里）
+            #   ⇒ 追加一条可回复的上下文（只追加历史、不触发入站回复）。
+            await self._ensure_reply_target(target, "（剧情时间已更新）")
 
         # 0.3.2 起手动开口不再设冷却（PM 拍板：手动技能不该有冷却）；
         # 防叠触发靠 pending 锁位 + 回读窗口（_do_proactive_trigger 原有）。
@@ -3778,6 +3877,10 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                     seed_sent = await self._send_text("（剧情时间已更新）", stream_id)
                     if not seed_sent:
                         return f"{action}完成。\n{desc}（种子消息投递失败）"
+                    # ★ 2026-12-09：出站种子**当不了** reply_target（它不在宿主历史里）
+                    #   ⇒ 追加一条可回复的上下文（只追加历史、不触发入站回复）。
+                    #   没有它，**第一幕**注入旁白时麦麦会一声不吭。
+                    await self._ensure_reply_target(stream_id, "（剧情时间已更新）")
                 # ★ 2026-12-03 视角修复：同 hi——剧情只经 timeline.narrative
                 #   注入，不再塞进「话头：」（宿主会当成要对用户说的话）。
                 intent = (

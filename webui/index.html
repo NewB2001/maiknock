@@ -2567,6 +2567,19 @@
   .draggable-row.is-drop-before { box-shadow: inset 0 3px 0 #7ff0b5 !important; }
   .draggable-row.is-drop-after { box-shadow: inset 0 -3px 0 #7ff0b5 !important; }
 
+  /* 2026-12-09：列表选中高亮滑动 —— 键盘/单击换选中行时，绿块滑过去（沿用拖拽的 280ms） */
+  #roomlist, #private-peers, #my-roles { position: relative; }
+  .row-slide {
+    position: absolute; left: 0; right: 0; top: 0;
+    background: var(--primary); border-radius: 8px;
+    pointer-events: none; z-index: 0; opacity: 0;
+    transition: transform 280ms cubic-bezier(.4, 0, .2, 1), height 280ms cubic-bezier(.4, 0, .2, 1), opacity .15s;
+  }
+  #roomlist > li, #private-peers > li, #my-roles > li { position: relative; z-index: 1; }
+  #roomlist li.is-current, #private-peers > li.is-current, #my-roles li.is-current {
+    background: transparent !important;
+  }
+
   /* ── 38. 行内按钮改成纯文字 + 竖线分隔（2026-12-05） ───────────── */
   /* 房间行的改名/导出/删除、群员行的替换/删除、我的角色行的上移/下移/删除、
      私聊行的编辑/重置——都不要「框框」，改成文字 + 竖线（对齐参考图）。 */
@@ -2724,11 +2737,19 @@
     gap: 0;
   }
   #private-peers .peer-actions-stack .peer-lock-hint,
-  #private-peers .peer-actions-stack .peer-unavailable-hint {
+  #private-peers .peer-actions-stack .peer-unavailable-hint,
+  #private-peers .peer-actions-stack .peer-waiting {
     margin: 0;                 /* 行内用的 margin-left:auto / right:8px 竖排里要清掉 */
     padding: 2px 6px;          /* 压扁高度，整行跟头像差不多高 */
     font-size: 10px;
     line-height: 1.15;
+  }
+  /* 2026-12-09：「回复中」也进竖排，跟「已锁定」一样落在媒体按钮上面 */
+  #private-peers .peer-actions-stack .peer-waiting {
+    align-self: flex-end;
+    background: #0da869 !important;
+    border-color: #0da869 !important;
+    color: #fff !important;
   }
   /* 2026-12-08：状态标签改用自身实色底 —— 半透明黄叠在选中绿底上会融掉。
      选中行有 `.memberlist li.is-current * { color:#fff !important }`，这里用 ID 选择器 + !important 顶掉。 */
@@ -8399,6 +8420,27 @@
     return false;
   }
 
+  // ★ 2026-12-09：开启「图片」时 Bot 的回复是**异步两条**——先发「文字气泡」，
+  //   再发「图片气泡」。收尾判据只认文字气泡的话，「等待中」会在图片还在
+  //   路上时就解除禁用（用户实机反馈）⇒ 这里把「要不要等图片」算清楚。
+  //   生图可能失败（插件调绘卷接口失败）⇒ 给了个上限，不死等。
+  var IMAGE_REPLY_GRACE_MS = 120000;
+
+  // 私聊对「对方 Bot × 我的角色」的图片开关是否开着。
+  function privateWantImage(peerId, myRoleId) {
+    var peer = memberById(peerId);
+    if (!peer || !peer.bot_id || !myRoleId) { return false; }
+    var scope = "private_" + (peer.member_id || peerId) + "_" + myRoleId;
+    return !!mediaPref(scope, peer.bot_id).image_on;
+  }
+
+  // 群里某个成员（Bot）的图片开关是否开着。
+  function groupWantImage(roomId, memberId) {
+    var m = memberById(memberId);
+    if (!m || !m.bot_id) { return false; }
+    return !!mediaPref(roomId, m.bot_id).image_on;
+  }
+
   function reorderSegmentMessages(messages) {
     var list = (messages || []).slice();
     var groups = {};       // speaker -> {texts:[], medias:[]}
@@ -9000,15 +9042,28 @@
           badge.className = "peer-waiting";
           badge.textContent = "回复中";
           badge.title = "这个 Bot 正在回复，切过去能看到等待时长";
-          var textBox = li.querySelector(".member-text");
-          if (textBox && textBox.parentNode) {
-            textBox.parentNode.insertBefore(badge, textBox.nextSibling);
+          // 2026-12-09：放进右侧竖排容器，跟「已锁定」一样落在媒体按钮上面
+          var stack = li.querySelector(":scope > .peer-actions-stack");
+          if (stack) {
+            var ph = stack.querySelector(".peer-lock-placeholder");
+            if (ph) { ph.hidden = true; }   // 占位标签给「回复中」让位，不多一层空白
+            var media = stack.querySelector(".peer-media-btns");
+            if (media) { stack.insertBefore(badge, media); }
+            else { stack.appendChild(badge); }
           } else {
-            li.appendChild(badge);
+            var textBox = li.querySelector(".member-text");
+            if (textBox && textBox.parentNode) {
+              textBox.parentNode.insertBefore(badge, textBox.nextSibling);
+            } else {
+              li.appendChild(badge);
+            }
           }
         }
       } else if (old) {
         old.remove();
+        var stack2 = li.querySelector(":scope > .peer-actions-stack");
+        var ph2 = stack2 && stack2.querySelector(".peer-lock-placeholder");
+        if (ph2) { ph2.hidden = false; }
       }
     }
   }
@@ -9373,6 +9428,7 @@
     //    （实测：小樱 23:20:29 回、雏田 23:23:24 回，前端 23:23:02 已收尾 ⇒
     //      账本里两条都有，页面只显示第一条）。600s 覆盖绝大多数真实思考时长。
     var deadline = Date.now() + 600000 / speed;
+    var _imgWaitSince = 0;   // 2026-12-09：等「图片气泡」的起算时刻（见 IMAGE_REPLY_GRACE_MS）
     while (token === state.turnToken && Date.now() < deadline) {
       await new Promise(function (resolve) { setTimeout(resolve, 2000); });
       if (token !== state.turnToken) { return; }
@@ -9388,14 +9444,28 @@
         return s.voided ? false : (plan.segment_id ? s.segment_id === plan.segment_id : true);
       });
       var replied = {};
+      var repliedMedia = {};
       mine.forEach(function (s) {
         (s.messages || []).forEach(function (m) {
-          if (m.kind === "reply") { replied[m.speaker_member_id] = true; }
+          if (m.kind === "reply") {
+            replied[m.speaker_member_id] = true;
+            if (isMediaOnlyMessage(m)) { repliedMedia[m.speaker_member_id] = true; }
+          }
         });
       });
       var expected = state.turn.expected || [];
-      var allReplied = expected.length > 0 && expected.every(function (id) { return replied[id]; });
+      // ★ 2026-12-09：图片开着 ⇒ 还要等「图片气泡」到齐才算本轮结束。
+      var allReplied = expected.length > 0 && expected.every(function (id) {
+        if (!replied[id]) { return false; }
+        if (!groupWantImage(targetRoom, id)) { return true; }
+        return !!repliedMedia[id];
+      });
       if (allReplied) { break; }
+      // 都已开口、只差图片 ⇒ 继续等（但有上限：生图失败不能死等）
+      if (expected.length && expected.every(function (id) { return replied[id]; })) {
+        if (!_imgWaitSince) { _imgWaitSince = Date.now(); }
+        if (Date.now() - _imgWaitSince >= IMAGE_REPLY_GRACE_MS) { break; }
+      }
       // ⚠️ **不再提前 180s 收尾**（2026-11-27 ㊱）：宿主思考实测可达 270s+
       //    （replyer 225s），180s 判「异常」会把迟到回复误判成没回——
       //    账本里其实已采集，只是前端停轮询后不再刷新 ⇒ 用户以为「没采集到」。
@@ -9440,6 +9510,7 @@
     var token = state.turnToken;
     var speed = Math.max(state.speed || 1, 0.1);
     var deadline = (state.turn ? state.turn.started_at : Date.now()) + 600000 / speed;
+    var _imgWaitSince = 0;   // 2026-12-09：等「图片气泡」的起算时刻
     while (token === state.turnToken && Date.now() < deadline) {
       await new Promise(function (resolve) { setTimeout(resolve, 2000); });
       if (token !== state.turnToken) { return; }
@@ -9457,14 +9528,28 @@
           ? s.segment_id === state.turn.segment_id : true);
       });
       var replied = {};
+      var repliedMedia = {};
       mine.forEach(function (s) {
         (s.messages || []).forEach(function (m) {
-          if (m.kind === "reply") { replied[m.speaker_member_id] = true; }
+          if (m.kind === "reply") {
+            replied[m.speaker_member_id] = true;
+            if (isMediaOnlyMessage(m)) { repliedMedia[m.speaker_member_id] = true; }
+          }
         });
       });
       var expected = (state.turn && state.turn.expected) || [];
-      var allReplied = expected.length > 0 && expected.every(function (id) { return replied[id]; });
+      // ★ 2026-12-09：图片开着 ⇒ 还要等「图片气泡」到齐才算本轮结束。
+      var allReplied = expected.length > 0 && expected.every(function (id) {
+        if (!replied[id]) { return false; }
+        if (!groupWantImage(roomId, id)) { return true; }
+        return !!repliedMedia[id];
+      });
       if (allReplied) { break; }
+      // 都已开口、只差图片 ⇒ 继续等（但有上限：生图失败不能死等）
+      if (expected.length && expected.every(function (id) { return replied[id]; })) {
+        if (!_imgWaitSince) { _imgWaitSince = Date.now(); }
+        if (Date.now() - _imgWaitSince >= IMAGE_REPLY_GRACE_MS) { break; }
+      }
       // 老快照没带 expected_bots ⇒ 回退到「任意 reply 即收尾」，避免一直等到 600s
       if (!expected.length && last && (last.messages || []).some(function (m) { return m.kind === "reply"; })) {
         break;
@@ -10238,6 +10323,7 @@
     //    宿主回复链路（planner+回复器）实测 60~120 秒很常见，160s 封顶会让
     //    迟到的回复不再自动出现。回显延迟 = 采集器(≤2s) + 本轮询(≤2s) ≈ 4 秒内。
     var deadline = Date.now() + 300000 / Math.max(state.speed || 1, 0.1);
+    var _imgWaitSince = 0;   // 2026-12-09：等「图片气泡」的起算时刻
     while (token === ps.token && Date.now() < deadline) {
       state.privateTimeline = {};          // 清缓存 ⇒ 下次 segmentsOf 重建
       await loadPrivateThreads();
@@ -10252,8 +10338,17 @@
       var hasRealReply = !!(last && (last.messages || []).some(function (m) {
         return m.kind === "reply" && m.content !== "（剧情时间已更新）";
       }));
+      // ★ 2026-12-09：图片开着 ⇒ Bot 的回复是**异步两条**（文字气泡 + 图片气泡）
+      //   ⇒ 只认文字气泡会在图片还在路上时就收尾、过早解除「等待中」的禁用。
       if (hasRealReply) {
-        break;
+        var wantImage = privateWantImage(peerId, myRoleId);
+        var hasImageReply = !!(last && (last.messages || []).some(function (m) {
+          return m.kind === "reply" && isMediaOnlyMessage(m);
+        }));
+        if (!wantImage || hasImageReply) { break; }
+        // 图片还没来 ⇒ 继续等（但有上限：生图失败不能死等）
+        if (!_imgWaitSince) { _imgWaitSince = Date.now(); }
+        if (Date.now() - _imgWaitSince >= IMAGE_REPLY_GRACE_MS) { break; }
       }
       await new Promise(function (resolve) { setTimeout(resolve, 2000); });
     }
@@ -11720,6 +11815,52 @@
   // 2026-12-05：列表行「鼠标拖拽换位置」——房间/私聊对象/我的角色共用。
   // 用法：installListDrag(listId, idAttr, onReorder)
   //   onReorder(newOrder) 收到重排后的 id 数组（含全部行），由调用方持久化。
+  // 2026-12-09：拖拽换位后的 FLIP 滑动 —— 重绘前记位置，重绘后先把行拉回原位，
+  // 下一帧过渡到新位置（跟台词行「左移/右移」同一套手感）。
+  // 2026-12-09：选中行高亮滑动 —— 键盘/单击切换选中行时，绿块用同一条 280ms 过渡滑过去。
+  function installSelectionSlide(listId) {
+    var list = $(listId);
+    if (!list) { return; }
+    var slide = document.createElement("div");
+    slide.className = "row-slide";
+    var obs;
+    function place() {
+      if (slide.parentNode !== list) {
+        obs.disconnect();
+        list.insertBefore(slide, list.firstChild);
+        obs.observe(list, { childList: true, attributes: true, subtree: false, attributeFilter: ["class"] });
+      }
+      var cur = list.querySelector(":scope > li.is-current");
+      if (!cur || !cur.clientHeight) { slide.style.opacity = "0"; return; }
+      slide.style.opacity = "1";
+      slide.style.height = cur.offsetHeight + "px";
+      slide.style.transform = "translateY(" + cur.offsetTop + "px)";
+    }
+    obs = new MutationObserver(function () { setTimeout(place, 0); });
+    obs.observe(list, { childList: true, attributes: true, subtree: false, attributeFilter: ["class"] });
+    place();
+  }
+
+  function flipListRows(list, idAttr, before) {
+    Array.prototype.forEach.call(list.querySelectorAll("li[" + idAttr + "]"), function (el) {
+      var old = before[el.getAttribute(idAttr)];
+      if (typeof old !== "number") { return; }
+      var dy = old - el.getBoundingClientRect().top;
+      if (Math.abs(dy) < 0.5) { return; }
+      el.style.transition = "none";
+      el.style.transform = "translateY(" + dy + "px)";
+      void el.offsetWidth;   // 强制 reflow：先渲染「拉回原位」这一帧
+      requestAnimationFrame(function () {
+        el.style.transition = "transform 280ms cubic-bezier(.4, 0, .2, 1)";
+        el.style.transform = "";
+      });
+      setTimeout(function () {
+        el.style.transition = "";
+        el.style.transform = "";
+      }, 320);
+    });
+  }
+
   function installListDrag(listId, idAttr, onReorder) {
     var list = $(listId);
     if (!list) { return; }
@@ -11733,6 +11874,18 @@
       row.classList.add("is-dragging");
       ev.dataTransfer.effectAllowed = "move";
       try { ev.dataTransfer.setData("text/plain", dragId); } catch (e) { /* noop */ }
+      // 2026-12-09：去掉浏览器默认的拖拽快照 —— 选中行是绿底，会被「剥」出一块绿色方块跟着鼠标。
+      // 用一张 1×1 透明图当拖影：拖拽本身照常，只是不再显示那个方块。
+      try {
+        var ghost = document.createElement("img");
+        ghost.src = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+        ghost.style.position = "fixed";
+        ghost.style.left = "-9999px";
+        ghost.style.top = "0";
+        document.body.appendChild(ghost);
+        ev.dataTransfer.setDragImage(ghost, 0, 0);
+        setTimeout(function () { if (ghost.parentNode) { ghost.parentNode.removeChild(ghost); } }, 0);
+      } catch (e) { /* 老浏览器不支持 setDragImage 时保持原样 */ }
     });
     list.addEventListener("dragend", function () {
       dragId = null;
@@ -11766,6 +11919,11 @@
       var to = ids.indexOf(row.getAttribute(idAttr));
       if (from < 0 || to < 0) { return; }
       var beforeIds = ids.join("|");
+      // 2026-12-09：记下旧位置，重绘后用 FLIP 让行滑到新位置
+      var beforePos = {};
+      Array.prototype.forEach.call(list.querySelectorAll("li[" + idAttr + "]"), function (li) {
+        beforePos[li.getAttribute(idAttr)] = li.getBoundingClientRect().top;
+      });
       ids.splice(from, 1);
       if (from < to) { to -= 1; }
       if (after) { to += 1; }
@@ -11774,6 +11932,7 @@
       // 只有真的换了顺序才响——拖回原位不响。
       if (ids.join("|") !== beforeIds) { sfx.play("tick", .3); }
       onReorder(ids);
+      flipListRows(list, idAttr, beforePos);
       dragend();
     });
     function dragend() {
@@ -12064,6 +12223,10 @@
       renderMyRoles();
       saveReorder("reorder_my_roles", ids, "角色");
     });
+    // 2026-12-09：键盘上下键/单击换选中行时，绿块也滑过去
+    installSelectionSlide("roomlist");
+    installSelectionSlide("private-peers");
+    installSelectionSlide("my-roles");
     // 2026-12-05：点「替换区」外面收起替换区（点替换按钮本身由它自己的 onclick+toggle 处理）
     document.addEventListener("mousedown", function (event) {
       if (!state.replaceTarget) { return; }
