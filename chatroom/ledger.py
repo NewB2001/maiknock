@@ -281,6 +281,23 @@ SCHEMA: Tuple[str, ...] = (
         PRIMARY KEY (room_id, member_id)
     )
     """,
+    # ── 媒体开关（聊天流 × Bot，2026-12-08）──────────────────────────
+    #    生图 / 生语音是「某条聊天流里、某个 Bot」的开关 ⇒ 放**共享账本**：
+    #    别的 Bot 进程也要看得见（它得知道自己该带语音 / 带图了）。
+    #    ⚠️ 主键用 **(scope_id, bot_id)**：
+    #    scope_id = 群聊房间的 room_id，或私聊的 private_<对方成员>；
+    #    运行时插件把「宿主 session → (scope_id, bot)」映射缓存好，
+    #    热路径上**零查账本**（Hook 是同步的，不能在里面读账本）。
+    """
+    CREATE TABLE IF NOT EXISTS stream_pref (
+        scope_id   TEXT NOT NULL,
+        bot_id     TEXT NOT NULL,
+        image_on   INTEGER NOT NULL DEFAULT 0,
+        voice_on   INTEGER NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY (scope_id, bot_id)
+    )
+    """,
     # ── 段（时间线的分段单位）────────────────────────────────────────────
     """
     CREATE TABLE IF NOT EXISTS segment (
@@ -1288,6 +1305,67 @@ class ChatroomLedger:
                 "room_id": str(r["room_id"] or ""),
                 "member_id": str(r["member_id"] or ""),
                 "muted_at": str(r["muted_at"] or ""),
+            }
+            for r in rows
+        ]
+
+    # ── 媒体开关（聊天流 × Bot）──────────────────────────────────────
+
+    def set_stream_pref(
+        self, scope_id: str, bot_id: str,
+        image_on: bool = False, voice_on: bool = False,
+    ) -> Dict[str, Any]:
+        """设置「这条聊天流里、这个 Bot」的生图 / 生语音开关。
+
+        ⚠️ **只记状态，不做别的**：执行交给下游插件
+        （语音 → TTS 插件；生图 → 绘卷插件）⇒ 聊天室插件只当「上级」。
+        """
+        scope_id = str(scope_id or "").strip()
+        bot_id = str(bot_id or "").strip()
+        if not scope_id or not bot_id:
+            return {"ok": False, "error": "缺少聊天流或 Bot"}
+        with self.write() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO stream_pref"
+                "(scope_id, bot_id, image_on, voice_on, updated_at)"
+                " VALUES (?,?,?,?,?)",
+                (scope_id, bot_id, 1 if image_on else 0, 1 if voice_on else 0, _now()),
+            )
+        return {
+            "ok": True, "scope_id": scope_id, "bot_id": bot_id,
+            "image_on": bool(image_on), "voice_on": bool(voice_on),
+        }
+
+    def get_stream_pref(self, scope_id: str, bot_id: str) -> Dict[str, Any]:
+        """读一条开关（只读）。"""
+        scope_id = str(scope_id or "").strip()
+        bot_id = str(bot_id or "").strip()
+        if not scope_id or not bot_id:
+            return {"image_on": False, "voice_on": False}
+        with self.read() as conn:
+            row = conn.execute(
+                "SELECT image_on, voice_on FROM stream_pref"
+                " WHERE scope_id = ? AND bot_id = ?",
+                (scope_id, bot_id),
+            ).fetchone()
+        if row is None:
+            return {"image_on": False, "voice_on": False}
+        return {"image_on": bool(row["image_on"]), "voice_on": bool(row["voice_on"])}
+
+    def list_stream_prefs(self) -> List[Dict[str, Any]]:
+        """所有开关记录（只读，页面渲染 + 运行时缓存用）。"""
+        with self.read() as conn:
+            rows = conn.execute(
+                "SELECT scope_id, bot_id, image_on, voice_on, updated_at"
+                " FROM stream_pref ORDER BY scope_id, bot_id"
+            ).fetchall()
+        return [
+            {
+                "scope_id": str(r["scope_id"] or ""),
+                "bot_id": str(r["bot_id"] or ""),
+                "image_on": bool(r["image_on"]),
+                "voice_on": bool(r["voice_on"]),
+                "updated_at": str(r["updated_at"] or ""),
             }
             for r in rows
         ]

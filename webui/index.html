@@ -49,7 +49,8 @@
     display: flex;
     flex-direction: column;
     gap: var(--gap);
-    padding: var(--gap);
+    /* 2026-12-08：取消 app 内边距（原 12px → 0），布局贴边 */
+    padding: 0;
   }
 
   /* 2026-12-02 用户拍板：mock 模式给整个聊天室窗口加一圈红边，一眼区分真假数据。
@@ -101,7 +102,8 @@
     min-height: 0;
     display: grid;
     grid-template-columns: 288px minmax(0, 1fr);
-    gap: var(--gap);
+    /* 2026-12-08：左右黑缝减半（12px → 6px） */
+    gap: 6px;
   }
 
   .side {
@@ -119,14 +121,21 @@
 
   .main {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 360px;
-    gap: var(--gap);
+    /* 2026-12-08：微信布局——单列两行，聊天:输入 = 8:2（无间隔一条线）；
+       行2 用 minmax(20%,auto)：基础 20%，内容变高（如加图片）时整个窗口向上扩展 */
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 8fr) minmax(20%, auto);
+    gap: 0;
     min-height: 0;
   }
 
-  /* 时间线与私聊视图占同一格（互斥显示），剧本框独占右栏 */
+  /* 时间线与私聊视图占上一格（互斥显示），消息编辑横卧在下方 */
   #stage-view, #private-view { grid-column: 1; grid-row: 1; }
-  #composer, #composer-private { grid-column: 2; grid-row: 1; }
+  #composer, #composer-private {
+    grid-column: 1;
+    grid-row: 2;
+    min-height: 0;
+  }
 
   .panel, .stage, .composer {
     background: var(--surface);
@@ -142,8 +151,14 @@
     min-height: 0;
   }
 
-  /* 左栏的两个面板按内容分配高度，放不下时各自出现滚动条 */
-  .side > .panel { flex: 0 1 auto; }
+  /* 2026-12-08：左栏两块面板铺满整栏（hidden 的那组不参与 flex）
+     私聊：麦麦Bot / 我的角色 = 4:6；群聊：房间 / 群员 = 4:6 */
+  .side > .panel { flex: 1 1 0; min-height: 0; }
+  #panel-private { flex: 4 1 0; }
+  #panel-my-roles { flex: 6 1 0; }
+  #panel-rooms { flex: 4 1 0; }
+  #panel-members { flex: 6 1 0; }
+
 
   .stage {
     min-height: 0;
@@ -373,7 +388,7 @@
     background: var(--soft); color: var(--fg); font: inherit;
     -moz-appearance: textfield;   /* 去掉数字 spinner（type=text 本来就无，兜底） */
   }
-  /* 2026-12-07：「定位到幕」是纯标题文字（不可点），定位动作交给输入框失焦/回车 */
+  /* 2026-12-07：「跳转到幕」是纯标题文字（不可点），定位动作交给输入框失焦/回车 */
   .beat-nav-label {
     color: var(--fg); padding: 2px 3px;
   }
@@ -626,6 +641,16 @@
   }
 
   .member-actions .icon-btn { padding: 3px 5px; font-size: 11px; }
+  /* 2026-12-08：群员 Bot 行按钮分两层 —— 上层开关（禁言/生图/生语音），
+     下层操作（替换/删除）；两层共用 .member-actions 的文字+竖线样式。 */
+  .member-actions-stack {
+    flex: 0 0 auto;
+    margin-left: auto;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 2px;
+  }
 
   /* 麦麦Bot 行里的「编辑 / 重置数据」按钮（不在 member-actions 里，靠右边） */
   #private-peers > li > .icon-btn { margin-left: auto; flex: 0 0 auto; }
@@ -1203,10 +1228,10 @@
     flex: 0 0 auto;
   }
 
-  /* 2026-12-07：「停止本轮」挪到状态条，跟后面的等待提示隔一个字 */
-  .turnstate .stop-turn-btn {
+  /* 2026-12-08：「停止本轮」移到底部操作栏（注入旁白左边），无圆角 */
+  .stop-turn-btn {
     padding: 3px 10px; font-size: 12px;
-    margin-right: 1em;
+    border-radius: 0 !important;
   }
   .turnstate b { color: var(--fg); font-weight: 600; }
   .turnstate .turn-note {
@@ -1435,15 +1460,14 @@
 
   /* ── 剧本（结构化行）──────────────────────────────────── */
   .composer {
-    /* 上边距去掉，好让剧本窗的标题和聊天窗的标题在同一水平线上 */
-    padding: 0 12px 12px;
+    /* 2026-12-08：上下两块——台词区自己滚，操作区钉底不动 */
+    padding: 0 6px 12px;   /* 2026-12-08：左右 6px（群聊底部单独覆盖为 0） */
     display: flex;
     flex-direction: column;
     gap: 10px;
     min-height: 0;
-    /* 剧本窗口自己滚，跟中间聊天窗口一个行为 */
-    overflow-y: auto;
-    overflow-x: hidden;
+    /* 窗口本身不滚：滚动条只出现在台词区（.script-rows），操作区恒钉底部 */
+    overflow: hidden;
   }
 
   .composer-head {
@@ -1461,13 +1485,17 @@
   .composer-head .spacer { flex: 1; }
 
   .script-rows {
-    /* 不自己滚：整块随内容长高，由 .composer 统一滚，避免嵌套滚动条 */
-    flex: 1 0 auto;
-    min-height: 120px;
-    overflow: visible;
+    /* 2026-12-08：台词区自己滚——超出时滚动条只在这里出现，操作区钉底不动 */
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    /* 2026-12-08：剧本行三段一行（横排 wrap，满了再换行），不再一段占满整行 */
     display: flex;
-    flex-direction: column;
-    gap: 6px;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 8px;
   }
 
   .script-hint { padding: 10px 2px; }
@@ -1475,6 +1503,9 @@
   /* 2026-12-07：台词行改 flex 三段式（顶部角色/台词 3:7 + 按钮行 + 图条），
      不再用固定像素 grid 跨列——窗口窄时台词框会被挤成只剩两字。 */
   .script-row {
+    /* 2026-12-08：三段一行——每行占容器约 1/3 宽（减去 gap 分摊） */
+    flex: 0 0 calc(33.333% - 6px);
+    min-width: 0;
     display: flex;
     flex-direction: column;
     gap: 4px;
@@ -1483,12 +1514,37 @@
   .script-row-top {
     display: flex;
     align-items: center;
-    gap: 6px;
+    /* 2026-12-08：下拉框与输入框紧贴（连体人），无间距 */
+    gap: 0;
   }
-  .script-row-top .script-speaker { flex: 0 0 30%; min-width: 0; }
-  .script-row-top .script-text { flex: 1 1 70%; min-width: 0; height: 30px; }
+  /* 2026-12-08：连体人——两者都全直角、紧贴；下拉去掉右边框，
+     输入框的左边框充当分隔线，整体看起来是一个控件 */
+  .script-row-top .script-speaker {
+    flex: 0 0 24%;
+    min-width: 0;
+    border-radius: 0 !important;
+    border-right: none !important;
+  }
+  .script-row-top .script-text {
+    flex: 1 1 70%;
+    min-width: 0;
+    height: 30px;
+    border-radius: 0 !important;
+  }
+  /* 2026-12-08：宿主把 select 包成 .wx-select.script-speaker，真正可见的圆角在
+     .wx-select-trigger 上（不是 select 本身）——这里必须针对 wrapper 去掉圆角，
+     并去掉右边框，才能跟输入框贴成连体人。 */
+  .script-row-top .wx-select.script-speaker,
+  .script-row-top .wx-select.script-speaker .wx-select-trigger {
+    border-radius: 0 !important;
+  }
+  .script-row-top .wx-select.script-speaker .wx-select-trigger {
+    border-right: none !important;
+  }
   /* 第二行按钮：flex 横排，不用 grid 列（2026-12-07：顶部留 5px 间距） */
   .script-row-actions { display: flex; align-items: center; gap: 4px; padding-top: 5px; }
+  /* 2026-12-08：删除按钮推到按钮行最右（选择图片/上移/下移留在左边） */
+  .script-row-actions .icon-btn.is-danger { margin-left: auto; }
 
   .script-row .icon-btn { padding: 3px 2px; font-size: 11px; line-height: 1; white-space: nowrap; }
   /* 2026-12-07：台词行「上移/下移/删除」改成行内文字按钮（跟群员窗口 Bot 行按钮同款，
@@ -1542,7 +1598,8 @@
   /* 私聊窗口的大文本框（一次只发一句话，不需要一行一行的结构） */
   .script-big {
     flex: 1 1 auto;
-    min-height: 160px;
+    /* 2026-12-08：恢复 90px——图片条出现时整个消息窗向上扩展（grid auto 行），不再压缩输入框 */
+    min-height: 90px;
     resize: none;
     font-family: var(--maibot-font-body, inherit);
     font-size: 14px;
@@ -1581,7 +1638,10 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    padding: 5px 11px;
+    /* 2026-12-08：接话多选框固定 25px 高（原来 padding 撑出约 29px） */
+    height: 25px;
+    box-sizing: border-box;
+    padding: 0 11px;
     border-radius: 999px;
     border: 1px solid var(--border);
     background: var(--soft);
@@ -1612,16 +1672,44 @@
     align-items: center;
     gap: 12px;
     flex: 0 0 auto;
+    /* 2026-12-08：添加消息 / 发送消息 / 接话多选框 同一行，接话框靠右 */
+    flex-wrap: wrap;
   }
 
   .composer-foot .spacer { flex: 1; }
+  /* 2026-12-08：群聊消息窗底部 padding 归零（私聊保持 12px） */
+  #composer { padding-bottom: 0; }
+  /* 接话多选框：去掉标题和 hint 腾出高度，整块靠右、只留 25px 的复选框行 */
+  #composer .composer-foot #speaker-checks-wrap {
+    margin-left: auto;
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+  /* 保留「不勾选=随机接话」提示词，但压缩边距让整块更矮；只隐藏没用的 turn-hint */
+  #composer .composer-foot #speaker-hint-title { margin-bottom: 2px; font-size: 11px; }
+  #composer .composer-foot #turn-hint { display: none; }
+  #composer .composer-foot .checks { gap: 6px; }
+
+  /* 2026-12-08：房间只有 1 个「我的角色」⇒ 群聊消息窗改用私聊同款样式
+     （一个大文本框 + 图片按钮，回车发送）；≥2 个角色才用原来的台词行/标签栏。
+     ⚠️ 判定由 syncComposerMode() 给 #composer 挂 .is-single-role，样式全部走这个类。 */
+  #group-simple-text, #group-attach-strip, #composer #attach-images-group { display: none; }
+  #composer.is-single-role #script-rows { display: none; }
+  #composer.is-single-role #group-simple-text { display: block; }
+  #composer.is-single-role #group-attach-strip:not([hidden]) { display: flex; }
+  /* 2026-12-08：图片按钮固定跟在「注入旁白」左边那排（不靠右）；
+     接话多选框自己向右靠齐。用 order 换位，不改 DOM，隐藏接话框时图片按钮也不会跑位。 */
+  #composer.is-single-role #attach-images-group { display: inline-flex; order: 1; }
+  #composer.is-single-role #speaker-checks-wrap { order: 2; margin-left: auto; }
+  /* 单人说话不需要「添加消息」 */
+  #composer.is-single-role #add-line { display: none !important; }
 
   /* ── 用户发图（2026-11-29）────────────────────────────────
      按钮贴「消息编辑」窗口右下（composer-foot 右端）；图标=lucide
      image-plus（照搬宿主私聊输入栏同款素材，download 旁边那颗）。
      选中的图按「图1、图2…」编号平铺成一条附件带，点 × 移除。 */
   /* 2026-12-08：只留图片图标，按钮跟「发送消息」一样高的正方形，图标几乎撑满 */
-  #attach-images {
+  #attach-images, #attach-images-group {
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -1631,8 +1719,8 @@
     padding: 0;
     gap: 0;
   }
-  #attach-images svg { width: 24px; height: 24px; }
-  #attach-images svg { display: block; flex: none; }
+  #attach-images svg, #attach-images-group svg { width: 24px; height: 24px; }
+  #attach-images svg, #attach-images-group svg { display: block; flex: none; }
   .attach-strip {
     display: flex;
     flex-wrap: wrap;
@@ -2002,6 +2090,8 @@
   /* 2026-12-07：三个按钮做成「交通信号灯」——替换=绿、禁言=黄、删除=红。
      已禁言 = 黄字表示禁言已开启；默认未禁言 = 普通灰字。 */
   #members-bot .icon-btn.is-muted-on { color: #e8b84b; }
+  /* 2026-12-08：生图 / 生语音开关打开 = 黄字；选中行的「白字 !important」必须顶掉 */
+  #private-peers .icon-btn.is-muted-on { color: #e8b84b !important; }
   #members-bot .icon-btn[data-mute-btn]:hover { color: #e8b84b; }
   /* 私聊对象：原生特意给未选中行设了 transparent，这里覆盖成和其他窗口一样的微亮 */
   #private-peers > li:not(.is-current):hover { background: var(--soft) !important; }
@@ -2094,13 +2184,29 @@
   #member-add-row button.maibot-button,
   #my-role-add-row button.maibot-button { font-weight: 700 !important; }
 
-  /* ── 22. 三栏比例 4 : 10 : 3（2026-12-05 用户要求） ─────────────── */
-  /* 原布局：左 288px 固定 + 右 360px 固定 + 中间自适应 ≈ 4:10:5。
-     改为 fr 分配：外层 4:13，内层 10:3 ⇒ 整体 4:10:3。
-     只在 >980px 生效，窄屏仍走原来的单列响应式布局。 */
+  /* ── 22. 布局（2026-12-08 改为微信式横卧） ─────────────── */
+  /* 2026-12-08：左右 2:8（左侧栏:主区），上下 8:2（聊天:输入）；
+     两块之间无间隔、仅一条分隔线 */
   @media (min-width: 981px) {
-    .layout { grid-template-columns: 4fr 13fr !important; }
-    .main { grid-template-columns: 10fr 3fr !important; }
+    .layout { grid-template-columns: 2fr 8fr !important; }
+    .main {
+      grid-template-columns: minmax(0, 1fr) !important;
+      /* 行2 内容变高时整个消息窗向上扩展，不再固定 2fr 把按钮挤出屏幕 */
+      grid-template-rows: minmax(0, 8fr) minmax(20%, auto) !important;
+      gap: 0 !important;
+    }
+    #stage-view, #private-view {
+      grid-column: 1;
+      grid-row: 1;
+      border-bottom: none;              /* 下方 composer 有 border-top，避免双线 */
+    }
+    #composer, #composer-private {
+      grid-column: 1;
+      grid-row: 2;
+      height: auto !important;          /* 交给 8:2 的 grid 行控制 */
+      border-top: 1px solid var(--border);
+      border-radius: 0;
+    }
   }
 
   /* ── 23. 图片消息：去掉绿气泡外壳，图片直接显示（2026-12-05 用户要求） ── */
@@ -2133,23 +2239,22 @@
   .export-card .cf-actions { flex-direction: row-reverse; }
 
   /* 台词双击弹窗：导出弹窗同款，只留标题 + textarea */
-  .line-editor-card { max-width: 420px; }
+  /* 2026-12-08：编辑台词弹窗放大 50%（420→630px、180→270px） */
+  .line-editor-card { max-width: 630px; }
   .line-editor-card .line-editor-text {
-    width: 100%; min-height: 180px; max-height: 60vh; resize: vertical;
+    width: 100%; min-height: 270px; max-height: 60vh; resize: vertical;
     font-family: inherit; font-size: 13px; line-height: 1.6;
     padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px;
     background: var(--soft); color: var(--fg);
   }
-  /* 24c. 时光机按钮：字体加粗 + 前面加时钟图标（🕘，Win10 Segoe UI Emoji 必有字形） */
+  /* 24c. 2026-12-08：原「时光机」改名「注入旁白」，移到发送按钮右边，
+     去掉时钟图标，改成方框按钮（无圆角） */
   #time-machine-btn, #time-machine-private-btn {
-    font-weight: 700 !important;
-    margin-left: 12px;   /* 2026-12-07：与左侧房间名拉开一个字的距离 */
+    font-weight: 400 !important;
+    margin-left: 0;
+    border-radius: 0 !important;
   }
-  #time-machine-btn::before, #time-machine-private-btn::before {
-    content: "🕘";
-    margin-right: 6px;
-    font-weight: 400;
-  }
+  #time-machine-btn::before, #time-machine-private-btn::before { content: none !important; }
   /* 24d. 旁白头像换成 🎬（原节点文字是 📖 或 state.narrator.avatar，隐藏后用 ::before 覆盖） */
   .msg.kind-narrator .avatar { font-size: 0 !important; }
   .msg.kind-narrator .avatar::before { content: "🎬"; font-size: 16px; line-height: 1; }
@@ -2321,25 +2426,26 @@
   /* ── 30. 发送消息按钮：绿底白字直角（2026-12-05 用户要求） ───────── */
   /* 跟「私聊/群聊拨片」同款：微信绿底 + 白字 + 无圆角；
      用 ID 选择器 + !important 压过 .maibot-button-primary 的深灰和全局 8px 圆角。 */
-  #submit-beat, #submit-private, #tm-generate {
+  #add-line, #submit-beat, #submit-private, #tm-generate {
     background: var(--primary) !important;
     border-color: var(--primary) !important;
     color: #fff !important;
     border-radius: 0 !important;
   }
-  #submit-beat:hover, #submit-private:hover, #tm-generate:hover {
+  #add-line:hover, #submit-beat:hover, #submit-private:hover, #tm-generate:hover {
     background: #0b915c !important;
     border-color: #0b915c !important;
     color: #fff !important;
   }
-  #submit-beat:disabled, #submit-private:disabled, #tm-generate:disabled {
+  #add-line:disabled, #submit-beat:disabled, #submit-private:disabled, #tm-generate:disabled {
     background: #3a3a3a !important;
     border-color: #4a4a4a !important;
     color: #9a9a9a !important;
   }
 
   /* ── 39. 列表行拖拽换位置（2026-12-05） ─────────────────────────── */
-  .draggable-row { cursor: grab; }
+  /* 2026-12-08：拖拽把手缩到名字标签，只有它显示抓手光标 */
+  .draggable-row [draggable="true"] { cursor: grab; }
   .draggable-row.is-dragging { opacity: .45; }
   /* 2026-12-05：拖拽目标指示线用亮绿 —— 选中行本身就是深绿底(var(--primary))，
      同色线会融进去看不见（麦麦Bot 窗口踩过）；亮绿在深绿底和普通底色上都醒目。 */
@@ -2351,7 +2457,7 @@
      私聊行的编辑/重置——都不要「框框」，改成文字 + 竖线（对齐参考图）。 */
   #roomlist > li > .icon-btn,
   .member-actions .icon-btn,
-  #private-peers > li > .icon-btn {
+  #private-peers .icon-btn {
     background: transparent !important;
     border: 0 !important;
     border-radius: 0 !important;
@@ -2362,7 +2468,7 @@
   /* 竖线：每个按钮右侧画一条（最后一个不画），用 currentColor 自适应选中态白字 */
   #roomlist > li > .icon-btn:not(:last-child)::after,
   .member-actions .icon-btn:not(:last-child)::after,
-  #private-peers > li > .icon-btn:not(:last-child)::after,
+  #private-peers .icon-btn:not(:last-child)::after,
   /* 2026-12-07：台词行「上移/下移/删除」也要竖线分隔符 */
   .script-row-actions .icon-btn:not(:last-of-type)::after {
     content: "";
@@ -2379,7 +2485,7 @@
      改成「字体微微上提」——位移 + 轻微加粗，任何底色下都看得见。 */
   #roomlist > li > .icon-btn:hover,
   .member-actions .icon-btn:hover,
-  #private-peers > li > .icon-btn:hover,
+  #private-peers .icon-btn:hover,
   /* 2026-12-07：台词行按钮也上漂（跟群员行同款） */
   .script-row-actions .icon-btn:hover:not(:disabled) {
     background: transparent !important;
@@ -2486,6 +2592,42 @@
     white-space: nowrap;
     cursor: help;
   }
+  /* 2026-12-08：私聊 Bot 行「状态标签 + 生图/生语音」上下叠加。
+     原来四样东西挤在一行，名字被压成竖排三行；现在右侧只占一窄竖列。 */
+  #private-peers > li > .peer-actions-stack {
+    flex: 0 0 auto;
+    margin-left: auto;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    justify-content: center;
+    gap: 2px;
+  }
+  #private-peers .peer-actions-stack .peer-media-btns {
+    display: flex;
+    align-items: center;
+    gap: 0;
+  }
+  #private-peers .peer-actions-stack .peer-lock-hint,
+  #private-peers .peer-actions-stack .peer-unavailable-hint {
+    margin: 0;                 /* 行内用的 margin-left:auto / right:8px 竖排里要清掉 */
+    padding: 2px 6px;          /* 压扁高度，整行跟头像差不多高 */
+    font-size: 10px;
+    line-height: 1.15;
+  }
+  /* 2026-12-08：状态标签改用自身实色底 —— 半透明黄叠在选中绿底上会融掉。
+     选中行有 `.memberlist li.is-current * { color:#fff !important }`，这里用 ID 选择器 + !important 顶掉。 */
+  #private-peers .peer-lock-hint {
+    background: #e8b84b !important;
+    border-color: #c99a2e !important;
+    color: #fff !important;
+  }
+  #private-peers .peer-unavailable-hint {
+    background: #e05252 !important;
+    border-color: #c23c3c !important;
+    color: #fff !important;
+  }
+  #private-peers .peer-actions-stack .peer-media-btns .icon-btn { transition: color .15s ease; }
 
   /* ── 32. 私聊行「回复中」标记（2026-12-06） ──────────────────────
      这一轮还在等对方回 ⇒ 行上标一个「回复中」。
@@ -2591,11 +2733,10 @@
       <section class="stage" id="stage-view" hidden>
         <div class="panel-head">
           <span id="stage-room-name">—</span>
-          <button class="maibot-button maibot-button-secondary" type="button" id="time-machine-btn" disabled
-                  title="用旁白推动剧情，可指定时间。">时光机</button>
+          <!-- 2026-12-08：时光机按钮已移到剧本窗底部操作栏（并改名「注入旁白」） -->
           <!-- 2026-12-07：翻幕器 —— 输入第 N 幕，聊天窗滚到那一幕 -->
           <span class="beat-nav" id="beat-nav" hidden>
-            <span class="beat-nav-label">定位到幕</span>
+            <span class="beat-nav-label">跳转到幕</span>
             <input type="text" inputmode="numeric" id="beat-nav-input" placeholder="幕号"
                    title="输入幕序号后按回车，或移开鼠标即定位">
           </span>
@@ -2605,20 +2746,17 @@
         </div>
         <div id="tm-slot-group"></div>
         <div class="timeline" id="timeline"></div>
-        <!-- 2026-12-07：「停止本轮」挪到底部通知栏（等待提示前面，隔一个字） -->
-        <div class="turnstate" id="turnstate" hidden>
-          <button class="maibot-button maibot-button-plain stop-turn-btn" type="button" id="stop-turn" hidden>停止本轮</button>
-        </div>
+        <!-- 2026-12-08：「停止本轮」已移到剧本窗底部操作栏（注入旁白左边） -->
+        <div class="turnstate" id="turnstate" hidden></div>
       </section>
 
       <section class="stage" id="private-view">
         <div class="panel-head">
           <span id="private-title">私聊</span>
-          <button class="maibot-button maibot-button-secondary" type="button" id="time-machine-private-btn"
-                  title="用旁白推动剧情，可指定时间。">时光机</button>
+          <!-- 2026-12-08：时光机按钮已移到消息编辑窗底部操作栏（并改名「注入旁白」） -->
           <!-- 2026-12-07：私聊聊天窗的翻幕器（跟群聊同款） -->
           <span class="beat-nav" id="beat-nav-private" hidden>
-            <span class="beat-nav-label">定位到幕</span>
+            <span class="beat-nav-label">跳转到幕</span>
             <input type="text" inputmode="numeric" id="beat-nav-private-input" placeholder="幕号"
                    title="输入幕序号后按回车，或移开鼠标即定位">
           </span>
@@ -2628,43 +2766,51 @@
         </div>
         <div id="tm-slot-private"></div>
         <div class="timeline" id="private-timeline"></div>
-        <!-- 2026-12-07：「停止本轮」挪到底部通知栏（等待提示前面，隔一个字） -->
-        <div class="turnstate" id="private-turnstate" hidden>
-          <button class="maibot-button maibot-button-plain stop-turn-btn" type="button" id="stop-private-turn" hidden>停止本轮</button>
-        </div>
+        <!-- 2026-12-08：「停止本轮」已移到消息编辑窗底部操作栏（注入旁白左边） -->
+        <div class="turnstate" id="private-turnstate" hidden></div>
       </section>
 
       <!-- 剧本群聊的剧本窗口 -->
       <section class="composer" id="composer" hidden>
-        <div class="composer-head">
-          <span>剧本</span>
-          <span class="spacer"></span>
-          <button class="maibot-button maibot-button-primary" type="button" id="add-line">添加消息</button>
-        </div>
-
         <div class="script-rows" id="script-rows"></div>
+        <!-- 2026-12-08：房间只有 1 个「我的角色」时改用私聊同款样式（syncComposerMode 切 .is-single-role） -->
+        <textarea class="script script-big" id="group-simple-text" spellcheck="false"
+          placeholder=" 要说的话…&#10;（回车发送，Shift+回车换行）"></textarea>
+        <div class="attach-strip" id="group-attach-strip" hidden></div>
+        <input type="file" id="group-attach-input" accept="image/*" multiple hidden>
         <!-- 剧行「插入图片」用的隐藏选图框（一次可多选，按选择顺序编图N） -->
         <input type="file" id="script-attach-input" accept="image/*" multiple hidden>
 
-        <div class="composer-grid">
+        <!-- 2026-12-08：底部操作栏——添加消息 / 发送消息 / 接话多选框 同一行 -->
+        <div class="composer-foot">
+          <button class="maibot-button maibot-button-primary" type="button" id="add-line">添加消息</button>
+          <button class="maibot-button maibot-button-primary" type="button" id="submit-beat">发送消息</button>
+          <!-- 2026-12-08：停止本轮移到注入旁白左边；注入旁白隐藏时它自动往左一位 -->
+          <button class="maibot-button maibot-button-plain stop-turn-btn" type="button" id="stop-turn" hidden>停止本轮</button>
+          <button class="maibot-button maibot-button-secondary" type="button" id="time-machine-btn" disabled
+                  title="用旁白推动剧情，可指定时间。">注入旁白</button>
           <div id="speaker-checks-wrap">
             <div class="field-title" id="speaker-hint-title">不勾选=随机接话</div>
             <div class="checks" id="speaker-checks"></div>
             <div class="muted" id="turn-hint" style="margin-top:6px"></div>
           </div>
-        </div>
-
-        <div class="composer-foot">
-          <button class="maibot-button maibot-button-primary" type="button" id="submit-beat">发送消息</button>
+          <!-- 2026-12-08：单角色样式下才出现，跟私聊窗同款图片按钮 -->
+          <button class="maibot-button maibot-button-secondary" type="button" id="attach-images-group" title="选择图片">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor"
+                 stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M16 5h6"></path>
+              <path d="M19 2v6"></path>
+              <path d="M21 11.5V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7.5"></path>
+              <path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"></path>
+              <circle cx="9" cy="9" r="2"></circle>
+            </svg>
+          </button>
         </div>
       </section>
 
       <!-- 私聊的剧本窗口（与群聊那套独立） -->
       <section class="composer" id="composer-private">
-        <div class="composer-head">
-          <span>消息编辑</span>
-          <span class="muted" id="private-peer-note" hidden></span>
-        </div>
+        <!-- 2026-12-08：标题提示已取消（原来的 composer-head 整块移除） -->
 
         <textarea class="script script-big" id="private-text" spellcheck="false"
           placeholder=" 要说的话…&#10;（回车发送，Shift+回车换行）"></textarea>
@@ -2673,7 +2819,11 @@
 
         <div class="composer-foot">
           <button class="maibot-button maibot-button-primary" type="button" id="submit-private">发送消息</button>
-          <span class="spacer"></span>
+          <!-- 2026-12-08：停止本轮移到注入旁白左边；注入旁白隐藏时它自动往左一位 -->
+          <button class="maibot-button maibot-button-plain stop-turn-btn" type="button" id="stop-private-turn" hidden>停止本轮</button>
+          <button class="maibot-button maibot-button-secondary" type="button" id="time-machine-private-btn"
+                  title="用旁白推动剧情，可指定时间。">注入旁白</button>
+          <!-- 2026-12-08：跟群聊输入框式消息窗统一——图片按钮固定跟在「注入旁白」右边，不再靠右 -->
           <button class="maibot-button maibot-button-secondary" type="button" id="attach-images" title="选择图片">
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor"
                  stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -2844,13 +2994,17 @@
     // 用户发图（2026-11-29）：待发送的图（顺序 = 图N）+ upload_id → 本地 data URI
     //（大图走 push_media 分片上传，本地留一份画时间线/缩略图，不依赖响应回传）
     privateAttach: [],       // [{ upload_id, dataUri, name }]
+    // 2026-12-08：群聊单角色样式用的独立待发图（跟私聊彻底分开，草稿不串台）
+    groupSimpleAttach: [],
     localUploads: {},        // { upload_id: dataUri }
     // 剧行发图（2026-11-29）：点「插入图片」的当前行（隐藏选图框的目标）
     scriptAttachTarget: null,
     elapsedTimer: null,
     elapsedNode: null,
     privateElapsedTimer: null,
-    privateElapsedNode: null
+    privateElapsedNode: null,
+    // 媒体开关（生图 / 生语音）：按「聊天流 × Bot」存
+    mediaPrefs: {}
   };
 
   /* ── 新消息未读气泡（2026-12-05 v2） ──────────────────────────────
@@ -3374,6 +3528,17 @@
     return state.myRoles.filter(function (m) { return inRoom[m.member_id]; });
   }
 
+  // 2026-12-08：群聊消息窗样式判据——房间内「我的角色」不足 2 个 ⇒ 私聊同款大输入框；
+  // 只有 ≥2 个（要选谁说话）才用原来的台词行/标签栏样式。
+  function composerSimpleStyle() {
+    return state.currentView === "stage" && myRoleMembers(currentRoom()).length < 2;
+  }
+  function syncComposerMode() {
+    var composer = $("composer");
+    if (!composer) { return; }
+    composer.classList.toggle("is-single-role", composerSimpleStyle());
+  }
+
   function currentRoom() {
     for (var i = 0; i < state.rooms.length; i += 1) {
       if (state.rooms[i].room_id === state.currentRoomId) { return state.rooms[i]; }
@@ -3509,7 +3674,7 @@
     state.rooms.forEach(function (room) {
       var li = document.createElement("li");
       li.setAttribute("data-room-id", room.room_id);
-      li.draggable = true;   // 2026-12-05：拖拽换位置
+      // 2026-12-08：拖拽触发范围从整行缩到 span.room-name（拖起只认名字标签）
       li.classList.add("draggable-row");
       if (room.room_id === state.currentRoomId) { li.className += " is-current"; }
       var isEditing = room.room_id === state.editingRoomId;
@@ -3542,6 +3707,7 @@
         var name = document.createElement("span");
         name.className = "room-name";
         name.textContent = room.name;
+        name.draggable = true;   // 2026-12-08：只有名字标签能拖起整行
         // 2026-12-04：取消房间行的鼠标悬浮提示（用户嫌 room_id 那串碍眼）
         name.onclick = function () { switchRoom(room.room_id); };
         li.appendChild(name);
@@ -3767,6 +3933,8 @@
   function applyMockFrame(mode) {
     var source = String(mode || state.bootDataSource || state.stage || "mock");
     document.body.classList.toggle("is-mock", source !== "real");
+    // 2026-12-08：布局改成微信式横卧（.main 单列两行、composer 固定 220px），
+    // 原来按 .main 高度 70% 动态设 composer 的逻辑已移除——那会把横卧输入区撑坏。
   }
 
   function copyTo(area, btn) {
@@ -4126,6 +4294,7 @@
     updateTurnHint();
     renderScriptRows();
     renderTimeline();
+    loadMediaPrefs();        // 2026-12-08：群员变了 ⇒ 开关清单也跟着变
   }
 
   // 头像统一走这里，三种情况：
@@ -4155,10 +4324,89 @@
     node.textContent = raw || fallbackText || "？";
   }
 
+  // ── 媒体开关（生图 / 生语音，2026-12-08）────────────────────────
+  //    开关按「聊天流 × Bot」记：群里 scope = 房间 id，
+  //    私聊 scope = private_<对方成员>。
+  function mediaPrefKey(scopeId, botId) {
+    return String(scopeId || "") + "::" + String(botId || "");
+  }
+  function mediaPref(scopeId, botId) {
+    var rec = (state.mediaPrefs || {})[mediaPrefKey(scopeId, botId)];
+    return rec || { image_on: false, voice_on: false };
+  }
+  // 按钮上写的是 "image"/"voice"，账本里的字段叫 "image_on"/"voice_on" ⇒ 这里统一换算。
+  function mediaPrefField(kind) {
+    if (kind === "image") return "image_on";
+    if (kind === "voice") return "voice_on";
+    return kind;
+  }
+  function applyMediaPrefs(list) {
+    var map = {};
+    (list || []).forEach(function (item) {
+      map[mediaPrefKey(item.scope_id, item.bot_id)] = {
+        image_on: !!item.image_on,
+        voice_on: !!item.voice_on
+      };
+    });
+    state.mediaPrefs = map;
+  }
+  async function loadMediaPrefs() {
+    try {
+      var data = await enqueueQuery("media_prefs");
+      if (data && data.prefs) {
+        applyMediaPrefs(data.prefs);
+        renderMembers();
+        renderPrivatePeers();
+      }
+    } catch (error) { /* 读不到就保持现状（开关不会误显示成已开） */ }
+  }
+  async function setMediaPref(scopeId, botId, kind) {
+    var rec = mediaPref(scopeId, botId);
+    var next = { image_on: !!rec.image_on, voice_on: !!rec.voice_on };
+    next[mediaPrefField(kind)] = !next[mediaPrefField(kind)];
+    try {
+      var result = await window.maibot.action("set_media_pref", {
+        scope_id: String(scopeId || ""),
+        bot_id: String(botId || ""),
+        image_on: !!next.image_on,
+        voice_on: !!next.voice_on
+      });
+      var failure = businessError(result);
+      if (failure) { showError("设置媒体开关失败：" + failure); return; }
+      var map = state.mediaPrefs || {};
+      map[mediaPrefKey(scopeId, botId)] = {
+        image_on: !!next.image_on,
+        voice_on: !!next.voice_on
+      };
+      state.mediaPrefs = map;
+      renderMembers();
+      renderPrivatePeers();
+    } catch (error) {
+      showError("设置媒体开关失败：" + (error && error.message ? error.message : error));
+    }
+  }
+  // 生图 / 生语音 两个小开关（已开 = 高亮，和「禁言」同一套按钮样式）
+  function mediaPrefButton(scopeId, botId, label, kind) {
+    var rec = mediaPref(scopeId, botId);
+    var on = !!rec[mediaPrefField(kind)];
+    var btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "icon-btn" + (on ? " is-muted-on" : "");
+    btn.textContent = label;
+    // 2026-12-08：悬浮提示直接说清开关含义，不再写「已开启/未开启」
+    btn.title = kind === "image" ? "每次回复总是带有图片"
+      : (kind === "voice" ? "每次回复总是带有语音" : (label + "：未开启"));
+    btn.onclick = function (event) {
+      event.stopPropagation();
+      setMediaPref(scopeId, botId, kind);
+    };
+    return btn;
+  }
+
   function memberRow(member, isBot) {
     var li = document.createElement("li");
     li.setAttribute("data-member-id", member.member_id);
-    li.draggable = true;   // 2026-12-05：群员两组拖拽换位置
+    // 2026-12-08：拖拽触发范围从整行缩到 div.member-text
     li.classList.add("draggable-row");
 
     // Bot 不可用（2026-11-28）：整行微微红底 + 悬浮提示「当前Bot不可用，请前往宿主侧检查它的状态。」。
@@ -4209,6 +4457,7 @@
 
     var text = document.createElement("div");
     text.className = "member-text";
+    text.draggable = true;   // 2026-12-08：只有名字块能拖起整行
     // 2026-12-06：人设/状态提示只挂在名字这块 div 上（原来挂整行 li 太宽）
     if (rowTip) { text.title = rowTip; }
 
@@ -4226,15 +4475,37 @@
 
     if (isBot) {
       // Bot 行多一行身份：人格标签 · Bot 名（我方角色只显示名字）
+      // ★ 2026-12-08：Bot 名改成跟私聊「麦麦Bot」窗口同源——读 state.managedBots 的 bot_name。
+      //   原来只读 state.memberPool 的 member.bot_name，添加新 Bot 后那一项还没补上
+      //   ⇒ 显示「未登记 Bot」，要刷新页面才正常。受管名单是静态数据，加完即有。
+      var managed = null;
+      (state.managedBots || []).some(function (item) {
+        if (item.peer_member_id === member.member_id) { managed = item; return true; }
+        return false;
+      });
       var sub = document.createElement("div");
       sub.className = "member-sub";
-      sub.textContent = member.bot_name || "未登记 Bot";
+      sub.textContent = (managed && managed.bot_name) || member.bot_name || "未登记 Bot";
       text.appendChild(sub);
     }
     li.appendChild(text);
 
     var actions = document.createElement("div");
     actions.className = "member-actions";
+    // 2026-12-08：群员 Bot 行五个按钮分两层 ——
+    //   上层「禁言 | 生图 | 生语音」（黄色系开关），下层「替换 | 删除」（操作）。
+    //   两层都复用 .member-actions 的纯文字/竖线样式；「我的角色」行维持单行不变。
+    var actionsStack = null, actionsTop = null, actionsBottom = null;
+    if (isBot && !unavailable) {
+      actionsStack = document.createElement("div");
+      actionsStack.className = "member-actions-stack";
+      actionsTop = document.createElement("div");
+      actionsTop.className = "member-actions member-actions-top";
+      actionsBottom = document.createElement("div");
+      actionsBottom.className = "member-actions member-actions-bottom";
+      actionsStack.appendChild(actionsTop);
+      actionsStack.appendChild(actionsBottom);
+    }
     // 2026-12-07：按钮顺序对换为「替换 | 禁言 | 删除」——交通信号灯：绿 | 黄 | 红。
     // 不可用 Bot 只留「删除」退群入口 ⇒ 禁言/替换都不渲染。
     var replace = document.createElement("button");
@@ -4247,7 +4518,7 @@
       event.stopPropagation();   // 别被「点替换区外收起」的全局监听当成外部点击
       startReplace(member.member_id);
     };
-    if (!unavailable) { actions.appendChild(replace); }   // 2026-12-07：不可用 Bot 不显示「替换」
+    if (!unavailable) { (actionsBottom || actions).appendChild(replace); }   // 2026-12-07：不可用 Bot 不显示「替换」
     // 禁言排在「替换」之后（交通信号灯：替换绿 → 禁言黄 → 删除红）
     if (isBot && !unavailable) {
       var muteBtn = document.createElement("button");
@@ -4261,7 +4532,13 @@
         event.stopPropagation();
         setRoomMute(member.member_id, !isMuted);
       };
-      actions.appendChild(muteBtn);
+      (actionsTop || actions).appendChild(muteBtn);
+      // 媒体开关（2026-12-08）：生图 / 生语音，按「这个房间 × 这个 Bot」记
+      var mediaRoom = currentRoom();
+      if (mediaRoom && member.bot_id) {
+        (actionsTop || actions).appendChild(mediaPrefButton(mediaRoom.room_id, member.bot_id, "生图", "image"));
+        (actionsTop || actions).appendChild(mediaPrefButton(mediaRoom.room_id, member.bot_id, "生语音", "voice"));
+      }
     }
     var remove = document.createElement("button");
     remove.type = "button";
@@ -4275,7 +4552,7 @@
         function () { removeMember(member.member_id); }
       );
     };
-    actions.appendChild(remove);
+    (actionsBottom || actions).appendChild(remove);
     if (isMuted) {
       // 禁言态：行内只有「解除禁言」可点（替换/删除都不可点）。
       replace.disabled = true;
@@ -4284,7 +4561,7 @@
     // ⚠️ 群员面板**不放**「清数据」按钮（2026-11-30 用户拍板）：
     //    这里的「删除」= Bot 退群，语义已经明确；清理是全聊天室级的不可逆操作，
     //    入口只放在私聊面板「麦麦Bot」行（那里每行就是一个受管 Bot，不跟退群混淆）。
-    li.appendChild(actions);
+    li.appendChild(actionsStack || actions);
     return li;
   }
 
@@ -4392,6 +4669,10 @@
       var hasRoom = !!room;
       var inRoom = {};
       (room && room.member_ids ? room.member_ids : []).forEach(function (id) { inRoom[id] = true; });
+      // ★ 2026-12-08 修「删群员后添加下拉点不动」：重建 options 之前先记住用户当前选的种类。
+      //   原代码无条件把 kindSelect.value 重置回 user_role（除非 __restoreKind），
+      //   于是点「麦麦Bot」→ change → fill() 又弹回「我的角色」⇒ 看着像没反应。
+      var previousSelectedKind = kindSelect.value;
 
       // 2026-12-01 用户要求：当前房间下「我的角色」全加完 ⇒ 自动切「麦麦Bot」；
       // 连 Bot 也加完/全不可用 ⇒ 整个添加组件禁用。恢复走同一条重算路径。
@@ -4424,7 +4705,10 @@
           option.textContent = pair[1];
           kindSelect.appendChild(option);
         });
-        kindSelect.value = (kindSelect.__restoreKind === "bot") ? "bot" : "user_role";
+        // 优先级：用户当前选的 > 上次重建时记的 > 默认「我的角色」
+        var keepKind = previousSelectedKind || kindSelect.__restoreKind;
+        kindSelect.value = (keepKind === "bot") ? "bot" : "user_role";
+        kindSelect.__restoreKind = kindSelect.value;
       }
       // 选项就绪后再读 chosen，并做「当前种类加完 ⇒ 自动切到另一种」的判断
       var chosen = kindSelect.value;
@@ -4995,14 +5279,14 @@
     };
     actions.appendChild(imgBtn);
 
-    // ↑↓ 调整这一行在剧本里的位置 —— 顺序很重要：
+    // ←→ 调整这一行在剧本里的位置 —— 顺序很重要：
     // 它决定 Bot 读到台词的先后，等同于真实群聊里群友发言的先后。
     var up = document.createElement("button");
     up.type = "button";
     up.className = "icon-btn";
     up.style.paddingRight = "7px";
-    up.textContent = "上移";
-    up.title = "上移一行";
+    up.textContent = "左移";
+    up.title = "左移一行";
     up.disabled = index === 0;
     up.onclick = function () { moveRow(list, index, -1); };
     actions.appendChild(up);
@@ -5011,8 +5295,8 @@
     down.type = "button";
     down.className = "icon-btn";
     down.style.paddingRight = "7px";
-    down.textContent = "下移";
-    down.title = "下移一行";
+    down.textContent = "右移";
+    down.title = "右移一行";
     down.disabled = index === list.length - 1;
     down.onclick = function () { moveRow(list, index, 1); };
     actions.appendChild(down);
@@ -5067,10 +5351,44 @@
   function moveRow(list, index, delta) {
     var at = index + delta;
     if (at < 0 || at >= list.length) { return; }
+    // 2026-12-08：FLIP 滑动特效（像私聊/群聊拨片的 280ms 平滑移动）——
+    // 移动前记录每行位置，重绘后把新行先"拉回"旧位置，下一帧过渡到新位置。
+    var box = $("script-rows");
+    var before = box ? Array.prototype.map.call(
+      box.querySelectorAll(".script-row"), function (el) {
+        var r = el.getBoundingClientRect();
+        return { x: r.left, y: r.top };
+      }
+    ) : [];
     var moved = list[index];
     list[index] = list[at];
     list[at] = moved;
     renderScriptRows();
+    if (!box || before.length < 2) { return; }
+    var after = box.querySelectorAll(".script-row");
+    // 只让「被移动的行」和「跟它交换位置的行」滑动（其余行不动，跟拨片一样只有滑块动）
+    var pair = [index, at].sort(function (a, b) { return a - b; });
+    pair.forEach(function (i) {
+      var el = after[i];
+      var old = before[i === index ? at : index];   // 该行移动前所在位置
+      if (!el || !old) { return; }
+      var r = el.getBoundingClientRect();
+      var dx = old.x - r.left;
+      var dy = old.y - r.top;
+      if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) { return; }
+      el.style.transition = "none";
+      el.style.transform = "translate(" + dx + "px," + dy + "px)";
+      // 强制 reflow：确保浏览器先渲染"拉回旧位置"这一帧，下一帧才过渡
+      void el.offsetWidth;
+      requestAnimationFrame(function () {
+        el.style.transition = "transform 280ms cubic-bezier(.4, 0, .2, 1)";
+        el.style.transform = "";
+      });
+      setTimeout(function () {
+        el.style.transition = "";
+        el.style.transform = "";
+      }, 320);
+    });
   }
 
   function removeRow(row) {
@@ -5131,7 +5449,7 @@
   function myRoleRow(member, index, roles) {
     var li = document.createElement("li");
     li.setAttribute("data-member-id", member.member_id);
-    li.draggable = true;   // 2026-12-05：拖拽换位置
+    // 2026-12-08：拖拽触发范围从整行缩到 div.member-text
     li.classList.add("draggable-row");
     // ⚠️ 点整行 = 选这个角色作为「当前操作的角色」（2026-11-30：跟私聊对象一样点谁选谁）
     var selected = member.member_id === state.privateSpeaker;
@@ -5167,6 +5485,7 @@
 
     var text = document.createElement("div");
     text.className = "member-text";
+    text.draggable = true;   // 2026-12-08：只有名字块能拖起整行
     if (state.editingName === member.member_id) {
       var nameInput = document.createElement("input");
       nameInput.className = "name-edit";
@@ -5195,24 +5514,7 @@
     var actions = document.createElement("div");
     actions.className = "member-actions";
 
-    var up = document.createElement("button");
-    up.type = "button";
-    up.className = "icon-btn";
-    up.textContent = "上移";
-    up.title = "上移一位";
-    up.disabled = index === 0;
-    up.onclick = function (event) { event.stopPropagation(); moveMyRole(index, -1); };
-    actions.appendChild(up);
-
-    var down = document.createElement("button");
-    down.type = "button";
-    down.className = "icon-btn";
-    down.textContent = "下移";
-    down.title = "下移一位";
-    down.disabled = index === roles.length - 1;
-    down.onclick = function (event) { event.stopPropagation(); moveMyRole(index, 1); };
-    actions.appendChild(down);
-
+    // 2026-12-08：移除行内「上移/下移」按钮——顺序仍可拖 div.member-text 调整
     var del = document.createElement("button");
     del.type = "button";
     del.className = "icon-btn is-danger";
@@ -5894,7 +6196,8 @@
     var head = document.createElement("div");
     head.className = "tm-head";
     var title = document.createElement("span");
-    title.textContent = "时光机";
+    // 2026-12-08：跟按钮文案统一改为「注入旁白」
+    title.textContent = "注入旁白";
     head.appendChild(title);
     // 2026-12-05：删掉关闭 ✕ —— 点模态遮罩即可收起
     panel.appendChild(head);
@@ -8204,6 +8507,7 @@
       var full = memberById(managed.peer_member_id) || {};
       return {
         member_id: managed.peer_member_id,
+        bot_id: managed.bot_id || "",
         display_name: full.display_name || managed.peer_name || managed.bot_name || "未命名 Bot",
         bot_name: managed.bot_name || "",
         // 头像以解析后的成员池为准（配置名 + 磁盘原图）；轮询带回来的新值兜底
@@ -8240,7 +8544,7 @@
     bots.forEach(function (peer) {
       var li = document.createElement("li");
       li.setAttribute("data-peer-id", peer.member_id);
-      li.draggable = true;   // 2026-12-05：拖拽换位置
+      // 2026-12-08：拖拽触发范围从整行缩到 div.member-text
       li.classList.add("draggable-row");
       var unavailable = !botAvailable(peer.status);
       // ⚠️ 2026-12-05 修复：这里原来是 li.className = ... 直接赋值，
@@ -8260,6 +8564,7 @@
 
       var text = document.createElement("div");
       text.className = "member-text";
+      text.draggable = true;   // 2026-12-08：只有名字块能拖起整行
       var name = document.createElement("div");
       name.className = "member-name";
       name.textContent = peer.display_name;
@@ -8274,6 +8579,8 @@
       if (!unavailable) {
         li.onclick = function () { switchPeer(peer.member_id); };
       }
+      // 2026-12-08：状态标签 + 生图/生语音 上下叠加（原来并排把名字挤成竖排三行）
+      var statusStack = null;
       // 2026-12-04 用户要求：Bot 进了任一房间 ⇒ 私聊行里的「编辑 / 重置数据」入口全部隐藏。
       // 判据与「时光机」隐藏一致（peerInGroup）：群聊共用一条剧情时间，私聊侧再拨会把它拨歪。
       // 退群后重新渲染私聊名单即自动恢复，不用手动开关。
@@ -8315,7 +8622,27 @@
         locked.className = "peer-lock-hint";
         locked.textContent = "已入群 · 时间锁定";
         locked.title = "这个 Bot 已加入群聊，所以私聊里不能改剧情时间（时光机会被禁用）。想编辑剧情时间，请先把 TA 移出群聊——移出后自动解除。";
-        li.appendChild(locked);
+        // 竖排容器：状态在上，媒体开关在下（下方 append），名字块因此能占满中间宽度
+        statusStack = document.createElement("div");
+        statusStack.className = "peer-actions-stack";
+        statusStack.appendChild(locked);
+        li.appendChild(statusStack);
+      }
+      // 媒体开关（2026-12-08）：私聊窗口也是一条聊天流
+      if (!unavailable && peer.bot_id) {
+        var imagePrefBtn = mediaPrefButton("private_" + peer.member_id, peer.bot_id, "生图", "image");
+        var voicePrefBtn = mediaPrefButton("private_" + peer.member_id, peer.bot_id, "生语音", "voice");
+        if (statusStack) {
+          // 外层竖排（状态在上），内层横排（两个开关并排在下）
+          var mediaRow = document.createElement("div");
+          mediaRow.className = "peer-media-btns";
+          mediaRow.appendChild(imagePrefBtn);
+          mediaRow.appendChild(voicePrefBtn);
+          statusStack.appendChild(mediaRow);
+        } else {
+          li.appendChild(imagePrefBtn);
+          li.appendChild(voicePrefBtn);
+        }
       }
       box.appendChild(li);
     });
@@ -8364,6 +8691,8 @@
     if (composer) {
       composer.classList.toggle("is-disabled", !(state.rooms || []).length);
     }
+    // 2026-12-08：房间「我的角色」数量变化 / 切房间 / 切视图 ⇒ 重算消息窗样式
+    syncComposerMode();
     var composerP = $("composer-private");
     if (composerP) {
       // ⚠️ 私聊发送窗的整窗禁用判据（2026-11-30）：既要选了对方 Bot，
@@ -8398,6 +8727,7 @@
   // 当前归属正在等回复时也禁用（防手滑再发一条把 Bot 弄乱）。
   function updateSubmitButtons() {
     updateComposerDisabled();   // 窗口整体禁用态跟按钮状态一起算（同一判据）
+    var single = composerSimpleStyle();
     var hasScript = state.scriptRows.some(function (row) {
       // 有字**或**有图都能开演（纯图行不打字，2026-11-29）
       return (row.text || "").trim() || (row.images || []).length;
@@ -8405,8 +8735,18 @@
     var beatButton = $("submit-beat");
     var roomBusy = !!busyRoom();
     if (beatButton) {
-      beatButton.disabled = !hasScript || roomBusy;
+      // 2026-12-08：单角色样式下发送依据是「大输入框 + 那一份附件」，不是台词行
+      var simpleText = $("group-simple-text");
+      var hasSimple = !!((simpleText && simpleText.value.trim())
+        || state.groupSimpleAttach.length);
+      var hasContent = single ? hasSimple : hasScript;
+      beatButton.disabled = !hasContent || roomBusy;
       beatButton.title = roomBusy ? "这个房间正在等 Bot 回复，切到别的房间可以继续写。" : "";
+    }
+    var simpleBox = $("group-simple-text");
+    if (simpleBox) {
+      simpleBox.readOnly = roomBusy;
+      simpleBox.title = roomBusy ? "这个房间正在等 Bot 回复，切到别的房间可以继续写。" : "";
     }
     // 群聊：只读锁输入行，不锁整个窗口（切换入口始终可点）
     var rows = $("script-rows");
@@ -8459,12 +8799,30 @@
     var room = currentRoom();
     if (!room) { showError("先选一个房间。"); return; }
 
-    var lines = collectLines(state.scriptRows);
-    if (!lines.length) { showError("这一幕还没有台词或图片。"); return; }
-    var unassigned = lines.filter(function (line) { return !line.speaker_member_id; });
-    if (unassigned.length) {
-      showError("有 " + unassigned.length + " 行还没指定角色，请在每行左边的下拉框里选一个。");
-      return;
+    // 2026-12-08：房间只有 1 个「我的角色」⇒ 用私聊同款大输入框，内容仍发到**当前房间**
+    var single = composerSimpleStyle();
+    var simpleBox = $("group-simple-text");
+    var lines;
+    if (single) {
+      var roles = myRoleMembers(room);
+      if (!roles.length) { showError("这个房间还没有我的角色。"); return; }
+      var text = ((simpleBox && simpleBox.value) || "").trim();
+      var attach = state.groupSimpleAttach.slice();
+      if (!text && !attach.length) { showError("还没写要说什么。"); return; }
+      lines = [{
+        speaker_member_id: roles[0].member_id,
+        speaker: roles[0].display_name,
+        text: text,
+        images: attach.map(function (it) { return it.upload_id; })
+      }];
+    } else {
+      lines = collectLines(state.scriptRows);
+      if (!lines.length) { showError("这一幕还没有台词或图片。"); return; }
+      var unassigned = lines.filter(function (line) { return !line.speaker_member_id; });
+      if (unassigned.length) {
+        showError("有 " + unassigned.length + " 行还没指定角色，请在每行左边的下拉框里选一个。");
+        return;
+      }
     }
 
     var button = $("submit-beat");
@@ -8486,6 +8844,14 @@
         row.text = "";
         row.images = [];
       });
+      if (single && simpleBox) {
+        simpleBox.value = "";
+        simpleBox.style.height = "";
+      }
+      if (single) {
+        state.groupSimpleAttach = [];
+        renderAttachStrip("group");
+      }
       renderScriptRows();
       updateSubmitButtons();
       await playBeat(room, result);
@@ -8809,18 +9175,24 @@
   //    本地留一份（localUploads）画时间线，不依赖响应回传。
   var MAX_ATTACH = 9;
 
-  function renderAttachStrip() {
-    var strip = $("attach-strip");
+  function renderAttachStrip(which) {
+    // 2026-12-08：which="group" ⇒ 群聊单角色样式的那份附件；默认仍是私聊那份
+    var isGroup = which === "group";
+    var strip = $(isGroup ? "group-attach-strip" : "attach-strip");
     if (!strip) { return; }
+    var arr = isGroup ? state.groupSimpleAttach : state.privateAttach;
     strip.innerHTML = "";
-    strip.hidden = state.privateAttach.length === 0;
+    strip.hidden = arr.length === 0;
     // 拖拽换位（2026-11-30）：监听绑在常驻 strip 上，只绑一次；
-    // 数组用 getter 现取——发送后 state.privateAttach 会整体换新数组，捕获旧引用会失灵
+    // 数组用 getter 现取——发送后数组会整体换新，捕获旧引用会失灵
     if (!strip.dataset.dragBound) {
       strip.dataset.dragBound = "1";
-      bindAttachStripDrag(strip, function () { return state.privateAttach; }, renderAttachStrip);
+      // ⚠️ getter 必须现取 state 上的数组：发送后会整体换新数组，捕获 arr 会失灵
+      bindAttachStripDrag(strip, function () {
+        return which === "group" ? state.groupSimpleAttach : state.privateAttach;
+      }, function () { renderAttachStrip(which); });
     }
-    state.privateAttach.forEach(function (item, i) {
+    arr.forEach(function (item, i) {
       var cell = document.createElement("div");
       cell.className = "attach-item";
       var img = document.createElement("img");
@@ -8837,10 +9209,11 @@
       x.title = "移除这张";
       x.addEventListener("click", function () {
         state.localUploads[item.upload_id] = "";   // 清引用（发送前撤回不算已发）
-        state.privateAttach.splice(i, 1);
-        renderAttachStrip();
+        arr.splice(i, 1);
+        renderAttachStrip(which);
         updateSubmitButtons();
-        focusPrivateText();   // 2026-12-05「时刻战备」：移除图片后焦点归还
+        if (isGroup) { var box = $("group-simple-text"); if (box) { box.focus(); } }
+        else { focusPrivateText(); }   // 2026-12-05「时刻战备」：移除图片后焦点归还
       });
       cell.appendChild(img);
       cell.appendChild(no);
@@ -8864,21 +9237,25 @@
     }
   }
 
-  function bindAttachPicker() {
-    var btn = $("attach-images");
-    var input = $("attach-input");
+  function bindAttachPicker(which) {
+    // 2026-12-08：群聊单角色样式复用同一套上传流程，只是换成自己的按钮/数组/错误位
+    var isGroup = which === "group";
+    var btn = $(isGroup ? "attach-images-group" : "attach-images");
+    var input = $(isGroup ? "group-attach-input" : "attach-input");
     if (!btn || !input) { return; }
+    var arr = isGroup ? state.groupSimpleAttach : state.privateAttach;
+    var err = isGroup ? showError : showPrivateError;
     btn.addEventListener("click", function () { input.click(); });
     input.addEventListener("change", async function () {
       var files = Array.prototype.slice.call(input.files || []);
       input.value = "";
       for (var f = 0; f < files.length; f += 1) {
         var file = files[f];
-        if (state.privateAttach.length >= MAX_ATTACH) {
-          showPrivateError("一条消息最多带 " + MAX_ATTACH + " 张图。");
+        if (arr.length >= MAX_ATTACH) {
+          err("一条消息最多带 " + MAX_ATTACH + " 张图。");
           break;
         }
-        if (!/^image\//.test(file.type)) { showPrivateError("只能选图片文件。"); continue; }
+        if (!/^image\//.test(file.type)) { err("只能选图片文件。"); continue; }
         try {
           // eslint-disable-next-line no-await-in-loop（上传完一张再下一张，保序）
           var dataUri = await new Promise(function (resolve, reject) {
@@ -8891,16 +9268,20 @@
           // eslint-disable-next-line no-await-in-loop
           await pushUpload(uid, dataUri);
           state.localUploads[uid] = dataUri;
-          state.privateAttach.push({ upload_id: uid, dataUri: dataUri, name: file.name });
+          arr.push({ upload_id: uid, dataUri: dataUri, name: file.name });
         } catch (error) {
-          showPrivateError("图片上传失败：" + error.message);
+          err("图片上传失败：" + error.message);
         }
       }
       trimLocalUploads();
-      renderAttachStrip();
+      renderAttachStrip(which);
       updateSubmitButtons();
-      // 2026-12-05「时刻战备」：选完图（对话框关闭）后焦点回到私聊文本框
-      focusPrivateText();
+      if (isGroup) {
+        var box = $("group-simple-text"); if (box) { box.focus(); }
+      } else {
+        // 2026-12-05「时刻战备」：选完图（对话框关闭）后焦点回到私聊文本框
+        focusPrivateText();
+      }
     });
   }
 
@@ -8909,6 +9290,7 @@
   function trimLocalUploads() {
     var pendingIds = {};
     state.privateAttach.forEach(function (it) { pendingIds[it.upload_id] = 1; });
+    state.groupSimpleAttach.forEach(function (it) { pendingIds[it.upload_id] = 1; });
     state.scriptRows.forEach(function (row) {
       (row.images || []).forEach(function (it) { pendingIds[it.upload_id] = 1; });
     });
@@ -9004,6 +9386,7 @@
       clearPrivateError();
       sfx.play("action", .8);   // 2026-12-06：私聊发送消息成功
       $("private-text").value = "";
+      $("private-text").style.height = "";   // 2026-12-08：大文本增高复位
       state.privateAttach = [];
       renderAttachStrip();
       updateSubmitButtons();
@@ -9379,6 +9762,7 @@
     var here = turnBelongsHere(state.turn);
     if (state.turn) {
       state.turn.final_elapsed = (Date.now() - state.turn.started_at) * state.speed / 1000;
+      state.turn.finalized_at = Date.now();   // 2026-12-08：结算时刻，5 秒后状态条自动消失
       state.lastTurn = state.turn;
       clearActiveTurn(state.turn.turn_id);
     }
@@ -9411,6 +9795,7 @@
     if (state.turn) {
       // 2026-12-06：手动停止 ⇒ 耗时在停止那一刻定格（同上）
       state.turn.final_elapsed = (Date.now() - state.turn.started_at) * state.speed / 1000;
+      state.turn.finalized_at = Date.now();   // 2026-12-08：结算时刻，5 秒后状态条自动消失
       state.lastTurn = state.turn;
     }
     state.turn = null;
@@ -9424,13 +9809,24 @@
     // ★ 2026-12-05：按房间过滤 —— 别的房间的轮次/上一轮不画到当前房间的状态条。
     var turn = state.turn || state.lastTurn;
     if (!turnBelongsHere(turn)) { turn = null; }
+    // 2026-12-08：结算态（无在途 turn、有 lastTurn）显示 5 秒后自动消失
+    if (!state.turn && turn && turn.finalized_at && Date.now() - turn.finalized_at >= 5000) {
+      state.lastTurn = null;
+      turn = null;
+    }
+    if (turn && !state.turn && turn.finalized_at) {
+      var remain = 5000 - (Date.now() - turn.finalized_at);
+      if (state.turnstateFadeTimer) { clearTimeout(state.turnstateFadeTimer); }
+      state.turnstateFadeTimer = setTimeout(function () {
+        state.turnstateFadeTimer = null;
+        renderTurnState();
+      }, remain);
+    }
     if (!turn && !note) { box.hidden = true; state.elapsedNode = null; return; }
     box.hidden = false;
-    // ⚠️ 2026-12-07 修复：必须**先**取按钮引用再 innerHTML 清空——
-    // 清空会把按钮从 DOM 移除，之后再 getElementById 就是 null，插不回来了（按钮消失）。
-    var stopBtn = $("stop-turn");
+    // 2026-12-08：「停止本轮」已移到 composer-foot（注入旁白左边），
+    // 不再由 turnstate 托管——这里只清空等待提示，不再 insertBefore 把按钮抢回来。
     box.innerHTML = "";
-    if (stopBtn) { box.insertBefore(stopBtn, box.firstChild); }
     state.elapsedNode = null;
     if (turn) {
       // ★ 2026-12-07 终版：按「用户有没有勾接话人」决定——
@@ -9553,6 +9949,7 @@
     var here = privatePairIsCurrent(peerId, myRoleId);
     if (ps.turn) {
       ps.turn.final_elapsed = (Date.now() - ps.turn.started_at) * state.speed / 1000;
+      ps.turn.finalized_at = Date.now();   // 2026-12-08：同上，私聊结算 5 秒后消失
       ps.lastTurn = ps.turn;
     }
     ps.turn = null;
@@ -9584,6 +9981,7 @@
       // 2026-12-06：手动停止 ⇒ 耗时在停止那一刻定格
       //（不定格的话，切回来会看到「已等待」又从墙上时钟接着跳）
       ps.turn.final_elapsed = (Date.now() - ps.turn.started_at) * state.speed / 1000;
+      ps.turn.finalized_at = Date.now();   // 2026-12-08：同上，私聊结算 5 秒后消失
       ps.lastTurn = ps.turn;
     }
     ps.turn = null;
@@ -9598,6 +9996,19 @@
     // 2026-12-06：取「当前这一对」的状态（逐对存 ⇒ 切走再回来原样还在）
     var ps = currentPrivatePair();
     var turn = ps.turn || ps.lastTurn;
+    // 2026-12-08：私聊结算态也在 5 秒后自动消失
+    if (!ps.turn && turn && turn.finalized_at && Date.now() - turn.finalized_at >= 5000) {
+      ps.lastTurn = null;
+      turn = null;
+    }
+    if (turn && !ps.turn && turn.finalized_at) {
+      var remain = 5000 - (Date.now() - turn.finalized_at);
+      if (state.privateFadeTimer) { clearTimeout(state.privateFadeTimer); }
+      state.privateFadeTimer = setTimeout(function () {
+        state.privateFadeTimer = null;
+        renderPrivateTurnState();
+      }, remain);
+    }
     if (!turn && !note) {
       box.hidden = true;
       state.privateElapsedNode = null;
@@ -9605,10 +10016,8 @@
       return;
     }
     box.hidden = false;
-    // ⚠️ 2026-12-07 修复：同群聊——先取引用再清空，否则按钮被 innerHTML 删掉找不回来
-    var stopBtnP = $("stop-private-turn");
+    // 2026-12-08：同群聊——「停止本轮」已移到 composer-foot，不再 insertBefore 抢回 turnstate
     box.innerHTML = "";
-    if (stopBtnP) { box.insertBefore(stopBtnP, box.firstChild); }
     state.privateElapsedNode = null;
     if (turn) {
       // ⚠️ 2026-11-27 用户拍板精简：私聊等待中只留「已等待 X.Xs」——
@@ -10367,6 +10776,7 @@
       renderMyRoles();
       renderPrivateTurnState();
     }
+    syncComposerMode();   // 2026-12-08：切视图后按新归属重算群聊消息窗样式
     refreshUnreadBadges();
   }
 
@@ -11273,7 +11683,19 @@
     $("room-rename-cancel").onclick = function () { $("rename-row").hidden = true; };
     $("add-line").onclick = function () { addRowTo(state.scriptRows); };
     $("refresh-peers-btn").onclick = refreshPrivatePeers;
-    $("private-text").oninput = function () { updateSubmitButtons(); };
+    // 2026-12-08：私聊输入框随字数增高（>200 +25%、>400 +50%、>600 +100%），
+    // 整个消息窗口随之向上扩展（grid 行2 auto）。基准 90px = .script-big 默认高度。
+    function resizePrivateText() {
+      var text = $("private-text");
+      if (!text) { return; }
+      var n = (text.value || "").length;
+      var factor = n > 600 ? 2 : (n > 400 ? 1.5 : (n > 200 ? 1.25 : 1));
+      text.style.height = Math.round(90 * factor) + "px";
+    }
+    $("private-text").oninput = function () {
+      resizePrivateText();
+      updateSubmitButtons();
+    };
     // 私聊文本框按键（2026-11-29）：**回车=发送，Shift+回车=换行**。
     //   ·拦掉非 Shift 的 Enter（textarea 默认插换行）⇒ 触发 submitPrivate()，
     //     校验/防重入与点「发送消息」按钮同一路径，行为完全一致；
@@ -11288,8 +11710,28 @@
       event.preventDefault();
       submitPrivate();
     };
+    // 2026-12-08：群聊单角色样式的大输入框，复制私聊的同款行为（字数增高 + 回车发送）
+    function resizeGroupText() {
+      var box = $("group-simple-text");
+      if (!box) { return; }
+      var n = (box.value || "").length;
+      var factor = n > 600 ? 2 : (n > 400 ? 1.5 : (n > 200 ? 1.25 : 1));
+      box.style.height = Math.round(90 * factor) + "px";
+    }
+    $("group-simple-text").oninput = function () {
+      resizeGroupText();
+      updateSubmitButtons();
+    };
+    $("group-simple-text").onkeydown = function (event) {
+      if (event.key !== "Enter" || event.shiftKey) { return; }
+      if (event.isComposing || event.keyCode === 229) { return; }
+      if (this.readOnly) { return; }
+      event.preventDefault();
+      submitBeat();
+    };
     $("submit-beat").onclick = submitBeat;
-    bindAttachPicker();   // 用户发图（2026-11-29）：「发送图片」按钮 + 多选文件
+    bindAttachPicker();        // 私聊：「发送图片」按钮 + 多选文件
+    bindAttachPicker("group"); // 2026-12-08：群聊单角色样式同款图片按钮
     bindScriptAttachPicker();   // 剧行发图（2026-11-29）：行「插入图片」图标按钮
     $("stop-turn").onclick = stopTurn;
     $("time-machine-btn").onclick = function () { toggleTimeMachine("group"); };
@@ -11435,9 +11877,12 @@
     });
     window.addEventListener("resize", function () {
       var pop = $("alert-pop");
-      if (!pop || pop.hidden) { return; }
-      var bell = state.currentView === "private" ? $("alert-bell-private") : $("alert-bell-group");
-      if (bell) { positionAlertPop(bell); }
+      if (pop && !pop.hidden) {
+        var bell = state.currentView === "private" ? $("alert-bell-private") : $("alert-bell-group");
+        if (bell) { positionAlertPop(bell); }
+      }
+      // 2026-12-08：窗口尺寸变化 ⇒ 重算剧本窗/消息编辑窗高度（聊天窗的 70%）
+      applyMockFrame(state.stage);
     });
   }
 
@@ -11450,6 +11895,7 @@
 
   async function boot() {
     bindEvents();
+    loadMediaPrefs();        // 2026-12-08：拉各聊天流的生图 / 生语音开关
     bindUnreadScroll();       // 未读气泡：滚动贴底清未读 / 回看时恢复浮泡
     installScrollRestore();   // 隐藏期间渲染过的窗口，重新可见时恢复滚动位置
     try {
@@ -11782,13 +12228,28 @@
 
   /* 鼠标滚轮切换列表选中项（2026-12-05）：房间 / 私聊对象 / 我的角色
      复用各行已有的点击逻辑（房间行点名字，另两个点整行），不另写一套选中状态。 */
-  function bindWheelSelect(listId) {
+  function bindWheelSelect(listId, idAttr) {
     // 本段在主 IIFE 之外，$ 不在作用域内（2026-12-05 修：原来用 $ 直接 ReferenceError，监听器没绑上）
     var list = document.getElementById(listId);
     if (!list) { return; }
     var lastAt = 0;
     list.addEventListener("wheel", function (event) {
+      // 2026-12-08：每行分「显示区 / 操作区」——
+      //   判定改为**鼠标 X 坐标在行的哪半边**（不是命中哪个子元素）：
+      //   以显示区元素（头像/名字）的最右边界为分界线，clientX ≤ 边界 ⇒ 换行；
+      //   > 边界（按钮区）⇒ 正常滚屏。这样鼠标往左边一甩就换行，
+      //   不用精确停在文字上，也不受 li 上下 padding 空白影响。
+      //   ⚠️ 与拖拽把手解耦：拖拽仍只认 [draggable=true]（名字块）。
       if (!event.deltaY) { return; }
+      var row = event.target && event.target.closest ? event.target.closest("li") : null;
+      if (!row || !list.contains(row)) { return; }
+      var zoneEls = row.querySelectorAll(".avatar, .room-name, .member-text");
+      var boundary = -Infinity;
+      for (var zi = 0; zi < zoneEls.length; zi += 1) {
+        var zr = zoneEls[zi].getBoundingClientRect();
+        if (zr.right > boundary) { boundary = zr.right; }
+      }
+      if (boundary === -Infinity || event.clientX > boundary) { return; }
       event.preventDefault();
       var now = Date.now();
       if (now - lastAt < 120) { return; }
@@ -11805,14 +12266,77 @@
       lastAt = now;
       if (next === current) { return; }
       var target = items[next];
-      if (target.onclick) { target.onclick(); return; }
+      var targetId = target.getAttribute(idAttr);
+      // 2026-12-08：换到可视区外的行时滚动条跟着走。
+      // ⚠️ onclick 会 renderRooms/renderPrivatePeers 重建整个列表 ⇒ target 成了脱离 DOM 的旧节点，
+      //    直接对它 scrollIntoView 无效。必须重绘后按 id 重新查新行再滚。
+      var reveal = function () {
+        var doScroll = function () {
+          var fresh = list.querySelector('[' + idAttr + '="' + targetId + '"]');
+          if (!fresh) { return; }
+          // 2026-12-08：以「ul 标签」为可视区边界手动算滚动——
+          // 不用 scrollIntoView({block:'nearest'})：它把「部分可见」当可见，滚回第一行时滚动条卡住。
+          // 目标：让选中行贴住 ul 可视区顶部（第一行 ⇒ scrollTop 归零 ⇒ 滚动条回顶）。
+          var scroller = list.parentElement;          // .panel（实际滚动容器）
+          if (!scroller) { return; }
+          // ⚠️ 不能用 getBoundingClientRect 的相对差：重绘后 ul 跟滚动一起移动，
+          //    行与 ul 顶部的差恒为 0 ⇒ 滚回第一行时 scrollTop 不回顶（2026-12-08 bug）。
+          // 用 offsetTop（相对定位祖先的绝对位置）：行的绝对 Y - 列表顶部的绝对 Y。
+          var rowAbs = fresh.offsetTop;
+          var ulAbs = list.offsetTop;
+          var maxScroll = scroller.scrollHeight - scroller.clientHeight;
+          // 让选中行贴在 ul 可视区顶部 ⇒ scrollTop = 行绝对位置 - ul 绝对位置
+          var want = Math.max(0, Math.min(maxScroll, rowAbs - ulAbs));
+          scroller.scrollTop = want;
+        };
+        doScroll();                                   // 同步重绘：立刻滚
+        requestAnimationFrame(doScroll);              // 异步重绘兜底：下一帧再滚一次
+      };
+      if (target.onclick) {
+        target.onclick();
+        reveal();
+        return;
+      }
       var name = target.querySelector(".room-name");
-      if (name && name.onclick) { name.onclick(); }
+      if (name && name.onclick) {
+        name.onclick();
+        reveal();
+      }
     }, { passive: false });
   }
-  bindWheelSelect("roomlist");
-  bindWheelSelect("private-peers");
-  bindWheelSelect("my-roles");
+  bindWheelSelect("roomlist", "data-room-id");
+  bindWheelSelect("private-peers", "data-peer-id");
+  bindWheelSelect("my-roles", "data-member-id");
+
+  /* 2026-12-08：台词区滚轮「一滚一行」——原生滚轮按像素滚会停在半行，
+     这里接管成按视觉行（3 条一段）对齐滚动，滚完正好卡在行首。 */
+  (function () {
+    var box = document.getElementById("script-rows");
+    if (!box) { return; }
+    var lastAt = 0;
+    box.addEventListener("wheel", function (event) {
+      if (!event.deltaY) { return; }
+      var rows = box.querySelectorAll(".script-row");
+      if (!rows.length) { return; }
+      event.preventDefault();
+      var now = Date.now();
+      if (now - lastAt < 180) { return; }
+      // 视觉行高 = 第一行 script-row 高度 + gap（三段一行，行内三块等高）
+      var first = rows[0].getBoundingClientRect().height;
+      var gap = parseFloat(getComputedStyle(box).rowGap) || 0;
+      var step = first + gap;
+      var maxScroll = box.scrollHeight - box.clientHeight;
+      if (maxScroll <= 0) { return; }
+      // 目标 = 当前位置按行对齐后 ± 一行
+      var currentIdx = Math.round(box.scrollTop / step);
+      var nextIdx = Math.max(0, Math.min(Math.floor(maxScroll / step) + 1,
+        currentIdx + (event.deltaY > 0 ? 1 : -1)));
+      var want = Math.min(maxScroll, nextIdx * step);
+      lastAt = now;
+      // 直接对齐到行首（不用 smooth：动画途中再滚会卡半行）
+      box.scrollTop = want;
+    }, { passive: false });
+  })();
 </script>
 </body>
 </html>

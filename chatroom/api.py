@@ -549,6 +549,25 @@ class ChatroomApiMixin:
         """
         return await self._svc_call("shell_preview_delete_room", room_id)
 
+    @API("shell_media_prefs", description="读取各聊天流的生图 / 生语音开关", version="1")
+    async def shell_media_prefs(self) -> Dict[str, Any]:
+        """（聊天流 × Bot）的媒体开关状态，页面渲染用。"""
+        return await self._svc_call("shell_media_prefs")
+
+    @API(
+        "shell_set_media_pref",
+        description="设置某条聊天流里某个 Bot 的生图 / 生语音开关",
+        version="1",
+    )
+    async def shell_set_media_pref(
+        self, scope_id: str, bot_id: str,
+        image_on: bool = False, voice_on: bool = False,
+    ) -> Dict[str, Any]:
+        """开关**纯手动**：聊天室插件只记「要不要」，执行交给下游插件。"""
+        return await self._svc_call(
+            "shell_set_media_pref", scope_id, bot_id, image_on, voice_on
+        )
+
     @API("shell_set_room_mute", description="给房间里的某只 Bot 禁言 / 解除禁言", version="1")
     async def shell_set_room_mute(
         self, room_id: str, member_id: str, muted: bool = True,

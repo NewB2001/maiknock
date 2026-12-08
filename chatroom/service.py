@@ -2867,6 +2867,118 @@ class ChatroomService:
             rid = str(room.get("room_id") or "")
             room["muted_member_ids"] = sorted(mutes.get(rid, set()))
 
+    # ── 媒体开关（生图 / 生语音，2026-12-08）─────────────────────────
+    #    聊天室插件只当「上级」：这里只记「哪个聊天流 × 哪个 Bot 要不要」，
+    #    真正的生图 / 生语音交给下游插件（绘卷 / TTS）执行。
+
+    def _media_pref_targets(self) -> List[Dict[str, Any]]:
+        """列出所有「聊天流 × Bot」的开关目标（**纯计算，不读账本**）。
+
+        - 群聊：scope_id = room_id，会话 = 群聊 session；
+        - 私聊：scope_id = private_<对方成员>，会话 = 私聊 session
+          （私聊流认**发言人**（我的角色），不认对方 ⇒ 同一角色下
+          不同对方 Bot 各自成一条流）。
+
+        ⚠️ 私聊的 scope_id **不带我的角色**：用户换角色时，私聊还是同一条
+        私聊窗口 ⇒ 开关跟着「对方 Bot」走，不该分裂成两份。
+        """
+        out: List[Dict[str, Any]] = []
+        members = getattr(self, "_members", None) or {}
+        for room in getattr(self, "_rooms", None) or []:
+            room_id = str(room.get("room_id") or "")
+            if not room_id:
+                continue
+            group_id = str(room.get("group_id") or "") or virtual_group_id(room_id)
+            session_id = session_id_for_group(group_id)
+            for mid in list(room.get("member_ids") or []):
+                member = members.get(str(mid)) or {}
+                if str(member.get("kind") or "") != "bot":
+                    continue
+                bot_id = str(member.get("bot_id") or "")
+                if not bot_id:
+                    continue
+                out.append({
+                    "scope": "room",
+                    "scope_id": room_id,
+                    "member_id": str(mid),
+                    "member_name": str(member.get("display_name") or ""),
+                    "bot_id": bot_id,
+                    "session_id": session_id,
+                })
+        my_roles = list(getattr(self, "_my_role_order", None) or [])
+        for peer_id in list(getattr(self, "_peer_order", None) or []):
+            peer = members.get(str(peer_id)) or {}
+            bot_id = str(peer.get("bot_id") or "")
+            if not bot_id:
+                continue
+            for my_id in my_roles:
+                mine = members.get(str(my_id)) or {}
+                account = str(mine.get("account") or "") or account_of(str(my_id))
+                if not account:
+                    continue
+                out.append({
+                    "scope": "private",
+                    "scope_id": f"private_{peer_id}",
+                    "member_id": str(peer_id),
+                    "member_name": str(peer.get("display_name") or ""),
+                    "bot_id": bot_id,
+                    "session_id": session_id_for_private(
+                        account, str(mine.get("platform") or DEFAULT_PLATFORM)
+                    ),
+                })
+        return out
+
+    async def shell_media_pref_targets(self) -> Dict[str, Any]:
+        """媒体开关目标清单（页面 + 运行时缓存共用）。"""
+        return {"ok": True, "targets": self._media_pref_targets()}
+
+    async def shell_media_prefs(self) -> Dict[str, Any]:
+        """所有「聊天流 × Bot」的媒体开关状态（页面渲染用）。"""
+        ledger = self._ledger()
+        prefs: Dict[str, Dict[str, Any]] = {}
+        if ledger is not None:
+            try:
+                for row in await ledger.run(ledger.list_stream_prefs):
+                    prefs[f"{row.get('scope_id')}::{row.get('bot_id')}"] = row
+            except Exception as exc:  # noqa: BLE001
+                _log.warning("[聊天室][媒体开关] 读开关表失败：%r", exc)
+        out: List[Dict[str, Any]] = []
+        for item in self._media_pref_targets():
+            rec = prefs.get(f"{item['scope_id']}::{item['bot_id']}") or {}
+            out.append({
+                **item,
+                "image_on": bool(rec.get("image_on")),
+                "voice_on": bool(rec.get("voice_on")),
+            })
+        return {"ok": True, "prefs": out}
+
+    async def shell_set_media_pref(
+        self, scope_id: str, bot_id: str,
+        image_on: bool = False, voice_on: bool = False,
+    ) -> Dict[str, Any]:
+        """设置「这条聊天流里、这个 Bot」的生图 / 生语音开关。
+
+        ⚠️ 开关**纯手动**：没有任何自动逻辑（不按剧情、不按人设决定）。
+        """
+        ledger = self._ledger()
+        if ledger is None:
+            return {"ok": False, "error": "账本未就绪"}
+        try:
+            await ledger.run(
+                ledger.set_stream_pref,
+                str(scope_id or ""), str(bot_id or ""),
+                bool(image_on), bool(voice_on),
+            )
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": f"写开关失败：{exc}"}
+        return {
+            "ok": True,
+            "scope_id": str(scope_id or ""),
+            "bot_id": str(bot_id or ""),
+            "image_on": bool(image_on),
+            "voice_on": bool(voice_on),
+        }
+
     async def shell_set_room_mute(
         self, room_id: str, member_id: str, muted: bool = True,
     ) -> Dict[str, Any]:

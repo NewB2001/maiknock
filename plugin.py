@@ -188,6 +188,7 @@ _check_version_consistency() 比对并告警。
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import json
 import logging
@@ -641,6 +642,80 @@ class MaiknockConfig(PluginConfigBase):
 # ---------------------------------------------------------------------------
 # 插件本体
 # ---------------------------------------------------------------------------
+
+
+#: 下游插件 id（媒体开关的执行方）。
+#: ⚠️ 只在**注入参数**时用到名字，不改这两个插件的任何配置。
+_TTS_PLUGIN_ID = "WhiteCloudOL.maimai-tts-plugin"
+_ART_PLUGIN_ID = "1021143806.mais_art_journal"
+
+#: 媒体补发的错开秒数：保证**文字先发**，媒体随后单独一条
+#: （顺带躲开宿主正在调本插件的 IPC 窗口——回读 / 组件调用同通道会互相等）。
+_MEDIA_PUBLISH_DELAY = 5.0
+
+#: 待办语音的有效期（秒）：回复正文登记后，宿主随即发送；
+#: 超过这个时间还没发出去就作废，避免陈旧待办误伤后续消息。
+_VOICE_PENDING_TTL = 300.0
+
+
+def _voice_text_from_reply(text: str) -> str:
+    """从回复正文里取出**要念出来的那句台词**。
+
+    ⚠️ 三段式正文里：【…】= 内心独白（不念）、（…）= 动作描写（不念），
+       剩下的才是她说出口的话。
+    ⚠️ **不注入人设、不改写语气**（用户明确要求：语音不做成人设提示词）。
+    """
+    import re as _re
+
+    cleaned = _re.sub(r"【[^】]*】", " ", str(text or ""))
+    cleaned = _re.sub(r"（[^）]*）", " ", cleaned)
+    cleaned = _re.sub(r"\([^\)]*\)", " ", cleaned)
+    cleaned = _re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned[:600]
+
+
+def _unwrap_api_result(value: Any) -> Any:
+    """宿主把插件 API 的返回值包了一层 {"success":…, "result":…} ⇒ 拆到最里层。"""
+    cur = value
+    for _ in range(3):
+        if (
+            isinstance(cur, dict)
+            and "success" in cur
+            and isinstance(cur.get("result"), dict)
+        ):
+            cur = cur["result"]
+            continue
+        break
+    return cur
+
+
+def _unwrap_api_data(value: Any) -> Any:
+    """插件 API 的返回有两层外包装：宿主包 {"success":…,"result":…}，TTS 自己再包 {"ok":…,"data":…}。
+
+    ⚠️ 两种包装混用（绘卷直接返回业务字段，TTS 统一走 ok/data）⇒ 两层都要拆。
+    """
+    cur = _unwrap_api_result(value)
+    if (
+        isinstance(cur, dict)
+        and isinstance(cur.get("data"), dict)
+        and ("ok" in cur or "success" in cur)
+    ):
+        cur = cur["data"]
+    return cur
+
+
+def _image_prompt_from_reply(text: str) -> str:
+    """从回复正文里取出能当画面提示的部分。
+
+    ⚠️ **只去内心独白**（【…】）：那是她心里想的，不是她做的事；
+    （）动作描写留着 —— 正好就是画面。
+    ⚠️ **不注入人设、不改写语气**（用户明确要求：图片不做成人设提示词）。
+    """
+    import re as _re
+
+    cleaned = _re.sub(r"【[^】]*】", " ", str(text or ""))
+    cleaned = _re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned[:600]
 
 
 class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
@@ -1469,6 +1544,12 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                         )
         except Exception as exc:  # noqa: BLE001
             logger.warning("[MaiKnock][聊天室] 同步提及触发配置失败：%r", exc)
+        # ★ 2026-12-08：顺带刷新「session × Bot → 媒体开关」缓存。
+        #    Hook 是同步的、不能在里面读账本 ⇒ 靠这条后台循环刷快照。
+        try:
+            await self._chatroom_refresh_media_cache()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MaiKnock][媒体开关] 刷新缓存失败：%r", exc)
         return out
 
     def _chatroom_room_sessions(self) -> Dict[str, str]:
@@ -4499,6 +4580,314 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         new_kwargs = dict(kwargs)
         new_kwargs["items"] = new_items
         return {"action": "continue", "modified_kwargs": new_kwargs}
+
+    # ── 媒体开关（生图 / 生语音，2026-12-08）───────────────────────────
+    #    聊天室插件只当「上级」：这里**只做 yes/no**，
+    #    真正的执行交给下游插件（TTS 语音 / 绘卷生图）。
+
+    def _chatroom_media_pref(self, session_id: str, bot_id: str) -> Dict[str, Any]:
+        """读「这条聊天流 × 这个 Bot」的媒体开关（**只读缓存**，不碰账本）。
+
+        ⚠️ Hook 里不能读账本（同步 SQLite 会阻塞整个插件）⇒ 靠后台回读循环
+        把快照刷进 _chatroom_media_cache。
+        """
+        if not session_id or not bot_id:
+            return {}
+        cache = getattr(self, "_chatroom_media_cache", None) or {}
+        item = cache.get(f"{session_id}::{bot_id}")
+        return dict(item) if isinstance(item, dict) else {}
+
+    async def _chatroom_refresh_media_cache(self) -> None:
+        """刷新「session × Bot → 媒体开关」缓存（Hook 里不能读账本）。"""
+        svc = getattr(self, "_chatroom", None)
+        ledger = getattr(self, "_chatroom_ledger", None)
+        if svc is None or ledger is None:
+            return
+        try:
+            targets = await svc.shell_media_pref_targets()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MaiKnock][媒体开关] 读目标清单失败：%r", exc)
+            return
+        try:
+            prefs = await ledger.run(ledger.list_stream_prefs)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MaiKnock][媒体开关] 读开关表失败：%r", exc)
+            prefs = []
+        pmap = {
+            f"{row.get('scope_id')}::{row.get('bot_id')}": row for row in (prefs or [])
+        }
+        cache: Dict[str, Dict[str, Any]] = {}
+        for item in (targets or {}).get("targets") or []:
+            session_id = str(item.get("session_id") or "")
+            bot_id = str(item.get("bot_id") or "")
+            if not session_id or not bot_id:
+                continue
+            rec = pmap.get(f"{item.get('scope_id')}::{bot_id}") or {}
+            cache[f"{session_id}::{bot_id}"] = {
+                "scope_id": str(item.get("scope_id") or ""),
+                "image_on": bool(rec.get("image_on")),
+                "voice_on": bool(rec.get("voice_on")),
+            }
+        self._chatroom_media_cache = cache
+
+    @HookHandler(
+        "maisaka.replyer.after_response",
+        name="maiknock_media_voice",
+        mode=HookMode.BLOCKING,
+        order=HookOrder.NORMAL,
+        timeout_ms=3000,
+    )
+    async def _hook_replier_media_voice(self, **kwargs: Any) -> Dict[str, Any]:
+        """语音开关：**把宿主这一轮回复直接换成一条语音气泡**（纯台词 + 播放条）。
+
+        ⚠️ 为什么不自己再补发一条语音气泡：
+           宿主正文本身已经是一条消息，插件再发一条就会变成
+           「文字气泡 + 语音气泡」两个气泡 —— 同一段话讲两遍（赘述）。
+        ⇒ 改成在 `send_service.before_send`（真正发出去之前）把这条消息
+           **换成语音段**，台词放气泡 caption —— 与 TTS 插件原生语音路径同款形态，
+           全程只有一个气泡。
+
+        ⚠️ 为什么合成要调 TTS 插件的公开 API：
+           本机宿主开了 `passive_replyer`（bot_config.toml）⇒ Planner **不调用**
+           reply 工具，而是直接输出正文；宿主再把这段正文当成「回复指导」跑
+           一次 Replyer。此时 output_items 里**没有 FunctionCallItem**，
+           而 plugin_options 由「并行回复补充器」决定 —— 插件**没有**能强制
+           改写它的钩子 ⇒ 老的注入方案在被动模式下必然落空
+           （2026-12-08 实测确认：output_items 只有一条 AssistantMessageItem）。
+        ⇒ 合成与音频格式全部交给 TTS 插件（tts_simple + tts_get_audio）。
+        """
+        session_id = str(kwargs.get("session_id") or "")
+        response = str(kwargs.get("response") or "")
+        bot_id = str(getattr(self, "_chatroom_bot_id", "") or "")
+        pref = self._chatroom_media_pref(session_id, bot_id)
+        if not session_id or not response.strip():
+            return {"action": "continue"}
+        if not pref.get("voice_on"):
+            return {"action": "continue"}
+        text = _voice_text_from_reply(response)
+        if not text:
+            return {"action": "continue"}
+        # ⚠️ 同一个回复可能被重试一次（风格守卫打回重生）⇒ 同一段文字不重复发语音。
+        marker = f"{session_id}::{hash(text)}"
+        seen = getattr(self, "_chatroom_voice_seen", None) or {}
+        now = time.time()
+        if seen.get(marker) and now - float(seen[marker]) < 180.0:
+            return {"action": "continue"}
+        seen[marker] = now
+        self._chatroom_voice_seen = seen
+        # 这里只登记「本轮要出语音」；真正的合成与投递放在发送前钩子里做。
+        pending = getattr(self, "_chatroom_voice_pending", None) or {}
+        pending[session_id] = {"text": text, "created": now}
+        self._chatroom_voice_pending = pending
+        logger.info(
+            "[MaiKnock][媒体开关] 语音开关已开 ⇒ 本轮回复改走语音气泡（session=%s）",
+            session_id[:12] or "（空）",
+        )
+        return {"action": "continue"}
+
+    @HookHandler(
+        "maisaka.reply.before_post_process",
+        name="maiknock_media_voice_post",
+        mode=HookMode.BLOCKING,
+        order=HookOrder.NORMAL,
+        timeout_ms=3000,
+    )
+    async def _hook_reply_media_voice_post(self, **kwargs: Any) -> Dict[str, Any]:
+        """语音开启时：回复**不拆段、不注错别字** ⇒ 宿主只发一条消息，正好被换成语音气泡。
+
+        ⚠️ 拆段会让宿主连发多条文字消息；替换语音时只会命中第一条，
+           剩下的会漏成文字气泡。错别字则会污染朗读正文。
+        """
+        session_id = str(kwargs.get("session_id") or "")
+        bot_id = str(getattr(self, "_chatroom_bot_id", "") or "")
+        pref = self._chatroom_media_pref(session_id, bot_id)
+        if not session_id or not pref.get("voice_on"):
+            return {"action": "continue"}
+        modified = dict(kwargs)
+        modified["enable_splitter"] = False
+        modified["enable_chinese_typo"] = False
+        return {"action": "continue", "modified_kwargs": modified}
+
+    @HookHandler(
+        "send_service.before_send",
+        name="maiknock_media_voice_send",
+        mode=HookMode.BLOCKING,
+        order=HookOrder.NORMAL,
+        timeout_ms=180000,
+    )
+    async def _hook_before_send_media_voice(self, **kwargs: Any) -> Dict[str, Any]:
+        """发送前：把宿主这条回复消息换成「纯台词 + 播放条」的语音气泡。
+
+        ⚠️ 命中的判据：会话里有待办语音，且这条消息自己还没有语音段。
+           TTS 原生语音路径的消息自带语音段 ⇒ 直接放行，不与它抢同一条消息。
+        """
+        message = kwargs.get("message")
+        if not isinstance(message, dict):
+            return {"action": "continue"}
+        raw = message.get("raw_message")
+        if not isinstance(raw, list) or not raw:
+            return {"action": "continue"}
+        if any(isinstance(seg, dict) and seg.get("type") == "voice" for seg in raw):
+            return {"action": "continue"}
+        session_id = str(message.get("session_id") or kwargs.get("stream_id") or "")
+        pending = getattr(self, "_chatroom_voice_pending", None) or {}
+        item = pending.pop(session_id, None)
+        self._chatroom_voice_pending = pending
+        if not item:
+            return {"action": "continue"}
+        if time.time() - float(item.get("created") or 0) > _VOICE_PENDING_TTL:
+            logger.warning("[MaiKnock][媒体开关] 待办语音已过期，本轮回退为文字消息")
+            return {"action": "continue"}
+        text = str(item.get("text") or "")
+        if not text:
+            return {"action": "continue"}
+        audio_b64 = await self._chatroom_fetch_voice_audio(text)
+        if not audio_b64:
+            logger.warning("[MaiKnock][媒体开关] 语音合成失败，本轮回退为文字消息")
+            return {"action": "continue"}
+        segment = {
+            "type": "voice",
+            "data": text,
+            "hash": hashlib.sha256(base64.b64decode(audio_b64)).hexdigest(),
+            "binary_data_base64": audio_b64,
+        }
+        updated = dict(
+            message,
+            raw_message=[segment],
+            processed_plain_text=text,
+            is_at=False,
+            is_emoji=False,
+            is_picture=False,
+        )
+        logger.info(
+            "[MaiKnock][媒体开关] 本轮回复已换成语音气泡（session=%s 字数=%s）",
+            session_id[:12] or "（空）", len(text),
+        )
+        return {"action": "continue", "modified_kwargs": dict(kwargs, message=updated, set_reply=False)}
+
+    async def _chatroom_fetch_voice_audio(self, text: str) -> str:
+        """向 TTS 插件要一段语音（Base64）—— 合成与音频格式都由它负责。"""
+        try:
+            result = await self.ctx.call_capability(
+                "api.call",
+                timeout_ms=180000,
+                api_name=f"{_TTS_PLUGIN_ID}.tts_simple",
+                version="1",
+                args={"text": text, "output": "audio"},
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MaiKnock][媒体开关] 调语音接口失败：%r", exc)
+            return ""
+        payload = _unwrap_api_data(result)
+        info = payload.get("audio") if isinstance(payload, dict) else None
+        if not isinstance(info, dict):
+            logger.warning("[MaiKnock][媒体开关] 语音接口返回里没有音频引用：%s", str(payload)[:200])
+            return ""
+        audio_id = str(info.get("audio_id") or "")
+        if not audio_id:
+            logger.warning("[MaiKnock][媒体开关] 语音接口返回里没有 audio_id：%s", str(info)[:200])
+            return ""
+        chunks: List[bytes] = []
+        offset = 0
+        try:
+            while True:
+                res = await self.ctx.call_capability(
+                    "api.call",
+                    timeout_ms=180000,
+                    api_name=f"{_TTS_PLUGIN_ID}.tts_get_audio",
+                    version="1",
+                    args={"audio_id": audio_id, "offset": offset, "limit": 262144},
+                )
+                block = _unwrap_api_data(res)
+                if not isinstance(block, dict):
+                    logger.warning("[MaiKnock][媒体开关] 取音频返回异常：%s", str(block)[:200])
+                    return ""
+                data = str(block.get("data_base64") or "")
+                if data:
+                    chunks.append(base64.b64decode(data))
+                if block.get("eof"):
+                    break
+                next_offset = int(block.get("next_offset") or 0)
+                if next_offset <= offset:
+                    break
+                offset = next_offset
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MaiKnock][媒体开关] 取音频失败：%r", exc)
+            return ""
+        if not chunks:
+            return ""
+        return base64.b64encode(b"".join(chunks)).decode("ascii")
+    @HookHandler(
+        "maisaka.replyer.after_response",
+        name="maiknock_media_image",
+        mode=HookMode.BLOCKING,
+        order=HookOrder.NORMAL,
+        timeout_ms=3000,
+    )
+    async def _hook_replier_media_image(self, **kwargs: Any) -> Dict[str, Any]:
+        """生图开关：**文字先发，图随后单独发一条**（用户 2026-12-08 拍板）。
+
+        ⚠️ 这里**不等待**生图：回复文本照常发出去，生图在后台跑，
+        出图后用 ctx.send.image 补发一条图片消息 ⇒ 不卡回复。
+        """
+        session_id = str(kwargs.get("session_id") or "")
+        response = str(kwargs.get("response") or "")
+        if not session_id or not response.strip():
+            return {"action": "continue"}
+        bot_id = str(getattr(self, "_chatroom_bot_id", "") or "")
+        pref = self._chatroom_media_pref(session_id, bot_id)
+        if not pref.get("image_on"):
+            return {"action": "continue"}
+        prompt = _image_prompt_from_reply(response)
+        if not prompt:
+            return {"action": "continue"}
+        # ⚠️ 同一个回复可能被重试一次（风格守卫打回重生）⇒ 同一段文字不重复生图。
+        marker = f"{session_id}::{hash(prompt)}"
+        seen = getattr(self, "_chatroom_image_seen", None) or {}
+        now = time.time()
+        if seen.get(marker) and now - float(seen[marker]) < 180.0:
+            return {"action": "continue"}
+        seen[marker] = now
+        self._chatroom_image_seen = seen
+        try:
+            asyncio.create_task(self._chatroom_send_image(session_id, prompt))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MaiKnock][媒体开关] 起生图任务失败：%r", exc)
+        return {"action": "continue"}
+
+    async def _chatroom_send_image(self, session_id: str, prompt: str) -> None:
+        """调绘卷插件生成图片，再**单独发一条**图片消息。
+
+        ⚠️ 生图本身由下游插件（绘卷）执行 ⇒ 聊天室插件只当「上级」。
+        """
+        # ⚠️ 先等一小会儿：**保证文字已经发出去**（用户要求「文字先发，
+        #    图随后单独发一条」）⇒ 图一定排在文字后面。
+        #    顺带躲开「宿主正在调本插件」的 IPC 窗口（回读 / 组件调用同通道
+        #    会互相等，实测能死锁 ⇒ 这里错开几秒）。
+        await asyncio.sleep(_MEDIA_PUBLISH_DELAY)
+        try:
+            # ⚠️ 组件调用的默认超时只有 30s，ComfyUI 实测要 ~65s ⇒ 必须显式拉长。
+            result = await self.ctx.call_capability(
+                "api.call",
+                timeout_ms=300000,
+                api_name=f"{_ART_PLUGIN_ID}.generate_image",
+                version="1",
+                args={"prompt": prompt},
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MaiKnock][媒体开关] 调生图接口失败：%r", exc)
+            return
+        payload = _unwrap_api_result(result)
+        if not isinstance(payload, dict) or not payload.get("success"):
+            logger.warning("[MaiKnock][媒体开关] 生图失败：%s", str(payload)[:200])
+            return
+        image_base64 = str(payload.get("image_base64") or "")
+        if not image_base64:
+            return
+        try:
+            await self.ctx.send.image(image_base64, session_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MaiKnock][媒体开关] 发图失败：%r", exc)
 
     @HookHandler(
         "maisaka.replyer.after_response",

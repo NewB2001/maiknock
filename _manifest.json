@@ -36,6 +36,8 @@
     "maisaka.context.resolve_image",
     "message.get_recent",
     "send.text",
+    "send.image",
+    "api.call",
     "chat.get_private_streams",
     "chat.get_group_streams",
     "chat.open_session",

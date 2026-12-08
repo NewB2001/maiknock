@@ -123,6 +123,9 @@
         },
         "voided_fold_get": {
           "api": "shell_voided_fold_get"
+        },
+        "media_prefs": {
+          "api": "shell_media_prefs"
         }
       },
       "actions": {
@@ -178,6 +181,29 @@
               "type": "string",
               "required": true,
               "max_length": 40
+            }
+          }
+        },
+        "set_media_pref": {
+          "api": "shell_set_media_pref",
+          "parameters": {
+            "scope_id": {
+              "type": "string",
+              "required": true,
+              "max_length": 128
+            },
+            "bot_id": {
+              "type": "string",
+              "required": true,
+              "max_length": 128
+            },
+            "image_on": {
+              "type": "boolean",
+              "required": true
+            },
+            "voice_on": {
+              "type": "boolean",
+              "required": true
             }
           }
         },
