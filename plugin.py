@@ -2749,6 +2749,8 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             return {"ok": False, "reason": f"幅度超出可表示范围：{exc}"}
         if not self._save_timeline(new_state, stream_id):
             return {"ok": False, "reason": "时间线状态写入失败"}
+        # ★ 2026-12-09：「忘记」在宿主聊天记录这一层也做成真的（区间内真删）
+        await self._host_chat_purge_after_save(new_state)
         logger.info(
             "[MaiKnock] 「回到此处」秘密回退（流 %s）：幅度 %.0fs 剧情现在=%s mode=%s",
             self._timeline_key(stream_id) or "（空）",
@@ -2762,6 +2764,30 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             "hidden_from": new_state.boundary_ts,
             "hidden_until": new_state.hidden_until_ts,
         }
+
+    async def _host_chat_purge_after_save(self, state: Any) -> None:
+        """时间线落盘后，按隐藏区间真删宿主聊天记录（2026-12-09 国强拍板）。
+
+        ⚠️ 失败只记日志 —— 回退本身已经落盘，不能因为这层清理失败而回滚/报错。
+        """
+        try:
+            svc = self._svc()
+            if svc is None:
+                return
+            rep = await svc._host_chat_purge(state)
+            if not isinstance(rep, dict):
+                return
+            if int(rep.get("deleted") or 0):
+                logger.info(
+                    "[MaiKnock] 已真删宿主聊天记录 %d 条（隐藏区间内，命中 %d 条）",
+                    int(rep.get("deleted") or 0), int(rep.get("matched") or 0),
+                )
+            elif not rep.get("ok"):
+                logger.warning(
+                    "[MaiKnock] 宿主聊天记录清理未完成：%s", rep.get("reason") or "未知原因"
+                )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MaiKnock] 宿主聊天记录清理异常（不影响回退）：%r", exc)
 
     def get_timeline_boundary(self, stream_id: str) -> float:
         """读该流**落盘**的隐藏区间左界（真实 epoch）；无隐藏区间返回 0。
@@ -3708,6 +3734,8 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 return f"操作已放弃：时间幅度超出可表示范围，状态未写入（{exc}）"
             if not self._save_timeline(new_state, stream_id):
                 return f"{action}失败：时间线状态写入失败（详见插件日志）"
+            # ★ 2026-12-09：「忘记」在宿主聊天记录这一层也做成真的（区间内真删）
+            await self._host_chat_purge_after_save(new_state)
             logger.info(
                 "[MaiKnock] 时间线变更（流 %s）：%s mode=%s offset=%.0fs hidden=[%s, %s] 剧情提示=%s",
                 self._timeline_key(stream_id) or "（空）",
@@ -4183,14 +4211,14 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 if chatroom_stream and name in ("wait", "schedule"):
                     continue
                 kept_tools.append(tool)
-            if state is not None and state.has_hidden_window() and mk_planner is not None:
-                kept_tools, tools_removed = mk_planner.filter_memory_tools(kept_tools)
-                if tools_removed:
-                    logger.info(
-                        "[MaiKnock] 已从工具目录摘除 %d 个记忆检索工具"
-                        "（query_memory/query_person_profile，R-22）",
-                        tools_removed,
-                    )
+            # ★ 2026-12-09（用户拍板）：**不再摘除记忆检索工具**。
+            #   旧 R-22（2026-11-22）：有隐藏窗口就把 query_memory /
+            #   query_person_profile 整只摘掉 —— 代价是「回退 2 小时 =
+            #   整只麦麦不能翻任何记忆」，属于过度防御。
+            #   现在有了精确判据（只读盘点宿主记忆库，知道哪几条来自被抹掉的
+            #   时段），改成**保留工具、只过滤它的输出**（planner_processor
+            #   第 1.7 步 + 下面 replyer 侧的逐行剔除）。
+            #   ⚠️ filter_memory_tools() 函数本身保留（老单测仍覆盖），只是不再调用。
             if len(kept_tools) != len(tool_defs):
                 filtered_tools = kept_tools
                 if chatroom_stream:
@@ -4365,23 +4393,99 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         # ⚠️ 必须放在 blob 查找之前 —— 没有 blob 时也会提前 return，不能漏拦。
         new_items = None
         if state.has_hidden_window():
+            # ★ 2026-12-09：不再「整条剔除」，改成**逐行精确剔除**——
+            #   只删命中「被抹掉时段记忆段落」的那几行，窗口外的检索结果原样保留。
+            #   ⚠️ 读不到记忆库（探针为空 / ok=False）⇒ 退回整条剔除（保守兜底，
+            #      与 0.2.1 起的旧行为一致）。
+            probes_r: List[str] = []
+            precise_r = False
+            try:
+                idx_r = self._hidden_memory_index(state)
+                if isinstance(idx_r, dict) and idx_r.get("ok"):
+                    probes_r = [
+                        str(p) for p in (idx_r.get("probes") or []) if str(p or "").strip()
+                    ]
+                    obs_r = [
+                        str(p)
+                        for p in (idx_r.get("observation_probes") or [])
+                        if str(p or "").strip()
+                    ]
+                    if "__READ_FAILED__" not in obs_r:
+                        probes_r = probes_r + obs_r
+                        precise_r = True
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[MaiKnock] replyer 侧取记忆探针失败：%r", exc)
+                precise_r = False
+
             kept_items = []
             ref_dropped = 0
+            ref_filtered = 0
+            ref_blanked = 0
+            _BLANK = "（这一段内容已不在记忆里）"
             for it in items:
                 if isinstance(it, dict):
+                    _it_type = str(it.get("item_type") or it.get("type") or "")
+                    _is_tool_out = (
+                        _it_type == "FunctionCallOutputItem" or "ToolResult" in _it_type
+                    )
+                    # ⚠️ 工具结果正文在顶层 output 字段（没有 parts）
+                    _has_output = isinstance(it.get("output"), str)
                     t = _mk_item_text(it)
-                    if t and t.lstrip().startswith(
+                    body = it.get("output") if (_is_tool_out and _has_output) else t
+                    if body and body.lstrip().startswith(
                         mk_planner.REPLYER_MEMORY_REFERENCE_MARKER
                     ):
-                        ref_dropped += 1
-                        continue
+                        if not precise_r:
+                            # 保守兜底：读不到记忆库 ⇒ 内容置空
+                            # ⚠️ 工具输出**绝不整条丢**（会破坏 call/output 配对）
+                            if _is_tool_out and _has_output:
+                                q = dict(it)
+                                q["output"] = _BLANK
+                                kept_items.append(q)
+                                ref_blanked += 1
+                                continue
+                            ref_dropped += 1
+                            continue
+                        new_t, dropped = mk_planner._filter_memory_lines(body, probes_r)
+                        if dropped:
+                            ref_filtered += dropped
+                        if not mk_planner._memory_body_left(
+                            new_t, mk_planner.REPLYER_MEMORY_REFERENCE_MARKER
+                        ):
+                            if _is_tool_out and _has_output:
+                                q = dict(it)
+                                q["output"] = _BLANK
+                                kept_items.append(q)
+                                ref_blanked += 1
+                                continue
+                            ref_dropped += 1
+                            continue
+                        if dropped:
+                            if _is_tool_out and _has_output:
+                                q = dict(it)
+                                q["output"] = new_t
+                                kept_items.append(q)
+                            else:
+                                kept_items.append(_mk_replace_item_text(it, new_t))
+                            continue
                 kept_items.append(it)
-            if ref_dropped:
+            if ref_dropped or ref_filtered or ref_blanked:
                 items = kept_items
                 new_items = kept_items
-                logger.info(
-                    "[MaiKnock] 已屏蔽 %d 条长期记忆检索结果透传（R-22b）", ref_dropped
-                )
+                if ref_filtered:
+                    logger.info(
+                        "[MaiKnock] replyer 侧精确剔除 %d 行被抹掉时段的记忆检索结果（R-22b 改）",
+                        ref_filtered,
+                    )
+                if ref_blanked:
+                    logger.info(
+                        "[MaiKnock] replyer 侧置空 %d 条记忆检索结果（内容不在记忆里）",
+                        ref_blanked,
+                    )
+                if ref_dropped:
+                    logger.info(
+                        "[MaiKnock] 已屏蔽 %d 条长期记忆检索结果透传（R-22b）", ref_dropped
+                    )
 
         # 找出承载 blob 的 UserMessageItem（replyer 侧历史恒为一块 blob）
         # ⚠️ 必须用**正则**判断，不能用字面量 "[HH:MM:SS]" —— 实际内容是

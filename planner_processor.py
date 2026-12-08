@@ -301,6 +301,24 @@ def _replace_item_text(item: Dict[str, Any], new_text: str) -> Dict[str, Any]:
     return new_item
 
 
+def _tool_output_text(item: Dict[str, Any]) -> str:
+    """工具结果 item（FunctionCallOutputItem）的正文在 `output` 字段，**不在 parts**。
+
+    ⚠️ 宿主 `serialize_context_item_snapshot`（context_snapshot.py:152）对
+    FunctionCallOutputItem 只吐 `{item_type, meta, call_id, output, success, tool_name}`，
+    根本没有 `parts` ⇒ 用 `_item_text()` 读它必然得到空串。
+    """
+    out = item.get("output")
+    return out if isinstance(out, str) else ""
+
+
+def _replace_tool_output_text(item: Dict[str, Any], new_text: str) -> Dict[str, Any]:
+    """返回**只替换了 `output`** 的新 item（⚠️ 不动 meta / call_id / tool_name / success）。"""
+    new_item = dict(item)
+    new_item["output"] = new_text
+    return new_item
+
+
 def _relabel_tool_prefixes(
     text: str,
     msg_id_ts: Dict[str, float],
@@ -573,6 +591,20 @@ def process_planner_items(
                 kept_inj.append(item)
                 continue
 
+            # ★ 2026-12-09（实机坐实）：**工具输出 / 记忆检索结果让给第 1.7 步**。
+            #   query_memory 的工具输出正文恰好以【启发式记忆-内部参考】这类标记开头，
+            #   若留在本步，会被当成宿主一次性注入整段吞掉（实机 02:11 那一轮：
+            #   屏蔽数每轮 +2 = 每轮新增的工具输出条数）⇒ 工具恢复了却拿不到结果。
+            #   第 1.7 步对这两类 item 走**逐行精确剔除**，窗口外内容原样保留。
+            _it_type = str(item.get("item_type") or item.get("type") or "")
+            if (
+                "FunctionCall" in _it_type
+                or "ToolResult" in _it_type
+                or head.startswith(REPLYER_MEMORY_REFERENCE_MARKER)
+            ):
+                kept_inj.append(item)
+                continue
+
             # ---- 兜底：读不到记忆库 ⇒ 整段屏蔽（0.2.1 起的旧行为，一字不改）----
             if not precise:
                 memory_blocked += 1
@@ -608,6 +640,105 @@ def process_planner_items(
                 warnings.append(
                     "已整段屏蔽 %d 条宿主记忆类注入（启发式记忆/人物画像/图片记忆，R-18）"
                     % memory_blocked
+                )
+
+    # ---------- 第 1.7 步（R-22 改 · 2026-12-09）：工具输出 / 记忆检索结果精确剔除 ----------
+    # 旧 R-22：为了堵「模型主动检索把被抹掉的内容带回来」，直接把
+    # query_memory / query_person_profile 两个工具**整只摘掉**——
+    # 代价是「回退 2 小时 = 整只麦麦不能翻任何记忆」（用户指出这是过度防御）。
+    # 现在：工具保留，改成对**工具输出 item** 与 **【长期记忆检索结果-内部参考】item**
+    # 用记忆库探针逐行剔除；窗口外的检索结果原样保留。
+    # ⚠️ 读不到记忆库（hidden_memory 不可用）⇒ 这两类 item 整条丢弃（保守兜底）。
+    tool_filtered = 0
+    tool_blanked = 0
+    if block_memory_injections:
+        precise_t = isinstance(hidden_memory, dict) and bool(hidden_memory.get("ok"))
+        probes_t: List[str] = []
+        if precise_t:
+            probes_t = [
+                str(p) for p in (hidden_memory.get("probes") or []) if str(p or "").strip()
+            ]
+            obs_t = [
+                str(p)
+                for p in (hidden_memory.get("observation_probes") or [])
+                if str(p or "").strip()
+            ]
+            if "__READ_FAILED__" in obs_t:
+                precise_t = False
+            else:
+                probes_t = probes_t + obs_t
+
+        # ⚠️ **绝不整条丢弃工具输出 item** —— 丢了会破坏 call/output 配对
+        #    （宿主 `_validate_function_call_context_anchors` 会把整份 hook 结果作废）。
+        #    只改写它的 `output` 文本。
+        TOOL_OUTPUT_BLANK = "（这一段内容已不在记忆里）"
+        kept_tool: List[Dict[str, Any]] = []
+        for item in out:
+            if not isinstance(item, dict):
+                kept_tool.append(item)
+                continue
+            item_type = str(item.get("item_type") or item.get("type") or "")
+            text_t = _item_text(item)
+            is_mem_ref = bool(text_t) and text_t.lstrip().startswith(
+                REPLYER_MEMORY_REFERENCE_MARKER
+            )
+            is_tool_output = (
+                item_type == "FunctionCallOutputItem" or "ToolResult" in item_type
+            )
+            if not (is_tool_output or is_mem_ref):
+                kept_tool.append(item)
+                continue
+
+            # 工具输出正文在 `output`；【长期记忆检索结果】是 parts 文本
+            if is_tool_output and not is_mem_ref:
+                body_t = _tool_output_text(item)
+                if not isinstance(item.get("output"), str):
+                    # 认不出的结构（FunctionCallItem / ProviderActivityItem 等）⇒ 不动
+                    kept_tool.append(item)
+                    continue
+            else:
+                body_t = text_t
+
+            if not precise_t:
+                # 保守兜底：读不到记忆库 ⇒ 内容一律置空，但**保留 item 本身**
+                if is_tool_output and not is_mem_ref:
+                    kept_tool.append(_replace_tool_output_text(item, TOOL_OUTPUT_BLANK))
+                    tool_blanked += 1
+                else:
+                    kept_tool.append(_replace_item_text(item, TOOL_OUTPUT_BLANK))
+                    tool_blanked += 1
+                continue
+
+            new_text_t, dropped_t = _filter_memory_lines(body_t, probes_t)
+            if dropped_t:
+                tool_filtered += dropped_t
+            if not (new_text_t or "").strip():
+                # 剔干净了 / 本来就是空结果 ⇒ 置空但保留 item（不能丢）
+                if is_tool_output and not is_mem_ref:
+                    kept_tool.append(_replace_tool_output_text(item, TOOL_OUTPUT_BLANK))
+                else:
+                    kept_tool.append(_replace_item_text(item, TOOL_OUTPUT_BLANK))
+                tool_blanked += 1
+                continue
+            if not dropped_t:
+                kept_tool.append(item)
+                continue
+            if is_tool_output and not is_mem_ref:
+                kept_tool.append(_replace_tool_output_text(item, new_text_t))
+            else:
+                kept_tool.append(_replace_item_text(item, new_text_t))
+
+        if tool_filtered or tool_blanked:
+            out = kept_tool
+            if tool_filtered:
+                warnings.append(
+                    "已从工具输出/记忆检索结果里精确剔除 %d 行被抹掉时段的内容（R-22 改）"
+                    % tool_filtered
+                )
+            if tool_blanked:
+                warnings.append(
+                    "已置空 %d 条工具输出/记忆检索结果（内容不在记忆里，item 保留以维持配对）"
+                    % tool_blanked
                 )
 
     # ---------- 第 2 步：遮蔽（判据用 meta.timestamp，**与文本无关**） ----------

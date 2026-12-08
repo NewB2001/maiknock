@@ -449,7 +449,28 @@ def assert_declaration_has_no_absolute_date(declaration: str) -> None:
 
 
 def sanitize_output(state: TimelineState, text: str) -> str:
-    """把出站正文里的绝对日期脱敏。
+    """**不再脱敏**（2026-12-09 用户拍板）。
+
+    旧行为：回退生效（`mode == back`）时把出站正文里的绝对日期抠掉
+    （`2026-11-21` → `日期已隐去` 等）。用户明确拒绝：
+
+    > 我拒绝任何脱敏、屏蔽的做法，因为这显得 Bot「十足的呆板、机械」；
+    > 为什么不是自然回答出时间倒退 2 小时的效果？
+
+    理由：历史消息的时间标签早就被 relabel 全部改写成**剧情时间**了，
+    麦麦本来就该自然说出「现在是回退后的时间」。脱敏是在她嘴上再糊一层，
+    让她连日期都说不出来 —— 呆板机械的来源。
+
+    ⚠️ 函数与签名**保留**（调用点不动），但恒等返回原文。
+    ⚠️ `assert_declaration_has_no_absolute_date`（剧情提示词不得含绝对日期）
+       **不动**：那是对**用户输入**的校验，不是对麦麦输出的屏蔽。
+    """
+
+    return text
+
+
+def _sanitize_output_legacy_removed(state: TimelineState, text: str) -> str:
+    """旧实现留档（不再被调用），删掉整段会连带删掉 date_forms 的口径说明。
 
     仅在**回退生效**（`mode == back`）时生效；其它情况原样返回。
     - `2026-11-21 18:57:00` → `18:57:00`

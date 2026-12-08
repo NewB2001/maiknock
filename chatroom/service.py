@@ -3300,6 +3300,59 @@ class ChatroomService:
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "reason": f"真删记忆异常：{exc!r}"}
 
+    async def _host_chat_purge(self, state: Any) -> Dict[str, Any]:
+        """把「忘记」在**宿主聊天记录**这一层也做成真的（2026-12-09 国强拍板）。
+
+        记忆库段落 / 事实账本 / 画像快照都已真删（`memory_forget.py`），但宿主
+        `mai_messages` 一条不删 ⇒ 宿主每轮现算的「聊天印象」仍会带上被抹掉那段，
+        「忘记」在聊天记录这一层是假的。用户拍板：聊天记录这一层能删就删。
+
+        口径与插件自己的遮蔽判据**完全一致**（不另立一套）：
+        - 只删隐藏区间 `(boundary_ts, hidden_until_ts]` 内的真实时刻消息；
+        - 只删**本 Bot 全部聊天流**（与 `_swept_for_bot` 删记忆同一份流清单）；
+        - 区间之外（回退之后新产生的对话）一个字不动。
+
+        ⚠️ 物理删（`mai_messages` 没有 `is_deleted` 字段），**不可回收**。
+        ⚠️ 失败只写日志 + 返回报告，**绝不阻断**时间线回退（回退本身已落盘）。
+        """
+        try:
+            if state is None or not state.has_hidden_window():
+                return {"ok": True, "skipped": True, "reason": "无隐藏窗口"}
+        except Exception:  # noqa: BLE001
+            return {"ok": True, "skipped": True, "reason": "时间线状态不可用"}
+        workspace = self._workspace()
+        bot_id = str(getattr(self._plugin, "_chatroom_bot_id", "") or "")
+        if workspace is None or not bot_id:
+            return {"ok": False, "reason": "缺工作区或 bot_id，无法真删聊天记录"}
+        try:
+            boundary = float(getattr(state, "boundary_ts", 0.0) or 0.0)
+            until = float(getattr(state, "hidden_until_ts", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            return {"ok": False, "reason": "隐藏窗口时间非法"}
+        if boundary <= 0 or until <= boundary:
+            return {"ok": True, "skipped": True, "reason": "隐藏窗口为空"}
+
+        ledger = self._ledger()
+        sids: List[str] = []
+        if ledger is not None:
+            try:
+                streams = await self._bot_streams(ledger, bot_id)
+                sids = [str(s.get("stream_id") or "") for s in (streams or [])]
+            except Exception as exc:  # noqa: BLE001
+                _log.warning("[聊天室][真删聊天记录] 取本 Bot 聊天流清单失败：%r", exc)
+        sids = [s for s in sids if s]
+        if not sids:
+            return {"ok": True, "skipped": True, "reason": "没有可清理的聊天流"}
+        try:
+            from .host_chat_purge import purge_host_messages
+            import asyncio
+
+            return await asyncio.to_thread(
+                purge_host_messages, workspace, sids, boundary, until
+            )
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "reason": f"真删聊天记录异常：{exc!r}"}
+
     # ---- 时光机 add / back 的记忆副作用（2026-12-03 国强拍板：都要能重算画像）----
     async def _timeline_memory_apply(
         self, sub: str, narrative: str, target_ts: float = 0.0,
