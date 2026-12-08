@@ -37,6 +37,7 @@
     "message.get_recent",
     "send.text",
     "send.image",
+    "send.hybrid",
     "api.call",
     "chat.get_private_streams",
     "chat.get_group_streams",

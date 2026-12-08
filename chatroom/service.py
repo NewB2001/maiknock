@@ -2875,12 +2875,12 @@ class ChatroomService:
         """列出所有「聊天流 × Bot」的开关目标（**纯计算，不读账本**）。
 
         - 群聊：scope_id = room_id，会话 = 群聊 session；
-        - 私聊：scope_id = private_<对方成员>，会话 = 私聊 session
-          （私聊流认**发言人**（我的角色），不认对方 ⇒ 同一角色下
-          不同对方 Bot 各自成一条流）。
+        - 私聊：scope_id = private_<对方成员>_<我的角色>（= 私聊线程 id），
+          会话 = 私聊 session（本来就按**发言人账号**算 ⇒ 天然按角色分开）。
 
-        ⚠️ 私聊的 scope_id **不带我的角色**：用户换角色时，私聊还是同一条
-        私聊窗口 ⇒ 开关跟着「对方 Bot」走，不该分裂成两份。
+        ⚠️ 私聊的 scope_id **必须带我的角色**（2026-12-08 用户拍板）：
+        「井野对雏田开了图片」不该作用到「天天对雏田」那条流上
+        ⇒ 一个 Bot 对**每个我的角色**各有一套开关，不再共用。
         """
         out: List[Dict[str, Any]] = []
         members = getattr(self, "_members", None) or {}
@@ -2918,9 +2918,12 @@ class ChatroomService:
                     continue
                 out.append({
                     "scope": "private",
-                    "scope_id": f"private_{peer_id}",
+                    # ★ 私聊开关按「对方 Bot × 我的角色」分：与私聊线程 id 同形
+                    "scope_id": f"private_{peer_id}_{my_id}",
                     "member_id": str(peer_id),
                     "member_name": str(peer.get("display_name") or ""),
+                    "my_member_id": str(my_id),
+                    "my_member_name": str(mine.get("display_name") or ""),
                     "bot_id": bot_id,
                     "session_id": session_id_for_private(
                         account, str(mine.get("platform") or DEFAULT_PLATFORM)

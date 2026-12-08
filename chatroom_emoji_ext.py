@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import base64
 import logging
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from maibot_sdk import ReplyExtension
 
@@ -40,6 +40,8 @@ EXT_DESCRIPTION = (
     "不要每句话都发，不要为了热闹强行加。"
     "不要说“我没有表情包功能”“发不出去”。"
     "填写你想表达的情绪或想要的画面，插件会从你的表情库里挑一张最贴切的。"
+    "同一轮回复只发一张表情包：已经选用本扩展时，不要再在 parts 里写 emoji 节点"
+    "（那会另外单发一条表情气泡，和正文里的表情重复）。"
 )
 
 # 参数 schema：只给语义描述，不暴露素材编号（让模型像用「被动技能」一样用）
@@ -62,6 +64,44 @@ PARAMETERS = {
     "anyOf": [{"required": ["emotion"]}, {"required": ["content"]}],
     "additionalProperties": False,
 }
+
+
+def _segment_types(message: Dict[str, Any]) -> List[str]:
+    """取一条消息里所有消息段的类型。"""
+    segments = message.get("segments")
+    if not isinstance(segments, list):
+        return []
+    return [str(seg.get("type") or "") for seg in segments if isinstance(seg, dict)]
+
+
+def _has_body(message: Dict[str, Any]) -> bool:
+    """这条消息里除表情以外还有没有别的内容（文字/语音/图片/@ 等）。"""
+    return any(kind != "emoji" for kind in _segment_types(message))
+
+
+def _last_body_message_index(messages: List[Dict[str, Any]]) -> Optional[int]:
+    """最后一条「带正文」的消息下标；整组都是纯表情时返回 None。"""
+    for index in range(len(messages) - 1, -1, -1):
+        if _has_body(messages[index]):
+            return index
+    return None
+
+
+def _drop_standalone_emoji_messages(
+    messages: List[Dict[str, Any]],
+) -> tuple[List[Dict[str, Any]], int]:
+    """正文已带表情时，把「整条只有表情」的消息整条去掉。
+
+    返回 (保留的消息, 丢掉的条数)。正文没带表情时原样返回（不误伤
+    宿主正常单发的表情气泡）。
+    """
+    body_has_emoji = any(
+        _has_body(msg) and "emoji" in _segment_types(msg) for msg in messages
+    )
+    if not body_has_emoji:
+        return messages, 0
+    kept = [msg for msg in messages if _has_body(msg)]
+    return kept, len(messages) - len(kept)
 
 
 class ChatroomEmojiExtension:
@@ -151,11 +191,26 @@ class ChatroomEmojiExtension:
         ]
         if not new_messages:
             return {}
-        # 追加到最后一条消息的段列表末尾（表情作为独立的一条跟在正文后）
-        last = new_messages[-1]
-        segments = last.get("segments")
+        # ⚠️ 2026-12-08：表情只能挂到「带正文的消息」上。
+        #    宿主补充器会把 parts 里的 emoji 节点展开成**独立一条消息**，
+        #    如果照旧追加到最后一条，就会变成「表情气泡里又套一个表情」。
+        target_index = _last_body_message_index(new_messages)
+        if target_index is None:
+            _log.info("[聊天室][表情扩展] 本轮没有带正文的消息，不附加表情")
+            return {}
+        target = new_messages[target_index]
+        segments = target.get("segments")
         if not isinstance(segments, list):
             return {}
-        last["segments"] = list(segments) + [segment]
+        target["segments"] = list(segments) + [segment]
         _log.info("[聊天室][表情扩展] 已附加表情：%s", description[:30])
-        return {"messages": new_messages}
+
+        # ⚠️ 2026-12-08 去重：正文气泡已经带表情时，宿主补充器另外单发的那条
+        #    表情气泡就是赘述 —— 同一份编排里挑了两条表情，用户只要一条。
+        kept, dropped = _drop_standalone_emoji_messages(new_messages)
+        if dropped:
+            _log.info(
+                "[聊天室][表情扩展] 正文已带表情，丢弃 %d 条独立表情气泡（避免重复）",
+                dropped,
+            )
+        return {"messages": kept if kept else new_messages}

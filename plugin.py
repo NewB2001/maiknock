@@ -4858,10 +4858,27 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         image_base64 = str(payload.get("image_base64") or "")
         if not image_base64:
             return
+        # ⚠️ 2026-12-08：不能走 ctx.send.image —— 那条路径发出去的图片段**没有文字描述**，
+        #    宿主入库时 vlm_processed=0，历史里永远是「待识别」占位；而宿主**不会**给
+        #    自己发出去的图片补识图（只有入站消息才做重媒体分析）⇒ 每轮开始前都要
+        #    干等 global_config.visual.wait_image_recognize_max_time（默认 32 秒）才放行。
+        #    实测 2026-12-08 23:01:42 → 23:02:16 就是这 32 秒。
+        #    改走 hybrid：图片段自带 data 描述 ⇒ 宿主按「已识别」入库 ⇒ 不再干等。
         try:
-            await self.ctx.send.image(image_base64, session_id)
+            await self.ctx.send.hybrid(
+                segments=[{
+                    "type": "image",
+                    "data": f"[图片：{prompt[:120]}]",
+                    "binary_data_base64": image_base64,
+                }],
+                stream_id=session_id,
+            )
         except Exception as exc:  # noqa: BLE001
-            logger.warning("[MaiKnock][媒体开关] 发图失败：%r", exc)
+            logger.warning("[MaiKnock][媒体开关] 带描述发图失败：%r", exc)
+            try:
+                await self.ctx.send.image(image_base64, session_id)
+            except Exception as exc2:  # noqa: BLE001
+                logger.warning("[MaiKnock][媒体开关] 兜底发图也失败：%r", exc2)
 
     @HookHandler(
         "maisaka.replyer.after_response",
