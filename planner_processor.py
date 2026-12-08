@@ -94,6 +94,14 @@ MEMORY_INJECTION_MARKERS = (
     "【图片记忆-内部参考】",
 )
 
+#: 画像注入是**整段文本**（一个自然人一整块），无法按条拆 ⇒ 只能整体保留或整体丢；
+#: 另两路是**逐条列表**，可以精确过滤。
+PROFILE_INJECTION_MARKER = "【人物画像-内部参考】"
+
+#: 逐条注入的正文行形态（宿主 heuristic_injector._format_reference / image_injector）
+_NUMBERED_ITEM_RE = re.compile(r"(?m)^\s*\d+\.\s*\S")
+_BULLET_ITEM_RE = re.compile(r"(?m)^\s*-\s*\S")
+
 # ---------------------------------------------------------------------------
 # R-22（0.2.1 实机复测 2026-11-22 14:40 坐实）：第四条记忆通道 = **模型主动检索**。
 # 有隐藏窗口时，模型调 `query_memory` / `query_person_profile`，工具输出
@@ -238,8 +246,10 @@ class PlannerResult:
     relabeled_items: int = 0
     current_time_relabeled: bool = False
     schedule_scrubbed: int = 0  # T-F04：从待办 JSON 里滤掉的条数
-    #: R-18：整段屏蔽的记忆类注入（启发式记忆/人物画像/图片记忆）条数
+    #: R-18：整段丢弃的记忆类注入（启发式记忆/人物画像/图片记忆）条数
     memory_blocked: int = 0
+    #: R-18b：精确过滤时，从注入里**逐条剔除**的被抹掉条目数
+    memory_filtered: int = 0
     #: R5 丢弃的跨日提示数（落在隐藏区间内的那几条）
     r5_dropped: int = 0
     warnings: List[str] = field(default_factory=list)
@@ -325,6 +335,56 @@ def _relabel_tool_prefixes(
     return "".join(out)
 
 
+def _memory_body_left(text: str, marker: str) -> bool:
+    """剔除之后，这条注入是否还剩下**正文条目**（只剩抬头就等于没内容）。"""
+    if marker == "【启发式记忆-内部参考】":
+        return bool(_NUMBERED_ITEM_RE.search(text or ""))
+    if marker == "【图片记忆-内部参考】":
+        return bool(_BULLET_ITEM_RE.search(text or ""))
+    return bool((text or "").strip())
+
+
+def _filter_memory_lines(text: str, probes: Sequence[str]) -> Tuple[str, int]:
+    """逐行剔除命中「被抹掉时段段落」的条目；抬头/说明行原样保留。
+
+    :returns: (新文本, 剔除行数)；无命中时返回 (原文本, 0)
+    ⚠️ 幂等；不重排编号（宿主按序号引用，删行后编号留空即可）。
+    """
+    if not text or not probes:
+        return text, 0
+    lines = text.split("\n")
+    kept: List[str] = []
+    dropped = 0
+    for line in lines:
+        stripped = line.strip()
+        is_item = bool(
+            _NUMBERED_ITEM_RE.match(line) or _BULLET_ITEM_RE.match(line)
+        )
+        if is_item and _line_hits_probes(stripped, probes):
+            dropped += 1
+            continue
+        kept.append(line)
+    if not dropped:
+        return text, 0
+    return "\n".join(kept), dropped
+
+
+def _line_hits_probes(line: str, probes: Sequence[str]) -> bool:
+    """这一行是否命中任一探针（空白折叠后做「包含」判定）。"""
+    if not line:
+        return False
+    norm = re.sub(r"\s+", " ", line).strip()
+    if not norm:
+        return False
+    for probe in probes:
+        p = str(probe or "")
+        if not p or p == "__READ_FAILED__":
+            continue
+        if p in norm:
+            return True
+    return False
+
+
 def process_planner_items(
     items: Sequence[Dict[str, Any]],
     is_hidden: Callable[[float], bool],
@@ -337,6 +397,7 @@ def process_planner_items(
     drop_crossday_in_hidden: bool = True,
     scrub_schedule: bool = False,
     block_memory_injections: bool = False,
+    hidden_memory: Optional[Dict[str, Any]] = None,
 ) -> PlannerResult:
     """处理 planner 侧的 items：**先 relabel → 再遮蔽**。
 
@@ -348,9 +409,13 @@ def process_planner_items(
     :param drop_crossday_in_hidden: R5 —— 跨日提示若落在隐藏区间内则丢弃
     :param scrub_schedule: T-F04 —— 有隐藏区间时，滤掉 system 文本里
         创建于隐藏期内的宿主待办项（**只应有隐藏窗口时才传 True**）
-    :param block_memory_injections: R-18 —— 有隐藏区间时，整段屏蔽
+    :param block_memory_injections: R-18 —— 有隐藏区间时，屏蔽
         宿主的记忆类一次性注入（启发式记忆/人物画像/图片记忆）
         （**只应有隐藏窗口时才传 True**；无隐藏时记忆注入原样放行）
+    :param hidden_memory: R-18b（2026-12-09）—— 记忆库盘点结果
+        （chatroom/hidden_memory.py 里 build_hidden_memory_index().as_dict()）。
+        给了且 ok=True ⇒ **逐条精确过滤**，窗口之外的合法记忆全部保留；
+        没给 / ok=False ⇒ 退回「整段屏蔽」（与 0.2.1 起的旧行为完全一致）。
     """
     warnings: List[str] = []
     out: List[Dict[str, Any]] = []
@@ -471,25 +536,79 @@ def process_planner_items(
     # 可能含被遮蔽时段提炼的条目，且不是 JSON、meta.timestamp=now ⇒
     # 前面的遮蔽与待办擦除都碰不到 ⇒ 有隐藏窗口时整段屏蔽。
     memory_blocked = 0
+    memory_filtered = 0
     if block_memory_injections:
+        precise = (
+            isinstance(hidden_memory, dict) and bool(hidden_memory.get("ok"))
+        )
+        probes: List[str] = []
+        profile_dirty = True
+        if precise:
+            probes = [
+                str(p) for p in (hidden_memory.get("probes") or []) if str(p or "").strip()
+            ]
+            observation_probes = [
+                str(p)
+                for p in (hidden_memory.get("observation_probes") or [])
+                if str(p or "").strip()
+            ]
+            # 读图片观察失败 ⇒ 保守当脏（宁多丢不可漏）
+            if "__READ_FAILED__" in observation_probes:
+                precise = False
+            else:
+                probes = probes + observation_probes
+            profile_dirty = bool(hidden_memory.get("profile_dirty", True))
+
         kept_inj: List[Dict[str, Any]] = []
         for item in out:
             if not isinstance(item, dict):
                 kept_inj.append(item)
                 continue
             text_m = _item_text(item)
-            if text_m and any(
-                text_m.lstrip().startswith(mk) for mk in MEMORY_INJECTION_MARKERS
-            ):
+            head = text_m.lstrip() if text_m else ""
+            marker = next(
+                (mk for mk in MEMORY_INJECTION_MARKERS if head.startswith(mk)), ""
+            )
+            if not marker:
+                kept_inj.append(item)
+                continue
+
+            # ---- 兜底：读不到记忆库 ⇒ 整段屏蔽（0.2.1 起的旧行为，一字不改）----
+            if not precise:
                 memory_blocked += 1
                 continue
-            kept_inj.append(item)
-        if memory_blocked:
-            out = kept_inj
-            warnings.append(
-                "已整段屏蔽 %d 条宿主记忆类注入（启发式记忆/人物画像/图片记忆，R-18）"
-                % memory_blocked
+
+            # ---- 精确：画像是整块文本，只能整体判 ----
+            if marker == PROFILE_INJECTION_MARKER:
+                if profile_dirty:
+                    memory_blocked += 1
+                else:
+                    kept_inj.append(item)
+                continue
+
+            # ---- 精确：启发式记忆 / 图片记忆 逐条剔 ----
+            new_text, dropped = _filter_memory_lines(text_m, probes)
+            if dropped:
+                memory_filtered += dropped
+            if not _memory_body_left(new_text, marker):
+                # 条目被剔光 ⇒ 整条注入没有正文了 ⇒ 整条丢
+                memory_blocked += 1
+                continue
+            kept_inj.append(
+                _replace_item_text(item, new_text) if dropped else item
             )
+        if memory_blocked or memory_filtered:
+            out = kept_inj
+            if memory_filtered:
+                warnings.append(
+                    "已精确剔除 %d 条被抹掉时段的记忆条目（R-18b，窗口外记忆全部保留）"
+                    % memory_filtered
+                )
+            if memory_blocked:
+                warnings.append(
+                    "已整段屏蔽 %d 条宿主记忆类注入（启发式记忆/人物画像/图片记忆，R-18）"
+                    % memory_blocked
+                )
 
     # ---------- 第 2 步：遮蔽（判据用 meta.timestamp，**与文本无关**） ----------
     kept: List[Dict[str, Any]] = []
@@ -511,5 +630,6 @@ def process_planner_items(
         r5_dropped=r5_dropped,
         schedule_scrubbed=schedule_scrubbed,
         memory_blocked=memory_blocked,
+        memory_filtered=memory_filtered,
         warnings=warnings,
     )

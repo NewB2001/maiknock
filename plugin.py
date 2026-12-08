@@ -4213,6 +4213,9 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             return {"action": "continue"}
 
         try:
+            hidden_index = None
+            if state.has_hidden_window():
+                hidden_index = self._hidden_memory_index(state)
             res = mk_planner.process_planner_items(
                 items,
                 is_hidden=state.is_hidden,
@@ -4220,6 +4223,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 now_ts=time.time(),
                 scrub_schedule=state.has_hidden_window(),
                 block_memory_injections=state.has_hidden_window(),
+                hidden_memory=hidden_index,
             )
         except Exception as exc:  # noqa: BLE001
             logger.warning("[MaiKnock] planner 侧改写失败，本轮放行原样：%r", exc)
@@ -4235,6 +4239,11 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             logger.info(
                 "[MaiKnock] 已从宿主待办上下文隐藏 %d 条创建于遮蔽期内的日程（T-F04）",
                 res.schedule_scrubbed,
+            )
+        if getattr(res, "memory_filtered", 0):
+            logger.info(
+                "[MaiKnock] 已精确剔除 %d 条被抹掉时段的记忆条目（R-18b，窗口外记忆全部保留）",
+                res.memory_filtered,
             )
         if res.memory_blocked:
             logger.info(
@@ -4263,6 +4272,64 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         if filtered_tools is not None:
             new_kwargs["tool_definitions"] = filtered_tools
         return {"action": "continue", "modified_kwargs": new_kwargs}
+
+    def _hidden_memory_index(self, state: Any) -> Optional[Dict[str, Any]]:
+        """盘点「被时光机抹掉的那段时间」在宿主记忆库里留下了什么（只读）。
+
+        R-18b（2026-12-09）：有隐藏窗口时，旧版把宿主三路记忆注入**整段丢**——
+        宿主算 17.5 秒、插件下一行就丢，窗口之外的合法记忆一起没了。
+        现在改成：只读打开宿主记忆库，按与「回到此处」真删记忆同一条时间口径
+        找出窗口内的段落，交给 planner_processor **逐条精确剔除**。
+
+        ⚠️ 读不到 / 出错 ⇒ 返回 None（或 ok=False）⇒ planner 侧退回整段屏蔽，
+           与旧行为完全一致（宁多丢不可漏）。
+        ⚠️ 窗口不变就复用缓存：窗口是过去时段的固定区间，不会再长出新段落。
+        """
+        try:
+            boundary = float(getattr(state, "boundary_ts", 0.0) or 0.0)
+            until = float(getattr(state, "hidden_until_ts", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            return None
+        if boundary <= 0 or until <= boundary:
+            return None
+
+        cache = getattr(self, "_hidden_memory_cache", None)
+        key = (round(boundary, 3), round(until, 3))
+        if isinstance(cache, dict) and cache.get("key") == key:
+            return cache.get("value")
+
+        value: Optional[Dict[str, Any]] = None
+        _hm = None
+        try:
+            import importlib as _importlib
+
+            if mk_chatroom is not None:
+                _pkg = str(getattr(mk_chatroom, "__name__", "") or "maichat_chatroom")
+                _hm = _importlib.import_module("%s.hidden_memory" % _pkg)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MaiKnock] 隐藏记忆盘点模块不可用，退回整段屏蔽：%r", exc)
+            _hm = None
+        if _hm is not None:
+            try:
+                root = self._chatroom_instance_root()
+                if root is None:
+                    logger.warning("[MaiKnock] 定位不到实例根，退回整段屏蔽")
+                else:
+                    idx = _hm.build_hidden_memory_index(root, boundary, until)
+                    value = idx.as_dict()
+                    logger.info(
+                        "[MaiKnock][隐藏记忆盘点] ok=%s 窗口内段落探针 %d 条 / claim %d 个 / 画像%s",
+                        idx.ok, len(idx.probes), len(idx.claim_ids),
+                        "被污染" if idx.profile_dirty else "干净",
+                    )
+                    if not idx.ok:
+                        logger.warning("[MaiKnock][隐藏记忆盘点] %s", idx.reason)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[MaiKnock] 隐藏记忆盘点异常，退回整段屏蔽：%r", exc)
+                value = None
+
+        self._hidden_memory_cache = {"key": key, "value": value}
+        return value
 
     @HookHandler(
         "maisaka.replyer.before_model_request",
@@ -4858,27 +4925,64 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         image_base64 = str(payload.get("image_base64") or "")
         if not image_base64:
             return
-        # ⚠️ 2026-12-08：不能走 ctx.send.image —— 那条路径发出去的图片段**没有文字描述**，
-        #    宿主入库时 vlm_processed=0，历史里永远是「待识别」占位；而宿主**不会**给
-        #    自己发出去的图片补识图（只有入站消息才做重媒体分析）⇒ 每轮开始前都要
-        #    干等 global_config.visual.wait_image_recognize_max_time（默认 32 秒）才放行。
-        #    实测 2026-12-08 23:01:42 → 23:02:16 就是这 32 秒。
-        #    改走 hybrid：图片段自带 data 描述 ⇒ 宿主按「已识别」入库 ⇒ 不再干等。
-        try:
-            await self.ctx.send.hybrid(
-                segments=[{
-                    "type": "image",
-                    "data": f"[图片：{prompt[:120]}]",
-                    "binary_data_base64": image_base64,
-                }],
-                stream_id=session_id,
-            )
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("[MaiKnock][媒体开关] 带描述发图失败：%r", exc)
+        # ⚠️ 2026-12-09 源头预防（不是事后补救）：
+        #    宿主全仓只有三处会识图 —— ①入站消息 ②**同步进 Maisaka 历史的已发送消息**
+        #    （maisaka/runtime.py:666，由 send_service.py:1011 在
+        #    sync_to_maisaka_history=True 时调度）③工具返回的图片。
+        #    插件发图这两条能力里 sync_to_maisaka_history 默认 **False**
+        #    （plugin_runtime/capabilities/core.py:523/579）⇒ ②永远不触发
+        #    ⇒ 图片入库 vlm_processed=0 且**没人会补** ⇒ 该会话每轮开始前白等
+        #    global_config.visual.wait_image_recognize_max_time（默认 32 秒）。
+        #    实测 2026-12-08 23:01:42 → 23:02:16 / 23:56:06→23:56:38 /
+        #    23:59:23→23:59:57 / 00:06:46→00:07:20 四次复现。
+        #
+        #    三道防线，缺一不可：
+        #    ① 图片段**必须**带非空文字描述 ⇒ 入库即 vlm_processed=1（第一道）；
+        #    ② 同时 sync_to_maisaka_history=True ⇒ 宿主自己也会后台补识图，
+        #       就算描述丢了也不会再变成永久占位（第二道，真正的兜底）；
+        #    ③ hybrid 失败先重试一次；仍失败才退回 send.image，且兜底路径**同样**
+        #       带 sync_to_maisaka_history=True —— 绝不再产生「无描述且不同步」的图。
+        #
+        #    ⚠️ maisaka_source_kind 必须给 "guided_reply"：宿主 append 时用
+        #    source_kind == "guided_reply" 判定「这是麦麦自己发的」（runtime.py:611，
+        #    reply_prompt.py:487 会渲染成「<昵称>(你)」）。默认的 "plugin_send"
+        #    会让麦麦把自己发的图当成别人发的 —— 那是拆东墙。
+        description = (prompt or "").strip()
+        description = f"[图片：{description[:120]}]" if description else "[图片：生成图片]"
+        segments = [{
+            "type": "image",
+            "data": description,
+            "binary_data_base64": image_base64,
+        }]
+        last_exc: Any = None
+        for attempt in (1, 2):
             try:
-                await self.ctx.send.image(image_base64, session_id)
-            except Exception as exc2:  # noqa: BLE001
-                logger.warning("[MaiKnock][媒体开关] 兜底发图也失败：%r", exc2)
+                await self.ctx.send.hybrid(
+                    segments=segments,
+                    stream_id=session_id,
+                    sync_to_maisaka_history=True,
+                    maisaka_source_kind="guided_reply",
+                )
+                return
+            except Exception as exc:  # noqa: BLE001
+                last_exc = exc
+                logger.warning(
+                    "[MaiKnock][媒体开关] 带描述发图失败（第 %d 次）：%r", attempt, exc
+                )
+                if attempt == 1:
+                    await asyncio.sleep(1.0)
+        try:
+            await self.ctx.send.image(
+                image_base64,
+                session_id,
+                sync_to_maisaka_history=True,
+                maisaka_source_kind="guided_reply",
+            )
+        except Exception as exc2:  # noqa: BLE001
+            logger.warning(
+                "[MaiKnock][媒体开关] 兜底发图也失败（最后一次 hybrid 错误：%r）：%r",
+                last_exc, exc2,
+            )
 
     @HookHandler(
         "maisaka.replyer.after_response",
