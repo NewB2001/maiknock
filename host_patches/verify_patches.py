@@ -2,12 +2,17 @@
 # -*- coding: utf-8 -*-
 """MaiKnock 聊天室必备宿主补丁 自检脚本。
 
+适用版本：MaiBot 1.4.10（仅此版本）
+
 用法：
     python verify_patches.py                # 自动定位 uv 工具安装的 MaiBot
     python verify_patches.py "D:\\某处\\src\\maisaka"   # 手动指定 maisaka 目录
 
 输出每项检查 [OK]/[缺失]/[异常]，全部通过时退出码为 0，否则为 1。
 只读文件，不做任何修改。
+
+★ 2026-12-09 升级到 1.4.10：补丁 1 / 3 / 4 已退役（上游原生覆盖），
+  本脚本改为「退役状态检查」——确认本地没有残留、且上游确实带上了对应实现。
 """
 import argparse
 import os
@@ -56,6 +61,9 @@ PROMPT_PLACEHOLDER_BASELINE = {
 }
 _PLACEHOLDER_RE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
+# ★ 1.4.10 锁定版本
+LOCKED_VERSION = "1.4.10"
+
 
 def locate_maisaka(explicit: str) -> Path:
     if explicit:
@@ -86,7 +94,7 @@ def main() -> int:
 
     missing = [f for f in PATCH_FILES if not (base / f).is_file()]
     if missing:
-        print(f"[异常] 目录 {base} 下缺少文件: {', '.join(missing)} —— 这不是 MaiBot 1.4.9 的 maisaka 源码目录？")
+        print(f"[异常] 目录 {base} 下缺少文件: {', '.join(missing)} —— 这不是 MaiBot {LOCKED_VERSION} 的 maisaka 源码目录？")
         return 1
 
     print(f"检查目录: {base}\n")
@@ -95,27 +103,36 @@ def main() -> int:
 
     # ---- 版本 ----
     site_packages = base.parent.parent  # .../Lib/site-packages
-    v149 = (site_packages / "maibot-1.4.9.dist-info").is_dir()
-    if v149:
-        results.append(("宿主版本 1.4.9", True, "找到 maibot-1.4.9.dist-info"))
+    v = (site_packages / f"maibot-{LOCKED_VERSION}.dist-info").is_dir()
+    if v:
+        results.append((f"宿主版本 {LOCKED_VERSION}", True, f"找到 maibot-{LOCKED_VERSION}.dist-info"))
     else:
         dists = sorted(d.name for d in site_packages.glob("maibot-*.dist-info"))
         results.append((
-            "宿主版本 1.4.9", False,
-            f"未找到 maibot-1.4.9.dist-info（实际: {', '.join(dists) or '无'}）。"
-            "本补丁包只验证过 1.4.9，其他版本请先核对补丁文档里的锚点是否匹配",
+            f"宿主版本 {LOCKED_VERSION}", False,
+            f"未找到 maibot-{LOCKED_VERSION}.dist-info（实际: {', '.join(dists) or '无'}）。"
+            "本补丁包只验证过该版本，其他版本请先核对补丁文档里的锚点是否匹配",
         ))
 
     rs = read(base / "reply_supplement.py")
+    rp = read(base / "builtin_tool" / "reply.py")
+    mp = read(base / "mode_policy.py")
+    re_ = read(base / "reasoning_engine.py")
 
-    # ---- 补丁 1 ----
-    n1 = rs.count("copy_with(tool_options=None")
+    # ---- 退役补丁 1：上游原生覆盖（补充器不继承工具 + 失败不吞正文）----
+    # 退役 = 不再本地打补丁，但必须确认上游确实带上了等价实现，且本地无残留。
+    n_up_tool_choice = rs.count('tool_choice = "none"')
+    n_up_strip = rs.count("strip_tools")
+    n_up_fallback = rp.count("跳过补充附件并保留已生成回复正文")
+    n_local_p1 = rs.count("copy_with(tool_options=None")
+    ok_r1 = (n_up_tool_choice >= 1) and (n_up_fallback >= 1) and (n_local_p1 == 0)
     results.append((
-        "补丁1 剥离工具声明", n1 >= 1,
-        f"`copy_with(tool_options=None` 出现 {n1} 次" + ("" if n1 >= 1 else "（reply_supplement.py）"),
+        "退役补丁1 上游已覆盖", ok_r1,
+        f"上游 tool_choice=none {n_up_tool_choice} 处 / 重试剥离工具 {n_up_strip} 处 / "
+        f"正文兜底 {n_up_fallback} 处；本地残留 {n_local_p1} 处",
     ))
 
-    # ---- 补丁 2 ----
+    # ---- 补丁 2：资源清单与 schema 同构 ----
     n_old = rs.count('"indices": list(range')
     n_new = rs.count('"index": index')
     ok2 = (n_old == 0) and (n_new >= 2)
@@ -125,47 +142,38 @@ def main() -> int:
         + ("" if ok2 else "（reply_supplement.py）"),
     ))
 
-    mp = read(base / "mode_policy.py")
-    rt = read(base / "runtime.py")
-    re_ = read(base / "reasoning_engine.py")
+    # ---- 退役补丁 3：上游原生熔断 ----
+    n_up_fuse = re_.count("_block_repeated_tool_call")
+    n_up_limit = re_.count("_force_reply_without_tools")
+    n_local_p3 = mp.count("REPEATED_TOOL_REMINDER_TEXT")
+    ok_r3 = (n_up_fuse >= 1) and (n_up_limit >= 1) and (n_local_p3 == 0)
+    results.append((
+        "退役补丁3 上游已覆盖", ok_r3,
+        f"上游熔断函数 {n_up_fuse} 处 / 强制回复裁剪 {n_up_limit} 处；本地残留 {n_local_p3} 处",
+    ))
 
-    # ---- 补丁 3 ----
-    ok_mp = ("REPEATED_TOOL_REMINDER_TEXT" in mp) and ("def build_repeated_tool_reminders" in mp)
-    results.append(("补丁3/提醒文本 mode_policy.py", ok_mp,
-                    "REPEATED_TOOL_REMINDER_TEXT + build_repeated_tool_reminders" + ("" if ok_mp else " 缺失")))
-
-    ok_rt = ("_last_tool_signature" in rt) and ("def _record_repeated_tool_call" in rt) \
-        and ('_reset_repeated_tool_count("stop_state")' in rt)
-    results.append(("补丁3/计数器 runtime.py", ok_rt,
-                    "签名计数器 + stop_state 重置" + ("" if ok_rt else " 缺失")))
-
-    ok_re = ("build_repeated_tool_reminders" in re_) and ("_record_repeated_tool_call" in re_) \
-        and ("invocation.arguments" in re_)
-    results.append(("补丁3/接线 reasoning_engine.py", ok_re,
-                    "导入+登记调用（arguments 字段）" + ("" if ok_re else " 缺失")))
-
-    # ---- 补丁 6：表情复读修复（与补丁 1/2 同一个 reply_supplement.py）----
-    n_dedup = rs.count("bot_emoji_hashes")
-    n_method = rs.count("_unique_emoji_entries")
-    ok6 = (n_dedup >= 4) and (n_method >= 2)
-    results.append(("补丁6 表情复读修复", ok6,
-                    f"`bot_emoji_hashes` {n_dedup} 处（≥4），`_unique_emoji_entries` {n_method} 处（≥2）"
+    # ---- 补丁 6：表情清单去重（1.4.10 适配版：只做同图去重）----
+    n_dedup = rs.count("_unique_emoji_entries")
+    n_p6 = rs.count("MaiKnock 宿主补丁 6")
+    ok6 = (n_dedup >= 2) and (n_p6 >= 1)
+    results.append(("补丁6 表情清单去重", ok6,
+                    f"`_unique_emoji_entries` {n_dedup} 处，补丁标记 {n_p6} 处"
                     + ("" if ok6 else "（reply_supplement.py）")))
 
-    # ---- 补丁 4：表情检索语义匹配（src/plugin_runtime/capabilities/data.py）----
+    # ---- 退役补丁 4：上游原生语义匹配 ----
     src_dir = base.parent  # .../src
     data_py = src_dir / PATCH4_REL
     if data_py.is_file():
         dp = read(data_py)
         n_sem = dp.count("match_emoji_description")
         n_fb = dp.count("get_emoji_for_emotion")
-        ok4 = (n_sem >= 1) and (n_fb >= 1)
-        results.append(("补丁4 表情检索语义匹配", ok4,
-                        f"`match_emoji_description` {n_sem} 处，`get_emoji_for_emotion` 回退 {n_fb} 处"
-                        + ("" if ok4 else "（capabilities/data.py）")))
+        ok_r4 = (n_sem >= 1) and (n_fb >= 1)
+        results.append(("退役补丁4 上游已覆盖", ok_r4,
+                        f"上游 `match_emoji_description` {n_sem} 处，编辑距离回退 {n_fb} 处"
+                        + ("" if ok_r4 else "（capabilities/data.py）")))
     else:
-        results.append(("补丁4 表情检索语义匹配", False,
-                        f"未找到 {data_py}（非致命：这是检索质量补丁，不影响消息投递）"))
+        results.append(("退役补丁4 上游已覆盖", False,
+                        f"未找到 {data_py}"))
 
     # ---- 补丁 5：跨流记忆剧情事实写回（共用 src_dir）----
     for rel, marker in zip(PATCH5_RELS, PATCH5_MARKERS):
@@ -177,6 +185,22 @@ def main() -> int:
         ok5 = marker in text
         results.append(("补丁5 " + rel.name, ok5,
                         f"锚点 `{marker[:24]}` " + ("命中" if ok5 else "缺失")))
+
+    # ---- 补丁 5 附项：群聊回复模板角色扮演专属化 ----
+    rg_rel = Path("_resources") / "prompts" / "zh-CN" / "main" / "reply" / "group" / "reply_group.prompt"
+    rmr_rel = (Path("_resources") / "prompts" / "zh-CN" / "main" / "reply" / "mai_replier" / "group"
+               / "reply_group_mai_replier.prompt")
+    rp_text = read(src_dir / rg_rel) if (src_dir / rg_rel).is_file() else ""
+    rmr_text = read(src_dir / rmr_rel) if (src_dir / rmr_rel).is_file() else ""
+    old_scene = ("你正在群里聊天" in rp_text) or ("你正在群里聊天" in rmr_text)
+    new_scene = ("下面是这段角色扮演对话的内容" in rp_text) and ("下面是这段角色扮演对话的内容" in rmr_text)
+    role_rule = ("始终以 {bot_name} 的角色身份发言" in rp_text) and ("始终以 {bot_name} 的角色身份发言" in rmr_text)
+    ok_appendix = (not old_scene) and new_scene and role_rule
+    results.append((
+        "补丁5 附项 群聊模板角色扮演专属", ok_appendix,
+        "旧群聊文案清零 / 新场景文案 2 处 / 角色身份约束 2 处"
+        + ("" if ok_appendix else "（reply_group*.prompt）"),
+    ))
 
     # ---- 注入符基线：官方若增删占位符，这里报警 ----
     drift: list[str] = []
@@ -196,7 +220,7 @@ def main() -> int:
             drift.append(f"{rel.name}: " + "; ".join(parts))
     results.append((
         "注入符基线未漂移", not drift,
-        "3 个 prompt 的占位符与 1.4.9 基线一致" if not drift
+        "3 个 prompt 的占位符与基线一致" if not drift
         else "官方模板已变更，请核对补丁锚点 → " + " | ".join(drift),
     ))
 
@@ -250,7 +274,7 @@ def main() -> int:
         print(f"{name:<26} {mark}  {note}")
     print("-" * 60)
     if all_ok:
-        print("结论: 全部通过。请重启 MaiBot 使补丁生效。")
+        print(f"结论: 全部通过（{len(results)} 项）。请重启 MaiBot 使补丁生效。")
         return 0
     print("结论: 有缺失项。请对照 host_patches/patches/ 下的对应补丁文档检查。")
     return 1

@@ -329,8 +329,20 @@ class ChatroomApiMixin:
 
     @API("shell_errors", description="读取最近仍在复现的上游故障摘要", version="1")
     async def shell_errors(self, limit: int = 200) -> Dict[str, Any]:
-        """读取最近 15 分钟有复现的聚合故障；旧摘要由 TTL 自动清理。"""
-        return {"errors": await self._svc_call("_chatroom_errors", limit=limit)}
+        """读取最近 15 分钟有复现的聚合故障；旧摘要由 TTL 自动清理。
+
+        ★ 2026-12-09：**顺带带回「最近一次生图失败」的提示**（``media_notice``）——
+        页面每 8 秒就有一次 ``errors`` 轮询 ⇒ 不额外加请求，页面就能把
+        「生图失败」写进聊天窗口顶部通知栏（以前只有插件日志里看得见）。
+        """
+        svc = self._svc()
+        errors = await self._svc_call("_chatroom_errors", limit=limit)
+        try:
+            notice = await svc.shell_media_notice()
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[聊天室][媒体开关] 读生图失败提示出错：%r", exc)
+            notice = {"notice": None}
+        return {"errors": errors, "media_notice": (notice or {}).get("notice")}
 
     @API("shell_private_threads", description="读取私聊线程列表（懒加载）", version="1")
     async def shell_private_threads(self) -> Dict[str, Any]:

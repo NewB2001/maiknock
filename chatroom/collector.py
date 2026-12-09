@@ -405,6 +405,10 @@ class ReplyCollector:
         #: 文本一收下就停读 ⇒ 语音被漏采，直到下一条消息触发重读才补上（还因
         #: 300s 同文窗过期变成重复气泡，2026-12-01 实测）。见 poll() 门槛。
         self._voice_pending: Dict[str, tuple] = {}
+        #: ★ 2026-12-09：**本轮 poll 里「她自己开口了」的会话**（新写进账本的那些）。
+        #: 插件回读循环 poll 完就取走（``take_reply_sessions``）⇒ 立即关阀 + 闭锁，
+        #: 不等 2 秒一轮的 sweep（宿主静默判定就是在这个窗口里放行新一轮的）。
+        self._reply_sessions: set = set()
 
     def _bot_member_ids(self) -> List[str]:
         """这个 Bot 在账本里的所有 member_id（名义 id 可能不是 bot_<bot_id>，要反查）。"""
@@ -419,6 +423,14 @@ class ReplyCollector:
     def set_sessions(self, sessions: Dict[str, str]) -> None:
         """更新要采的群流（房间会增删 ⇒ 要能变）。"""
         self._sessions = dict(sessions or {})
+
+    def take_reply_sessions(self) -> set:
+        """★ 2026-12-09：取走「自上次调用以来，她自己开口了」的 session_id 集合。
+
+        取走即清空 —— 插件回读循环拿到后立即关阀 + 闭锁（见 ``TalkValve.close_now``）。
+        """
+        out, self._reply_sessions = self._reply_sessions, set()
+        return out
 
     async def _fetch(self, session_id: str) -> List[Dict[str, Any]]:
         """读一条群流的最近消息（**直连能力**，绕开 SDK 那层不带 hours 的封装）。
@@ -1197,6 +1209,9 @@ class ReplyCollector:
                 if written:
                     collected += 1
                     self._collected += 1
+                    # ★ 2026-12-09：记下「这条流上她自己开口了」⇒ 插件回读循环
+                    #   poll 完立刻关阀 + 闭锁（不等 sweep 的 2 秒节奏）。
+                    self._reply_sessions.add(session_id)
                     self._log.info(
                         "[聊天室] 收到回复（Bot %s）：%s", self._bot_id[:12], text[:40]
                     )

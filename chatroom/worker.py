@@ -500,8 +500,16 @@ class DeliveryWorker:
             if not await self._deliver_see_before_line(str(task.get("room_id") or "")):
                 return 0
         # ⚠️ 走到这里的「只进流不接话」的单只剩一种：**有台词单在途**的先看单
-        #   （静默者的已经在上面走三道闸递了）。它由后台 sweep 保证阀门开着
-        #   （本 Bot 有台词单在途 ⇒ 开），这里**一条阀门指令都不发**。
+        #   （静默者的已经在上面走三道闸递了）。它原来**一条阀门指令都不发**，
+        #   靠后台 sweep 保证阀门开着（本 Bot 有台词单在途 ⇒ 开）。
+        # ★ 2026-12-09：阀门多了「闭锁」（她本轮一开始 / 一开口就关阀并锁住，
+        #   sweep 不再因为在途投递重开）⇒ 这里**必须显式开阀**，否则这条先看单
+        #   会被宿主「静默接收」吞掉（看了等于没看）。
+        #   ⚠️ 只对**先看单**开阀：旁白单（既不是先看单也没有 turn_id）照旧不开
+        #   （拍板：旁白只推进剧情、不引发接话）。
+        if is_see and not is_line:
+            if not await self._open_valve_for_line(raw_group_id):
+                return 0
         if not await self._send_one(self._strip_mentions_if_silent(task)):
             return 0
         if is_see:

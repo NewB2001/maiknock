@@ -1004,6 +1004,16 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         if self._chatroom_collector_task is not None:
             self._chatroom_collector_task.cancel()
             self._chatroom_collector_task = None
+        if getattr(self, "_chatroom_private_guard_task", None) is not None:
+            self._chatroom_private_guard_task.cancel()
+            self._chatroom_private_guard_task = None
+        # ★ 2026-12-09：还没跑完的「立即关阀」任务也收掉（否则热重载后成孤儿任务）
+        for _t in list(getattr(self, "_chatroom_valve_close_tasks", None) or ()):
+            try:
+                _t.cancel()
+            except Exception:  # noqa: BLE001
+                pass
+        self._chatroom_valve_close_tasks = set()
         if self._chatroom_worker is not None:
             try:
                 await self._chatroom_worker.stop()
@@ -1422,6 +1432,146 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         self._chatroom_collector = collector
         self._chatroom_collector_task = asyncio.create_task(self._chatroom_collector_loop())
         logger.info("[MaiKnock][聊天室] 回读已启动（Bot %s）", self._chatroom_bot_id[:12])
+        # ★ 2026-12-09（用户拍板 · C 档）：私聊「未应答」兜底巡检。
+        # 对方发来消息、模型却用无参数 wait{} 把本轮结束 ⇒ 宿主判 wait:end
+        # ⇒ 本轮彻底没有回复。插件自己盯，超时未答就调宿主给插件的官方能力
+        # ``maisaka.proactive.trigger`` 强制再派一轮。**只管私聊**，群聊一行不碰。
+        self._chatroom_private_guard_task = asyncio.create_task(
+            self._chatroom_private_guard_loop()
+        )
+        logger.info("[MaiKnock][聊天室] 私聊未应答兜底已启动")
+
+    async def _chatroom_private_guard_loop(self) -> None:
+        """★ 2026-12-09：私聊「未应答」兜底巡检（插件侧 C 档）。
+
+        对方在私聊里发来消息、模型却用**无参数** ``wait{}`` 把本轮结束 ⇒ 宿主判
+        ``wait:end`` ⇒ 本轮彻底没有回复（2026-12-09 06:12 / 07:07 各复现一次）。
+        插件自己盯「对方最后一条消息有没有被回应」，超时未答就调宿主给插件的
+        官方能力 ``maisaka.proactive.trigger`` 强制再派一轮。
+
+        ⚠️ **只管私聊**：群聊（虚拟群流）的沉默是设计内的「不多嘴」，一行不碰。
+        ⚠️ **不是 100% 硬保证**：宿主在 ``enqueue_proactive_task`` 里写了
+           「自行决定是否回复」，模型仍可能再选 wait。详见 ``privateguard.py``。
+        """
+        guard = getattr(mk_chatroom, "privateguard", None) if mk_chatroom is not None else None
+        if guard is None:
+            logger.warning("[MaiKnock][聊天室] privateguard 不可用，私聊未应答兜底不启动")
+            return
+
+        records: Dict[str, Any] = {}
+
+        async def _fetch(**kwargs):
+            return await self.ctx.call_capability("message.get_recent", **kwargs)
+
+        async def _trigger(**kwargs):
+            return await self.ctx.maisaka.proactive.trigger(**kwargs)
+
+        while True:
+            try:
+                await asyncio.sleep(guard.POLL_SECONDS)
+            except asyncio.CancelledError:
+                return
+            # ⚠️⚠️ **组件调用进行中 ⇒ 跳过这一轮** —— 与回读循环同一纪律：
+            #    巡检要发「插件→宿主」的 RPC，与宿主→插件的组件调用抢同一条 IPC 通道，
+            #    重叠会死锁（实测：页面所有查询超时 + Runner 健康检查失败）。
+            if getattr(self, "_chatroom_api_busy", 0) > 0:
+                continue
+            sids = list(getattr(self, "_chatroom_private_session_ids", []) or [])
+            if not sids:
+                continue
+            now = time.time()
+            for sid in sids:
+                # ⚠️⚠️ **本轮巡检自己也要置忙**（★ 2026-12-09 用户拍板）：
+                #    上面那次检查只保证「巡检开始时没有组件调用在飞」，但
+                #    ``guard_once`` 里的 ``message.get_recent`` / ``maisaka.proactive.trigger``
+                #    本身就是**插件→宿主的 RPC** —— 不置忙的话：
+                #    ① 回读循环与投递循环会在同一时刻抢同一条 IPC 通道（重叠会死锁）；
+                #    ② 宿主→插件的组件调用（api.py 那层）也看不到「有 RPC 在飞」。
+                #    ⇒ 与 ``chatroom/api.py`` 同一写法：**逐条**先看有没有别人在飞、
+                #    再自己 +1，finally 里 -1（取消/异常都要减干净，否则永久置忙）。
+                if int(getattr(self, "_chatroom_api_busy", 0) or 0) > 0:
+                    continue
+                self._chatroom_api_busy = int(getattr(self, "_chatroom_api_busy", 0) or 0) + 1
+                try:
+                    new_record = await guard.guard_once(
+                        _fetch, _trigger, sid, records.get(sid), now,
+                    )
+                except asyncio.CancelledError:
+                    return
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(
+                        "[MaiKnock][聊天室] 未应答巡检异常（session=%s）：%r",
+                        str(sid)[:12], exc,
+                    )
+                    continue
+                finally:
+                    self._chatroom_api_busy = max(
+                        0, int(getattr(self, "_chatroom_api_busy", 0) or 0) - 1
+                    )
+                if new_record is None:
+                    records.pop(sid, None)
+                else:
+                    records[sid] = new_record
+
+    def _chatroom_close_valve_soon(self, session_id: str, *, reason: str) -> None:
+        """★ 2026-12-09：把「立即关阀 + 闭锁」丢给后台任务（**不在钩子里发 RPC**）。
+
+        为什么不在钩子里直接 await：planner 钩子是宿主→插件的**同步阻塞**调用，
+        在里面回发 ``frequency.set_adjust`` 会与宿主抢同一条 IPC 通道 ⇒ 死锁风险。
+        关阀晚几十毫秒无妨（宿主静默判定的窗口是秒级），所以丢给后台任务。
+
+        只管聊天室的**虚拟群流**（``_chatroom_session_ids`` 读缓存，不读账本）；
+        私聊流不在阀门管辖内，一行不碰。
+        """
+        valve = getattr(self, "_chatroom_valve", None)
+        sid = str(session_id or "")
+        if valve is None or not sid:
+            return
+        try:
+            if sid not in set(self._chatroom_session_ids()):
+                return
+        except Exception:  # noqa: BLE001
+            return
+        # 已经关着且锁着 ⇒ 不必再发 RPC（一轮里 planner 可能回调多次）
+        try:
+            if valve.is_hold_closed(sid) and valve.known_sessions().get(sid) is False:
+                return
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            task = asyncio.create_task(self._chatroom_close_valve_now(sid, reason=reason))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[聊天室] 排立即关阀任务失败（session=%s）：%r", sid[:12], exc)
+            return
+        tasks = getattr(self, "_chatroom_valve_close_tasks", None)
+        if tasks is None:
+            tasks = set()
+            self._chatroom_valve_close_tasks = tasks
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
+
+    async def _chatroom_close_valve_now(self, session_id: str, *, reason: str) -> None:
+        """★ 2026-12-09：真正下发「立即关阀 + 闭锁」（与回读/巡检同一套置忙纪律）。"""
+        valve = getattr(self, "_chatroom_valve", None)
+        if valve is None:
+            return
+        # 宿主→插件的组件调用在飞时不要抢 IPC 通道；最多等 2 秒，
+        # 一直有调用在飞就放弃这一次（sweep 仍会兜底关阀，不会漏）。
+        for _ in range(20):
+            if int(getattr(self, "_chatroom_api_busy", 0) or 0) == 0:
+                break
+            try:
+                await asyncio.sleep(0.1)
+            except asyncio.CancelledError:
+                return
+        else:
+            return
+        try:
+            await valve.close_now(session_id, hold=True, reason=reason)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[聊天室] 立即关阀失败（session=%s）：%r", session_id[:12], exc)
 
     async def _chatroom_collector_loop(self) -> None:
         """定期回读自己群流里的新回复。"""
@@ -1443,13 +1593,39 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 sessions = await self._chatroom_room_sessions_async()
                 collector.set_sessions(sessions)
                 await collector.poll()
+                valve = self._chatroom_valve
+                # ★ 2026-12-09（用户拍板 · 第二道）：**她一开口就立即关阀**。
+                #   回读刚把她的话写进账本 ⇒ 立刻把阀门拧到 0 并置闭锁，
+                #   不等下面 2 秒一轮的 sweep、不看开阀租约。
+                #   （第一道在 planner 钩子里：本轮一开始就关 —— 那一道才拦得住
+                #    「她刚说完话、宿主 0.017 秒后就放行新一轮」这种。）
+                replied = collector.take_reply_sessions()
+                if valve is not None:
+                    # ⚠️⚠️ **只关「虚拟群流」的阀**（2026-12-09 修正）：
+                    #    回读同时收**私聊流**的回复（私聊线程也走同一个 collector）
+                    #    ⇒ 不加这道过滤的话，私聊流也会被 `close_now` 拧到 0
+                    #    （实测日志：09:16:34「已调整聊天 de0fa1c1… 的说话频率为 0.0」）。
+                    #    阀门的设计口径是「私聊流不在管辖内」（见 talkvalve 模块说明），
+                    #    私聊也不受频率门控（宿主 private/scheduling.py：不设概率门控）
+                    #    ⇒ 关它没有任何收益，只会留下越界状态与误报日志。
+                    room_sids = set(self._chatroom_session_ids())
+                    for sid in replied:
+                        if str(sid) not in room_sids:
+                            continue
+                        try:
+                            await valve.close_now(str(sid), hold=True, reason="collector")
+                        except Exception as exc:  # noqa: BLE001
+                            logger.warning(
+                                "[聊天室] 开口即关阀失败（session=%s）：%r", str(sid)[:12], exc
+                            )
                 # ⚠️ **阀门收口**（㉚）：聊天室管的全部会话里，没有在途台词投递的 ⇒ 关阀
                 #    （查看频率回 0，自说自话不再触发）。必须传**全集**——否则插件重载后
                 #    阀门不知道有哪些会话，宿主侧乘数停在默认 1.0，自言自语关不掉。
                 #    旁白单/私聊单不算在途（见 ledger.inflight_valve_groups）；
                 #    私聊流不在房间会话全集里 ⇒ 天然不受阀门管。
                 #    跟回读共用同一段 api_busy 保护，不会与宿主→插件的调用抢通道。
-                valve = self._chatroom_valve
+                #    ★ 2026-12-09：被「闭锁」的会话即使账本里还有在途投递也一律按关处理
+                #    （见 TalkValve.sweep）——闭锁只由 worker 递下一条单时的显式开阀解除。
                 if valve is not None and self._chatroom_ledger is not None and self._chatroom_bot_id:
                     try:
                         groups = await self._chatroom_ledger.run(
@@ -4292,6 +4468,16 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             getattr(self, "_chatroom_private_session_ids", []) or []
         )
         chatroom_stream = bool(session_id and session_id in chatroom_sessions)
+        # ---------- ★ 2026-12-09 群聊「一幕只说一次」：本轮一开始就关阀 ----------
+        # 根因（2026-12-09 08:27 实测）：宿主自己的「静默查看判定」按当前查看频率采样，
+        # 阀门开着就是 1.0 ⇒ 她刚说完话，宿主 0.017 秒后就放行新的一轮 ⇒ 多嘴一次。
+        # 等回读入账（实测晚 7 秒）或等 2 秒一轮的 sweep 都来不及，
+        # ⇒ planner 一开始（她正在组织这句话）就把阀门关上并**置闭锁**：
+        #    sweep 不许因为「投递在途」把它重新打开，只有 worker 递下一条单时显式开阀才解除。
+        # ⚠️ 钩子是宿主→插件的同步调用，**不在这里发 RPC**（会抢同一条 IPC 通道）
+        #    ⇒ 丢给后台任务；只管聊天室的虚拟群流，私聊流不在阀门管辖内。
+        if session_id:
+            self._chatroom_close_valve_soon(session_id, reason="planner")
         filtered_tools: Optional[List[Any]] = None
         tool_defs = kwargs.get("tool_definitions")
         if isinstance(tool_defs, list):
@@ -4397,6 +4583,29 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             )
         # 剧情提示词（0.2.3）+「查不到就编」防循环说明（2026-11-30），共用注入器
         final_items = self._f2_inject_memory_guidance(final_items, state, session_id)
+
+        # ---------- ★ 2026-12-09 私聊「必须回应」提示（用户拍板 · B 档）----------
+        # 私聊里模型偶尔会选**无参数** wait{} 结束本轮 ⇒ 宿主判 wait:end
+        # ⇒ CycleEnd("planner_no_tool_end") ⇒ **本轮彻底没有回复**
+        # （2026-12-09 06:12 / 07:07 各复现一次）。
+        # 插件早已把 wait/schedule 从工具目录里摘掉，但 wait **压根不在工具声明里**、
+        # 宿主照样拦截执行 ⇒ 摘了没用（07:07 那轮日志里明明有「已摘除 wait / schedule」）。
+        # ⚠️ 必须放在**所有 inject_declaration 之后** —— 那个注入器会 strip 掉全部带
+        #    魔数前缀的 item；这里用 build_declaration_item 直接追加，不走它。
+        if mk_chatroom is not None and session_id in (
+            getattr(self, "_chatroom_private_session_ids", []) or []
+        ):
+            try:
+                final_items = [
+                    *final_items,
+                    mk_decl.build_declaration_item(
+                        mk_chatroom.privateguard.PRIVATE_MUST_REPLY_TEXT,
+                        item_id="maiknock-private-must-reply",
+                        timestamp=self._f2_now_iso(),
+                    ),
+                ]
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[MaiKnock][聊天室] 私聊必须回应提示注入失败：%r", exc)
 
         new_kwargs = dict(kwargs)
         new_kwargs["items"] = final_items
@@ -5103,6 +5312,52 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             logger.warning("[MaiKnock][媒体开关] 起生图任务失败：%r", exc)
         return {"action": "continue"}
 
+    async def _chatroom_push_media_notice(
+        self, raw: str, *, session_id: str = "", scope: str = ""
+    ) -> None:
+        """★ 2026-12-09：把「媒体（生图）失败」写进**共享账本** ⇒ 页面顶部通知栏。
+
+        ⚠️ 写账本必须走 ``ledger.run``（专属单线程池）—— 事件循环里不能同步读 SQLite。
+        ⚠️ 作用域：私聊线程还是虚拟群房间 ⇒ 页面写到对应那个聊天窗口的顶部通知栏。
+        ⚠️ 账本是**两台实例共用**的一份 ⇒ 哪个实例失败、哪个实例开页面都看得到。
+
+        ⚠️ ``raw`` 是**下游返回的失败原文**（或"发图失败：…"这类已带前缀的说明），
+        插件自己排版成两段：
+        ① ``text``   = 通知栏里那一行（**精简版**——栏里放不下长文本，会被省略号切掉）
+        ② ``detail`` = 完整说明（页面挂在 ``title`` 上，鼠标悬停才看得到）
+        """
+        ledger = getattr(self, "_chatroom_ledger", None)
+        mod = getattr(mk_chatroom, "medianotice", None) if mk_chatroom is not None else None
+        if ledger is None or mod is None or not str(raw or "").strip():
+            return
+        if not scope:
+            private_sids = set(getattr(self, "_chatroom_private_session_ids", []) or [])
+            scope = (
+                mod.SCOPE_PRIVATE if str(session_id) in private_sids else mod.SCOPE_ROOM
+            )
+        notice = mod.build_notice(
+            mod.describe_image_failure_brief(raw),
+            scope=scope,
+            session_id=session_id,
+            bot_id=str(getattr(self, "_chatroom_bot_id", "") or ""),
+            detail=mod.describe_image_failure(raw),
+        )
+        try:
+            await ledger.run(ledger.set_meta, mod.META_KEY, mod.dumps(notice))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MaiKnock][媒体开关] 写生图失败提示出错：%r", exc)
+
+    async def _chatroom_clear_media_notice(self) -> None:
+        """生图成功 ⇒ 把上一条失败提示清掉（页面别再挂陈旧的红字）。"""
+        ledger = getattr(self, "_chatroom_ledger", None)
+        mod = getattr(mk_chatroom, "medianotice", None) if mk_chatroom is not None else None
+        if ledger is None or mod is None:
+            return
+        try:
+            await ledger.run(ledger.set_meta, mod.META_KEY, "")
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MaiKnock][媒体开关] 清除生图失败提示出错：%r", exc)
+
     async def _chatroom_send_image(self, session_id: str, prompt: str) -> None:
         """调绘卷插件生成图片，再**单独发一条**图片消息。
 
@@ -5124,13 +5379,30 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             )
         except Exception as exc:  # noqa: BLE001
             logger.warning("[MaiKnock][媒体开关] 调生图接口失败：%r", exc)
+            await self._chatroom_push_media_notice(
+                f"接口调用失败：{exc!r}",
+                session_id=session_id,
+            )
             return
         payload = _unwrap_api_result(result)
         if not isinstance(payload, dict) or not payload.get("success"):
+            err_text = str((payload or {}).get("error") or payload or "")[:300]
             logger.warning("[MaiKnock][媒体开关] 生图失败：%s", str(payload)[:200])
+            # ★ 2026-12-09：**把失败说给用户听**（聊天窗口顶部通知栏）。
+            #   下游生图插件（绘卷）失败时它会**取消整次生图** ⇒ 聊天窗口里
+            #   什么都没发生（实测 09:16：开关是开的、钩子也触发了，只有日志里
+            #   看得到「提示词优化超时」）⇒ 用户完全不知道出了事。
+            await self._chatroom_push_media_notice(
+                err_text,
+                session_id=session_id,
+            )
             return
         image_base64 = str(payload.get("image_base64") or "")
         if not image_base64:
+            await self._chatroom_push_media_notice(
+                str((payload or {}).get("error") or "下游生图插件没返回图片内容"),
+                session_id=session_id,
+            )
             return
         # ⚠️ 2026-12-09 源头预防（不是事后补救）：
         #    宿主全仓只有三处会识图 —— ①入站消息 ②**同步进 Maisaka 历史的已发送消息**
@@ -5170,6 +5442,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                     sync_to_maisaka_history=True,
                     maisaka_source_kind="guided_reply",
                 )
+                await self._chatroom_clear_media_notice()
                 return
             except Exception as exc:  # noqa: BLE001
                 last_exc = exc
@@ -5185,10 +5458,15 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 sync_to_maisaka_history=True,
                 maisaka_source_kind="guided_reply",
             )
+            await self._chatroom_clear_media_notice()
         except Exception as exc2:  # noqa: BLE001
             logger.warning(
                 "[MaiKnock][媒体开关] 兜底发图也失败（最后一次 hybrid 错误：%r）：%r",
                 last_exc, exc2,
+            )
+            await self._chatroom_push_media_notice(
+                f"发图失败：图片已生成但发送失败：{exc2!r}",
+                session_id=session_id,
             )
 
     @HookHandler(

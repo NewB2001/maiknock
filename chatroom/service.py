@@ -49,6 +49,7 @@ from .mock_data import (
     parse_media_triggers,
 )
 from . import botavatar
+from . import medianotice as medianotice_mod
 from . import warmup as warmup_mod
 from .errorscan import describe_report
 from .hostinfo import bot_working_dir, default_ledger_path, read_bot_config, read_bots
@@ -868,10 +869,18 @@ class ChatroomService:
                 "session_id": sid,
             }
             # ★ 2026-12-06：预热运行实例 + 立刻关阀核实（失败只记日志，不影响建流结果）
+            # ★ 2026-12-09：私聊流换用**不带「暂不发言」**的文案（见 warmup.py 的
+            #   WARMUP_TEXT_PRIVATE）—— 那条指令长期挂在私聊上下文里会诱发模型选
+            #   无参数 wait 结束本轮，导致对方发来消息却没有回复。群聊文案不动。
+            is_private = str(args.get("chat_type") or "") == "private"
             try:
                 warm = await warmup_mod.warm_stream(
                     _cap_call, sid,
                     already_warmed=sid in self._warmed_sessions(),
+                    text=(
+                        warmup_mod.WARMUP_TEXT_PRIVATE if is_private
+                        else warmup_mod.WARMUP_TEXT
+                    ),
                     log=_log,
                 )
             except Exception as exc:  # noqa: BLE001
@@ -2954,6 +2963,25 @@ class ChatroomService:
                 "voice_on": bool(rec.get("voice_on")),
             })
         return {"ok": True, "prefs": out}
+
+    async def shell_media_notice(self) -> Dict[str, Any]:
+        """最近一次「生图失败」的提示（**聊天窗口顶部通知栏**用）。
+
+        ★ 2026-12-09：私聊里「图片」开关开着却没出图，而失败发生在**下游生图插件**
+        （提示词优化超时 ⇒ 它取消整次生图）⇒ 聊天窗口里什么都没发生，用户只能翻日志。
+        ⇒ 插件把失败写进共享账本（meta 表），页面每 8 秒的 ``errors`` 轮询顺带取回。
+
+        ⚠️ **只读**：不重试、不降级、不替下游插件做决定（那是用户自己调配置的事）。
+        """
+        ledger = self._ledger()
+        if ledger is None:
+            return {"ok": False, "notice": None}
+        try:
+            raw = await ledger.run(ledger.get_meta, medianotice_mod.META_KEY)
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[聊天室][媒体开关] 读生图失败提示出错：%r", exc)
+            return {"ok": False, "notice": None}
+        return {"ok": True, "notice": medianotice_mod.loads(raw)}
 
     async def shell_set_media_pref(
         self, scope_id: str, bot_id: str,

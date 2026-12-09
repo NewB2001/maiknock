@@ -1553,9 +1553,13 @@
     overflow: hidden;
   }
 
-  /* 2026-12-08：锁住消息窗最小高度 —— 切房间时标签式/输入框式互换会造成
-     聊天窗高度跳变（实测 505↔562px），固定高度后聊天区不再抖。 */
-  #composer, #composer-private { min-height: 200px; }
+  /* 2026-12-09：消息窗**固定**高度 —— 光锁 min-height 不够：带图片附件时
+     内容会把消息窗顶到 267px，切到空会话又缩回 200px ⇒ 聊天窗跳 67px。
+     改成定高 + 内部台词区/文本框自己滚，附件条和底部操作栏不撑高窗口。 */
+  #composer, #composer-private { height: 240px; min-height: 0; }
+  #composer > .script-rows, #composer-private > .script-rows { flex: 1 1 auto; min-height: 0; }
+  #composer > .script-big, #composer-private > .script-big { flex: 1 1 auto; min-height: 0 !important; }
+  #composer > .composer-foot, #composer-private > .composer-foot { flex: 0 0 auto; }
 
   .composer-head {
     display: flex;
@@ -2731,6 +2735,12 @@
     justify-content: center;
     gap: 2px;
   }
+  /* 2026-12-09：「已锁定 / 回复中 / 不可用」同一层横排，不再上下叠 */
+  #private-peers .peer-actions-stack .peer-status-badges {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
   #private-peers .peer-actions-stack .peer-media-btns {
     display: flex;
     align-items: center;
@@ -2795,6 +2805,38 @@
     font-size: 14px; padding: 5px 7px;
   }
   #sfx-toggle:hover { color: var(--primary); border-color: var(--primary); }
+
+  /* 2026-12-09：窄屏 media query 里的 `height:auto !important` 会把固定高度顶掉，
+     这里用更高优先级压住 —— 消息窗高度恒定，聊天区才不会因附件条出现/消失而跳。 */
+  .main > #composer, .main > #composer-private { height: 240px !important; min-height: 0 !important; }
+
+  /* 2026-12-09：消息窗展开/收起 —— 开关在操作栏最右；收起时只留这条窄栏 */
+  .composer-toggle {
+    margin-left: auto; flex: 0 0 auto;
+    font-size: 24px !important; line-height: 1 !important;
+    font-weight: 900 !important;
+    padding: 2px 10px !important; min-width: 34px;
+  }
+  /* 2026-12-09：文本栏与底部操作栏无缝贴合（原来 .composer 的 10px gap 把两截分开） */
+  #composer.is-single-role { gap: 0; }
+  #composer .composer-foot #speaker-checks-wrap { margin-left: 0; }  /* auto 边距让给收起按钮 */
+  .main > #composer.is-collapsed, .main > #composer-private.is-collapsed {
+    height: 44px !important; min-height: 0 !important;
+  }
+  .composer.is-collapsed > .script-rows,
+  .composer.is-collapsed > .script-big,
+  .composer.is-collapsed > .attach-strip { display: none !important; }
+  .composer.is-collapsed > .composer-foot > :not(.composer-toggle) { display: none !important; }
+  /* 2026-12-09：群聊操作栏顺序 —— 图片跟注入旁白在左，接话框其次，展开按钮最右。
+     原来展开按钮没设 order（默认 0），被 order:1/2 的图片和接话框挤到中间。 */
+  /* 接话框吃掉左侧空白靠右，展开按钮紧跟其后（order:3）自然成为最右 */
+  #composer .composer-foot .composer-toggle { order: 3; margin-left: 0; }
+  #composer .composer-foot #speaker-checks-wrap { order: 2; margin-left: auto; }
+  #composer .composer-foot #attach-images-group { order: 1; margin-left: 0; }
+  /* 主网格第二行原本有 20% 下限 ⇒ 收起后底下会空一截，这里改成贴着 44px 窄栏 */
+  .main:has(#composer.is-collapsed), .main:has(#composer-private.is-collapsed) {
+    grid-template-rows: minmax(0, 1fr) 44px !important;
+  }
 </style>
 </head>
 <body class="maibot-page">
@@ -2933,7 +2975,6 @@
           <button class="maibot-button maibot-button-secondary" type="button" id="time-machine-btn" disabled
                   title="用旁白推动剧情，可指定时间。">注入旁白</button>
           <div id="speaker-checks-wrap">
-            <div class="field-title" id="speaker-hint-title">不勾选=随机接话</div>
             <div class="checks" id="speaker-checks"></div>
             <div class="muted" id="turn-hint" style="margin-top:6px"></div>
           </div>
@@ -2948,6 +2989,9 @@
               <circle cx="9" cy="9" r="2"></circle>
             </svg>
           </button>
+          <!-- 2026-12-09：消息窗展开/收起（放在操作栏最右，不悬浮不遮字） -->
+          <button class="maibot-button maibot-button-secondary composer-toggle" type="button"
+                  id="composer-toggle-group" aria-expanded="true" title="收起消息窗，给聊天记录腾地方">⇅</button>
         </div>
       </section>
 
@@ -2977,6 +3021,8 @@
               <circle cx="9" cy="9" r="2"></circle>
             </svg>
           </button>
+          <button class="maibot-button maibot-button-secondary composer-toggle" type="button"
+                  id="composer-toggle-private" aria-expanded="true" title="收起消息窗，给聊天记录腾地方">⇅</button>
           <input type="file" id="attach-input" accept="image/*" multiple hidden>
         </div>
       </section>
@@ -3110,6 +3156,8 @@
     memberPool: [],
     rooms: [],
     replaceTarget: null,
+    // ★ 2026-12-09：最近一次「生图失败」提示的 id（同一条只往顶部通知栏写一次）
+    lastMediaNoticeId: "",
     editingName: null,
     scriptRows: [],
     // 2026-12-08：草稿按会话分桶，避免 A 聊天内容带到 B 聊天
@@ -8560,6 +8608,9 @@
   //    等面板真正可见（ResizeObserver 抓到 0→有高度）再按记忆补位；没有记忆
   //    （刚重建）就贴底，不能停在顶端旧消息（实测症状）。
   var scrollState = {};
+  // 2026-12-09：按会话记住阅读位置 —— 切房间/切私聊对象后回到上次停留处，
+  // 不再无条件贴底（只有上次本来就在底部才继续跟随新消息）。
+  var scrollByConv = {};
 
   // 2026-12-05：折叠/展开的「视觉锚点」——以被点的「折叠此处」按钮所在段的
   // 分隔线为锚，记它距视口顶部的偏移；重绘后把同一分隔线放回同一位置。
@@ -8638,15 +8689,32 @@
     else { box.scrollTop = box.scrollHeight; }
   }
 
-  // 换房间 / 换私聊对象 = 换了一段对话 ⇒ 从底部看起（不沿用上一段的阅读位置）
+  // 换房间 / 换私聊对象：先记住旧会话的阅读位置，再按新会话的记忆恢复。
+  // 2026-12-09 用户拍板：不再无条件贴底 —— 回到上次停留的地方；
+  // 只有上次本来就在底部（或从未访问过）才继续贴底。
   // 返回 true = 确实换了会话（此时不要再用旧内容的滚动位置做快照）
   function resetScrollForConversation(box, convKey) {
     var st = boxScrollState(box);
     if (st.conv === convKey) { return false; }
+    var bkey = scrollKey(box);
+    // 隐藏期间高度为 0，读写 scrollTop 都是假的 ⇒ 别污染记忆
+    if (st.conv && box.clientHeight) {
+      scrollByConv[bkey + "::" + st.conv] = {
+        top: box.scrollTop,
+        atBottom: !userScrollingBack(box)
+      };
+    }
     st.conv = convKey;
-    st.stick = true;
-    st.valid = false;
-    st.top = 0;
+    var mem = scrollByConv[bkey + "::" + convKey];
+    if (mem && !mem.atBottom) {
+      st.top = mem.top;
+      st.stick = false;    // 上次在回看 ⇒ 恢复原位，applyScrollAfterRender 会照此写回
+      st.valid = true;
+    } else {
+      st.stick = true;
+      st.valid = false;
+      st.top = 0;
+    }
     return true;
   }
 
@@ -8948,6 +9016,9 @@
       }
       // 2026-12-08：状态标签 + 生图/生语音 上下叠加（原来并排把名字挤成竖排三行）
       var statusStack = null;
+      // 2026-12-09：状态标签统一放这一层横排容器（已锁定 / 回复中 / 不可用并排）
+      var badgeRow = document.createElement("div");
+      badgeRow.className = "peer-status-badges";
       // 2026-12-04 用户要求：Bot 进了任一房间 ⇒ 私聊行里的「编辑 / 重置数据」入口全部隐藏。
       // 判据与「时光机」隐藏一致（peerInGroup）：群聊共用一条剧情时间，私聊侧再拨会把它拨歪。
       // 退群后重新渲染私聊名单即自动恢复，不用手动开关。
@@ -8960,7 +9031,8 @@
         // 2026-12-08：禁用行也用竖排容器 —— 红标签在上，下面留空占住按钮位
         statusStack = document.createElement("div");
         statusStack.className = "peer-actions-stack";
-        statusStack.appendChild(disabledHint);
+        badgeRow.appendChild(disabledHint);
+        statusStack.appendChild(badgeRow);
         li.appendChild(statusStack);
       } else if (peerInGroup(peer.member_id)) {
         // 2026-12-08：行内「编辑 / 重置数据」已删除 —— 两处功能统一走
@@ -8975,7 +9047,8 @@
         // 竖排容器：状态在上，媒体开关在下（下方 append），名字块因此能占满中间宽度
         statusStack = document.createElement("div");
         statusStack.className = "peer-actions-stack";
-        statusStack.appendChild(locked);
+        badgeRow.appendChild(locked);
+        statusStack.appendChild(badgeRow);
         li.appendChild(statusStack);
       }
       // 2026-12-08：没有状态标签（含禁用行）也建同样的竖排容器，上面放一个不可见的空标签占位，
@@ -8985,7 +9058,8 @@
         statusStack.className = "peer-actions-stack";
         var emptyHint = document.createElement("span");
         emptyHint.className = "peer-lock-hint peer-lock-placeholder";
-        statusStack.appendChild(emptyHint);
+        badgeRow.appendChild(emptyHint);
+        statusStack.appendChild(badgeRow);
         li.appendChild(statusStack);
       }
       // 禁用行没有媒体按钮，但下层按钮位仍要空出来，跟其他行保持同一布局
@@ -8993,7 +9067,7 @@
       if ((unavailable || !state.privateSpeaker) && statusStack) {
         var disabledSpacer = document.createElement("span");
         disabledSpacer.className = "peer-lock-hint peer-lock-placeholder";
-        statusStack.appendChild(disabledSpacer);
+        badgeRow.appendChild(disabledSpacer);
       }
       // 媒体开关（2026-12-08）：私聊窗口也是一条聊天流。
       // ★ 粒度 = 对方 Bot × **当前选中的「我的角色」**（2026-12-08 用户拍板）：
@@ -9042,11 +9116,14 @@
           badge.className = "peer-waiting";
           badge.textContent = "回复中";
           badge.title = "这个 Bot 正在回复，切过去能看到等待时长";
-          // 2026-12-09：放进右侧竖排容器，跟「已锁定」一样落在媒体按钮上面
+          // 2026-12-09：跟「已锁定」放进同一条横排状态容器，并排在媒体按钮上方
           var stack = li.querySelector(":scope > .peer-actions-stack");
-          if (stack) {
-            var ph = stack.querySelector(".peer-lock-placeholder");
+          var badgeRow = stack && stack.querySelector(".peer-status-badges");
+          if (badgeRow) {
+            var ph = badgeRow.querySelector(".peer-lock-placeholder");
             if (ph) { ph.hidden = true; }   // 占位标签给「回复中」让位，不多一层空白
+            badgeRow.appendChild(badge);
+          } else if (stack) {
             var media = stack.querySelector(".peer-media-btns");
             if (media) { stack.insertBefore(badge, media); }
             else { stack.appendChild(badge); }
@@ -9062,7 +9139,8 @@
       } else if (old) {
         old.remove();
         var stack2 = li.querySelector(":scope > .peer-actions-stack");
-        var ph2 = stack2 && stack2.querySelector(".peer-lock-placeholder");
+        var row2 = stack2 && stack2.querySelector(".peer-status-badges");
+        var ph2 = row2 && row2.querySelector(".peer-lock-placeholder");
         if (ph2) { ph2.hidden = false; }
       }
     }
@@ -10518,9 +10596,12 @@
   }
 
   // source: "user"（用户操作提示，如「已经有叫佐助的角色了」）/ "upstream"（旧版上游轮询，现不再写入）
+  //          / "media"（生图失败等媒体错误，2026-12-09）
   // ⚠️ 2026-12-01 起：这里是**纯操作反馈**，上游故障改走标题行小圆点（见 renderErrorNotice）。
   //    且反馈是临时的——4 秒（成功）/ 8 秒（错误）后自动消失，不再挂到下一次操作。
-  function setNotice(box, kind, text, source) {
+  //    ⚠️ 媒体错误（生图失败）**留 30 秒**：它关系到"为什么没出图"，
+  //    用户通常要回头看一眼，8 秒太短（且顶部通知栏会自己收缩）。
+  function setNotice(box, kind, text, source, keepMs) {
     if (!box) { return; }
     box.classList.remove("err", "ok");
     box.classList.add("head-notice", kind);
@@ -10532,7 +10613,7 @@
     box.__clearTimer = setTimeout(function () {
       box.__clearTimer = null;
       clearNotice(box);
-    }, kind === "ok" ? 4000 : 8000);
+    }, keepMs || (kind === "ok" ? 4000 : 8000));
   }
 
   function clearNotice(box) {
@@ -10696,9 +10777,40 @@
       var data = await enqueueQuery("errors");
       state.errors = (data && data.errors) || [];
       renderErrorNotice();
+      // ★ 2026-12-09：顺带取「最近一次生图失败」的提示。
+      //   下游生图插件失败时会**取消整次生图** ⇒ 聊天窗口里什么都没发生，
+      //   用户只能自己翻日志才知道 ⇒ 这里写进**聊天窗口顶部通知栏**。
+      applyMediaNotice(data && data.media_notice);
     } catch (error) {
       /* 轮询失败不打扰用户（可能是插件重载中） */
     }
+  }
+
+  // 生图失败提示 → 聊天窗口顶部通知栏（群聊 / 私聊各一个）。
+  // ⚠️ **同一条只显示一次**（按 id 去重）：提示存在共享账本里，8 秒一轮会反复取到。
+  // ⚠️ 失败发生在哪个作用域就写哪个窗口；若当前看的不是那个窗口，**两个都写**，
+  //    保证用户不管在看群聊还是私聊都能看见（文案里也写明了是私聊还是群聊）。
+  function applyMediaNotice(notice) {
+    if (!notice || !notice.text) { return; }
+    var id = String(notice.id || "");
+    if (!id || id === state.lastMediaNoticeId) { return; }
+    state.lastMediaNoticeId = id;
+    var text = String(notice.text);
+    // ★ 完整说明（**悬停**才看得到）：通知栏只有一行位置，86 个字会被省略号
+    //   切掉，恰恰把「可调大 basic.llm_timeout_seconds」这个可操作提示切没了。
+    var full = String(notice.detail || notice.text);
+    var isPrivate = String(notice.scope || "") === "private";
+    var boxes = isPrivate
+      ? [$("private-script-error"), $("script-error")]
+      : [$("script-error"), $("private-script-error")];
+    boxes.forEach(function (box) {
+      if (!box) { return; }
+      // 已经显示过同一条（另一个窗口也写了）就不重复写
+      if (box.dataset && box.dataset.noticeSource === "media" && box.title === full) { return; }
+      setNotice(box, "err", text, "media", 30000);
+      // setNotice 把 title 设成了 text ⇒ 这里换成完整说明（悬停可见）
+      if (full !== text) { box.title = full; }
+    });
   }
 
   // 轮询 Bot 可用性 + 资料（2026-11-28/30）：恢复后可自动解禁，改名/换头像也自动跟上。
@@ -11842,23 +11954,36 @@
   }
 
   function flipListRows(list, idAttr, before) {
-    Array.prototype.forEach.call(list.querySelectorAll("li[" + idAttr + "]"), function (el) {
+    // 2026-12-09：先一次性读完所有新位置，再一次性写 transform —— 避免逐行
+    // 读 getBoundingClientRect / 写 offsetWidth 造成强制重排，连带消息区抖一下。
+    var rows = Array.prototype.slice.call(list.querySelectorAll("li[" + idAttr + "]"));
+    var deltas = [];
+    rows.forEach(function (el) {
       var old = before[el.getAttribute(idAttr)];
-      if (typeof old !== "number") { return; }
-      var dy = old - el.getBoundingClientRect().top;
-      if (Math.abs(dy) < 0.5) { return; }
+      var dy = (typeof old === "number") ? old - el.getBoundingClientRect().top : 0;
+      deltas.push(Math.abs(dy) < 0.5 ? 0 : dy);
+    });
+    if (!deltas.some(function (d) { return d !== 0; })) { return; }
+    // 选中绿块也在动时两套 280ms 过渡会抢同一帧 ⇒ 换位期间暂停它的过渡
+    var slide = list.querySelector(".row-slide");
+    if (slide) { slide.style.transition = "none"; }
+    rows.forEach(function (el, i) {
+      if (!deltas[i]) { return; }
       el.style.transition = "none";
-      el.style.transform = "translateY(" + dy + "px)";
-      void el.offsetWidth;   // 强制 reflow：先渲染「拉回原位」这一帧
-      requestAnimationFrame(function () {
+      el.style.transform = "translateY(" + deltas[i] + "px)";
+    });
+    void list.offsetWidth;   // 只强制一次 reflow：先渲染「拉回原位」这一帧
+    requestAnimationFrame(function () {
+      rows.forEach(function (el, i) {
+        if (!deltas[i]) { return; }
         el.style.transition = "transform 280ms cubic-bezier(.4, 0, .2, 1)";
         el.style.transform = "";
       });
-      setTimeout(function () {
-        el.style.transition = "";
-        el.style.transform = "";
-      }, 320);
     });
+    setTimeout(function () {
+      rows.forEach(function (el) { el.style.transition = ""; el.style.transform = ""; });
+      if (slide) { slide.style.transition = ""; }
+    }, 320);
   }
 
   function installListDrag(listId, idAttr, onReorder) {
@@ -12164,6 +12289,19 @@
     });
   }
 
+  // 2026-12-09：消息窗展开/收起。状态按群聊/私聊分别存 localStorage，刷新后保持。
+  function setComposerCollapsed(scope, collapsed) {
+    var composer = scope === "private" ? $("composer-private") : $("composer");
+    var btn = $(scope === "private" ? "composer-toggle-private" : "composer-toggle-group");
+    if (!composer || !btn) { return; }
+    composer.classList.toggle("is-collapsed", collapsed);
+    btn.textContent = "⇅";   // 粗大的上下双箭头，展开/收起都是它
+    btn.title = collapsed ? "展开消息窗，继续输入" : "收起消息窗，给聊天记录腾地方";
+    btn.setAttribute("aria-expanded", collapsed ? "false" : "true");
+    try { localStorage.setItem("maiknock.composer.collapsed." + scope, collapsed ? "1" : "0"); }
+    catch (e) { /* 隐私模式下 localStorage 不可用就只管本次会话 */ }
+  }
+
   function bindEvents() {
     // 2026-12-05：标题行提示统一「双击隐藏」——单击不收，方便鼠标选中复制文字。
     // 覆盖全部五处：房间 / 群员 / 我的角色 / 群聊剧本 / 私聊剧本。
@@ -12309,6 +12447,18 @@
     bindAttachPicker("group"); // 2026-12-08：群聊单角色样式同款图片按钮
     bindScriptAttachPicker();   // 剧行发图（2026-11-29）：行「插入图片」图标按钮
     $("stop-turn").onclick = stopTurn;
+    // 2026-12-09：消息窗展开/收起
+    $("composer-toggle-group").onclick = function () {
+      setComposerCollapsed("group", !$("composer").classList.contains("is-collapsed"));
+    };
+    $("composer-toggle-private").onclick = function () {
+      setComposerCollapsed("private", !$("composer-private").classList.contains("is-collapsed"));
+    };
+    try {
+      setComposerCollapsed("group", localStorage.getItem("maiknock.composer.collapsed.group") === "1");
+      setComposerCollapsed("private", localStorage.getItem("maiknock.composer.collapsed.private") === "1");
+    } catch (e) { /* localStorage 不可用时默认展开 */ }
+
     $("time-machine-btn").onclick = function () { toggleTimeMachine("group"); };
     $("time-machine-private-btn").onclick = function () { toggleTimeMachine("private"); };
     // 2026-12-07：翻幕器（群聊 + 私聊）—— 输入框失焦/回车即定位到指定幕，并清空输入。

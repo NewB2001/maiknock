@@ -16,6 +16,11 @@
 - **关**：后台回读循环每 2 秒扫一次账本，**没有在途台词投递**的群就关上
   （``sweep``）。旁白投递**不算在途**（拍板：旁白只推进剧情、不引发接话），
   私聊流不在阀门管辖内（㉘ 口径：私聊的静默续聊待用户反馈再定）。
+- **立即关 + 闭锁**（★ 2026-12-09，用户拍板）：本轮 planner 一开始、或她一开口
+  （回读入账）就 ``close_now`` —— 绕过租约、不等 sweep，并**置闭锁**：sweep 之后
+  不许因为「投递在途」把阀重新打开，只有 worker 显式开阀才解除。
+  起因：宿主自己的「静默查看判定」按当前频率采样，阀门开着就是 1.0 ⇒
+  她刚说完话 0.017 秒后宿主就放行新一轮（2026-12-09 08:27 实测多嘴一次）。
 
 **自愈**：每轮 sweep（2 秒）都 ``get_adjust`` 回读对账——宿主侧乘数被重置
 （运行实例重建、心流实例刚建还没跟上）都能在 2 秒内纠回来；
@@ -97,6 +102,17 @@ class TalkValve:
         self._dormant: set[str] = set()
         # session_id -> 下次允许重试关阀的时间（monotonic）
         self._dormant_retry_at: Dict[str, float] = {}
+        # ★ 2026-12-09「闭锁」：本轮**已经开始**（planner 钩子）或她**已经开口**
+        #   （回读入账）⇒ 立即关阀并锁住，sweep **不许**再因为「投递在途」把它打开。
+        #   只有 worker 递下一条单时显式开阀（``ensure_group(open=True)``）才解除。
+        #
+        #   为什么必须有这把锁（2026-12-09 08:27 实测）：宿主自己的「静默查看判定」
+        #   按当前查看频率采样（``group/scheduling.py``），阀门开着就是 1.0 ⇒
+        #   她刚说完话，宿主 0.017 秒后就放行新的一轮 ⇒ 多嘴一次。那次事件里
+        #   阀门 08:27:35 才被 sweep 关上，而新一轮 08:27:33 就已经放行了。
+        #   光「立即关」不够 —— sweep 两秒后会因为她的投递单还在途
+        #   （``inflight_valve_groups``）把阀重新打开。
+        self._hold_closed: set[str] = set()
 
     # ---- 状态查询（给日志/调试用） ----
 
@@ -112,6 +128,10 @@ class TalkValve:
         「实例在、但关阀没核实上」⇒ 这轮不投，单留 pending 下轮再试。
         """
         return str(session_id) in self._dormant
+
+    def is_hold_closed(self, session_id: str) -> bool:
+        """★ 2026-12-09：这个会话当前是否被「闭锁」（sweep 不许再开阀）。"""
+        return str(session_id) in self._hold_closed
 
     # ---- 宿主侧实际值 ----
 
@@ -214,10 +234,59 @@ class TalkValve:
         # ⚠️ 有人明确操作这个群（递台词/显式关阀）⇒ 房间活了 ⇒ 唤醒休眠会话。
         self._dormant.discard(session)
         self._dormant_retry_at.pop(session, None)
+        if open_:
+            # ★ 2026-12-09：worker **显式**开阀（要递新的单给她了）⇒ 解除闭锁。
+            # 闭锁只挡 sweep 的「在途 ⇒ 开」，挡不住 worker 的明确开阀。
+            self._hold_closed.discard(session)
         ok = await self.ensure_session(session, open_)
         if ok and open_:
             # ⚠️ 开阀成功 ⇒ 立租约：这段时间内 sweep 不许关（覆盖宿主防抖判定）。
             self._lease_until[session] = time.monotonic() + OPEN_LEASE_SECONDS
+        return ok
+
+    async def close_now(
+        self, session_id: str, *, hold: bool = True, reason: str = ""
+    ) -> bool:
+        """★ 2026-12-09：**立即**关阀（绕过开阀租约、不等 sweep 的 2 秒节奏）。
+
+        用途：「一幕只说一次」—— 本轮一开始（planner 钩子）或她一开口（回读入账）
+        就把阀门拧到 0，宿主自己的「静默查看判定」当场早退，不再冷不丁放行新一轮。
+
+        ⚠️ 租约在这里**直接作废**：租约的语义是「刚开的阀别被 sweep 提前关掉」，
+        而这里是明确的「现在就关」。
+        ⚠️ ``hold=True``（默认）⇒ 置闭锁，sweep 之后**不许**因为「投递在途」重开；
+        只有 worker 递下一条单时显式开阀才解除（见 ``ensure_group``）。
+        ⚠️ 仍然走 ``ensure_session`` ⇒ **下发后回读核实**，对不上（宿主还没建聊天流
+        实例）就按既有口径标休眠 + 带重试，不假装关上了。
+        """
+        session = str(session_id or "")
+        if not session:
+            return False
+        self._lease_until.pop(session, None)
+        if hold:
+            self._hold_closed.add(session)
+        # 休眠是「宿主还没建聊天流实例」⇒ 关阀下发不进去；这里明确要关，
+        # 所以清掉休眠标记重新试一次（对不上会由 ensure_session 重新标休眠 + 重试时间）。
+        self._dormant.discard(session)
+        self._dormant_retry_at.pop(session, None)
+        try:
+            ok = await self.ensure_session(session, False)
+        except Exception as exc:  # noqa: BLE001
+            self._log.warning("[聊天室] 立即关阀异常（session=%s）：%r", session[:12], exc)
+            return False
+        if ok:
+            self._log.info(
+                "[聊天室] 已立即关阀%s（session=%s%s）",
+                "并闭锁" if hold else "",
+                session[:12],
+                f"，触发={reason}" if reason else "",
+            )
+        else:
+            self._log.info(
+                "[聊天室] 立即关阀未核实上（session=%s%s，sweep 继续兜底）",
+                session[:12],
+                f"，触发={reason}" if reason else "",
+            )
         return ok
 
     # ---- 后台收口 ----
@@ -243,8 +312,15 @@ class TalkValve:
                     self._lease_until.pop(ghost, None)
                     self._dormant.discard(ghost)
                     self._dormant_retry_at.pop(ghost, None)
+                    self._hold_closed.discard(ghost)
         for session in sorted(managed | set(self._states)):
             desired = session in open_sessions
+            # ★ 2026-12-09「闭锁」：本轮已开始 / 她已开口 ⇒ **一律按「关」处理**，
+            #   哪怕账本里还有在途投递（她的投递单要等回读入账才脱离在途，
+            #   那个窗口正是宿主静默判定放行新一轮的窗口）。
+            #   解除闭锁只有一条路：worker 递下一条单时显式开阀（ensure_group）。
+            if desired and session in self._hold_closed:
+                desired = False
             # ⚠️ **休眠会话**（★ 2026-12-06 改为节流重试）：宿主暂时没有聊天流
             #    实例，关阀下发对不上 ⇒ 在重试间隔内跳过（不回读、不下发、不日志）；
             #    到点**重试一次**——宿主实例是第一条消息进流时才建的，永久跳过会让
