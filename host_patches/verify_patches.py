@@ -132,14 +132,22 @@ def main() -> int:
         f"正文兜底 {n_up_fallback} 处；本地残留 {n_local_p1} 处",
     ))
 
-    # ---- 补丁 2：资源清单与 schema 同构 ----
+    # ---- 补丁 2：资源清单与 schema 同构（2026-12-09 起搁置观察）----
+    # ★ 状态检查：「已打入」与「未打入（搁置）」都算通过，半打半留才算失败。
     n_old = rs.count('"indices": list(range')
     n_new = rs.count('"index": index')
-    ok2 = (n_old == 0) and (n_new >= 2)
+    applied2 = (n_old == 0) and (n_new >= 2)
+    inactive2 = (n_old >= 2) and (n_new <= 1)
+    ok2 = applied2 or inactive2
+    if applied2:
+        state2 = "已打入"
+    elif inactive2:
+        state2 = "未打入（搁置，上游原版）"
+    else:
+        state2 = "状态异常（半打半留）"
     results.append((
         "补丁2 资源清单同构", ok2,
-        f"`indices` 列表写法残留 {n_old} 处，`index` 单值写法 {n_new} 处"
-        + ("" if ok2 else "（reply_supplement.py）"),
+        f"{state2}：`indices` 列表写法 {n_old} 处，`index` 单值写法 {n_new} 处",
     ))
 
     # ---- 退役补丁 3：上游原生熔断 ----
@@ -152,13 +160,22 @@ def main() -> int:
         f"上游熔断函数 {n_up_fuse} 处 / 强制回复裁剪 {n_up_limit} 处；本地残留 {n_local_p3} 处",
     ))
 
-    # ---- 补丁 6：表情清单去重（1.4.10 适配版：只做同图去重）----
+    # ---- 补丁 6：表情清单去重（2026-12-09 起随补丁 2 一起搁置）----
+    # ★ 补丁 2 搁置后 inventory() 不再调用 _unique_emoji_entries，方法本身保留待重打。
+    #   状态检查：「完整打入」与「搁置（方法在、未调用）」都算通过，半打半留才算失败。
     n_dedup = rs.count("_unique_emoji_entries")
     n_p6 = rs.count("MaiKnock 宿主补丁 6")
-    ok6 = (n_dedup >= 2) and (n_p6 >= 1)
+    applied6 = (n_dedup >= 2) and (n_p6 >= 1)   # 定义 + 调用
+    inactive6 = (n_dedup == 1) and (n_p6 >= 1)  # 只留方法定义，未调用
+    ok6 = applied6 or inactive6
+    if applied6:
+        state6 = "已打入"
+    elif inactive6:
+        state6 = "未打入（搁置，方法保留未调用）"
+    else:
+        state6 = "状态异常（半打半留）"
     results.append(("补丁6 表情清单去重", ok6,
-                    f"`_unique_emoji_entries` {n_dedup} 处，补丁标记 {n_p6} 处"
-                    + ("" if ok6 else "（reply_supplement.py）")))
+                    f"{state6}：`_unique_emoji_entries` {n_dedup} 处，补丁标记 {n_p6} 处"))
 
     # ---- 退役补丁 4：上游原生语义匹配 ----
     src_dir = base.parent  # .../src

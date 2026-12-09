@@ -124,7 +124,8 @@
     /* 2026-12-08：微信布局——单列两行，聊天:输入 = 8:2（无间隔一条线）；
        行2 用 minmax(20%,auto)：基础 20%，内容变高（如加图片）时整个窗口向上扩展 */
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(0, 8fr) minmax(20%, auto);
+    /* 2026-12-09：聊天窗 : 消息窗 = 8 : 2（固定比例，附件不再撑高消息窗） */
+    grid-template-rows: minmax(0, 8fr) minmax(0, 2fr);
     gap: 0;
     min-height: 0;
   }
@@ -310,8 +311,12 @@
   }
   .proactive-master.is-on { background: rgba(224, 92, 92, .22); }
   .proactive-master-label { font-size: 12px; }
+  /* 2026-12-09：配对栏滚动容器 —— 高度由 JS 锁成「一栏」，滚轮一次切一栏 */
+  /* 2026-12-09：只显示当前一栏 —— 容器高度自然等于该栏，不再用原生滚动对齐 */
   #proactive-pairs { display: flex; flex-direction: column; gap: 8px; }
   .proactive-pair {
+    flex: 0 0 auto;
+    min-height: 276px;                 /* 内容多了自然长高，不再出内层滚动条 */
     border: 1px solid var(--border);
     border-radius: 8px;
     padding: 8px;
@@ -320,7 +325,16 @@
     gap: 6px;
   }
   .proactive-pair.is-disabled { opacity: .6; }
+  /* 滚轮切换时只留当前一栏可见（类选择器的 display:flex 会盖掉 [hidden] 的默认样式） */
+  .proactive-pair[hidden] { display: none !important; }
   .proactive-pair-head { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 11px; }
+  /* 2026-12-09：滚轮换栏时标题行闪一下（#2E2E2E → #444444 → #2E2E2E） */
+  @keyframes proactive-head-flash {
+    0%   { background-color: #2E2E2E; }
+    50%  { background-color: #444444; }
+    100% { background-color: #2E2E2E; }
+  }
+  .proactive-pair-head.is-flash { animation: proactive-head-flash 420ms ease-out; }
   /* 2026-12-07：标题行三个按钮（停用勾选 / 展开 / 删除）统一右间距，别挤成一团 */
   .proactive-pair-head > button,
   .proactive-pair-head > label { margin-right: 10px; }
@@ -1379,6 +1393,9 @@
   .confirm-card .cf-title { font-weight: 600; margin-bottom: 6px; }
   .confirm-card .cf-detail { color: var(--muted); font-size: 12px; margin-bottom: 14px; }
   .confirm-card .cf-actions { display: flex; justify-content: flex-end; gap: 8px; }
+  /* 2026-12-09：解散成功后的状态提示（卡片左下角，绿色） */
+  .confirm-card .cf-status { color: var(--primary); font-size: 12px; margin-top: 8px; }
+  .confirm-card .cf-status[hidden] { display: none; }
 
   /* ── 角色弹窗壳（2026-12-08）：标题行带标签页，内容待定 ───────────── */
   .role-detail-card { max-width: 520px; min-height: 300px; border-left-color: var(--primary); }
@@ -1407,7 +1424,8 @@
     z-index: 0;
     top: 3px;
     left: 3px;
-    width: calc((100% - 12px) / 2);
+    /* 2026-12-09：三个标签等分（2 个 6px 间隙 + 左右 3px 内边距） */
+    width: calc((100% - 18px) / 3);
     height: calc(100% - 6px);
     background: var(--primary);
     transition: transform 280ms cubic-bezier(.4, 0, .2, 1);
@@ -1415,6 +1433,9 @@
   }
   #role-detail-overlay .role-detail-tabs:has(.viewtab.is-active[data-tab="reset"])::before {
     transform: translateX(calc(100% + 6px));
+  }
+  #role-detail-overlay .role-detail-tabs:has(.viewtab.is-active[data-tab="proactive"])::before {
+    transform: translateX(calc(200% + 12px));
   }
   #role-detail-overlay .role-detail-tabs .viewtab {
     flex: 1 1 0;
@@ -1440,6 +1461,12 @@
   /* 搬进来的旧弹窗卡片在详情内容区里不再套一层框 */
   /* 2026-12-08：锁定 Bot 的「同步剧情时间」内容区整块禁用 */
   #role-detail-overlay .role-detail-pane.is-locked { opacity: .45; pointer-events: none; }
+  /* 2026-12-09：「麦麦找你」弹窗搬进第三个标签页后，去掉浮层定位/阴影/圆角，当普通内容显示 */
+  #role-detail-overlay .role-detail-pane > .proactive-pop {
+    position: static; transform: none; width: auto; min-width: 0; max-height: none;
+    padding: 0; border: 0; border-radius: 0; background: transparent;
+    box-shadow: none; overflow: visible;
+  }
   #role-detail-overlay .role-detail-pane > .confirm-card {
     max-width: none;
     max-height: none;
@@ -2294,7 +2321,7 @@
     .main {
       grid-template-columns: minmax(0, 1fr) !important;
       /* 行2 内容变高时整个消息窗向上扩展，不再固定 2fr 把按钮挤出屏幕 */
-      grid-template-rows: minmax(0, 8fr) minmax(20%, auto) !important;
+      grid-template-rows: minmax(0, 8fr) minmax(0, 2fr) !important;
       gap: 0 !important;
     }
     #stage-view, #private-view {
@@ -2808,7 +2835,7 @@
 
   /* 2026-12-09：窄屏 media query 里的 `height:auto !important` 会把固定高度顶掉，
      这里用更高优先级压住 —— 消息窗高度恒定，聊天区才不会因附件条出现/消失而跳。 */
-  .main > #composer, .main > #composer-private { height: 240px !important; min-height: 0 !important; }
+  .main > #composer, .main > #composer-private { height: 100% !important; min-height: 0 !important; }
 
   /* 2026-12-09：消息窗展开/收起 —— 开关在操作栏最右；收起时只留这条窄栏 */
   .composer-toggle {
@@ -2816,9 +2843,25 @@
     font-size: 24px !important; line-height: 1 !important;
     font-weight: 900 !important;
     padding: 2px 10px !important; min-width: 34px;
+    /* 2026-12-09：展开按钮要直角。必须带 ID 选择器才能压过通用的 button.maibot-button 圆角规则 */
+    border-radius: 0 !important;
   }
+  /* 2026-12-09：嵌入详情窗后去掉弹窗底部那条白线（皮肤段 border-bottom-width:3.6px !important） */
+  #role-detail-overlay .role-detail-pane > .proactive-pop { border-bottom-width: 0 !important; }
+  /* 2026-12-09：角色行头像悬浮微微放大并上顶（transform 不影响布局） */
+  .memberlist li .avatar {
+    position: relative;
+    transition: transform 160ms ease;
+    will-change: transform;
+  }
+  .memberlist li .avatar:hover {
+    transform: translateY(-3px) scale(1.12);
+    z-index: 3;
+  }
+  #composer .composer-toggle, #composer-private .composer-toggle { border-radius: 0 !important; }
   /* 2026-12-09：文本栏与底部操作栏无缝贴合（原来 .composer 的 10px gap 把两截分开） */
-  #composer.is-single-role { gap: 0; }
+  #composer.is-single-role, #composer-private { gap: 0; }
+  #composer-private { padding-bottom: 0; }
   #composer .composer-foot #speaker-checks-wrap { margin-left: 0; }  /* auto 边距让给收起按钮 */
   .main > #composer.is-collapsed, .main > #composer-private.is-collapsed {
     height: 44px !important; min-height: 0 !important;
@@ -2894,8 +2937,6 @@
           <span class="muted" id="private-peer-count"></span>
           <button class="icon-btn refresh-peers-btn" type="button" id="refresh-peers-btn"
                   title="重新拉取宿主的受管 Bot 名单（当前为一次性加载，不自动刷新）">刷新</button>
-          <button class="maibot-button maibot-button-secondary proactive-open-btn" type="button" id="proactive-config-btn"
-                  title="配置「麦麦找你」：哪个 Bot 在聊天室私聊里主动找哪个角色">麦麦找你</button>
         </div>
         <ul class="memberlist" id="private-peers"></ul>
       </section>
@@ -2991,7 +3032,7 @@
           </button>
           <!-- 2026-12-09：消息窗展开/收起（放在操作栏最右，不悬浮不遮字） -->
           <button class="maibot-button maibot-button-secondary composer-toggle" type="button"
-                  id="composer-toggle-group" aria-expanded="true" title="收起消息窗，给聊天记录腾地方">⇅</button>
+                  id="composer-toggle-group" aria-expanded="true" title="收起消息窗，给聊天记录腾地方">↓</button>
         </div>
       </section>
 
@@ -3022,7 +3063,7 @@
             </svg>
           </button>
           <button class="maibot-button maibot-button-secondary composer-toggle" type="button"
-                  id="composer-toggle-private" aria-expanded="true" title="收起消息窗，给聊天记录腾地方">⇅</button>
+                  id="composer-toggle-private" aria-expanded="true" title="收起消息窗，给聊天记录腾地方">↓</button>
           <input type="file" id="attach-input" accept="image/*" multiple hidden>
         </div>
       </section>
@@ -3051,6 +3092,8 @@
     <div class="cf-title" id="cleanup-title">清理数据</div>
     <div class="cf-detail" id="cleanup-detail"></div>
     <pre class="cleanup-body" id="cleanup-body"></pre>
+    <!-- 2026-12-09：确认解散成功后的提示语（留在卡片左下角） -->
+    <div class="cf-status" id="cleanup-status" hidden></div>
     <div class="cf-actions">
       <button class="maibot-button maibot-button-secondary" type="button" id="cleanup-ok">开始重置</button>
     </div>
@@ -3088,12 +3131,14 @@
       <div class="viewtabs role-detail-tabs" id="role-detail-tabs">
         <button class="viewtab is-active" type="button" data-tab="sync">同步剧情时间</button>
         <button class="viewtab" type="button" data-tab="reset">重置插件数据</button>
+        <button class="viewtab" type="button" data-tab="proactive">主动私聊</button>
       </div>
     </div>
     <div class="role-detail-body" id="role-detail-body">
-      <!-- 两个标签页的内容由旧弹窗节点搬入（2026-12-08），运行时只在 initRoleDetail 里 reparent 一次 -->
+      <!-- 标签页内容由旧弹窗节点搬入（2026-12-08 起），运行时只在 initRoleDetail 里 reparent 一次 -->
       <div class="role-detail-pane" id="role-detail-sync-pane"></div>
       <div class="role-detail-pane" id="role-detail-reset-pane" hidden></div>
+      <div class="role-detail-pane" id="role-detail-proactive-pane" hidden></div>
     </div>
   </div>
 </div>
@@ -3117,24 +3162,13 @@
 <!-- 2026-12-04：灰底遮罩（同「编辑」弹窗），点灰底关浮层 -->
 <div class="proactive-mask" id="proactive-mask" hidden></div>
 <div class="proactive-pop" id="proactive-pop" hidden role="dialog" aria-label="麦麦找你" aria-modal="true">
-  <div class="alert-pop-head">
-    <span>麦麦找你</span>
-    <!-- 2026-12-05：删掉关闭 ✕ —— 点遮罩即可收起 -->
-  </div>
   <div class="proactive-body">
-    <div class="proactive-sub">让麦麦在聊天室私聊里主动来找你</div>
     <div class="proactive-sub" style="color:#e8b84b;">⚠️ 只对私聊生效，群聊里麦麦不会主动开口。</div>
     <label class="proactive-master" id="proactive-master">
       <input type="checkbox" id="proactive-master-check" />
-      <span class="proactive-master-label" id="proactive-master-label">开启所有配对</span>
+      <span class="proactive-master-label" id="proactive-master-label">开启此Bot的所有配对</span>
     </label>
-    <div class="proactive-sub">谁找谁（没配对的不会触发，每一对独立配置）</div>
     <div id="proactive-pairs"></div>
-    <button class="maibot-button proactive-add-pair" type="button" id="proactive-add-pair">＋ 添加一对</button>
-  </div>
-  <div class="alert-pop-foot">
-    <button class="maibot-button maibot-button-secondary" type="button" id="proactive-cancel">取消</button>
-    <button class="maibot-button" type="button" id="proactive-save">保存</button>
   </div>
 </div>
 
@@ -4291,6 +4325,14 @@
         }
       });
       closeCleanup();
+      // 2026-12-09：成功解散后就在卡片左下角给确认反馈（原来一声不响地关掉）
+      var status = $("cleanup-status");
+      if (status) {
+        status.textContent = gone.length > 1
+          ? "已解散 " + gone.length + " 个房间，聊天记录已清除。"
+          : "已解散房间「" + (room.name || room.room_id) + "」，聊天记录已清除。";
+        status.hidden = false;
+      }
       if (!hadWarnings) { clearError(); }
       renderRooms();
       renderMembers();
@@ -8433,7 +8475,7 @@
   //    那是麦麦角色扮演的正文，删了就是拆东墙（2026-12-02 用户明确）。
   function stripImageCaption(text) {
     return String(text || "")
-      .replace(/\[表情包[:：][^\]]*\]/g, "")
+      .replace(/\[表情包(?:[:：][^\]]*)?\]/g, "")
       .replace(/\[图片[：:][^\]]*\]/g, "")
       .replace(/\[图片[ ×xX]\d*\]/g, "")
       .replace(/^\[图片\]$/gm, "")
@@ -8981,20 +9023,19 @@
       // 悬浮提示只对「点了真会切换」的行出现：已选中的行没有切换动作，别再提示
       li.title = unavailable ? "当前Bot不可用，请前往宿主侧检查它的状态。" : (isCurrent ? "" : "点一下切到这个私聊");
 
-      // 2026-12-08：头像 + 名字合成一个可描述的位置块 —— 双击开「角色弹窗」。
+      // 2026-12-09：双击开「角色弹窗」只绑头像 —— 名字块留给单击切换 / 拖拽。
       var identity = document.createElement("div");
       identity.className = "peer-identity";
-      identity.title = "双击查看详情";
-      identity.ondblclick = function (event) {
-        event.stopPropagation();
-        openRoleDetail(peer.member_id, peer.display_name, peer.bot_name);
-      };
       li.appendChild(identity);
 
       var avatar = document.createElement("div");
       avatar.className = "avatar is-bot";
       fillAvatar(avatar, peer.avatar, peer.display_name.slice(0, 1));
       avatar.title = "接入状态：" + (STATUS_TEXT[peer.status] || peer.status) + "；双击查看详情";
+      avatar.ondblclick = function (event) {
+        event.stopPropagation();
+        openRoleDetail(peer.member_id, peer.display_name, peer.bot_name);
+      };
       identity.appendChild(avatar);
 
       var text = document.createElement("div");
@@ -10983,6 +11024,9 @@
     $("cleanup-body").textContent = body || "";
     $("cleanup-ok").textContent = okLabel || "开始重置";
     $("cleanup-ok").hidden = !onOk;
+    // 2026-12-09：每次打开清理/解散确认都清掉上一次的成功提示
+    var st = $("cleanup-status");
+    if (st) { st.hidden = true; st.textContent = ""; }
     // 2026-12-08：内容已搬进详情弹窗的「重置插件数据」页；取消按钮已删
     showRoleDetailTab("reset");
     var detail = $("role-detail-overlay");
@@ -11134,17 +11178,25 @@
   var roleDetailDisplayName = "";
 
   function showRoleDetailTab(which) {
-    var isReset = which === "reset";
-    $("role-detail-sync-pane").hidden = isReset;
-    $("role-detail-reset-pane").hidden = !isReset;
-    Array.prototype.forEach.call($("role-detail-tabs").querySelectorAll(".viewtab"), function (t, i) {
-      t.classList.toggle("is-active", (i === 1) === isReset);
+    which = which || "sync";
+    var sync = which === "sync";
+    var reset = which === "reset";
+    var proactive = which === "proactive";
+    $("role-detail-sync-pane").hidden = !sync;
+    $("role-detail-reset-pane").hidden = !reset;
+    $("role-detail-proactive-pane").hidden = !proactive;
+    Array.prototype.forEach.call($("role-detail-tabs").querySelectorAll(".viewtab"), function (t) {
+      t.classList.toggle("is-active", t.getAttribute("data-tab") === which);
     });
   }
 
   function loadRoleDetailTab(which) {
     if (!roleDetailMemberId) { return; }
     if (which === "reset") { startCleanup(roleDetailMemberId, roleDetailDisplayName); }
+    else if (which === "proactive") {
+      proactiveViewIndex = 0;   // 每次切进这个标签都从第一对开始，只显示一栏
+      loadProactiveDraft();     // 第三个标签：麦麦找你表单
+    }
     else { openBotEdit(roleDetailMemberId, roleDetailDisplayName); }
   }
 
@@ -11175,6 +11227,9 @@
     var cleanupCard = document.querySelector("#cleanup-overlay .confirm-card");
     if (editCard) { $("role-detail-sync-pane").appendChild(editCard); }
     if (cleanupCard) { $("role-detail-reset-pane").appendChild(cleanupCard); }
+    // 2026-12-09：第三个标签「主动私聊」= 整个「麦麦找你」弹窗搬进来当内容区
+    var proPop = $("proactive-pop");
+    if (proPop) { $("role-detail-proactive-pane").appendChild(proPop); proPop.hidden = false; }
     // 2026-12-08：不再放关闭按钮 —— 点遮罩（或 Esc）即可关
     $("role-detail-overlay").onclick = function (event) {
       if (event.target === $("role-detail-overlay")) { closeRoleDetail(); }
@@ -11185,7 +11240,7 @@
     $("role-detail-tabs").addEventListener("click", function (event) {
       var tab = event.target.closest && event.target.closest(".viewtab");
       if (!tab) { return; }
-      var which = tab.getAttribute("data-tab") === "reset" ? "reset" : "sync";
+      var which = tab.getAttribute("data-tab") || "sync";
       showRoleDetailTab(which);
       loadRoleDetailTab(which);
     });
@@ -11435,6 +11490,70 @@
     return String(botId || "") + "\u0000" + String(roleId || "");
   }
 
+  // 2026-12-09：详情窗「主动私聊」只服务当前 Bot（roleDetailMemberId）
+  function proactiveCurrentBotId() {
+    return roleDetailMemberId || state.currentPeerId || "";
+  }
+  function proactivePairsForBot(botId) {
+    return ((state.proactiveDraft && state.proactiveDraft.pairs) || []).filter(function (p) {
+      return p.bot_member_id === botId;
+    });
+  }
+
+  // 按「当前 Bot 的每一条私聊流」自动生成配对栏：流的 my_member_id = 我的角色。
+  // 已有配置沿用原设置，没配过的默认关；其他 Bot 的配对原样保留，保存时不丢。
+  function syncProactivePairsForBot(botId) {
+    if (!botId || !state.proactiveDraft) { return; }
+    var roleOk = {};
+    proactiveRoleOptions().forEach(function (o) { roleOk[o.value] = true; });
+    var existing = state.proactiveDraft.pairs || [];
+    var seen = {};
+    var generated = [];
+    (state.privateThreads || []).forEach(function (thread) {
+      if (thread.peer_member_id !== botId) { return; }
+      var roleId = thread.my_member_id || "";
+      if (!roleOk[roleId]) { return; }
+      var key = proactivePairKey(botId, roleId);
+      if (seen[key]) { return; }
+      seen[key] = true;
+      var found = null;
+      existing.forEach(function (p) {
+        if (proactivePairKey(p.bot_member_id, p.role_member_id) === key) { found = p; }
+      });
+      generated.push(found || {
+        id: key, enabled: false, bot_member_id: botId, role_member_id: roleId,
+        silence_min: 60, silence_max: 90, daily_max: 5, quiet: []
+      });
+    });
+    state.proactiveDraft.pairs = existing.filter(function (p) { return p.bot_member_id !== botId; })
+      .concat(generated);
+  }
+
+  // 2026-12-09：滚轮切换配对栏用「当前索引」而不是原生 scrollTop —— 配对栏
+  // 高度不一致时原生滚动会露出半栏，索引切换永远只显示一整栏，上/下都可靠。
+  var proactiveViewIndex = 0;
+  function showProactivePair(idx, flash) {
+    var box = $("proactive-pairs");
+    if (!box) { return; }
+    var rows = Array.prototype.slice.call(box.querySelectorAll(".proactive-pair"));
+    if (!rows.length) { return; }
+    var next = Math.max(0, Math.min(rows.length - 1, idx));
+    // 每次都强制应用 hidden：重绘后的新行默认可见，不能因为索引没变就跳过
+    proactiveViewIndex = next;
+    rows.forEach(function (row, i) { row.hidden = i !== proactiveViewIndex; });
+    if (flash) {
+      var head = rows[proactiveViewIndex].querySelector(".proactive-pair-head");
+      if (head) {
+        head.classList.remove("is-flash");
+        void head.offsetWidth;   // 强制重排，保证连续滚动也能重放动画
+        head.classList.add("is-flash");
+      }
+    }
+  }
+  function stepProactiveScroller(direction) {
+    showProactivePair(proactiveViewIndex + direction, true);
+  }
+
   // 「添加一对」的默认值 = 第一个还没被占用的（可用 Bot × 我的角色）组合：
   // 先沿同一个 Bot 换下一个角色；该 Bot 的所有角色都用完了再换下一个 Bot、从第一个角色起。
   function proactiveNextFreePair() {
@@ -11528,10 +11647,10 @@
     return sel;
   }
 
-  function proactiveHourSelect(selected) {
+  function proactiveHourSelect(selected, allowBlank) {
     var sel = document.createElement("select");
     sel.className = "proactive-quiet-select";
-    var hours = [];
+    var hours = allowBlank ? [""] : [];
     for (var h = 0; h < 24; h += 1) {
       hours.push((h < 10 ? "0" + h : "" + h) + ":00");
     }
@@ -11540,23 +11659,24 @@
     hours.forEach(function (v) {
       var opt = document.createElement("option");
       opt.value = v;
-      opt.textContent = v;
-      if (v === selected) { opt.selected = true; }
+      opt.textContent = v || "—";
+      if (v === (selected || "")) { opt.selected = true; }
       sel.appendChild(opt);
     });
     return sel;
   }
 
-  function proactiveQuietRow(span) {
+  // blank=true：新增的第 2/3 段不带默认值（首段仍用 01:00–08:00）
+  function proactiveQuietRow(span, blank) {
     var row = document.createElement("div");
     row.className = "proactive-quiet-row";
-    var start = proactiveHourSelect(span && span.start ? span.start : "01:00");
+    var start = proactiveHourSelect(span && span.start ? span.start : (blank ? "" : "01:00"), blank);
     row.appendChild(start);
     var dash = document.createElement("span");
     dash.className = "muted";
     dash.textContent = "–";
     row.appendChild(dash);
-    var end = proactiveHourSelect(span && span.end ? span.end : "08:00");
+    var end = proactiveHourSelect(span && span.end ? span.end : (blank ? "" : "08:00"), blank);
     row.appendChild(end);
     var del = document.createElement("button");
     del.type = "button";
@@ -11607,45 +11727,23 @@
     toggle.type = "checkbox";
     toggle.checked = pair.enabled !== false;
     var toggleText = document.createElement("span");
-    toggleText.textContent = toggle.checked ? "停用" : "启用";
+    toggleText.textContent = toggle.checked ? "启用中" : "停用中";
     toggleLabel.appendChild(toggle);
     toggleLabel.appendChild(toggleText);
     head.appendChild(toggleLabel);
 
-    // 展开/收缩：状态按 pair.id 缓存，重绘或切窗口回来不会自动展开
+    // 2026-12-09：展开/删除按钮已取消 —— 配对栏按私聊流自动生成，内容常开
     var body = document.createElement("div");
     body.className = "proactive-pair-body";
-    var collapsed = !!proactiveCollapsed[pair.id];
-    body.hidden = collapsed;
-    var expand = document.createElement("button");
-    expand.type = "button";
-    expand.className = "icon-btn proactive-pair-expand";
-    expand.textContent = collapsed ? "展开" : "收起";
-    expand.title = collapsed ? "展开这一对" : "收缩这一对";
-    expand.onclick = function (event) {
-      event.stopPropagation();
-      collapsed = !collapsed;
-      proactiveCollapsed[pair.id] = collapsed;
-      saveProactiveCollapsed();
-      body.hidden = collapsed;
-      expand.textContent = collapsed ? "展开" : "收起";
-      expand.title = collapsed ? "展开这一对" : "收缩这一对";
-    };
-    head.appendChild(expand);
-
-    var remove = document.createElement("button");
-    remove.type = "button";
-    remove.className = "icon-btn proactive-pair-remove";
-    remove.textContent = "删除";
-    remove.title = "删除这一对";
-    head.appendChild(remove);
     block.appendChild(head);
     block.appendChild(body);
     if (pair.enabled === false) { block.classList.add("is-disabled"); }
     toggle.onchange = function () {
       pair.enabled = toggle.checked;
-      toggleText.textContent = toggle.checked ? "停用" : "启用";
+      toggleText.textContent = toggle.checked ? "启用中" : "停用中";
       block.classList.toggle("is-disabled", !toggle.checked);
+      // 2026-12-09：这一对自己的开关，绝不能联动「开启/关闭此Bot的所有配对」总开关
+      queueProactiveAutosave();
     };
 
     // 1. 麦麦Bot——放最上面（主动方在上，读起来才是「麦麦找我」）
@@ -11718,27 +11816,37 @@
     quietBox.className = "proactive-quiet-list";
     body.appendChild(quietBox);
 
+    // 2026-12-09：最多三个时段，防止配对栏无限长高
+    function updateQuietAdd() {
+      var n = quietBox.querySelectorAll(".proactive-quiet-row").length;
+      quietAdd.disabled = n >= 3;
+      quietAdd.title = n >= 3 ? "最多添加三个免打扰时段" : "";
+    }
     function syncQuiet() {
       var spans = [];
       quietBox.querySelectorAll(".proactive-quiet-row").forEach(function (r) {
         var selects = r.querySelectorAll("select");
         var s = (selects[0].value || "").trim();
         var e = (selects[1].value || "").trim();
-        if (s || e) { spans.push({ start: s, end: e }); }
+        // 2026-12-09：第 2/3 段没填完整就不保存 ⇒ 下次切换时自然消失
+        if (s && e) { spans.push({ start: s, end: e }); }
       });
       pair.quiet = spans;
+      queueProactiveAutosave();
     }
-    function appendQuietRow(span) {
-      var q = proactiveQuietRow(span);
+    function appendQuietRow(span, blank) {
+      var q = proactiveQuietRow(span, blank);
       q.del.onclick = function (event) {
         event.stopPropagation();
         q.row.remove();
         syncQuiet();
         if (!quietBox.children.length) { renderQuietEmpty(); }
+        updateQuietAdd();
       };
       q.start.onchange = syncQuiet;
       q.end.onchange = syncQuiet;
       quietBox.appendChild(q.row);
+      updateQuietAdd();
     }
     function renderQuietEmpty() {
       if (quietBox.children.length) { return; }
@@ -11747,12 +11855,17 @@
       empty.textContent = "（不设时段 = 随时都可以找）";
       quietBox.appendChild(empty);
     }
-    (pair.quiet || []).forEach(function (span) { appendQuietRow(span); });
+    (pair.quiet || []).slice(0, 3).forEach(function (span) { appendQuietRow(span, false); });
+    if (pair.quiet && pair.quiet.length > 3) { pair.quiet = pair.quiet.slice(0, 3); }
     renderQuietEmpty();
+    updateQuietAdd();
     quietAdd.onclick = function () {
+      if (quietBox.querySelectorAll(".proactive-quiet-row").length >= 3) { return; }
       var empty = quietBox.querySelector(":scope > .muted");
       if (empty) { empty.remove(); }
-      appendQuietRow(null);
+      // 第一段给默认值；已有段落后再加的第 2/3 段留空
+      var hasRows = quietBox.querySelectorAll(".proactive-quiet-row").length > 0;
+      appendQuietRow(null, hasRows);
       syncQuiet();
     };
 
@@ -11760,27 +11873,15 @@
     botSel.onchange = function () {
       pair.bot_member_id = botSel.value;
       renderProactivePairs();   // 重算「已被占用的组合」，并把新增/释放的选项刷新出来
+      queueProactiveAutosave();
     };
     roleSel.onchange = function () {
       pair.role_member_id = roleSel.value;
       renderProactivePairs();
+      queueProactiveAutosave();
     };
-    silenceInput.onchange = function () { pair.silence_min = parseInt(silenceInput.value, 10) || 60; };
-    dailyInput.onchange = function () { pair.daily_max = parseInt(dailyInput.value, 10) || 5; };
-    remove.onclick = function (event) {
-      event.stopPropagation();
-      askConfirm(
-        "删除「配对 " + (index + 1) + "」？",
-        "删除后这一对就不再有「麦麦找你」；点「保存」后才真正生效。",
-        function () {
-          var i = state.proactiveDraft.pairs.indexOf(pair);
-          if (i >= 0) { state.proactiveDraft.pairs.splice(i, 1); }
-          delete proactiveCollapsed[pair.id];
-          saveProactiveCollapsed();
-          renderProactivePairs();
-        }
-      );
-    };
+    silenceInput.onchange = function () { pair.silence_min = parseInt(silenceInput.value, 10) || 60; queueProactiveAutosave(); };
+    dailyInput.onchange = function () { pair.daily_max = parseInt(dailyInput.value, 10) || 5; queueProactiveAutosave(); };
 
     return block;
   }
@@ -11789,30 +11890,55 @@
     var box = $("proactive-pairs");
     if (!box) { return; }
     box.innerHTML = "";
-    var pairs = (state.proactiveDraft && state.proactiveDraft.pairs) || [];
+    // 2026-12-09：只显示当前 Bot 的配对（按私聊流自动生成）
+    var pairs = proactivePairsForBot(proactiveCurrentBotId());
     pairs.forEach(function (pair, i) {
       box.appendChild(proactivePairBlock(pair, i));
     });
     if (!pairs.length) {
       var empty = document.createElement("div");
       empty.className = "muted";
-      empty.textContent = "还没有配对——没配对的流不会触发。";
+      empty.textContent = "这个 Bot 还没有私聊流，所以没有配对栏。";
       box.appendChild(empty);
     }
+    showProactivePair(proactiveViewIndex);   // 永远只显示当前一栏
     updateProactiveAddBtn();
   }
 
-  function syncProactiveMaster() {
-    var on = !!(state.proactiveDraft && state.proactiveDraft.enabled);
+  // 2026-12-09：总开关只管当前 Bot 的配对（不再一键改所有 Bot）
+  function syncProactiveMaster(botId) {
+    botId = botId || proactiveCurrentBotId();
+    var pairs = proactivePairsForBot(botId);
+    var on = pairs.length > 0 && pairs.every(function (p) { return p.enabled !== false; });
     var row = $("proactive-master");
     var check = $("proactive-master-check");
     var label = $("proactive-master-label");
     if (row) { row.classList.toggle("is-on", on); }
     if (check) { check.checked = on; }
-    if (label) { label.textContent = on ? "关闭所有配对" : "开启所有配对"; }
+    if (label) { label.textContent = on ? "关闭此Bot的所有配对" : "开启此Bot的所有配对"; }
   }
 
-  function openProactivePop() {
+  // 2026-12-09：总开关只默默改数据 + 就地刷新已有行的状态文案，
+  // 绝不重绘配对区（重绘会把隐藏的其他栏暴露出来，还会把窗口撑破）。
+  function syncVisibleProactiveToggles(botId) {
+    var box = $("proactive-pairs");
+    if (!box) { return; }
+    var pairs = proactivePairsForBot(botId);
+    var rows = box.querySelectorAll(".proactive-pair");
+    pairs.forEach(function (pair, i) {
+      var row = rows[i];
+      if (!row) { return; }
+      var input = row.querySelector(".proactive-pair-toggle input");
+      var text = row.querySelector(".proactive-pair-toggle span");
+      var on = pair.enabled !== false;
+      if (input) { input.checked = on; }
+      if (text) { text.textContent = on ? "启用中" : "停用中"; }
+      row.classList.toggle("is-disabled", !on);
+    });
+  }
+
+  // 2026-12-09：读配置 + 渲染表单抽出来，独立浮层和详情窗「主动私聊」页共用。
+  function loadProactiveDraft(ready) {
     enqueueQuery("proactive_config").then(function (data) {
       var cfg = (data && data.config) || { enabled: false, pairs: [] };
       // 同一组关系（Bot × 我的角色）只保留一个配对栏：老数据里的重复项在加载时去掉
@@ -11838,20 +11964,34 @@
         });
       });
       state.proactiveDraft = { enabled: !!cfg.enabled, pairs: pairs };
-      syncProactiveMaster();
+      var botId = proactiveCurrentBotId();
+      syncProactivePairsForBot(botId);
+      syncProactiveMaster(botId);
       renderProactivePairs();
-      // 2026-12-04：灰底和浮层同时出现（和「编辑」弹窗一致）
-      var mask = $("proactive-mask");
-      if (mask) { mask.hidden = false; }
-      $("proactive-pop").hidden = false;
+      if (ready) { ready(); }
     }, function () {
       showPrivateError("读「麦麦找你」配置失败");
     });
   }
 
+  function proactiveIsEmbedded() {
+    var pop = $("proactive-pop");
+    return !!(pop && pop.parentNode && pop.parentNode.id === "role-detail-proactive-pane");
+  }
+
+  function openProactivePop() {
+    loadProactiveDraft(function () {
+      // 2026-12-04：灰底和浮层同时出现（和「编辑」弹窗一致）
+      var mask = $("proactive-mask");
+      if (mask) { mask.hidden = false; }
+      $("proactive-pop").hidden = false;
+    });
+  }
+
   function closeProactivePop() {
     var pop = $("proactive-pop");
-    if (pop) { pop.hidden = true; }
+    // 搬进详情窗后这个节点常驻可见，不能被独立浮层的关闭逻辑藏掉
+    if (pop && !proactiveIsEmbedded()) { pop.hidden = true; }
     var mask = $("proactive-mask");
     if (mask) { mask.hidden = true; }
   }
@@ -11874,9 +12014,11 @@
     renderProactivePairs();
   }
 
-  function saveProactiveConfig() {
-    var enabled = !!(state.proactiveDraft && state.proactiveDraft.enabled);
+  // silent=true：表单改动自动落盘，不弹「已保存」提示（失败照样报错）
+  function saveProactiveConfig(silent) {
+    // 2026-12-09：总开关改为「此 Bot 的所有配对」⇒ 全局 enabled 由有没有启用的配对决定
     var pairs = (state.proactiveDraft && state.proactiveDraft.pairs) || [];
+    var enabled = pairs.some(function (p) { return p.enabled !== false; });
     var cfg = {
       enabled: enabled,
       pairs: pairs.map(function (p) {
@@ -11893,15 +12035,28 @@
       }),
     };
     window.maibot.action("save_proactive_config", { config_json: JSON.stringify(cfg) }).then(function (result) {
-      if (result && result.success) {
-        closeProactivePop();
-        setNotice($("private-script-error"), "ok", "「麦麦找你」配置已保存");
+      // 后端 shell_proactive_config_save 返回 {ok:true, config}，不是 {success:true}
+      if (result && (result.ok === true || result.success === true)) {
+        if (!silent) {
+          closeProactivePop();
+          setNotice($("private-script-error"), "ok", "「麦麦找你」配置已保存");
+        }
       } else {
         showPrivateError("保存失败：" + ((result && result.error) || "未知错误"));
       }
     }, function (err) {
       showPrivateError("保存失败：" + (err && err.message ? err.message : err));
     });
+  }
+
+  // 2026-12-09：底部保存按钮已删 ⇒ 表单改动防抖自动落盘
+  var proactiveAutosaveTimer = null;
+  function queueProactiveAutosave() {
+    if (proactiveAutosaveTimer) { clearTimeout(proactiveAutosaveTimer); }
+    proactiveAutosaveTimer = setTimeout(function () {
+      proactiveAutosaveTimer = null;
+      saveProactiveConfig(true);
+    }, 400);
   }
 
   // 2026-12-05：拖拽后保存顺序。本地已乐观更新，这里只管持久化与错误提示。
@@ -12295,7 +12450,7 @@
     var btn = $(scope === "private" ? "composer-toggle-private" : "composer-toggle-group");
     if (!composer || !btn) { return; }
     composer.classList.toggle("is-collapsed", collapsed);
-    btn.textContent = "⇅";   // 粗大的上下双箭头，展开/收起都是它
+    btn.textContent = collapsed ? "↑" : "↓";   // 展开态显示下箭头（点了收起），收起态显示上箭头（点了展开）
     btn.title = collapsed ? "展开消息窗，继续输入" : "收起消息窗，给聊天记录腾地方";
     btn.setAttribute("aria-expanded", collapsed ? "false" : "true");
     try { localStorage.setItem("maiknock.composer.collapsed." + scope, collapsed ? "1" : "0"); }
@@ -12527,28 +12682,41 @@
     $("alert-dismiss").onclick = dismissErrorsForPage;
 
     // 「麦麦找你」配置浮层（2026-12-01）
-    $("proactive-config-btn").onclick = function () {
-      if (this.classList.contains("is-disabled")) { return; }
-      // 再点一次入口按钮 = 收起（2026-12-02 用户要求，和「点外面隐藏」并存）
-      var pop = $("proactive-pop");
-      if (pop && !pop.hidden) { closeProactivePop(); return; }
-      openProactivePop();
-    };
-    $("proactive-cancel").onclick = closeProactivePop;
-    $("proactive-add-pair").onclick = addProactivePair;
-    $("proactive-save").onclick = saveProactiveConfig;
+    // 2026-12-09：左栏「麦麦找你」入口已删（详情窗第三个标签即入口）
+    var proactiveBtn = $("proactive-config-btn");
+    if (proactiveBtn) {
+      proactiveBtn.onclick = function () {
+        if (this.classList.contains("is-disabled")) { return; }
+        var peerId = state.currentPeerId || "";
+        var m = memberById(peerId) || {};
+        openRoleDetail(peerId, m.display_name || "麦麦Bot", m.bot_name || "", "proactive");
+      };
+    }
+    var cancelBtn = $("proactive-cancel");
+    if (cancelBtn) {
+      cancelBtn.onclick = function () {
+        if (proactiveIsEmbedded()) { closeRoleDetail(); }
+        else { closeProactivePop(); }
+      };
+    }
     $("proactive-master-check").onchange = function () {
       if (!state.proactiveDraft) { return; }
       var on = $("proactive-master-check").checked;
-      state.proactiveDraft.enabled = on;
-      // 总开关联动所有配对：要么全开，要么全关
-      (state.proactiveDraft.pairs || []).forEach(function (pair) { pair.enabled = on; });
-      syncProactiveMaster();
-      renderProactivePairs();
+      var botId = proactiveCurrentBotId();
+      // 2026-12-09：只管当前 Bot 的配对，别动其他 Bot
+      (state.proactiveDraft.pairs || []).forEach(function (pair) {
+        if (pair.bot_member_id === botId) { pair.enabled = on; }
+      });
+      state.proactiveDraft.enabled = (state.proactiveDraft.pairs || []).some(function (p) {
+        return p.enabled !== false;
+      });
+      syncProactiveMaster(botId);
+      syncVisibleProactiveToggles(botId);   // 就地改文案，不重绘、不暴露其他栏
+      queueProactiveAutosave();
     };
     document.addEventListener("click", function (event) {
       var pop = $("proactive-pop");
-      if (!pop || pop.hidden) { return; }
+      if (!pop || pop.hidden || proactiveIsEmbedded()) { return; }
       // 删除确认框开着的时候不关弹窗
       var overlay = $("confirm-overlay");
       if (overlay && !overlay.hidden) { return; }
@@ -12609,6 +12777,18 @@
       // 2026-12-08：窗口尺寸变化 ⇒ 重算剧本窗/消息编辑窗高度（聊天窗的 70%）
       applyMockFrame(state.stage);
     });
+
+    // 2026-12-09：主动私聊配对区滚轮一次切一栏。上/下都走同一个函数，
+    // 用全局捕获而不是重绘时重置 box.onwheel，避免向上滚失效。
+    document.addEventListener("wheel", function (event) {
+      var box = $("proactive-pairs");
+      var overlay = $("role-detail-overlay");
+      if (!box || !overlay || overlay.hidden) { return; }
+      if (!box.contains(event.target)) { return; }
+      if (box.querySelectorAll(".proactive-pair").length < 2) { return; }
+      event.preventDefault();
+      stepProactiveScroller(event.deltaY > 0 ? 1 : -1);
+    }, { passive: false });
   }
 
   function applyContext(context) {

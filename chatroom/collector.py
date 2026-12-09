@@ -162,6 +162,16 @@ def message_text(message: Dict[str, Any]) -> str:
     return ""
 
 
+#: 正文末尾的裸表情包占位符——模型从聊天历史里学来的机械尾巴。
+#: ⚠️ 只匹配裸 `[表情包]`；带冒号的 `[表情包: 标签]` 是图注，前端单独剥。
+_BARE_EMOJI_MARKER = re.compile(r"\[表情包\]")
+
+
+def strip_bare_emoji_marker(text: str) -> str:
+    """剥掉正文里的裸 `[表情包]`（模型照抄历史产生的赘述），不动带冒号图注。"""
+    return _BARE_EMOJI_MARKER.sub("", str(text or "")).strip()
+
+
 def image_mime_of_base64(encoded: str) -> str:
     """按 base64 头几个字符识别图片格式（webp/png/jpeg/gif）。"""
     if encoded.startswith("UklGR"):        # "RIFF" base64 ⇒ WebP
@@ -942,6 +952,13 @@ class ReplyCollector:
                 # 靠 ledger 的 message_id 去重，不会重复写内容。
                 self._seen.add(message_id)
                 text = message_text(message)
+                # ★ 2026-12-09：剥掉「裸 [表情包] 尾巴」——模型在正文末尾自己写
+                #    `[表情包]`（历史上下文里每条旧回复都带这个词，模型照抄）。
+                #    ⚠️ 只剥**裸写法**，带冒号的 `[表情包: 标签]` 是给 LLM 看的图注、
+                #    前端另有 stripImageCaption 处理，这里不动它（emoji_data 才是图）。
+                #    ⚠️ 只在这里剥、不改 message_text()：去重/语音/收尾判定用的仍是
+                #    宿主原文（它们按原文匹配），只让写进账本、给用户看的 content 干净。
+                text = strip_bare_emoji_marker(text)
                 # ★ 2026-12-05：宿主「回复」样式把中性种子拼进正文开头 ⇒
                 #   先剥种子再走后续（剥掉的种子不进 quote，不是她引用的话）。
                 text = strip_seed_prefix(text)

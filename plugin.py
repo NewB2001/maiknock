@@ -107,18 +107,27 @@ _check_version_consistency() 比对并告警。
     **改名即翻车**
   * after_response，名 `maiknock_style_guard_after`（⚠️ 不可与 before 同名：宿主组件表
     full_name 全局唯一，同名时 after 覆盖 before 注册条目 → 契约注入静默失效）：
-    缺块 → {"retry": true, ...}（插件侧上限压到 1 次，retry_count>=1 放行）；
+    缺块 → {"retry": true, ...}（插件侧上限 **2** 次，retry_count>=2 放行；
+    2026-12-10 由 1 提到 2：宿主给 3 次重生预算、日志里 retry=n/3，插件原先只用 1 次，
+    实测 5 次缺块重生 3 次补回 2 次没补回；提到 2 = 只在**已经缺块的那一轮**多一次
+    模型调用，不是每轮都多一次）；
     格式问题 → {"response": 改写文本}。⚠️ 返回协议必须是
     {"action": "continue", "modified_kwargs": {...}}（hook_dispatcher.py:548/619-621
     只认 modified_kwargs，裸 dict 被静默丢弃——评审 P0-2）
-- 配置段 [style_guard]（config.get_plugin 读取，禁用 ctx.config.get——早期踩过的坑）：
-  enabled / scope（bound_only|bound_and_webui_group，不设 all）/ managed_group_ids /
-  blocks.inner_enabled / blocks.action_enabled / format.inner_markers / format.max_retries
+- 配置段 [reply_format]（config.get_plugin 读取，禁用 ctx.config.get——早期踩过的坑）：
+  enabled / "内心想法" / "动作环境" / "回复篇幅" / format.inner_markers / format.max_retries
+  （format 子段同样以**原始 config.toml** 为准，见 _effective_style_guard 的 F-12 口径）
 - 新命令风格守卫对照表（公式算出的 hash 并排打印，供宿主升级回归；已于 0.2.3 随 scope 功能删除）
 - 已知边界见《MaiKnock-F4小说体风格守卫-需求理解与技术方案-20261123.md》§4：
-  开=每轮必有是尽力保证（重生上限 1）；无标记内心不转换；宿主 reply_private.prompt:11
-  有「不要输出括号」与人格指令矛盾（实测 system item 拔河获胜）；整条全括号时空正文
+  开=每轮必有是尽力保证（重生上限 2）；无标记内心不转换；整条全括号时空正文
   保护会残留关闭块
+  ★（2026-12-10 已消解）原边界「宿主 reply_private.prompt:11 有『不要输出括号』与人格指令
+  矛盾」：宿主那行固定行把**括号**列进「多余内容」，与本插件的（）动作契约正面拔河
+  ⇒ 模型整块丢掉（）动作块、动作描写变裸文本被 TTS 当台词念。
+  已用宿主官方「设置 → Prompt 管理」用户覆盖把 5 个回复模板的「括号」删掉
+  （E:/Softw/MaiBot/data/custom_prompts/zh-CN/，**宿主升级不丢**），
+  并把契约文案改成「【】和（）是并列的两个独立括号块，各自只装各的内容」。
+  详见 host_patches/patches/补丁5-跨流记忆剧情事实写回.md 的「附项 · 文件 8」。
 
 0.2.2 变更要点（2026-11-22 15:10，R-22/R-22b）：
 - R-22【P0 第四通道】：有隐藏窗口时从 tool_definitions 摘除 query_memory /
@@ -1441,6 +1450,47 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         )
         logger.info("[MaiKnock][聊天室] 私聊未应答兜底已启动")
 
+    def _chatroom_note_planning(self, session_id: str, *, returned: bool = False) -> None:
+        """★ 2026-12-09：记「这条流的规划开始 / 返回」时刻 ⇒ 兜底据此判断「她正在处理」。
+
+        ⚠️ **为什么需要**（2026-12-09 20:53 实测，用户报「Bot 多嘴」）：
+        私聊里 planner 慢到 **98 秒**（整轮 101 秒才出声），而「未应答」兜底在
+        **25 秒**就判定「对方没被回应」⇒ 兜底插进来催 ⇒ 宿主排了一个 proactive
+        任务 ⇒ **正常轮次 + proactive 各出一条** ⇒ 同样的话说了两遍。
+        ⇒ 兜底必须能看见「她正在规划」，而不是只盯消息历史。
+        """
+        sid = str(session_id or "")
+        if not sid:
+            return
+        table = getattr(self, "_chatroom_planning", None)
+        if not isinstance(table, dict):
+            table = {}
+            self._chatroom_planning = table
+        rec = table.get(sid)
+        if not isinstance(rec, dict):
+            rec = {"started": 0.0, "returned": 0.0}
+            table[sid] = rec
+        now = time.time()
+        if returned:
+            rec["returned"] = now
+        else:
+            # 新一轮规划开始 ⇒ 上一次「已返回」作废（否则会以为规划还挂着）
+            rec["started"] = now
+            rec["returned"] = 0.0
+
+    def _chatroom_planning_state(self, session_id: str) -> Tuple[float, float]:
+        """取某条流最近一次 planner 的（开始, 返回）时刻；没有就是 (0, 0)。"""
+        table = getattr(self, "_chatroom_planning", None)
+        if not isinstance(table, dict):
+            return 0.0, 0.0
+        rec = table.get(str(session_id or ""))
+        if not isinstance(rec, dict):
+            return 0.0, 0.0
+        try:
+            return float(rec.get("started") or 0.0), float(rec.get("returned") or 0.0)
+        except (TypeError, ValueError):
+            return 0.0, 0.0
+
     async def _chatroom_private_guard_loop(self) -> None:
         """★ 2026-12-09：私聊「未应答」兜底巡检（插件侧 C 档）。
 
@@ -1493,8 +1543,11 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                     continue
                 self._chatroom_api_busy = int(getattr(self, "_chatroom_api_busy", 0) or 0) + 1
                 try:
+                    planning_started, planning_returned = self._chatroom_planning_state(sid)
                     new_record = await guard.guard_once(
                         _fetch, _trigger, sid, records.get(sid), now,
+                        planning_started=planning_started,
+                        planning_returned=planning_returned,
                     )
                 except asyncio.CancelledError:
                     return
@@ -4430,6 +4483,24 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         return []
 
     @HookHandler(
+        "maisaka.planner.after_response",
+        name="maiknock_planner_turn_watch",
+        mode=HookMode.BLOCKING,
+        order=HookOrder.NORMAL,
+    )
+    async def _hook_planner_turn_watch(self, **kwargs):
+        """只记「这次规划回来了」的时刻 ⇒ 给私聊未应答兜底当「她想完了」的信号。
+
+        ⚠️ **不改任何东西**：返回 ``{"action": "continue"}`` ⇒ 宿主的 output_items 原样保留。
+        ⚠️ 有了这个时刻，兜底才能区分「她还在想」与「她想完了但决定不说话」
+        （见 ``chatroom/privateguard.py`` 的 ``is_thinking``）。
+        """
+        session_id = str(kwargs.get("session_id") or "")
+        if session_id:
+            self._chatroom_note_planning(session_id, returned=True)
+        return {"action": "continue"}
+
+    @HookHandler(
         "maisaka.planner.before_request",
         name="maiknock_planner_timeline",
         mode=HookMode.BLOCKING,
@@ -4442,12 +4513,17 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         （尤其 `item_schema_version`），只替换 `items`。
         漏字段 ⇒ **静默回退真实时间且插件收不到失败信号**。
         """
+        session_id = str(kwargs.get("session_id") or "")
+        # ★ 2026-12-09：记「这次规划开始」的时刻 ⇒ 私聊未应答兜底据此判断
+        #    「她正在处理这条消息」，别在她还在飞的时候插进来催（催了就说两遍）。
+        #    放在最前面 ⇒ 后面任何提前 return 都不会漏记。
+        if session_id:
+            self._chatroom_note_planning(session_id)
         if mk_planner is None or tl is None:
             return {"action": "continue"}
         # 按流隔离（2026-11-30）：宿主把本请求的会话 id 放在 kwargs.session_id
         # （chat_loop_service.py 传入，恒为 md5）。拿不到 ⇒ 跳过改写（宁可不
         # 生效，也不能把别的流的时间套上来）；首次发生告警一次，便于发现口径变化。
-        session_id = str(kwargs.get("session_id") or "")
         if not session_id and not getattr(self, "_f2_session_warned", False):
             self._f2_session_warned = True
             logger.warning(
@@ -4979,6 +5055,24 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         return sg
 
     def _effective_style_guard(self, host_sg: Dict[str, Any]) -> Dict[str, Any]:
+        """合成真值——**原始 config.toml 优先，宿主段兜底**（F-12 同源扩展）。
+
+        ★ 2026-12-10：**[reply_format.format] 子段也以原始 config.toml 为准**。
+        理由与开关完全一样：宿主 `config.get_plugin` 给的是它自己读文件后的缓存段，
+        watchfiles 丢变更通知时那份缓存**陈旧是永久的** ⇒ 用户在 config.toml 里写的
+        `format.max_retries` 会被陈旧值吃掉，症状是「改了配置却不生效」。
+        """
+        merged = self._effective_style_guard_inner(host_sg)
+        raw = self._raw_style_guard()
+        raw_fmt = raw.get("format") if isinstance(raw, dict) else None
+        if isinstance(raw_fmt, dict):
+            base = dict(merged)
+            host_fmt = host_sg.get("format") if isinstance(host_sg.get("format"), dict) else {}
+            base["format"] = {**host_fmt, **raw_fmt}
+            return base
+        return merged
+
+    def _effective_style_guard_inner(self, host_sg: Dict[str, Any]) -> Dict[str, Any]:
         """合成开关真值——**原始 config.toml 优先，宿主段兜底**（F-12）。
 
         优先级（0.2.3 回归轮拍板，同时闭合 F-10 / F-11 / F-12）：
@@ -5050,8 +5144,25 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         #    这里在正文契约末尾补一句纠偏——对所有聊天流生效（内核全量生效，不按会话过滤）。
         #    不承诺每句都发（扩展 description 与宿主 prompt 都有克制条款）。
         contract = contract + (
-            "\n表情包是你的自然表达能力：想表达情绪时正常表达即可，"
+            # 2026-12-09：原「表情包是你的自然表达能力：想表达情绪时正常表达
+            # 即可」在实测里把「表达情绪」和「发表情包」绑成了条件反射——
+            # 补充器 15/15 轮点选、94% 回复带图。改成克制表述；发送频率由
+            # chatroom_emoji_ext 的硬概率闸门（emoji_probability）控制。
+            "\n表情包只在情绪确实强烈、且画面非常贴合时偶尔用一张，"
+            "大多数回复只说话就好，不要每句都带表情。"
             "不要说『我没有表情包功能』『发不出去』这类话。"
+            # 聊天历史里旧回复末尾的裸 `[表情包]` 是附件图注的呈现物，
+            # 模型会照抄进新正文 ⇒ 宿主聊天流和账本都露出机械尾巴。
+            "\n不要在正文里写 `[表情包]`、`[表情包: 标签]` 之类的方括号占位符，"
+            "那些是系统标记不是台词；你只管说话。"
+            # 2026-12-10：中夹英治理（提示词层软约束）。
+            # 实测样本：动作里「手指headed在盘沿」、内心里「but 不能让他得意」——
+            # 中文句子里嵌孤零零的英文单词。宿主 system prompt 与人格配置都无
+            # 语言约束，模型无依可循。这里正面给替代词（用中文词说出来），
+            # 不只说「禁止」，避免重蹈表情包抽象禁令无效的覆辙。
+            "\n台词、【】里的内心想法、（）里的动作描写，全部用自然的中文表达，"
+            "不要在中文句子里夹英文单词；想说 but / headed 这类意思时，"
+            "直接用『可是』『不过』『朝』『往』等中文词说出来。"
         )
         new_items = mk_style_guard.inject_contract(items, contract, timestamp=self._f2_now_iso())
         logger.info(
@@ -5497,9 +5608,9 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             if isinstance(markers_raw, list) else None
         )
         try:
-            max_retries = int(fmt.get("max_retries", 1))
+            max_retries = int(fmt.get("max_retries", 2))
         except (TypeError, ValueError):
-            max_retries = 1
+            max_retries = 2
         retry_inner = str(fmt.get("retry_reason_inner") or "").strip() or None
         retry_action = str(fmt.get("retry_reason_action") or "").strip() or None
         try:

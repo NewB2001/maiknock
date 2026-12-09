@@ -23,13 +23,121 @@ Replyer 照抄、补充器也不配 emoji ⇒ 用户明明准备了 66 张素材
 """
 from __future__ import annotations
 
+import asyncio
 import base64
+import hashlib
 import logging
+import os
+import time
 from typing import Any, Dict, List, Optional
 
 from maibot_sdk import ReplyExtension
 
 _log = logging.getLogger("plugin.maiknock.webui_companion")
+
+#: ★ 2026-12-09 23:31 实测（用户报「麦麦在聊天室没回复」）：
+#:
+#:     23:32:11  replyer 生成完整回复（正文正常）
+#:     23:32:14  本扩展发起 emoji 检索 → tokenhub-embedding 被上游 429 限流
+#:     23:32:16  宿主 embedding 层退避，间隔拉到 106 秒
+#:     23:32:29  **扩展 15 秒硬超时** ⇒ 宿主判「插件回复扩展处理失败」
+#:               ⇒ ``reply`` 工具整条失败（src/maisaka/builtin_tool/reply.py:840
+#:                  走 build_failure_result）⇒ **正文和语音全部作废**
+#:     循环 6 / 7 / 8 连废三轮，直到 23:38:09 才投递成功（晚 6 分 13 秒）
+#:
+#: 根因是**超时预算结构性倒挂**：
+#:     本扩展声明的 ``timeout_ms=15000``  <  RPC 层 cap.call 默认 30000ms
+#:     <  embedding 硬超时 60000ms（429 后实测单次 81s / 178s / 202s）
+#:
+#: ⇒ 下面那个 ``except Exception → return {}`` **永远执行不到**：宿主在 15 秒时
+#:   就把协程砍了，插件没有机会降级。注释里「扩展失败不能拖垮整条回复」在
+#:   超时路径上是**假的**。
+#:
+#: ★ 修复：**插件必须保证自己在 timeout_ms 之内返回**。
+#:   ① 走 SDK 原生的 ``timeout_ms``（RPC 层自己超时，不留悬挂协程）；
+#:   ② 外面再套一层 ``asyncio.wait_for`` 兜底（RPC 超时机制万一不生效，
+#:      也不允许拖过 15 秒 —— 代价是整条回复作废，太贵）；
+#:   ③ 一次失败就**熔断**，冷却期内不再发起检索（429 之后宿主自己退避到
+#:      106 秒，再撞一次纯属白等，还可能连带把后续回复一起拖死）。
+#:   三条合起来的效果：上游限流时麦麦**只是不带表情**，文字一定发得出去。
+
+#: 表情检索的 RPC 超时（毫秒）与外层兜底超时（秒）。
+#: 6 秒远低于宿主给本扩展的 15000ms 上限，留足余量给 base64 校验与消息组装。
+EMOJI_LOOKUP_TIMEOUT_MS = 6000
+EMOJI_LOOKUP_HARD_TIMEOUT = 8.0
+
+#: 熔断冷却（秒）。上游限流是账号级配额问题，短时间不会自己好；
+#: 冷却期内直接跳过检索，避免每轮白等 6 秒。
+EMOJI_BREAKER_COOLDOWN = 600.0
+
+#: 进程内熔断状态。⚠️ 两个 runner 进程各有一份，不跨进程共享 ——
+#: 最坏情况是两边各撞一次 6 秒，不会再打死回复（不值得为它引入文件共享）。
+_BREAKER_UNTIL = 0.0
+
+
+def _breaker_open(now: Optional[float] = None) -> bool:
+    """熔断器现在是不是开着（冷却期内）。"""
+    stamp = time.time() if now is None else float(now)
+    return stamp < _BREAKER_UNTIL
+
+
+def _trip_breaker(now: Optional[float] = None) -> None:
+    """记一次失败 ⇒ 冷却 ``EMOJI_BREAKER_COOLDOWN`` 秒。"""
+    global _BREAKER_UNTIL
+    stamp = time.time() if now is None else float(now)
+    _BREAKER_UNTIL = stamp + EMOJI_BREAKER_COOLDOWN
+
+
+def _reset_breaker() -> None:
+    """清空熔断状态（单测用）。"""
+    global _BREAKER_UNTIL
+    _BREAKER_UNTIL = 0.0
+
+#: 2026-12-09：表情包发送概率（默认 25%）。
+#: 聊天历史里每条自己的回复都带 `[表情包: 标签]` 图注 ⇒ 模型照抄，补充器
+#: 15/15 轮都点选本扩展（实测 94% 回复带图）⇒ 这里加一道**硬闸门**，不依赖
+#: 模型自觉。改 `config.toml` 的 [chatroom] emoji_probability，或环境变量
+#: MAIKNOCK_EMOJI_PROBABILITY（0~1）覆盖。
+DEFAULT_EMOJI_PROBABILITY = 0.25
+
+
+def _emoji_probability() -> float:
+    """读概率配置：环境变量 > config.toml > 默认 0.25；坏值回退默认。"""
+    raw = os.environ.get("MAIKNOCK_EMOJI_PROBABILITY")
+    if raw is None:
+        try:
+            import tomllib
+
+            path = os.path.join(os.path.dirname(__file__), "config.toml")
+            with open(path, "rb") as fh:
+                cfg = tomllib.load(fh)
+            raw = str((cfg.get("chatroom") or {}).get("emoji_probability", ""))
+        except Exception:  # noqa: BLE001 - 配置坏了不能让表情功能整体失效
+            raw = ""
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        value = DEFAULT_EMOJI_PROBABILITY
+    return value if 0.0 <= value <= 1.0 else DEFAULT_EMOJI_PROBABILITY
+
+
+def _emoji_roll(emotion: str, content: str) -> bool:
+    """按情绪/画面文本做稳定判定：同一轮多个 Bot 实例得到同一结果。
+
+    不用 random.random()——日志实测每轮 before_send 被两个实例各调一次，
+    独立掷骰会把 25% 变成约 44%。取 emotion+content 的哈希当随机源，
+    相同输入恒定通过/不通过；不同轮次情绪描述不同 ⇒ 分布仍是随机的。
+    """
+    if not emotion and not content:
+        return False
+    probability = _emoji_probability()
+    if probability <= 0.0:
+        return False
+    if probability >= 1.0:
+        return True
+    digest = hashlib.sha256(f"{emotion}\x00{content}".encode("utf-8")).digest()
+    bucket = int.from_bytes(digest[:4], "big") / 0xFFFFFFFF
+    return bucket < probability
 
 EXT_DESCRIPTION = (
     "这是聊天室可用的回复能力，不是需要通过 tool_search 查找的工具，"
@@ -115,7 +223,20 @@ class ChatroomEmojiExtension:
         timeout_ms=15000,
     )
     async def reply_extension_chatroom_emoji(self, **kwargs: Any) -> Dict[str, Any]:
-        """扩展处理器：prepare 空操作；before_send 在消息末尾插入表情段。"""
+        """扩展处理器入口。
+
+        ★ 2026-12-09：最外层兜底 —— 宿主对「回复扩展抛异常」的处理是**整条
+        ``reply`` 工具失败**（``src/maisaka/builtin_tool/reply.py:840``），不是
+        「忽略扩展继续发」。所以这里任何异常都不许外抛，宁可这一轮不发表情。
+        """
+        try:
+            return await self._chatroom_emoji_handle(**kwargs)
+        except Exception as exc:  # noqa: BLE001 - 表情绝不能拖垮整条回复
+            _log.warning("[聊天室][表情扩展] 处理异常，本轮不附加：%r", exc)
+            return {}
+
+    async def _chatroom_emoji_handle(self, **kwargs: Any) -> Dict[str, Any]:
+        """扩展处理器的实际逻辑（prepare 空操作；before_send 在消息末尾插入表情段）。"""
         phase = str(kwargs.get("phase") or "")
         if phase != "before_send":
             return {}
@@ -124,23 +245,58 @@ class ChatroomEmojiExtension:
         content = str(parameters.get("content") or "").strip()
         if not emotion and not content:
             return {}
+        # 2026-12-09 硬闸门：概率不过就不查图、不附加（同一轮两实例判定一致）。
+        if not _emoji_roll(emotion, content):
+            _log.info(
+                "[聊天室][表情扩展] 概率闸门未通过（%d%%），本轮不附加：%s",
+                round(_emoji_probability() * 100), (emotion or content)[:40],
+            )
+            return {}
         messages = kwargs.get("messages")
         if not isinstance(messages, list) or not messages:
+            return {}
+
+        # ★ 2026-12-09：熔断短路 —— 上游刚限流过，冷却期内直接不查。
+        #    不加这道的话，429 之后每一轮都要白等 6 秒，且会持续给限流计数器添砖。
+        if _breaker_open():
+            _log.info(
+                "[聊天室][表情扩展] 熔断冷却中（至 %.0f 秒后），本轮不检索：%s",
+                max(0.0, _BREAKER_UNTIL - time.time()),
+                (emotion or content)[:40],
+            )
             return {}
 
         # 走宿主现成的表情检索能力（用户 66 张素材就在里面）
         # 2026-12-02：把 emotion + content 两个维度都传过去。宿主已改走语义匹配，
         # 支持「情绪+画面」双维度取平均；只传一个会白白丢掉一半检索线索。
         # description 保留为老参数名兜底（兼容尚未打宿主补丁的环境）。
+        #
+        # ★ 2026-12-09：timeout_ms 走 SDK 原生参数（RPC 层自己超时，不留悬挂
+        #    协程）；外面再套 wait_for 兜底，保证**无论如何都在 15 秒内返回**。
         try:
-            result = await self.ctx.call_capability(
-                "emoji.get_by_description",
-                description=emotion or content,
-                emotion=emotion,
-                content=content,
+            result = await asyncio.wait_for(
+                self.ctx.call_capability(
+                    "emoji.get_by_description",
+                    timeout_ms=EMOJI_LOOKUP_TIMEOUT_MS,
+                    description=emotion or content,
+                    emotion=emotion,
+                    content=content,
+                ),
+                timeout=EMOJI_LOOKUP_HARD_TIMEOUT,
             )
+        except asyncio.TimeoutError:
+            _trip_breaker()
+            _log.warning(
+                "[聊天室][表情扩展] 检索超时（硬上限 %.1f 秒）⇒ 熔断 %.0f 秒，本轮不附加",
+                EMOJI_LOOKUP_HARD_TIMEOUT, EMOJI_BREAKER_COOLDOWN,
+            )
+            return {}
         except Exception as exc:  # noqa: BLE001 - 扩展失败不能拖垮整条回复
-            _log.warning("[聊天室][表情扩展] 检索失败：%r", exc)
+            _trip_breaker()
+            _log.warning(
+                "[聊天室][表情扩展] 检索失败（%r）⇒ 熔断 %.0f 秒，本轮不附加",
+                exc, EMOJI_BREAKER_COOLDOWN,
+            )
             return {}
         # 2026-12-02：兼容两种返回形态 —— SDK 会按 _CAPABILITY_RESULT_KEYS
         # 自动解包成裸 payload {"base64", "description", "emotion"}；老通道
