@@ -131,6 +131,8 @@
     /* ★ 2026-12-10：标签式两挡高度切换平滑（grid 行高过渡） */
     transition: grid-template-rows .15s ease;
   }
+  /* 2026-12-11：群聊↔私聊切换时临时关掉行高过渡，避免「瞬间变矮」抖动 */
+  .main.no-grid-transition { transition: none !important; }
 
   /* 时间线与私聊视图占上一格（互斥显示），消息编辑横卧在下方 */
   #stage-view, #private-view { grid-column: 1; grid-row: 1; }
@@ -1462,7 +1464,10 @@
   }
   /* 搬进来的旧弹窗卡片在详情内容区里不再套一层框 */
   /* 2026-12-08：锁定 Bot 的「同步剧情时间」内容区整块禁用 */
-  #role-detail-overlay .role-detail-pane.is-locked { opacity: .45; pointer-events: none; }
+  /* 2026-12-11：禁用态只压暗表单和按钮，保留顶部「退出群聊-房间才可操作」提示清晰可见 */
+  #role-detail-overlay .role-detail-pane.is-locked { pointer-events: none; }
+  #role-detail-overlay .role-detail-pane.is-locked > .confirm-card > :not(.bot-edit-lock-hint) { opacity: .45; }
+  .bot-edit-lock-hint { color: #e8b84b !important; }
   /* 2026-12-09：「麦麦找你」弹窗搬进第三个标签页后，去掉浮层定位/阴影/圆角，当普通内容显示 */
   #role-detail-overlay .role-detail-pane > .proactive-pop {
     position: static; transform: none; width: auto; min-width: 0; max-height: none;
@@ -1535,6 +1540,7 @@
   }
   .tm-row { display: flex; gap: 6px; margin-bottom: 8px; }
   /* 2026-12-08：锁定 Bot 的时间调节组件禁用（剧情框和生成按钮仍可用） */
+  /* 2026-12-11：恢复整行压暗；锁定原因改由时间控件的 title 悬浮提示给出 */
   .tm-row.is-locked { opacity: .45; }
   .tm-row.is-locked select, .tm-row.is-locked input { cursor: not-allowed; }
   .tm-number, .tm-unit, .tm-direction, .tm-plot {
@@ -2862,6 +2868,16 @@
     transform: translateY(-3px) scale(1.12);
     z-index: 3;
   }
+  /* 2026-12-11：聊天消息里的头像同款悬浮动画（纯 CSS，不带任何点击行为） */
+  .msg .avatar:not(.is-ghost) {
+    position: relative;
+    transition: transform 160ms ease;
+    will-change: transform;
+  }
+  .msg .avatar:not(.is-ghost):hover {
+    transform: translateY(-3px) scale(1.12);
+    z-index: 3;
+  }
   #composer .composer-toggle, #composer-private .composer-toggle { border-radius: 0 !important; }
   /* 2026-12-09：文本栏与底部操作栏无缝贴合（原来 .composer 的 10px gap 把两截分开） */
   #composer.is-single-role, #composer-private { gap: 0; }
@@ -3139,8 +3155,9 @@
 <!-- Bot 编辑（2026-12-04）：麦麦Bot 行「编辑」入口，后续 Bot 编辑统一放这里 -->
 <div class="confirm-overlay" id="bot-edit-overlay" hidden>
   <div class="confirm-card cleanup-card" role="dialog" aria-modal="true">
-    <div class="cf-title" id="bot-edit-title">编辑 Bot</div>
-    <div class="cf-detail" id="bot-edit-detail"></div>
+    <!-- 2026-12-11：原「编辑 · XX」标题和它下面的空行已删；空位用来放禁用提示 -->
+    <div class="cf-title bot-edit-lock-hint" id="bot-edit-lock-hint" hidden>退出群聊-房间才可操作</div>
+    <div class="cf-detail" id="bot-edit-detail" hidden></div>
     <div class="bot-edit-field">
       <!-- 2026-12-04：第一行显示当前 Bot 自己的剧情线（打开时现填），第二行才是目标下拉 -->
       <div class="bot-edit-current" id="bot-edit-current">当前Bot的剧情时间线：—</div>
@@ -3562,7 +3579,8 @@
     var locked = peerInGroup(state.currentPeerId);
     var btn = $("time-machine-private-btn");
     if (btn) {
-      // 2026-12-08：锁定 Bot 不再隐藏「注入旁白」入口，只禁用弹窗里的时间调节组件
+      // 2026-12-11：恢复 12-08 策略 —— 锁定 Bot 仍显示「注入旁白」入口，
+      // 只禁用弹窗里的时间调节组件（旁白本身照样能注入）
       btn.hidden = false;
       btn.title = locked
         ? "该Bot已加入群聊，剧情时间由群聊统一控制（时间调节已禁用）"
@@ -3582,6 +3600,9 @@
     panel.timeRow.classList.toggle("is-locked", locked);
     Array.prototype.forEach.call(panel.timeRow.querySelectorAll("select,input"), function (el) {
       el.disabled = locked;
+      // 2026-12-11：锁定原因改为悬浮提示（不再占弹窗空间）
+      if (el.dataset.tmTitleBase === undefined) { el.dataset.tmTitleBase = el.title || ""; }
+      el.title = locked ? "退出群聊-房间才可操作" : el.dataset.tmTitleBase;
     });
     return locked;
   }
@@ -11312,6 +11333,8 @@
     var locked = !!botEditMemberId && peerInGroup(botEditMemberId);
     var pane = $("role-detail-sync-pane");
     if (pane) { pane.classList.toggle("is-locked", locked); }
+    var hint = $("bot-edit-lock-hint");
+    if (hint) { hint.hidden = !locked; }   // 禁用时在原标题位置显示提示
     if (sel) { sel.disabled = locked; }
     $("bot-edit-sync").disabled = locked || !sel || !sel.value;
   }
@@ -11330,8 +11353,8 @@
     var overlay = $("bot-edit-overlay");
     if (!overlay) { return; }
     botEditMemberId = memberId;
-    $("bot-edit-title").textContent = "编辑 · " + (displayName || "Bot");
     $("bot-edit-detail").textContent = "";
+    $("bot-edit-detail").hidden = true;
     $("bot-edit-current").textContent = "当前Bot的剧情时间线：读取中…";
     var sel = $("bot-edit-target");
     sel.innerHTML = "";
@@ -11377,6 +11400,7 @@
     } catch (error) {
       $("bot-edit-current").textContent = "当前Bot的剧情时间线：读取失败";
       $("bot-edit-detail").textContent = "读取剧情时间失败：" + (error && error.message ? error.message : error);
+    $("bot-edit-detail").hidden = false;
     }
     updateBotEditSync();
     sel.focus();
@@ -11409,10 +11433,12 @@
           return refreshPrivatePeersForTimeline();
         }
         $("bot-edit-detail").textContent = (result && result.error) || "同步失败";
+        $("bot-edit-detail").hidden = false;
         updateBotEditSync();
         return null;
       }).catch(function (error) {
         $("bot-edit-detail").textContent = "同步失败：" + (error && error.message ? error.message : error);
+        $("bot-edit-detail").hidden = false;
         updateBotEditSync();
       });
     };
@@ -11675,6 +11701,14 @@
     var tabs = document.querySelectorAll(".viewtab[data-view]");
     for (var i = 0; i < tabs.length; i += 1) {
       tabs[i].classList.toggle("is-active", tabs[i].getAttribute("data-view") === view);
+    }
+    // 2026-12-11：切视图时行数高度会从标签式挡位跳到 8:2，
+    // 带 transition 就会看到「瞬间变矮」动画 ⇒ 这一帧先禁用过渡。
+    var mainEl = document.querySelector(".main");
+    if (mainEl) {
+      mainEl.classList.add("no-grid-transition");
+      void mainEl.offsetWidth;
+      requestAnimationFrame(function () { mainEl.classList.remove("no-grid-transition"); });
     }
     // 中栏：群聊时间线 / 私聊时间线
     $("stage-view").hidden = isPrivate;
