@@ -1226,6 +1226,60 @@ class ChatroomService:
         except Exception:  # noqa: BLE001
             return {}
 
+    async def _inflight_turns_by_flow(self) -> List[Dict[str, Any]]:
+        """按**聊天流**返回还没收口的轮次（「停止本轮」跨刷新/重启恢复用）。
+
+        ★ 2026-12-10 用户拍板：等待权永远在用户手里 ⇒ 只要账本里这轮还有
+        在途单，页面就必须能在**对应那个窗口**看到「停止本轮」，不论切房间、
+        切对象、刷新还是重启。旧的单条 `active_turn` 快照有三个洞：
+          ① 5 分钟过期 ⇒ 慢回复/卡单超时后按钮消失；
+          ② 只在群聊调度路径写 ⇒ 私聊根本没有快照；
+          ③ 单条 ⇒ 多个房间同时在途只能记住一个。
+        这里直接以**账本在途单为准**（pending + delivered），按 room_id 分组，
+        不限时间、群聊私聊都收，给前端自己按房间/私聊对恢复。
+
+        不新增 ledger 方法：复用 `pending_collect_targets`（delivered）与
+        `pending_deliveries`（pending）。两者都只认本 Bot、排除 peer.* 单。
+        """
+        ledger = self._ledger()
+        if ledger is None:
+            return []
+        bot_id = str(getattr(self._plugin, "_chatroom_bot_id", "") or "")
+        if not bot_id:
+            return []
+        try:
+            delivered = await self._alread(ledger.pending_collect_targets, bot_id) or []
+            pending = await self._alread(ledger.pending_deliveries, bot_id, 200) or []
+        except Exception:  # noqa: BLE001
+            return []
+        grouped: Dict[str, Dict[str, Any]] = {}
+        for row in list(delivered) + list(pending):
+            room = str(row.get("room_id") or "")
+            if not room:
+                continue
+            cur = grouped.get(room)
+            if cur is None:
+                cur = {
+                    "room_id": room,
+                    "turn_id": str(row.get("turn_id") or ""),
+                    "segment_id": str(row.get("segment_id") or ""),
+                    "label": "等待接话",
+                    "created_at": str(row.get("created_at") or ""),
+                    "count": 0,
+                }
+                # 私聊流带上 peer/my —— 页面重载后默认角色未必是这张单的角色，
+                # 光靠 room_id 尾部切会认错对，这里由后端给准值。
+                if room.startswith("private_"):
+                    mine = str(row.get("sender_member_id") or "")
+                    prefix = "private_"
+                    tail = "_" + mine if mine else ""
+                    if mine and room.startswith(prefix) and room.endswith(tail) and len(room) > len(prefix) + len(tail):
+                        cur["peer_member_id"] = room[len(prefix):-len(tail)]
+                    cur["my_member_id"] = mine
+                grouped[room] = cur
+            cur["count"] += 1
+        return list(grouped.values())
+
     async def _alread(self, func: Any, *args: Any, **kwargs: Any) -> Any:
         """**异步读账本**（把同步的 SQLite 读挪到线程里）。
 
@@ -1671,6 +1725,9 @@ class ChatroomService:
             #    宿主切走插件页再回来会重建 iframe ⇒ 前端 state 全丢。
             #    只在轮次仍在途、未过期时带回（否则空字典）。
             "active_turn": await self._active_turn_snapshot(),
+            # ★ 2026-12-10：按聊天流隔离的在途轮次（「停止本轮」跨刷新/重启恢复）
+            #    与 active_turn 并存：前者管状态条计时，这份管按钮可见性。
+            "inflight_turns": await self._inflight_turns_by_flow(),
             "errors": await self._chatroom_errors(),
             "rooms": self._rooms,
             # ⚠️ **只带第一个房间的时间线** —— 全部房间的完整正文会撑爆宿主

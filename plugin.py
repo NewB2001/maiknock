@@ -811,6 +811,10 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         #    {session_id: {"latest": 最新幕 id, "inflight": [她手里在途单所属幕]}}
         #    注入钩子是同步的、不能读账本 ⇒ 由后台循环刷新，钩子只读这份。
         self._chatroom_card_windows: Dict[str, Dict[str, Any]] = {}
+        # ★ 2026-12-10：生图失败 ⇒ **这一幕直接结束** ⇒ 记「失败的幕 id」。
+        #    同一幕里再来的生图请求一律跳过（不补图、不追加）；对方又说话
+        #    （新的一幕，segment 变了）⇒ 自动解封。
+        self._chatroom_media_failed: Dict[str, str] = {}
         # 「Bot 资料」（头像文件 / 本 Bot 的 bot_config.toml）的签名缓存：
         # 心跳里比对，变了才重写账本 ⇒ 在宿主私聊窗口换头像/改名字后自动刷新（免重启）。
         self._chatroom_profile_sig: Optional[tuple] = None
@@ -1451,13 +1455,18 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         logger.info("[MaiKnock][聊天室] 私聊未应答兜底已启动")
 
     def _chatroom_note_planning(self, session_id: str, *, returned: bool = False) -> None:
-        """★ 2026-12-09：记「这条流的规划开始 / 返回」时刻 ⇒ 兜底据此判断「她正在处理」。
+        """记「这条流的这一轮**开始处理** / **处理完**」时刻 ⇒ 兜底据此判断「她在处理」。
 
         ⚠️ **为什么需要**（2026-12-09 20:53 实测，用户报「Bot 多嘴」）：
         私聊里 planner 慢到 **98 秒**（整轮 101 秒才出声），而「未应答」兜底在
         **25 秒**就判定「对方没被回应」⇒ 兜底插进来催 ⇒ 宿主排了一个 proactive
         任务 ⇒ **正常轮次 + proactive 各出一条** ⇒ 同样的话说了两遍。
-        ⇒ 兜底必须能看见「她正在规划」，而不是只盯消息历史。
+        ⇒ 兜底必须能看见「她正在处理」，而不是只盯消息历史。
+
+        ⚠️ **2026-12-10 03:29 又踩同一个坑**：原来「开始」只挂在 planner 请求上，
+        而宿主在 planner 请求**之前**要花 **69.9 秒**准备上下文 ⇒ 标记晚 70 秒
+        ⇒ 兜底照旧误判 ⇒ 又说两遍。
+        ⇒ 现在**入站钩子**（消息一进门）也会调本方法 ⇒ 「开始」＝消息进来的那一刻。
         """
         sid = str(session_id or "")
         if not sid:
@@ -4501,6 +4510,49 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         return {"action": "continue"}
 
     @HookHandler(
+        "chat.receive.before_process",
+        name="maiknock_private_arrival_watch",
+        mode=HookMode.BLOCKING,
+        order=HookOrder.NORMAL,
+    )
+    async def _hook_chat_receive_before_process(self, **kwargs):
+        """★ 2026-12-10：**消息一到**就记「她开始处理这条消息」。
+
+        ⚠️ **为什么必须挂在入站**（2026-12-10 03:29 实测，用户报「Bot 多嘴」）：
+
+        插件原来的「规划开始」标记挂在 ``maisaka.planner.before_request`` 上，
+        而宿主在 planner 发请求**之前**要花 **69.9 秒**准备上下文（实测
+        「上下文准备完成: 总耗时=69.91s（……人物画像=69.89s）」）⇒ 标记比消息
+        晚了 70 秒 ⇒ 未应答兜底在这 70 秒里判「她不在处理」⇒ 25 秒就催了一轮
+        ⇒ 宿主排了 proactive ⇒ **她说了两遍**（03:30:50 / 03:30:54，同一幕）。
+
+        改挂**入站**钩子（消息一进门就记）⇒ 从那一刻起她就「在处理」，
+        规划那 70 秒里也不会被误催。
+
+        ⚠️ 只对**聊天室的私聊流**记（`_chatroom_private_session_ids`）——
+        群聊不归兜底管，记了也用不上。
+        ⚠️ **不改任何东西**：返回 ``{"action": "continue"}``。
+        """
+        message = kwargs.get("message") or {}
+        if not isinstance(message, dict):
+            return {"action": "continue"}
+        session_id = str(message.get("session_id") or "")
+        if not session_id:
+            return {"action": "continue"}
+        try:
+            private_sids = set(getattr(self, "_chatroom_private_session_ids", []) or [])
+        except Exception:  # noqa: BLE001
+            private_sids = set()
+        if session_id not in private_sids:
+            return {"action": "continue"}
+        self._chatroom_note_planning(session_id)
+        logger.debug(
+            "[MaiKnock][未应答] 她开始处理这条消息（session=%s）",
+            session_id[:12],
+        )
+        return {"action": "continue"}
+
+    @HookHandler(
         "maisaka.planner.before_request",
         name="maiknock_planner_timeline",
         mode=HookMode.BLOCKING,
@@ -5191,6 +5243,25 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         item = cache.get(f"{session_id}::{bot_id}")
         return dict(item) if isinstance(item, dict) else {}
 
+    def _chatroom_scene_id(self, session_id: str) -> str:
+        """这条聊天流**当前这一幕**的 id（读不到 ⇒ 空串）。
+
+        ★ 2026-12-10：幕 = 账本里的 segment。**对方每发一条消息就开一幕**
+        （实测私聊线程：``seg_1796844572193`` = 03:29:32 那条消息 +
+        03:30:50 / 03:30:54 两条回复**同属这一幕**）⇒ 幕 id 就是「这一幕」的
+        天然标识，不用另造概念。
+
+        ⚠️ **只读缓存**（``_chatroom_card_windows``，后台回读循环每 ~2 秒刷一次）——
+        Hook 是同步的，不能在里面读账本。
+        """
+        if not session_id:
+            return ""
+        windows = getattr(self, "_chatroom_card_windows", None) or {}
+        info = windows.get(str(session_id))
+        if not isinstance(info, dict):
+            return ""
+        return str(info.get("latest") or "")
+
     async def _chatroom_refresh_media_cache(self) -> None:
         """刷新「session × Bot → 媒体开关」缓存（Hook 里不能读账本）。"""
         svc = getattr(self, "_chatroom", None)
@@ -5409,6 +5480,20 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         prompt = _image_prompt_from_reply(response)
         if not prompt:
             return {"action": "continue"}
+        # ★ 2026-12-10（用户拍板）：**生图失败 ⇒ 这一幕直接结束**。
+        #   同一幕（对方那条消息 = 同一个 segment）里已经失败过一次 ⇒ 不再补图、
+        #   不再追加任何东西 ⇒ 这一幕就停在这儿。
+        #   对方**又说话** ⇒ 新的一幕（新的 segment）⇒ 门自动解开。
+        scene = self._chatroom_scene_id(session_id)
+        failed_scene = str((getattr(self, "_chatroom_media_failed", None) or {}).get(session_id) or "")
+        if scene and failed_scene == scene:
+            logger.info(
+                "[MaiKnock][媒体开关] 本幕已结束（上一轮生图失败）⇒ 不再补图"
+                "（session=%s 幕=%s）",
+                session_id[:12],
+                scene,
+            )
+            return {"action": "continue"}
         # ⚠️ 同一个回复可能被重试一次（风格守卫打回重生）⇒ 同一段文字不重复生图。
         marker = f"{session_id}::{hash(prompt)}"
         seen = getattr(self, "_chatroom_image_seen", None) or {}
@@ -5418,7 +5503,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         seen[marker] = now
         self._chatroom_image_seen = seen
         try:
-            asyncio.create_task(self._chatroom_send_image(session_id, prompt))
+            asyncio.create_task(self._chatroom_send_image(session_id, prompt, scene))
         except Exception as exc:  # noqa: BLE001
             logger.warning("[MaiKnock][媒体开关] 起生图任务失败：%r", exc)
         return {"action": "continue"}
@@ -5469,10 +5554,25 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         except Exception as exc:  # noqa: BLE001
             logger.warning("[MaiKnock][媒体开关] 清除生图失败提示出错：%r", exc)
 
-    async def _chatroom_send_image(self, session_id: str, prompt: str) -> None:
+    def _chatroom_mark_scene_failed(self, session_id: str, scene: str) -> None:
+        """记「这一幕的生图已经失败并结束」⇒ 同一幕不再补图。
+
+        ★ 2026-12-10（用户拍板）：生图失败 ⇒ **聊天室插件直接结束这一幕**。
+        对方又说话 ⇒ 新的一幕（新的 segment id）⇒ 钩子里比不上 ⇒ 自动解封。
+        """
+        if not session_id or not scene:
+            return
+        failed = getattr(self, "_chatroom_media_failed", None)
+        if not isinstance(failed, dict):
+            failed = {}
+            self._chatroom_media_failed = failed
+        failed[session_id] = scene
+
+    async def _chatroom_send_image(self, session_id: str, prompt: str, scene: str = "") -> None:
         """调绘卷插件生成图片，再**单独发一条**图片消息。
 
         ⚠️ 生图本身由下游插件（绘卷）执行 ⇒ 聊天室插件只当「上级」。
+        ⚠️ ``scene`` = 这一幕的 id（账本 segment）⇒ 失败时用它把这一幕**结束掉**。
         """
         # ⚠️ 先等一小会儿：**保证文字已经发出去**（用户要求「文字先发，
         #    图随后单独发一条」）⇒ 图一定排在文字后面。
@@ -5490,6 +5590,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             )
         except Exception as exc:  # noqa: BLE001
             logger.warning("[MaiKnock][媒体开关] 调生图接口失败：%r", exc)
+            self._chatroom_mark_scene_failed(session_id, scene)
             await self._chatroom_push_media_notice(
                 f"接口调用失败：{exc!r}",
                 session_id=session_id,
@@ -5498,7 +5599,13 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         payload = _unwrap_api_result(result)
         if not isinstance(payload, dict) or not payload.get("success"):
             err_text = str((payload or {}).get("error") or payload or "")[:300]
-            logger.warning("[MaiKnock][媒体开关] 生图失败：%s", str(payload)[:200])
+            # ★ 2026-12-10：**这一幕直接结束**（同一幕不再补图、不再追加）。
+            self._chatroom_mark_scene_failed(session_id, scene)
+            logger.warning(
+                "[MaiKnock][媒体开关] 生图失败 ⇒ 本幕结束（幕=%s）：%s",
+                scene or "?",
+                str(payload)[:200],
+            )
             # ★ 2026-12-09：**把失败说给用户听**（聊天窗口顶部通知栏）。
             #   下游生图插件（绘卷）失败时它会**取消整次生图** ⇒ 聊天窗口里
             #   什么都没发生（实测 09:16：开关是开的、钩子也触发了，只有日志里
@@ -5510,6 +5617,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             return
         image_base64 = str(payload.get("image_base64") or "")
         if not image_base64:
+            self._chatroom_mark_scene_failed(session_id, scene)
             await self._chatroom_push_media_notice(
                 str((payload or {}).get("error") or "下游生图插件没返回图片内容"),
                 session_id=session_id,

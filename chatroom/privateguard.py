@@ -159,29 +159,62 @@ def is_thinking(
     grace: float = PLANNING_GRACE_SECONDS,
     timeout: float = PLANNING_TIMEOUT_SECONDS,
 ) -> bool:
-    """她是不是**正在处理**这条消息（还在规划 / 刚规划完在收尾）。
+    """她是不是**正在处理**这条消息（含「还没进入规划」那段）。
 
-    ⚠️ **为什么必须有这个判据**（2026-12-09 20:53 实测）：
-    兜底原来只看「消息历史里最后一条是不是自己发的」，**看不见她正在规划** ——
-    planner 慢到 98 秒时，25 秒后兜底就判定「对方没被回应」⇒ 插进来催
-    ⇒ 宿主排了一个 proactive 任务 ⇒ 正常轮次 + proactive 各出一条
-    ⇒ **同样的话说了两遍**（用户报的「多嘴」）。
+    ⚠️ **判据为什么改成这样**（2026-12-10 03:29 实测，用户报「Bot 多嘴」）：
 
-    判据（两个时刻都由插件的 planner 钩子记）：
+    宿主在 planner 发请求**之前**要花很久准备上下文 —— 实测这一轮
+    「上下文准备完成: 总耗时=69.91s（……人物画像=69.89s）」⇒ 插件的 planner 钩子
+    （``maisaka.planner.before_request``）**直到那一刻才触发** ⇒ 「规划开始」的
+    标记比消息进来晚了 **70 秒**。
 
-    - ``planning_started`` < ``message_ts`` ⇒ 这次规划**早于**这条消息 ⇒ 与它无关；
-    - ``planning_returned`` < ``planning_started`` ⇒ **规划还没回来** ⇒ 她正在想
-      （但超过 ``timeout`` 就当这轮挂了，否则一次 planner 异常会让兜底永久失效）；
-    - 规划刚回来（距今 < ``grace``）⇒ replyer 还在收尾 ⇒ 仍算在处理中。
+    ⇒ 旧判据「``planning_started < message_ts`` ⇒ 没在处理」在这 70 秒里**恒成立**
+    ⇒ 兜底在 25 秒就判定「对方没被回应」⇒ 插进来催 ⇒ 宿主排了一个 proactive
+    任务 ⇒ **正常轮次 + proactive 各出一条**（实测 03:30:50 / 03:30:54 两条回复，
+    同一幕 ``seg_1796844572193``）⇒ 同一幅图也生两次 ⇒ 「生图失败」刷了两遍。
+
+    现在的判据（按「这条消息进来之后，她有没有处理完」）：
+
+    - **这一轮还在处理**（``started >= msg_ts`` 且 ``returned < started``）⇒ 她在想，
+      上限 ``timeout``（240 秒）—— 与旧语义一致。
+      ⚠️ ``started`` 现在由**入站钩子**在消息进门时就记（插件侧）⇒ 宿主那 70 秒的
+      上下文准备期也在这个窗口里 ⇒ 不会被误催。
+    - **这条消息进来之后，她还没处理完**（``0 < returned < msg_ts``）⇒ 她**还在
+      处理**这条消息 ⇒ 不催（这是「入站钩子没赶上」时的兜底判据）。
+      上限 ``timeout``（240 秒）：超了就当这轮挂了，兜底照旧能救。
+    - **她已经处理完**（``returned >= msg_ts``）⇒ 刚回来 30 秒内算收尾中
+      （``grace``），超过就不再算在处理 ⇒ 兜底照旧该催（模型选 ``wait{}`` 的老缺口）。
+    - **完全没有信息**（``started`` 与 ``returned`` 都是 0：消息进来时插件还没起来）
+      ⇒ 老行为：不在处理中（照催）。
+
+    ⚠️ 代价（已知）：模型选 ``wait{}`` 时，救援从「消息后 25 秒」变成
+    「**规划返回后 30 秒**」（实测约 105 秒）—— 因为规划本身就要等那 70 秒上下文。
+    这是「不误催」换来的，宁可晚救不可多嘴。
     """
     started = float(planning_started or 0.0)
-    msg_ts = float(message_ts or 0.0)
-    if started <= 0.0 or started < msg_ts:
-        return False
     returned = float(planning_returned or 0.0)
-    if returned < started:
-        return (float(now or 0.0) - started) < float(timeout)
-    return (float(now or 0.0) - returned) < float(grace)
+    msg_ts = float(message_ts or 0.0)
+    now_f = float(now or 0.0)
+
+    if msg_ts <= 0.0:
+        return False
+
+    # ① 规划在飞（必须是**这条消息之后**开始的那次规划）
+    if started >= msg_ts and returned < started:
+        return (now_f - started) < float(timeout)
+
+    # ② 这条消息进来之后，规划还没回来（returned 是**上一轮**的返回值）
+    #    ⇒ 她还在处理这条消息（含宿主的上下文准备期）
+    if 0.0 < returned < msg_ts:
+        base = max(started, msg_ts)
+        return (now_f - base) < float(timeout)
+
+    # ③ 她想完了：刚回来算收尾，超过宽限就不再算在处理
+    if returned >= msg_ts:
+        return (now_f - returned) < float(grace)
+
+    # ④ 完全没有规划信息（插件刚重启 / 这条流还没规划过）⇒ 老行为：不在处理中
+    return False
 
 
 def pick_unanswered_ex(

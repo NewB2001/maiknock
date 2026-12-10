@@ -3234,6 +3234,9 @@
     //   key = "peer_member_id::my_member_id"；每对各有 turn / lastTurn / lock / token，
     //   不同对之间互不干扰（可以对 A 等待的同时对 B 递话）。
     privateTurns: {},
+    // ★ 2026-12-10：群聊「停止本轮」按房间持久化 —— 等账本在途单回来后
+    //   逐房间恢复按钮；切房间只显示属于那一间的那一个（不会串台）。
+    roomTurns: {},
     // ⚠️ 异常/超时后的「持续锁定」（2026-11-28 用户拍板）：
     //    意外中断（Bot 缺人/上游错误）⇒ 提示点「回到此处」重试；
     //    超时（思考慢）⇒ 提示仍是「等待中」，让用户自己查聊天流/日志。
@@ -3932,6 +3935,15 @@
     function pad(n) { return n < 10 ? "0" + n : "" + n; }
     return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate())
       + " " + pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds());
+  }
+
+  // 账本 `YYYY-MM-DD HH:MM:SS` ⇒ 毫秒时间戳（恢复出来的轮次据此继续显示「已等待」）。
+  // 解析不了就退回当前时刻——宁可显示 0 秒，也不让按钮算成 7 小时前的怪值。
+  function nowMsFromClock(text) {
+    var m = String(text || "").match(/^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})/);
+    if (!m) { return Date.now(); }
+    var t = new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]).getTime();
+    return isFinite(t) && t > 0 ? t : Date.now();
   }
 
   /* ── 房间 ─────────────────────────────────────────────── */
@@ -9220,6 +9232,9 @@
   function busyRoom() {
     var t = state.turn;
     if (t && t.room_id === state.currentRoomId) { return t; }
+    // ★ 2026-12-10：账本恢复出来的在途轮同样算「忙」⇒ 刷新后也不会误发第二条。
+    var restored = state.currentRoomId ? state.roomTurns[state.currentRoomId] : null;
+    if (restored) { return restored; }
     // ⚠️ 异常/超时后的持续锁定也算「忙」⇒ 发送窗口一直禁用，直到回到此处重试。
     var lock = state.turnLock;
     return lock && lock.room_id === state.currentRoomId ? lock : null;
@@ -10153,8 +10168,19 @@
   function syncStopTurnButton() {
     var btn = $("stop-turn");
     if (!btn) { return; }
-    btn.hidden = !turnBelongsHere(state.turn);
+    // ★ 2026-12-10：除了本地正在起的轮，还要认「从账本恢复出来的在途轮」——
+    //   后者按房间存，刷新/重启/切房间回来照样在。
+    var inFlightHere = !!(state.currentRoomId && state.roomTurns[state.currentRoomId]);
+    btn.hidden = !(turnBelongsHere(state.turn) || inFlightHere);
     syncFreezeUi();   // 2026-12-06：按钮出现/消失 ⇒ 冻结态跟着开/关
+  }
+
+  // 当前房间「要停的那轮」：本地刚起的优先，否则取账本恢复的。
+  // 停止/计时都走这里 ⇒ 恢复出来的按钮点下去真的会通知后端取消。
+  function activeTurnForCurrentRoom() {
+    if (turnBelongsHere(state.turn)) { return state.turn; }
+    var rid = String(state.currentRoomId || "");
+    return rid ? (state.roomTurns[rid] || null) : null;
   }
 
   // ★ 2026-12-05：私聊「停止本轮」也要认主 —— 轮次属于「某一对私聊」
@@ -10185,7 +10211,8 @@
         列表必须能切房间，否则用户被锁死在当前房间出不来
         （本文件既有原则：「列表始终可点，才能切到别的 Bot 逃离禁用态」）。 */
   function freezeGroup() {
-    return turnBelongsHere(state.turn);
+    // ★ 2026-12-10：恢复出来的在途轮同样算「这一轮还在等」⇒ 一并冻住写操作。
+    return turnBelongsHere(state.turn) || !!(state.currentRoomId && state.roomTurns[state.currentRoomId]);
   }
   function freezePrivate() {
     // 2026-12-06：逐对存 ⇒ 取「当前这一对」的在途轮次
@@ -10313,7 +10340,9 @@
   }
 
   function stopTurn() {
-    if (!state.turn) { return; }
+    // ★ 2026-12-10：恢复出来的在途轮也要能停（「永远能点停止本轮」）。
+    var target = activeTurnForCurrentRoom();
+    if (!target) { return; }
     // ⚠️ 2026-12-07：**必须通知后端**——以前这里只复位 UI，账本里的在途投递
     //   还在悬着（波次门控照旧等着），用户以为叫停了、其实这一轮还在跑。
     //   现在插件不再有「等太久就放弃」的保险丝 ⇒ 叫停只能靠这个按钮。
@@ -10324,20 +10353,22 @@
     } catch (e) { /* 桥不可用时忽略 */ }
     // ★ 2026-12-05：只允许停「当前房间」的轮次（按钮已按房间隐藏，这里再兜一道，
     //   防旧 Tab / 直接调函数把别的房间的轮次停掉）。
-    if (!turnBelongsHere(state.turn)) { return; }
-    clearActiveTurn(state.turn.turn_id);
+    //   2026-12-10：target 已由 activeTurnForCurrentRoom() 按当前房间认领 ⇒ 这里直接用它。
+    clearActiveTurn(target.turn_id);
     state.turnToken += 1;
     if (state.elapsedTimer) { clearInterval(state.elapsedTimer); state.elapsedTimer = null; }
     var box = $("timeline");
     var waiting = box.querySelectorAll(".kind-waiting");
     for (var i = 0; i < waiting.length; i += 1) { waiting[i].remove(); }
-    if (state.turn) {
-      // 2026-12-06：手动停止 ⇒ 耗时在停止那一刻定格（同上）
-      state.turn.final_elapsed = (Date.now() - state.turn.started_at) * state.speed / 1000;
-      state.turn.finalized_at = Date.now();   // 2026-12-08：结算时刻，5 秒后状态条自动消失
-      state.lastTurn = state.turn;
-    }
-    state.turn = null;
+    // 手动停止 ⇒ 耗时在停止那一刻定格（同上）
+    target.final_elapsed = (Date.now() - target.started_at) * state.speed / 1000;
+    target.finalized_at = Date.now();   // 结算时刻，5 秒后状态条自动消失
+    state.lastTurn = target;
+    if (state.turn === target) { state.turn = null; }
+    // ★ 2026-12-10：同时清掉恢复出来的那份 ⇒ 按钮立刻消失、下次刷新也不会再冒出来
+    //   （后端已取消在途单，下一轮 bootstrap 就不会再给这个房间）。
+    var rid = String(state.currentRoomId || "");
+    if (rid && state.roomTurns[rid] === target) { delete state.roomTurns[rid]; }
     syncStopTurnButton();
     renderTurnState("本轮已手动停止。");
     updateSubmitButtons();   // 手动停止 ⇒ 解锁
@@ -12894,6 +12925,55 @@
         state.elapsedTimer = setInterval(updateElapsed, 250);
         resumeRealBeat(state.turn.room_id, activeTurn.turn_id);
       }
+
+      // ★ 2026-12-10：「停止本轮」按聊天流持久化 —— 等待权永远在用户手里。
+      //   后端按账本在途单给出「哪些流还没收口」（不受 5 分钟过期限制、群聊私聊都收）。
+      //   这里逐流恢复到对应房间/私聊对 ⇒ 切房间、切对象、刷新、重启后按钮都还在，
+      //   且只出现在它自己的那个窗口，不会串到别的流上。
+      //   ⚠️ 只负责「按钮可见 + 等了多久」；不动状态规则的收尾，也不替代 activeTurn。
+      (function restoreInflightTurns() {
+        var flows = data.inflight_turns || [];
+        for (var i = 0; i < flows.length; i += 1) {
+          var flow = flows[i] || {};
+          var room = String(flow.room_id || "");
+          if (!room) { continue; }
+          if (room.indexOf("private_") === 0) {
+            // 私聊流：private_<peer>_<my> —— 优先用**当前选的角色**从尾部切；
+            // 但重载后默认角色未必是这张单的角色，所以再从 private_threads 里
+            // 找 thread_id 精确命中的那一对（thread_id 同款公式）兜底。
+            var mine = String(flow.my_member_id || "") || (state.privateSpeaker || "");
+            var peer = String(flow.peer_member_id || "");
+            if (!peer && mine && room.slice(-(mine.length + 1)) === ("_" + mine)) {
+              peer = room.slice("private_".length, -(mine.length + 1));
+            }
+            if (!peer || !mine) { continue; }   // 认不出这一对 ⇒ 不瞎恢复，避免按钮串台
+            var ps = privatePairState(peer, mine);
+            if (ps.turn) { continue; }  // 本地已有（刚起的轮）⇒ 不覆盖
+            ps.turn = {
+              peer_member_id: peer,
+              my_member_id: mine,
+              turn_id: flow.turn_id || "",
+              segment_id: flow.segment_id || "",
+              strategy_label: flow.label || "等待接话",
+              started_at: nowMsFromClock(flow.created_at),
+              real: true,
+              restored: true
+            };
+          } else {
+            // 群聊流：切到那个房间时由 syncStopTurnButton 按 room_id 认领。
+            if (state.roomTurns[room]) { continue; }
+            state.roomTurns[room] = {
+              room_id: room,
+              turn_id: flow.turn_id || "",
+              segment_id: flow.segment_id || "",
+              strategy_label: flow.label || "等待接话",
+              started_at: nowMsFromClock(flow.created_at),
+              real: true,
+              restored: true
+            };
+          }
+        }
+      })();
 
       renderRooms();
       renderMembers();
