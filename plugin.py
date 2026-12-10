@@ -698,6 +698,32 @@ def _unwrap_api_result(value: Any) -> Any:
     return cur
 
 
+def _chatroom_is_image_queued(error: Any) -> bool:
+    """下游生图返回「排队中」判定（★ 2026-12-10：排队 ≠ 失败）。
+
+    绘卷（local-comfyui）在有任务排队时会返回 ``success=False`` +
+    ``error='文生图失败: [QUEUED] 当前已有画图任务在排队，请稍候'``，
+    但排队的图随后会正常产出。插件不能把它当失败 ⇒ 否则误弹红字、
+    还把这一幕标记结束、掐断补图链（实测 15:27/15:29 误报后图照出）。
+
+    ⚠️ 只认**明确的排队措辞**，避免把真正的失败（超时/提示词优化失败）
+    误判成排队。匹配面故意收窄：QUEUED 标签 + 中文「排队/队列」关键词。
+    """
+    raw = str(error or "").strip()
+    if not raw:
+        return False
+    upper = raw.upper()
+    # 最强信号：显式 [QUEUED] 标签
+    if "[QUEUED]" in upper:
+        return True
+    # 次强信号： QUEUED 字样 + 中文排队措辞；或完整的中文排队句式
+    if "QUEUED" in upper and ("排队" in raw or "队列" in raw):
+        return True
+    if "已有画图任务在排队" in raw or "已有任务在排队" in raw or "加入队列" in raw:
+        return True
+    return False
+
+
 def _unwrap_api_data(value: Any) -> Any:
     """插件 API 的返回有两层外包装：宿主包 {"success":…,"result":…}，TTS 自己再包 {"ok":…,"data":…}。
 
@@ -5599,6 +5625,16 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         payload = _unwrap_api_result(result)
         if not isinstance(payload, dict) or not payload.get("success"):
             err_text = str((payload or {}).get("error") or payload or "")[:300]
+            # ★ 2026-12-10（用户拍板）：「排队中 / QUEUED」是下游的正常等待状态，
+            #   不是失败 —— 绘卷会把排队的图随后发出去（实测 15:27/15:29 误报后图照出）。
+            #   ⇒ 不弹红字、不结束本幕（否则补图链被误掐断），安静返回即可。
+            #   ⚠️ 只认明确的排队措辞；真正的失败（超时/提示词优化失败）照旧走下面。
+            if _chatroom_is_image_queued(err_text):
+                logger.info(
+                    "[MaiKnock][媒体开关] 生图排队中（非失败），不结束本幕（幕=%s）：%s",
+                    scene or "?", err_text[:120],
+                )
+                return
             # ★ 2026-12-10：**这一幕直接结束**（同一幕不再补图、不再追加）。
             self._chatroom_mark_scene_failed(session_id, scene)
             logger.warning(

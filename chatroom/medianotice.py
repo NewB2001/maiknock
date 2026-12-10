@@ -96,10 +96,16 @@ def loads(raw: str, *, now: Optional[float] = None) -> Optional[Dict[str, Any]]:
 
 
 def _classify_failure(error: Any) -> str:
-    """把下游的失败原文归成几类（``timeout`` / ``optimizer`` / ``other`` / ``empty``）。"""
+    """把下游的失败原文归成几类（``queued`` / ``timeout`` / ``optimizer`` / ``other`` / ``empty``）。"""
     raw = str(error or "").strip()
     if not raw:
         return "empty"
+    # ★ 2026-12-10：排队不是失败（绘卷随后会产出图）⇒ 单独归类，文案不给「失败」前缀。
+    upper = raw.upper()
+    if ("[QUEUED]" in upper
+            or ("QUEUED" in upper and ("排队" in raw or "队列" in raw))
+            or "已有画图任务在排队" in raw or "已有任务在排队" in raw):
+        return "queued"
     if "cap.call 超时" in raw or "E_TIMEOUT" in raw:
         return "timeout"
     if "提示词优化失败" in raw:
@@ -122,6 +128,8 @@ def describe_image_failure(error: Any) -> str:
     kind = _classify_failure(raw)
     if kind == "empty":
         return "生图失败：下游生图插件没有给出原因"
+    if kind == "queued":
+        return "生图排队中：已有画图任务在处理，图片稍后会到，不用重试"
     if kind == "timeout":
         return (
             "生图失败：下游生图插件的辅助 LLM（提示词优化）超时"
@@ -149,6 +157,8 @@ def describe_image_failure_brief(error: Any) -> str:
     kind = _classify_failure(raw)
     if kind == "empty":
         return "生图失败：下游生图插件没有给出原因"
+    if kind == "queued":
+        return "生图排队中，图片稍后到"
     if kind == "timeout":
         return "生图失败：辅助 LLM 超时，已取消本次生图（可调大 basic.llm_timeout_seconds）"
     if kind == "optimizer":

@@ -128,6 +128,8 @@
     grid-template-rows: minmax(0, 8fr) minmax(0, 2fr);
     gap: 0;
     min-height: 0;
+    /* ★ 2026-12-10：标签式两挡高度切换平滑（grid 行高过渡） */
+    transition: grid-template-rows .15s ease;
   }
 
   /* 时间线与私聊视图占上一格（互斥显示），消息编辑横卧在下方 */
@@ -1584,6 +1586,8 @@
      内容会把消息窗顶到 267px，切到空会话又缩回 200px ⇒ 聊天窗跳 67px。
      改成定高 + 内部台词区/文本框自己滚，附件条和底部操作栏不撑高窗口。 */
   #composer, #composer-private { height: 240px; min-height: 0; }
+  /* ★ 2026-12-10 标签式两挡高度由 .main 的 grid 行高实现（见下方 :has 规则）；
+     这里不再给 #composer 设 height —— 会被 .main>#composer{height:100%!important} 压过。 */
   #composer > .script-rows, #composer-private > .script-rows { flex: 1 1 auto; min-height: 0; }
   #composer > .script-big, #composer-private > .script-big { flex: 1 1 auto; min-height: 0 !important; }
   #composer > .composer-foot, #composer-private > .composer-foot { flex: 0 0 auto; }
@@ -2876,9 +2880,41 @@
   #composer .composer-foot .composer-toggle { order: 3; margin-left: 0; }
   #composer .composer-foot #speaker-checks-wrap { order: 2; margin-left: auto; }
   #composer .composer-foot #attach-images-group { order: 1; margin-left: 0; }
+  /* ★ 2026-12-10：群聊「标签式」（多角色，非 .is-single-role）时展开按钮也要
+     排在接话多选框**右边**、稳稳占最右。上面 order:3 在接话框隐藏时会被
+     其它 order:0 元素挤到中间；这里给标签式单独加大 order 并推到末尾。 */
+  #composer:not(.is-single-role) .composer-foot .composer-toggle { order: 99; margin-left: auto; }
+  #composer:not(.is-single-role) .composer-foot #speaker-checks-wrap { order: 2; margin-left: auto; }
   /* 主网格第二行原本有 20% 下限 ⇒ 收起后底下会空一截，这里改成贴着 44px 窄栏 */
   .main:has(#composer.is-collapsed), .main:has(#composer-private.is-collapsed) {
     grid-template-rows: minmax(0, 1fr) 44px !important;
+  }
+  /* ★ 2026-12-10 修（第二版）：标签式消息窗按标签行数两挡高度。
+     ⚠️ 上一版漏了 :not([hidden]) ⇒ 私聊视图时 #composer 虽隐藏但仍在 DOM 里，
+     :has() 照样命中 ⇒ 把私聊输入框窗口一起撑高（用户实机发现）。
+     现在必须同时满足：①群聊窗口可见（非 hidden）②多角色标签式（非 is-single-role）
+     ③未收起（非 is-collapsed）⇒ 只改群聊视图的网格行高，私聊/单角色零影响。 */
+  /* ★ 2026-12-11：高度不再拍像素 —— 用 JS 实测一行标签 offsetHeight 写入
+     --composer-h1 / --composer-h2（见 syncComposerHeightForRows）。
+     回退值只是 JS 未跑时的兜底，正常情况一律被变量覆盖。 */
+  .main:has(#composer:not([hidden]):not(.is-single-role):not(.is-collapsed)) {
+    grid-template-rows: minmax(0, 1fr) var(--composer-h1, 200px) !important;
+  }
+  .main:has(#composer.rows-two:not([hidden]):not(.is-single-role):not(.is-collapsed)) {
+    grid-template-rows: minmax(0, 1fr) var(--composer-h2, 268px) !important;
+  }
+  /* 标签式：最多 6 个 = 两行，永不滚动。overflow 仍 auto 作兜底，
+     但 6 个封顶 + 高度精确 ⇒ 正常不会出现滚动条。 */
+  /* ★ 2026-12-11：标签式最多 6 个（两行封顶）⇒ 标签区根本不该有滚动条。
+     overflow:hidden 彻底杜绝；下拉菜单展开时上面有一条 overflow:visible!important
+     规则兜底，不会被裁。 */
+  #composer:not(.is-single-role) #script-rows {
+    scrollbar-gutter: auto;
+    overflow: hidden !important;
+  }
+  /* 角色下拉展开时例外：菜单要溢出显示，不能被上面的 hidden 裁掉 */
+  #composer:not(.is-single-role) #script-rows:has(.wx-select-menu.open) {
+    overflow: visible !important;
   }
 </style>
 </head>
@@ -3804,6 +3840,7 @@
     var composer = $("composer");
     if (!composer) { return; }
     composer.classList.toggle("is-single-role", composerSimpleStyle());
+    syncComposerHeightForRows();   // ★ 2026-12-10：单角色↔标签式切换时重算高度挡位
   }
 
   function currentRoom() {
@@ -5355,6 +5392,76 @@
   function renderScriptRows() {
     renderRowsInto($("script-rows"), state.scriptRows, myRoleMembers(currentRoom()));
     cacheScriptRowDom();
+    syncComposerHeightForRows();
+  }
+
+  // ★ 2026-12-11：标签式消息窗 = 两挡高度 + 6 个封顶（分水岭=一行3个）。
+  //   ≤3 个（1 行）⇒ 矮挡；4~6 个（2 行）⇒ 高挡；到 6 个禁用「添加消息」。
+  //   ⚠️ 高度不再拍像素：实测第一行 .script-row 的 offsetHeight + 容器 gap
+  //      算出「一行高 / 两行高」写进 CSS 变量，grid 用变量 ⇒ 精确贴合、不跳。
+  //   ⚠️ 只在多角色标签式生效；单角色大输入框 / 私聊保持定高不动。
+  function syncComposerHeightForRows() {
+    var composer = $("composer");
+    var addBtn = $("add-line");
+    if (!composer || composer.classList.contains("is-single-role")) {
+      if (composer) { composer.classList.remove("rows-two"); }
+      if (addBtn) { addBtn.disabled = false; }   // 单角色模式不走这套，恢复默认
+      return;
+    }
+    var box = $("script-rows");
+    var rowEls = box ? box.querySelectorAll(".script-row") : [];
+    var rows = state.scriptRows.length;   // 用数据条数：封顶按「消息标签数」算
+    composer.classList.toggle("rows-two", rows > 3);
+
+    // 6 个封顶 ⇒ 禁用「添加消息」（用户明确：只要 6 个，第 7 个不让加）
+    if (addBtn) {
+      var full = rows >= 6;
+      addBtn.disabled = full;
+      addBtn.title = full ? "最多 6 条消息标签，先删掉一条再加。" : "";
+    }
+
+    // 实测一行高度 ⇒ 写两挡 CSS 变量。窗口若还没渲染出行（0 个标签），
+    // 用一个临时行量一次即可；量不到就保留 CSS 里的回退值。
+    var first = rowEls.length ? rowEls[0] : null;
+    var probe = null;
+    if (!first && box && typeof scriptRowEl === "function") {
+      // 0 标签时插一个临时行量高度，量完立刻摘掉 ⇒ 首次加载两挡也精确
+      try {
+        probe = scriptRowEl(
+          { member_id: "", speaker: "", text: "", images: [] },
+          0, myRoleMembers(currentRoom()), state.scriptRows, 0
+        );
+        box.appendChild(probe);
+        first = probe;
+      } catch (e) { probe = null; }
+    }
+    if (first) {
+      var rowH = first.offsetHeight;
+      var gap = 0;
+      try {
+        var cs = window.getComputedStyle(box);
+        gap = parseFloat(cs.rowGap || cs.gap) || 0;
+      } catch (e) { gap = 8; }
+      if (rowH > 0) {
+        // 窗口 = head + 标签区 + foot + padding。基线取当前窗口里非标签部分高度。
+        var headH = composer.querySelector(".composer-head");
+        var footH = composer.querySelector(".composer-foot");
+        var chrome = (headH ? headH.offsetHeight : 0) + (footH ? footH.offsetHeight : 0);
+        var pad = 0;
+        var flexGap = 20;   // .composer 是 flex column、gap:10px ⇒ head/标签区/foot 之间 2 个 gap
+        try {
+          var ccs = window.getComputedStyle(composer);
+          pad = (parseFloat(ccs.paddingTop) || 0) + (parseFloat(ccs.paddingBottom) || 0);
+          flexGap = (parseFloat(ccs.rowGap || ccs.gap) || 10) * 2;
+        } catch (e2) { pad = 0; flexGap = 20; }
+        // ★ 2026-12-11：漏算 flexGap 曾让两挡各矮 20px ⇒ 窄窗口下 6 个标签挤出滚动条。
+        var one = Math.ceil(chrome + pad + flexGap + rowH + gap);
+        var two = Math.ceil(chrome + pad + flexGap + rowH * 2 + gap * 2);
+        document.documentElement.style.setProperty("--composer-h1", one + "px");
+        document.documentElement.style.setProperty("--composer-h2", two + "px");
+      }
+    }
+    if (probe && probe.parentNode) { probe.parentNode.removeChild(probe); }
   }
 
   // 2026-12-08：按房间缓存已渲染的行节点 —— 切回该房间时直接复用，
@@ -5812,10 +5919,13 @@
     if (el && el.parentNode) { el.parentNode.removeChild(el); }
     if (!state.scriptRows.length) { renderScriptRows(); }
     else { refreshScriptRowChrome(); cacheScriptRowDom(); }
+    syncComposerHeightForRows();   // ★ 2026-12-10：删行后按行数切回矮挡（如 4→3）
     updateSubmitButtons();
   }
 
   function addRowTo(list, preferMemberId) {
+    // ★ 2026-12-11：最多 6 条消息标签（两行封顶）⇒ 第 7 条直接拒绝。
+    if (list.length >= 6) { return; }
     var roles = myRoleMembers(currentRoom());
     var pick = preferMemberId || "";
     if (!pick) {
@@ -5844,6 +5954,7 @@
     for (var i = 0; i < list.length - 1; i += 1) { imgBase += (list[i].images || []).length; }
     box.appendChild(scriptRowEl(newRow, list.length - 1, roles, list, imgBase));
     updateSubmitButtons();
+    syncComposerHeightForRows();   // ★ 2026-12-10：新增标签后按行数切高度挡位
     var inputs = document.querySelectorAll("#script-rows .script-text");
     if (inputs.length) { inputs[inputs.length - 1].focus(); }
   }
@@ -8543,6 +8654,24 @@
     return !!mediaPref(roomId, m.bot_id).image_on;
   }
 
+  // ★ 2026-12-10：图片开关**起轮快照**（防前后端锁定脱轨）。
+  //   老逻辑每轮现场调 groupWantImage/privateWantImage ⇒ 切窗口、成员池刷新、
+  //   mediaPrefs 整张替换都可能让「要不要等图片」中途变卦 ⇒ 文字一到就误判
+  //   「不用等图」提前 break，按钮/禁用先于后端收口消失（实测 47s 图片被丢）。
+  //   现在起轮时算一次存进 turn.want_image_map / ps.turn.want_image，后面只读快照。
+  function snapshotGroupWantImage(roomId, expectedBots) {
+    var map = {};
+    (expectedBots || []).forEach(function (id) { map[id] = groupWantImage(roomId, id); });
+    return map;
+  }
+  // 快照缺失（如账本恢复的旧轮）⇒ 保守返回 true：宁可等到图片/grace 上限，
+  // 也不在没有依据时提前解锁（解锁早了比晚了更难补救）。
+  function groupWantImageSnapshot(turn, roomId, memberId) {
+    var map = (turn || {}).want_image_map;
+    if (!map) { return true; }
+    return map[memberId] === undefined ? true : !!map[memberId];
+  }
+
   function reorderSegmentMessages(messages) {
     var list = (messages || []).slice();
     var groups = {};       // speaker -> {texts:[], medias:[]}
@@ -8811,7 +8940,11 @@
         var box = $(id);
         if (box && boxScrollState(box).pending) { restoreAfterReveal(box); }
       });
+      // ★ 2026-12-10：回到页面立刻补算等待计时 + 重建被节流的定时器
+      resumeElapsedOnVisible();
     });
+    // 宿主切走/切回插件页时可能只触发 focus 而不触发 visibilitychange ⇒ 双保险
+    window.addEventListener("focus", resumeElapsedOnVisible);
   }
 
   function renderPrivate(keepScroll) {
@@ -9554,6 +9687,8 @@
     //    180s 还有缺 ⇒ 异常提示（重试机制以后再做）。
     state.turn.expected = plan.expected_bots || [];
     state.turn.segment_id = plan.segment_id || "";
+    // ★ 2026-12-10：起轮快照每个 Bot 的图片开关 ⇒ 切窗口/偏好刷新不改变本轮等待决定
+    state.turn.want_image_map = snapshotGroupWantImage(targetRoom, state.turn.expected);
     await loadRoomTimeline(targetRoom);
     var speed = Math.max(state.speed || 1, 0.1);
     // ⚠️ **封顶 600 秒**（原 300 秒，2026-11-27 ㊱ 再放宽）：实测宿主全链路
@@ -9591,7 +9726,8 @@
       // ★ 2026-12-09：图片开着 ⇒ 还要等「图片气泡」到齐才算本轮结束。
       var allReplied = expected.length > 0 && expected.every(function (id) {
         if (!replied[id]) { return false; }
-        if (!groupWantImage(targetRoom, id)) { return true; }
+        // ★ 2026-12-10：读起轮快照，不再现场翻可能被刷新的全局开关
+        if (!groupWantImageSnapshot(state.turn, targetRoom, id)) { return true; }
         return !!repliedMedia[id];
       });
       if (allReplied) { break; }
@@ -9628,6 +9764,8 @@
         kind: _aborted ? "interrupted" : "timeout",
         note: _aborted ? groupAbortNote() : groupTimeoutNote()
       };
+      // ★ 2026-12-10：顶部友好提示（只提示，不改 turnLock/冻结/收尾）
+      if (state.currentRoomId === targetRoom) { showReplyMissNotice(false, _aborted); }
       finishTurn(token, state.turnLock.note);
     } else {
       state.turnLock = null;
@@ -9675,7 +9813,8 @@
       // ★ 2026-12-09：图片开着 ⇒ 还要等「图片气泡」到齐才算本轮结束。
       var allReplied = expected.length > 0 && expected.every(function (id) {
         if (!replied[id]) { return false; }
-        if (!groupWantImage(roomId, id)) { return true; }
+        // ★ 2026-12-10：恢复轮没有快照 ⇒ 保守等图片（快照函数缺 map 时返回 true）
+        if (!groupWantImageSnapshot(state.turn, roomId, id)) { return true; }
         return !!repliedMedia[id];
       });
       if (allReplied) { break; }
@@ -9684,9 +9823,16 @@
         if (!_imgWaitSince) { _imgWaitSince = Date.now(); }
         if (Date.now() - _imgWaitSince >= IMAGE_REPLY_GRACE_MS) { break; }
       }
-      // 老快照没带 expected_bots ⇒ 回退到「任意 reply 即收尾」，避免一直等到 600s
+      // 老快照没带 expected_bots ⇒ 原本「任意 reply 即收尾」。
+      // ★ 2026-12-10：那条回退会让「文字先到、图片后到」时提前解锁 ⇒ 前后端脱轨。
+      //   改成同样保守：文字到了继续等图片，但封顶 IMAGE_REPLY_GRACE_MS（生图失败不死等）。
       if (!expected.length && last && (last.messages || []).some(function (m) { return m.kind === "reply"; })) {
-        break;
+        var hasMedia = (last.messages || []).some(function (m) {
+          return m.kind === "reply" && isMediaOnlyMessage(m);
+        });
+        if (hasMedia) { break; }
+        if (!_imgWaitSince) { _imgWaitSince = Date.now(); }
+        if (Date.now() - _imgWaitSince >= IMAGE_REPLY_GRACE_MS) { break; }
       }
     }
     var _missing = false;
@@ -9710,6 +9856,8 @@
         kind: _aborted2 ? "interrupted" : "timeout",
         note: _aborted2 ? groupAbortNote() : groupTimeoutNote()
       };
+      // ★ 2026-12-10：顶部友好提示（只提示，不改 turnLock/冻结/收尾）
+      if (state.currentRoomId === roomId) { showReplyMissNotice(false, _aborted2); }
       finishTurn(token, state.turnLock.note);
     } else {
       state.turnLock = null;
@@ -10154,6 +10302,22 @@
     return (state.errors || []).length > 0;
   }
 
+  // ★ 2026-12-10：本轮「该回的 Bot 一个都没回」⇒ 在聊天窗标题行右侧弹一条
+  //   友好人话（不暴露 HTTP 码/路径/服务商，不让用户以为是代码坏了）。
+  //   ⚠️ 只做提示，不改判定：turnLock / 冻结 / 收尾逻辑全部原样。
+  function showReplyMissNotice(isPrivate, upstream) {
+    var box = $(isPrivate ? "private-script-error" : "script-error");
+    var text = upstream
+      ? (isPrivate
+          ? "对方这边暂时没能接上话，换个说法再试一次就好。"
+          : "麦麦这边暂时没能接上话，换个说法再试一次就好。")
+      : (isPrivate
+          ? "对方这次想得有点久，还没回；稍等一下或换个说法都行。"
+          : "麦麦这次想得有点久，还没回；稍等一下或换个说法都行。");
+    // 留 30 秒：这是「为什么她没出声」的解释，用户通常要回头看一眼。
+    setNotice(box, "err", text, "reply_miss", 30000);
+  }
+
   // ★ 2026-12-05 用户报「停止本轮 / 已等待没按房间隔离」：
   //   房间 A 起的轮次，切到房间 B 仍然看得见 A 的「停止本轮」按钮和「已等待 1.2s」。
   //   根因：state.turn / state.lastTurn 是**全局单例**，而
@@ -10268,6 +10432,30 @@
     refreshReplayDisabled();   // 2026-12-06：全禁言时禁用重放（任何冻结态同步都刷一次）
     var groupFrozen = freezeGroup();
     var privateFrozen = freezePrivate();
+
+    // ★ 2026-12-10：「停止本轮」出现时，底部操作栏**只留它一个**（左侧其他按钮全隐藏），
+    //   它消失后原样恢复。用 hidden 而非 disabled —— 视觉上彻底让位，避免误点。
+    //   ⚠️ 只动「发送消息/添加消息/注入旁白/图片」这几个；展开按钮（composer-toggle）
+    //      和文件 input 不动 —— 用户仍要能收起/展开消息窗。
+    (function syncStopButtonExclusive() {
+      var groups = [
+        { foot: $("composer"),   stop: $("stop-turn"),         ids: ["add-line", "submit-beat", "time-machine-btn", "attach-images-group"] },
+        { foot: $("composer-private"), stop: $("stop-private-turn"), ids: ["submit-private", "time-machine-private-btn", "attach-images"] }
+      ];
+      groups.forEach(function (g) {
+        if (!g.foot || !g.stop) { return; }
+        var stopVisible = !g.stop.hidden;
+        g.ids.forEach(function (id) {
+          var el = $(id);
+          if (!el) { return; }
+          if (el.dataset.stopExclusiveBase === undefined) {
+            el.dataset.stopExclusiveBase = el.hidden ? "1" : "0";
+          }
+          var baseHidden = el.dataset.stopExclusiveBase === "1";
+          el.hidden = stopVisible ? true : baseHidden;
+        });
+      });
+    })();
 
     // ① 时光机（窗口级）：禁按钮；面板正好开着就收掉（生成剧情也是写入操作）
     var tmGroup = $("time-machine-btn");
@@ -10463,7 +10651,9 @@
       my_member_id: myRoleId,
       started_at: Date.now(),
       index: 0,
-      real: true
+      real: true,
+      // ★ 2026-12-10：起轮快照「这轮要不要等图片」⇒ 切窗口/偏好刷新不改判
+      want_image: privateWantImage(peerId, myRoleId)
     };
     syncStopPrivateTurnButton();
     renderPrivateTurnState();   // 等待中只显示「已等待 X.Xs」（用户拍板 2026-11-27）
@@ -10491,7 +10681,10 @@
       // ★ 2026-12-09：图片开着 ⇒ Bot 的回复是**异步两条**（文字气泡 + 图片气泡）
       //   ⇒ 只认文字气泡会在图片还在路上时就收尾、过早解除「等待中」的禁用。
       if (hasRealReply) {
-        var wantImage = privateWantImage(peerId, myRoleId);
+        // ★ 2026-12-10：读起轮快照，不再每轮现场翻全局开关（切窗口不失真）。
+        //   恢复出来的旧轮没有快照 ⇒ 保守当「要等图片」，绝不提前解锁。
+        var wantImage = ps.turn && ps.turn.want_image !== undefined
+          ? !!ps.turn.want_image : true;
         var hasImageReply = !!(last && (last.messages || []).some(function (m) {
           return m.kind === "reply" && isMediaOnlyMessage(m);
         }));
@@ -10512,6 +10705,8 @@
         kind: _pAbort ? "interrupted" : "timeout",
         note: _pAbort ? privateAbortNote() : privateTimeoutNote()
       };
+      // ★ 2026-12-10：顶部友好提示（只提示，不改 ps.lock/冻结/收尾）
+      if (privatePairIsCurrent(peerId, myRoleId)) { showReplyMissNotice(true, _pAbort); }
       finishPrivateTurn(token, ps.lock.note, peerId, myRoleId);
     } else {
       ps.lock = null;
@@ -10645,6 +10840,26 @@
     if (state.privateElapsedTimer) {
       clearInterval(state.privateElapsedTimer);
       state.privateElapsedTimer = null;
+    }
+  }
+
+  // ★ 2026-12-10：切到别的窗口/标签后，浏览器会把后台 iframe 的 setInterval
+  //   节流到 1s 甚至暂停 ⇒ 计时看着"卡住"。计时公式本来就是墙上时钟现算，
+  //   所以回到页面时**立刻补算一次**即可跟上；同时重建被节流的定时器，
+  //   否则后续刷新仍是慢速的（用户观察：切回私聊/群聊才刷成新值，但之后仍静态）。
+  function resumeElapsedOnVisible() {
+    if (document.hidden) { return; }
+    // 群聊：本房间有在途轮 ⇒ 立刻刷一次，并重建定时器（幂等：先清再建）
+    if (state.turn && turnBelongsHere(state.turn)) {
+      updateElapsed();
+      if (state.elapsedTimer) { clearInterval(state.elapsedTimer); }
+      state.elapsedTimer = setInterval(updateElapsed, 250);
+    }
+    // 私聊：任何一对还在等 ⇒ 刷一次并重建（updatePrivateElapsed 只认当前这对）
+    if (anyPrivateTurnRunning()) {
+      updatePrivateElapsed();
+      if (state.privateElapsedTimer) { clearInterval(state.privateElapsedTimer); }
+      state.privateElapsedTimer = setInterval(updatePrivateElapsed, 250);
     }
   }
 
