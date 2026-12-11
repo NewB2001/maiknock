@@ -198,6 +198,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from dataclasses import replace as dataclass_replace
 import hashlib
 import json
 import logging
@@ -1466,7 +1467,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         collector = mk_chatroom.collector.ReplyCollector(
             self.ctx, self._chatroom_ledger, self._chatroom_bot_id,
             instance_root=_instance_root,
-            offset_provider=lambda: self._current_timeline_offset(),
+            offset_provider=lambda: self._effective_timeline_offset(),
         )
         self._chatroom_collector = collector
         self._chatroom_collector_task = asyncio.create_task(self._chatroom_collector_loop())
@@ -2678,11 +2679,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         return self._write_json(self._BOT_TIMELINES_FILE, all_data)
 
     def _current_timeline_offset(self) -> float:
-        """当前 Bot 自己的剧情偏移（固定键 self，跨全部聊天流共用）。
-
-        没拨过时间线（tl_self.json 不存在）⇒ 返回 0.0（= 现实时间，无偏移）。
-        普通聊天幕 / 兜底幕创建时用它冻结「当时的剧情日期」（2026-12-04）。
-        """
+        """兼容旧同步调用的本地 offset；锁时钟读取走异步适配器。"""
         try:
             state = self._load_timeline("")
             if state is None:
@@ -2690,6 +2687,42 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             return float(getattr(state, "offset_sec", 0.0) or 0.0)
         except Exception:  # noqa: BLE001
             return 0.0
+
+    async def _effective_timeline_offset(self, bot_id: str = "") -> float:
+        """读共享剧情时钟；没有锁记录时保持旧 tl_self offset。"""
+        bid = str(bot_id or getattr(self, "_chatroom_bot_id", "") or "")
+        ledger = getattr(self, "_chatroom_ledger", None)
+        if bid and ledger is not None:
+            try:
+                row = await ledger.run(ledger.get_timeline_clock, bid)
+                if row and tl is not None:
+                    return float(tl.ClockState.from_dict(row).effective_offset(time.time()))
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[MaiKnock][时间锁] 读共享时钟失败（Bot=%s）：%r", bid[:12], exc)
+        return self._current_timeline_offset()
+
+    async def _effective_timeline_state(self, state: Any, real_now: Optional[float] = None):
+        """把共享锁时钟投影到既有 TimelineState 视图，不改隐藏区间或剧情设定。"""
+        if state is None or tl is None:
+            return state, False
+        now = float(real_now if real_now is not None else time.time())
+        bid = str(getattr(self, "_chatroom_bot_id", "") or "")
+        ledger = getattr(self, "_chatroom_ledger", None)
+        if not bid or ledger is None:
+            return state, False
+        try:
+            row = await ledger.run(ledger.get_timeline_clock, bid)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MaiKnock][时间锁] 读共享时钟失败（Bot=%s）：%r", bid[:12], exc)
+            return state, False
+        if not row:
+            return state, False
+        clock = tl.ClockState.from_dict(row)
+        effective = float(clock.effective_offset(now))
+        mode = str(getattr(state, "mode", "") or tl.MODE_OFF)
+        if clock.locked and mode == tl.MODE_OFF:
+            mode = tl.MODE_BACK if effective < 0 else tl.MODE_FORWARD
+        return dataclass_replace(state, mode=mode, offset_sec=effective), bool(clock.locked)
 
     def _load_timeline(self, session_id: str = ""):
         """读**某个聊天流**的时间线状态。
@@ -3038,14 +3071,20 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         翻译成「插件 API 执行失败」噪音，反而盖掉真正的剧情时间问题。
         """
         raw = str(rest or "").strip()
-        token = raw.split()[0] if raw else ""
+        parts = raw.split()
         try:
-            target = float(token)
+            target = float(parts[0]) if parts else 0.0
+            target_story_ts = float(parts[1]) if len(parts) > 1 else None
         except (TypeError, ValueError):
-            logger.warning("[MaiKnock] sback 参数无效（应为 epoch）：%r", rest)
+            logger.warning("[MaiKnock] sback 参数无效（应为 epoch [story_epoch]）：%r", rest)
             return True, "", True
         try:
-            result = await self.apply_timeline_silent_back(target, stream_id)
+            if target_story_ts is None:
+                result = await self.apply_timeline_silent_back(target, stream_id)
+            else:
+                result = await self.apply_timeline_silent_back(
+                    target, stream_id, target_story_ts=target_story_ts
+                )
         except Exception as exc:  # noqa: BLE001
             logger.warning("[MaiKnock] sback 静默回退异常：%r", exc)
             return True, "", True
@@ -3054,6 +3093,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
 
     async def apply_timeline_silent_back(
         self, target_ts: float, stream_id: str,
+        target_story_ts: Optional[float] = None,
     ) -> Dict[str, Any]:
         """按目标幕的发言时间把剧情时间线拨回去——用户只看见「回到此处」。
 
@@ -3069,10 +3109,11 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         ⚠️ 仍是**清空**（回到「让麦麦自由发挥」），不做「回退到那一幕当时的历史
         版本」——需求明确不要那种复杂度。
 
-        ``target_ts`` = 目标幕 ``created_at`` 的 epoch；回退幅度 =
-        ``现在 - 发言时刻``，于是新偏移 = 旧偏移 - 幅度，剧情"现在"落在
-        ``发言时刻 + 旧偏移``（正是页面上那一幕显示的剧情日期），
-        隐藏区间左界 = 同一时刻（多次 back 按既有语义取并集，可能更早）。
+        ``target_ts`` = 目标幕 ``created_at`` 的真实 epoch；
+        ``target_story_ts``（可选）= 目标幕创建时保存的剧情时刻。
+        有剧情时刻参数时，按「当前剧情时刻 - 目标剧情时刻」计算回退幅度，
+        避免锁定期间把当前有效偏移倒套到旧消息；隐藏区间仍使用真实轴的
+        ``target_ts``，不改变既有的遮蔽语义。旧调用方不传时保持原来的换算。
         """
         if tl is None:
             return {"ok": False, "reason": "时间线模块未就绪"}
@@ -3083,10 +3124,20 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         if target <= 0:
             return {"ok": False, "reason": "发言时间缺失"}
         now = time.time()
-        # 发言就在这一秒（或时钟回拨）⇒ 至少退 1 秒，保证 plan_backward 幅度为正
-        delta = max(1.0, now - target)
         state = self._load_timeline(stream_id) or tl.TimelineState()
-        # 幕判据：隐藏左界 = 目标幕发言时刻（左开 ⇒ 那一幕本身留下，其后全藏）
+        state, _clock_locked = await self._effective_timeline_state(state, now)
+        current_story_ts = float(state.story_now(now))
+        if target_story_ts is not None:
+            try:
+                target_story = float(target_story_ts)
+            except (TypeError, ValueError):
+                return {"ok": False, "reason": "目标幕剧情时间无效"}
+            # plan_backward 要求负步长；同一秒内的截断至少回退 1 秒，维持旧约束。
+            delta = max(1.0, current_story_ts - target_story)
+        else:
+            # 兼容旧内部调用：未提供冻结剧情时刻时沿用真实时间 + 当前偏移。
+            delta = max(1.0, now - target)
+        # 幕判据：隐藏左界 = 目标幕真实发言时刻（左开 ⇒ 那一幕本身留下，其后全藏）
         new_state = tl.plan_backward(state, now, -delta, hide_boundary=target)
         # ★ 2026-12-05：「剧情设定」是幕的一部分 ⇒ 抹除必须一并清掉（§4.7）。
         #   与时光机 back 同一口径：apply_narrative(state, "") = 清空 narrative
@@ -3109,6 +3160,19 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             return {"ok": False, "reason": f"幅度超出可表示范围：{exc}"}
         if not self._save_timeline(new_state, stream_id):
             return {"ok": False, "reason": "时间线状态写入失败"}
+        _ledger = getattr(self, "_chatroom_ledger", None)
+        _bid = str(getattr(self, "_chatroom_bot_id", "") or "")
+        if _ledger is not None and _bid:
+            try:
+                await _ledger.run(
+                    _ledger.set_timeline_clock_time,
+                    [_bid], float(new_state.story_now(now)), now,
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "[MaiKnock][时间锁] 同步回到此处时钟失败（Bot=%s 目标剧情=%s）：%r",
+                    _bid[:12], float(new_state.story_now(now)), exc,
+                )
         # ★ 2026-12-09：「忘记」在宿主聊天记录这一层也做成真的（区间内真删）
         await self._host_chat_purge_after_save(new_state)
         logger.info(
@@ -4068,6 +4132,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         state = self._load_timeline(stream_id)
         if state is None:
             state = tl.TimelineState()
+        state, clock_locked = await self._effective_timeline_state(state, now)
 
         # 测试岗 T-A08（2026-11-22 坐实）：极端幅度会在渲染时 OverflowError ⇒
         # 状态已落盘、命令无回复。⇒ ①幅度上限前置校验；②**先渲染成功再写盘**。
@@ -4097,6 +4162,19 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 return f"操作已放弃：时间幅度超出可表示范围，状态未写入（{exc}）"
             if not self._save_timeline(new_state, stream_id):
                 return f"{action}失败：时间线状态写入失败（详见插件日志）"
+            _ledger = getattr(self, "_chatroom_ledger", None)
+            _bid = str(getattr(self, "_chatroom_bot_id", "") or "")
+            if _ledger is not None and _bid:
+                try:
+                    await _ledger.run(
+                        _ledger.set_timeline_clock_time,
+                        [_bid], float(new_state.story_now(now)), now,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(
+                        "[MaiKnock][时间锁] 同步三入口时钟失败（Bot=%s 目标剧情=%s）：%r",
+                        _bid[:12], float(new_state.story_now(now)), exc,
+                    )
             # ★ 2026-12-09：「忘记」在宿主聊天记录这一层也做成真的（区间内真删）
             await self._host_chat_purge_after_save(new_state)
             logger.info(
@@ -4383,23 +4461,23 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             return True
         return seg in [str(x) for x in (info.get("inflight") or [])]
 
-    def _f2_state_for(self, session_id: str = ""):
-        """取**某个聊天流**的时间线状态；不可用/未启用时返回 None（⇒ 本轮不改写）。"""
+    async def _f2_state_for(self, session_id: str = ""):
+        """取时间线及共享锁时钟视图；未启用且未锁时返回 None。"""
         if tl is None or mk_planner is None:
             return None
         try:
             state = self._load_timeline(session_id)
+            state, clock_locked = await self._effective_timeline_state(state)
         except Exception as exc:  # noqa: BLE001
             logger.warning("[MaiKnock] 时间线状态读取失败，本轮不改写：%r", exc)
             return None
         if state is None:
             return None
-        # 有偏移 / 有隐藏区间 / 有剧情提示词，任一成立都需要改写
-        # （偏移可能归零但仍带着剧情提示词 ⇒ 也要注入）
         if (
             not state.offset_sec
             and not state.has_hidden_window()
             and not (getattr(state, "narrative", "") or "").strip()
+            and not clock_locked
         ):
             return None
         return state
@@ -4607,7 +4685,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             logger.warning(
                 "[MaiKnock] planner 钩子拿不到 session_id，时间线按流隔离不生效，本轮跳过改写"
             )
-        state = self._f2_state_for(session_id)
+        state = await self._f2_state_for(session_id)
         # 2026-12-01 根治（聊天室群聊 wait 吞回复）：
         # Planner 一边写"我该回答 X"的发言指导，一边调用 wait 工具 ⇒
         # 宿主按"本轮只调工具"处理 ⇒ 那段指导**不会变成可见回复**，
@@ -4841,7 +4919,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             return {"action": "continue"}
         # 按流隔离（2026-11-30）：先取会话 id 再取状态（原实现先取状态后取 id）
         stream_id = str(kwargs.get("session_id") or "")
-        state = self._f2_state_for(stream_id)
+        state = await self._f2_state_for(stream_id)
         if state is None:
             return {"action": "continue"}
 

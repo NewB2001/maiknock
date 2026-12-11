@@ -1064,7 +1064,10 @@ class ReplyCollector:
                     _offset = None
                     if self._offset_provider is not None:
                         try:
-                            _offset = float(self._offset_provider() or 0.0)
+                            _value = self._offset_provider()
+                            if asyncio.iscoroutine(_value):
+                                _value = await _value
+                            _offset = float(_value or 0.0)
                         except Exception:  # noqa: BLE001
                             _offset = None
                     segment_id = await self._ledger.run(
@@ -1256,7 +1259,11 @@ class ReplyCollector:
                                 created_at=message_time(message),
                             )
                         except Exception as exc:  # noqa: BLE001
-                            self._log.warning("[聊天室] 记本轮发言失败：%r", exc)
+                            self._log.warning(
+                                "[聊天室][时间锁] 记本轮发言失败（room=%s turn=%s wave=%s message=%s）：%r",
+                                str(room_id or "")[:24], str(turn_id or "")[:24], wave,
+                                str(message_id or "")[:24], exc,
+                            )
                         # ② 排「先看单」：给本轮**后面波次**还没说完的 Bot
                         await self._queue_see_for_later_waves(
                             room_id=room_id,
@@ -1266,6 +1273,20 @@ class ReplyCollector:
                             text=text,
                             nickname=nickname or member_id,
                         )
+                    elif str(room_id or "").startswith("private_") and reply_delivery_id:
+                        # 私聊没有 turn/wave；按这条 Bot 投递的共同起点结算，
+                        # 多个并发私聊窗口取最新回复，不把窗口耗时相加。
+                        try:
+                            await self._ledger.run(
+                                self._ledger.record_private_clock_reply,
+                                reply_delivery_id, message_time(message), message_id,
+                            )
+                        except Exception as exc:  # noqa: BLE001
+                            self._log.warning(
+                                "[聊天室][时间锁] 私聊剧情时间结算失败（delivery=%s message=%s）：%r",
+                                str(reply_delivery_id or "")[:24],
+                                str(message_id or "")[:24], exc,
+                            )
                     # ── 精确标记这一条投递为已收回 ──
                     # ⚠️⚠️ **原来是「本 Bot 收到任何回复就把所有 delivered 都标 collected」
                     #    ⇒ 会在 Bot 还没真回复时**提前推进波次门控**（实测踩过：

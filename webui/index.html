@@ -688,6 +688,15 @@
     font-size: 12px; color: var(--fg, #e8e8e8); margin: 8px 0 10px;
     line-height: 1.5; word-break: break-all;
   }
+  .bot-clock-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 8px 0 12px; }
+  .bot-clock-label { font-size: 12px; color: var(--muted); }
+  .bot-clock-row .icon-btn { flex: 0 0 auto; }
+  /* 2026-12-11：房间行本来就挤（名字/改名/导出/锁/删除），锁按钮必须短且不被压缩，
+     否则「已锁定」会被截成「已锁」还叠出省略号。完整含义放 title。 */
+  .room-clock-toggle {
+    flex: 0 0 auto; white-space: nowrap; min-width: 42px;
+    padding-left: 6px; padding-right: 6px; font-size: 11px;
+  }
   /* 同步按钮跟「抹除剧情」同款：红底白字方框（宿主主题可能把 danger 渲染成描边，
      这里显式钉死成实心红底白字，圆角沿用基类以免跟抹除剧情对不上） */
   #bot-edit-sync.maibot-button-danger {
@@ -3161,6 +3170,10 @@
     <div class="bot-edit-field">
       <!-- 2026-12-04：第一行显示当前 Bot 自己的剧情线（打开时现填），第二行才是目标下拉 -->
       <div class="bot-edit-current" id="bot-edit-current">当前Bot的剧情时间线：—</div>
+      <div class="bot-clock-row" id="bot-clock-row" hidden>
+        <span class="bot-clock-label" id="bot-clock-label">时间锁：读取中…</span>
+        <button class="icon-btn" type="button" id="bot-clock-toggle" disabled>锁定</button>
+      </div>
       <label for="bot-edit-target">目标Bot</label>
       <select id="bot-edit-target"></select>
       <div class="bot-edit-hint">让当前Bot的剧情时间线与目标Bot相同。</div>
@@ -3312,6 +3325,7 @@
     // 媒体开关（生图 / 生语音）：按「聊天流 × Bot」存
     mediaPrefs: {}
   };
+  var roomClockStatusCache = {};
 
   /* ── 新消息未读气泡（2026-12-05 v2） ──────────────────────────────
      不新增任何请求：房间轮转复用原有 8s 一次的那 1 个 timeline 查询；
@@ -4070,6 +4084,19 @@
         exportButton.onclick = function () { exportRoom(room); };
         li.appendChild(exportButton);
 
+        var clockButton = document.createElement("button");
+        clockButton.type = "button";
+        clockButton.className = "icon-btn room-clock-toggle";
+        clockButton.textContent = "…";
+        clockButton.disabled = true;
+        clockButton.title = "管理当前房间及共有 Bot 连通房间的集体剧情时间锁";
+        clockButton.onclick = function (event) {
+          if (event && event.stopPropagation) { event.stopPropagation(); }
+          toggleRoomClock(room.room_id, clockButton);
+        };
+        li.appendChild(clockButton);
+        refreshRoomClockStatus(room.room_id, clockButton, false);
+
         var remove = document.createElement("button");
         remove.type = "button";
         remove.className = "icon-btn is-danger";
@@ -4082,6 +4109,82 @@
     });
     refreshUnreadBadges();
     syncFreezeUi();   // 2026-12-06：房间行重画后重施冻结（否则行内新按钮可点）
+  }
+
+  async function refreshRoomClockStatus(roomId, button, force) {
+    if (!roomId || !button) { return; }
+    var cached = roomClockStatusCache[roomId];
+    if (!force && cached && Date.now() - cached.at < 5000) {
+      applyRoomClockStatus(button, cached.data);
+      return;
+    }
+    button.disabled = true;
+    try {
+      var data = await enqueueQuery("timeline_clock_status", { room_id: roomId });
+      roomClockStatusCache[roomId] = { at: Date.now(), data: data || {} };
+      applyRoomClockStatus(button, data || {});
+    } catch (error) {
+      button.textContent = "锁状态不可用";
+      button.title = "读取时间锁状态失败，点击重试";
+      button.disabled = false;
+    }
+  }
+
+  function applyRoomClockStatus(button, data) {
+    if (!button) { return; }
+    if (!data || !data.ok) {
+      var clockError = String((data && data.error) || "读取时间锁状态失败");
+      var noBot = clockError.indexOf("没有 Bot 成员") >= 0;
+      button.textContent = noBot ? "无Bot" : "不可用";
+      button.title = noBot
+        ? "这个房间还没有 Bot 成员，先添加一只 Bot 才能锁定剧情时间"
+        : clockError;
+      button.disabled = true;
+      return;
+    }
+    if (!data.consistent) {
+      button.textContent = "需同步";
+      button.title = "关联 Bot 的剧情时间或锁状态不一致；先用「同步剧情时间」对齐。";
+      button.disabled = true;
+      return;
+    }
+    button.textContent = data.locked ? "已锁" : "未锁";
+    button.title = (data.locked ? "点击解锁" : "点击锁定")
+      + "当前房间及关联房间的 " + Number(data.bot_count || 0) + " 只 Bot";
+    button.setAttribute("aria-pressed", data.locked ? "true" : "false");
+    button.disabled = false;
+  }
+
+  async function toggleRoomClock(roomId, button) {
+    var cached = roomClockStatusCache[roomId];
+    if (!cached || !cached.data || !cached.data.ok || !cached.data.consistent) {
+      await refreshRoomClockStatus(roomId, button, true);
+      cached = roomClockStatusCache[roomId];
+    }
+    if (!cached || !cached.data || !cached.data.ok || !cached.data.consistent) { return; }
+    var desired = !cached.data.locked;
+    button.disabled = true;
+    try {
+      var result = await window.maibot.action("timeline_clock_set", {
+        room_id: roomId,
+        locked: desired
+      });
+      if (!result || !result.ok) {
+        showError((result && result.error) || "修改时间锁失败");
+        delete roomClockStatusCache[roomId];
+        await refreshRoomClockStatus(roomId, button, true);
+        return;
+      }
+      delete roomClockStatusCache[roomId];
+      await refreshRoomClockStatus(roomId, button, true);
+      var scopeNames = (result.room_names || cached.data.room_names || []).filter(Boolean);
+      showInfo((desired ? "已锁定" : "已解锁") + "关联 Bot 的剧情时间"
+        + (scopeNames.length ? "（" + scopeNames.join("、") + "）" : ""));
+    } catch (error) {
+      showError("修改时间锁失败：" + (error && error.message ? error.message : error));
+      delete roomClockStatusCache[roomId];
+      await refreshRoomClockStatus(roomId, button, true);
+    }
   }
 
   // 导出（2026-12-05）：弹窗外观对齐「重置数据」确认层，保存走后端写文件。
@@ -5333,6 +5436,12 @@
       updateTurnHint();
       renderScriptRows();
       renderTimeline();
+      // 2026-12-11：成员变化会改变「集体锁定」的作用范围（几只 Bot、是否一致），
+      //   房间行的锁状态必须重新拉，不能留旧缓存（实测：加了第二只 Bot 后
+      //   悬浮提示还写着「1 只 Bot」）。
+      var _changedRoomId = (currentRoom() || {}).room_id;
+      if (_changedRoomId) { delete roomClockStatusCache[_changedRoomId]; }
+      renderRooms();
       if (onOk) { onOk(); }
     }).catch(function (error) {
       showError("操作失败：" + error.message);
@@ -7017,9 +7126,14 @@
       }
       var data = await enqueueQuery("story_now", params);
       panel.anchorTs = data && data.story_ts ? Number(data.story_ts) : 0;
-      panel.anchorNode.textContent = data && data.story_now
-        ? "当前剧情时间线：" + data.story_now
-        : "当前剧情时间线：（读不到）";
+      if (data && data.story_now) {
+        var clockState = data.locked ? "已锁定" : "未锁定";
+        var clockEntry = data.clock_mode === "room" ? "房间行" : "同步剧情时间";
+        panel.anchorNode.textContent = "当前剧情时间线：" + data.story_now
+          + "　时间锁：" + clockState + "（到「" + clockEntry + "」操作）";
+      } else {
+        panel.anchorNode.textContent = "当前剧情时间线：（读不到）";
+      }
     } catch (error) {
       panel.anchorNode.textContent = "当前剧情时间线：（读不到）";
     }
@@ -8155,9 +8269,11 @@
       // ★ 2026-12-03 23:39：时分显示剧情时间（现实 HH:MM + 当前流 offset），
       //    与幕分隔符日期同源。取不到 offset 时退回原始现实时分。
       // ★ 2026-12-04：气泡时分也冻结——优先用所属幕的冻结偏移，没存才退回现算。
-      var clockOffset = (typeof frozenOffset === "number")
-        ? frozenOffset
-        : storyOffsetOf(activeClockScope);
+      var clockOffset = (typeof message.story_offset_sec === "number")
+        ? message.story_offset_sec
+        : ((typeof frozenOffset === "number")
+          ? frozenOffset
+          : storyOffsetOf(activeClockScope));
       time.textContent = storyClock(message.time, clockOffset) || (message.time || "");
       // 2026-12-07：同一幕里只有第一条我方消息显示时间（同时发出去的时间都一样，重复显示没意义）
       if (!(hideTime && isMine)) { head.appendChild(time); }
@@ -9247,10 +9363,13 @@
         // 2026-12-07：已入群的 Bot —— 原「锁定中」太含糊，改成直意的短标签
         // 「已入群 · 时间锁定」：点明原因（入群）+ 后果（时间锁），悬浮给完整解释。
         // 纯展示、不影响整行点击切换；退出群聊后自动恢复可编辑。
+        // 2026-12-11：文案改回它真正的意思。旧的「已锁定」与本次新增的「时间锁
+        //   （剧情时间不随现实增长）」撞名 —— 同屏出现两个「锁定」必然被误解。
+        //   这里表达的是「已入群 ⇒ 私聊侧不能改时间」，与时间锁无关。
         var locked = document.createElement("span");
         locked.className = "peer-lock-hint";
-        locked.textContent = "已锁定";
-        locked.title = "因为加入群聊，所以无法使用私聊侧的剧情时间线功能。";
+        locked.textContent = "已入群";
+        locked.title = "已加入群聊：私聊侧不能单独改剧情时间；剧情时间与时间锁请到「房间」行统一管理。";
         // 竖排容器：状态在上，媒体开关在下（下方 append），名字块因此能占满中间宽度
         statusStack = document.createElement("div");
         statusStack.className = "peer-actions-stack";
@@ -11335,8 +11454,67 @@
     if (pane) { pane.classList.toggle("is-locked", locked); }
     var hint = $("bot-edit-lock-hint");
     if (hint) { hint.hidden = !locked; }   // 禁用时在原标题位置显示提示
+    var clockRow = $("bot-clock-row");
+    if (clockRow && locked) { clockRow.hidden = true; }
     if (sel) { sel.disabled = locked; }
     $("bot-edit-sync").disabled = locked || !sel || !sel.value;
+  }
+
+  function applyPrivateClockStatus(data) {
+    var row = $("bot-clock-row");
+    var label = $("bot-clock-label");
+    var button = $("bot-clock-toggle");
+    if (!row || !label || !button) { return; }
+    var inRoom = !!(data && data.clock_mode === "room") || peerInGroup(botEditMemberId);
+    row.hidden = false;
+    if (inRoom) {
+      // 入房后由「房间」行的集体总阀统一管理：这里只读显示，不给操作入口，
+      // 但**不能整行藏起来**（用户会以为开关丢了）。
+      label.textContent = (data && data.ok && typeof data.locked === "boolean")
+        ? ("时间锁：" + (data.locked ? "已锁定" : "未锁定") + "（由房间行统一管理）")
+        : "时间锁：由房间行统一管理";
+      button.textContent = "在房间行操作";
+      button.disabled = true;
+      button.title = "该 Bot 已加入房间，请到「房间」窗口对应房间行的锁开关操作";
+      return;
+    }
+    if (!data || !data.ok || typeof data.locked !== "boolean") {
+      label.textContent = "时间锁状态：读取失败";
+      button.disabled = true;
+      return;
+    }
+    label.textContent = "时间锁：" + (data.locked ? "已锁定" : "未锁定");
+    button.textContent = data.locked ? "解锁" : "锁定";
+    button.dataset.locked = data.locked ? "true" : "false";
+    button.disabled = false;
+    button.title = data.locked ? "点击解锁（只有 Bot 回复耗时会计入剧情时间）" : "点击锁定剧情时间";
+  }
+
+  async function togglePrivateClock() {
+    var button = $("bot-clock-toggle");
+    if (!button || !botEditMemberId || peerInGroup(botEditMemberId)) { return; }
+    var desired = button.dataset.locked !== "true";
+    button.disabled = true;
+    try {
+      var result = await window.maibot.action("timeline_clock_set", {
+        peer_member_id: botEditMemberId,
+        locked: desired
+      });
+      if (!result || !result.ok) {
+        showError((result && result.error) || "修改时间锁失败");
+      } else {
+        showInfo(desired ? "已锁定剧情时间" : "已解锁剧情时间");
+      }
+      var status = await enqueueQuery("timeline_clock_status", { peer_member_id: botEditMemberId });
+      applyPrivateClockStatus(status);
+      if (status && status.ok) {
+        $("bot-edit-current").textContent = "当前Bot的剧情时间线：" + status.story_now;
+      }
+      await refreshPrivatePeersForTimeline();
+    } catch (error) {
+      showError("修改时间锁失败：" + (error && error.message ? error.message : error));
+      applyPrivateClockStatus(null);
+    }
   }
 
   // epoch 秒 → yyyy-mm-dd hh:mm:ss（本地时区，跟后端 story_ts 同一口径）
@@ -11376,6 +11554,7 @@
       var nowData = await enqueueQuery("story_now", params);
       $("bot-edit-current").textContent = "当前Bot的剧情时间线："
         + ((nowData && nowData.story_now) ? nowData.story_now : "（读不到）");
+      applyPrivateClockStatus(nowData);
       // 可用 Bot：排除禁用 + 排除自己 + 必须有剧情时间档案
       var available = bots.filter(function (b) {
         if (b.member_id === memberId) { return false; }
@@ -11408,6 +11587,7 @@
 
   function initBotEdit() {
     $("bot-edit-target").onchange = updateBotEditSync;
+    $("bot-clock-toggle").onclick = togglePrivateClock;
     $("bot-edit-overlay").onclick = function (event) {
       if (event.target === $("bot-edit-overlay")) { closeBotEdit(); }
     };

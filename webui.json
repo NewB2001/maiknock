@@ -126,6 +126,21 @@
         },
         "media_prefs": {
           "api": "shell_media_prefs"
+        },
+        "timeline_clock_status": {
+          "api": "shell_timeline_clock_status",
+          "parameters": {
+            "room_id": {
+              "type": "string",
+              "required": false,
+              "max_length": 64
+            },
+            "peer_member_id": {
+              "type": "string",
+              "required": false,
+              "max_length": 64
+            }
+          }
         }
       },
       "actions": {
@@ -818,6 +833,25 @@
               "type": "string",
               "required": false,
               "max_length": 1024
+            }
+          }
+        },
+        "timeline_clock_set": {
+          "api": "shell_timeline_clock_set",
+          "parameters": {
+            "locked": {
+              "type": "boolean",
+              "required": true
+            },
+            "room_id": {
+              "type": "string",
+              "required": false,
+              "max_length": 64
+            },
+            "peer_member_id": {
+              "type": "string",
+              "required": false,
+              "max_length": 64
             }
           }
         }

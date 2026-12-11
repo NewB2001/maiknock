@@ -324,6 +324,7 @@ SCHEMA: Tuple[str, ...] = (
         emoji_data        TEXT NOT NULL DEFAULT '',   -- 表情包/图片 data URI（kind 仍 reply）
         voice_id          TEXT NOT NULL DEFAULT '',   -- 语音附件 id（音频在 voice_blob 表）
         created_at        TEXT NOT NULL DEFAULT '',
+        story_offset_sec  REAL,
         voided            INTEGER NOT NULL DEFAULT 0
     )
     """,
@@ -448,6 +449,17 @@ SCHEMA: Tuple[str, ...] = (
     )
     """,
     "CREATE INDEX IF NOT EXISTS idx_turn_reply_turn ON turn_reply(turn_id, wave)",
+    # 剧情时间锁：共享账本中的 per-Bot 时钟权威状态。群聊控制在一个事务内同步整组 Bot。
+    """
+    CREATE TABLE IF NOT EXISTS timeline_clock (
+        bot_id           TEXT PRIMARY KEY,
+        locked           INTEGER NOT NULL DEFAULT 0,
+        offset_sec       REAL NOT NULL DEFAULT 0,
+        story_cursor_ts  REAL NOT NULL DEFAULT 0,
+        revision         INTEGER NOT NULL DEFAULT 0,
+        updated_at       TEXT NOT NULL DEFAULT ''
+    )
+    """,
 )
 
 #: 需要在**已存在的表**上补的列（`CREATE TABLE IF NOT EXISTS` 不会加列）。
@@ -456,6 +468,8 @@ SCHEMA: Tuple[str, ...] = (
 MIGRATIONS: Dict[str, Dict[str, str]] = {
     "message": {
         "quote": "TEXT NOT NULL DEFAULT ''",
+        # 回复可覆盖所属幕的偏移，确保同轮回复/解锁后的气泡时间与共享时钟一致。
+        "story_offset_sec": "REAL",
         # ⚠️ 表情包图片 data URI（2026-11-28）：Bot 回复表情包时，
         #    processed_plain_text 只有情感标签 ⇒ 另存图片让前端画出来。
         "emoji_data": "TEXT NOT NULL DEFAULT ''",
@@ -481,6 +495,15 @@ MIGRATIONS: Dict[str, Dict[str, str]] = {
         # ⚠️ 消息段 JSON（2026-11-29 用户发图）：seglist（text/image 段），
         #    空串 = 纯文本（走 content 老路）。
         "segments": "TEXT NOT NULL DEFAULT ''",
+        # 私聊回复计时：投递时快照起点；仅锁定模式使用。
+        "clock_anchor_real": "REAL NOT NULL DEFAULT 0",
+        "clock_anchor_story": "REAL NOT NULL DEFAULT 0",
+    },
+    "turn": {
+        # 锁定剧情时钟：同一轮/关联房间共享同一个起点，回复只推进到最新时间点。
+        "clock_anchor_real": "REAL NOT NULL DEFAULT 0",
+        "clock_anchor_story": "REAL NOT NULL DEFAULT 0",
+        "clock_scope_json": "TEXT NOT NULL DEFAULT '[]'",
     },
     "error_report": {
         "last_seen": "TEXT NOT NULL DEFAULT ''",
@@ -991,6 +1014,248 @@ class ChatroomLedger:
         """只读访问。"""
         with self._lock:
             yield self._require_conn()
+
+    # ── 剧情时间锁（所有 Bot 进程共享的时钟状态）────────────────────────
+
+    @staticmethod
+    def _clock_scope_ids(raw: Any) -> List[str]:
+        """把回合里的 scope JSON 解析成稳定、去重的 Bot id 列表。"""
+        try:
+            value = json.loads(raw) if isinstance(raw, str) else raw
+        except (TypeError, ValueError):
+            return []
+        if not isinstance(value, list):
+            return []
+        return list(dict.fromkeys(str(x) for x in value if str(x)))
+
+    @staticmethod
+    def _clock_timestamp(raw: Any) -> float:
+        """把消息时间戳（epoch 或本地日期串）转成 epoch 秒。"""
+        try:
+            return float(raw)
+        except (TypeError, ValueError):
+            text = str(raw or "").strip()
+            for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
+                try:
+                    return float(time.mktime(time.strptime(text, fmt)))
+                except (TypeError, ValueError, OverflowError):
+                    continue
+        return 0.0
+
+    def get_timeline_clock(self, bot_id: str) -> Optional[Dict[str, Any]]:
+        bid = str(bot_id or "").strip()
+        if not bid:
+            return None
+        with self.read() as conn:
+            row = conn.execute(
+                "SELECT * FROM timeline_clock WHERE bot_id = ?", (bid,)
+            ).fetchone()
+        return dict(row) if row else None
+
+    def list_timeline_clocks(self, bot_ids: List[str]) -> Dict[str, Dict[str, Any]]:
+        ids = list(dict.fromkeys(str(x) for x in (bot_ids or []) if str(x)))
+        if not ids:
+            return {}
+        marks = ",".join("?" for _ in ids)
+        with self.read() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM timeline_clock WHERE bot_id IN ({marks})", ids
+            ).fetchall()
+        return {str(row["bot_id"]): dict(row) for row in rows}
+
+    @staticmethod
+    def _active_reply_story_progress(
+        conn: sqlite3.Connection, bot_ids: List[str], real_now: float, story_now: float
+    ) -> float:
+        """解锁时把已发生的活跃回复耗时结算到切换点，避免解锁瞬间少算。"""
+        wanted = set(str(x) for x in bot_ids if str(x))
+        if not wanted:
+            return float(story_now)
+        rows = conn.execute(
+            "SELECT turn_id, clock_anchor_real, clock_anchor_story, clock_scope_json"
+            " FROM turn WHERE state = 'open' AND clock_anchor_real > 0"
+        ).fetchall()
+        story = float(story_now)
+        for row in rows:
+            scope = set(ChatroomLedger._clock_scope_ids(row["clock_scope_json"]))
+            if not wanted.intersection(scope):
+                continue
+            active = conn.execute(
+                "SELECT 1 FROM delivery WHERE turn_id = ? AND state IN (?, ?) LIMIT 1",
+                (str(row["turn_id"]), DELIVERY_PENDING, DELIVERY_DELIVERED),
+            ).fetchone()
+            if not active:
+                continue
+            anchor_real = float(row["clock_anchor_real"] or 0.0)
+            anchor_story = float(row["clock_anchor_story"] or 0.0)
+            if anchor_real > 0 and anchor_story > 0:
+                story = max(story, anchor_story + max(0.0, float(real_now) - anchor_real))
+        marks = ",".join("?" for _ in wanted)
+        private_rows = conn.execute(
+            "SELECT clock_anchor_real, clock_anchor_story FROM delivery"
+            " WHERE target_bot_id IN (" + marks + ") AND group_id = ''"
+            " AND state IN (?, ?) AND room_id LIKE 'private_%'",
+            [*sorted(wanted), DELIVERY_PENDING, DELIVERY_DELIVERED],
+        ).fetchall()
+        for row in private_rows:
+            anchor_real = float(row["clock_anchor_real"] or 0.0)
+            anchor_story = float(row["clock_anchor_story"] or 0.0)
+            if anchor_real > 0 and anchor_story > 0:
+                story = max(story, anchor_story + max(0.0, float(real_now) - anchor_real))
+        return story
+
+    @staticmethod
+    def _reset_open_clock_anchors(
+        conn: sqlite3.Connection, bot_ids: List[str], real_now: float, story_now: float
+    ) -> None:
+        """锁状态/剧情时刻被用户主动切换时，重置受影响在途工作的计时起点。"""
+        wanted = set(str(x) for x in bot_ids if str(x))
+        if not wanted:
+            return
+        rows = conn.execute(
+            "SELECT turn_id, clock_scope_json FROM turn WHERE state = 'open'"
+        ).fetchall()
+        for row in rows:
+            scope = set(ChatroomLedger._clock_scope_ids(row["clock_scope_json"]))
+            if not wanted.intersection(scope):
+                continue
+            active = conn.execute(
+                "SELECT 1 FROM delivery WHERE turn_id = ? AND state IN (?, ?) LIMIT 1",
+                (str(row["turn_id"]), DELIVERY_PENDING, DELIVERY_DELIVERED),
+            ).fetchone()
+            if active:
+                conn.execute(
+                    "UPDATE turn SET clock_anchor_real = ?, clock_anchor_story = ?"
+                    " WHERE turn_id = ?",
+                    (float(real_now), float(story_now), str(row["turn_id"])),
+                )
+        marks = ",".join("?" for _ in wanted)
+        conn.execute(
+            "UPDATE delivery SET clock_anchor_real = ?, clock_anchor_story = ?"
+            " WHERE target_bot_id IN (" + marks + ") AND group_id = ''"
+            " AND state IN (?, ?) AND room_id LIKE 'private_%'",
+            [float(real_now), float(story_now), *sorted(wanted),
+             DELIVERY_PENDING, DELIVERY_DELIVERED],
+        )
+
+    def set_timeline_clock_group(
+        self, bot_ids: List[str], locked: bool, story_ts: float, real_now: Optional[float] = None
+    ) -> Dict[str, Any]:
+        """一次事务更新一组 Bot 的锁状态与剧情时刻。"""
+        ids = list(dict.fromkeys(str(x) for x in (bot_ids or []) if str(x)))
+        if not ids:
+            return {"ok": False, "error": "没有可更新的 Bot"}
+        now = float(real_now if real_now is not None else time.time())
+        story = float(story_ts)
+        with self.write() as conn:
+            marks = ",".join("?" for _ in ids)
+            existing = conn.execute(
+                f"SELECT bot_id, locked FROM timeline_clock WHERE bot_id IN ({marks})",
+                ids,
+            ).fetchall()
+            was_locked = len(existing) == len(ids) and all(bool(row["locked"]) for row in existing)
+            if not locked and was_locked:
+                story = self._active_reply_story_progress(conn, ids, now, story)
+            offset = story - now
+            for bid in ids:
+                conn.execute(
+                    "INSERT INTO timeline_clock(bot_id, locked, offset_sec, story_cursor_ts, revision, updated_at)"
+                    " VALUES(?,?,?,?,1,?) ON CONFLICT(bot_id) DO UPDATE SET"
+                    " locked=excluded.locked, offset_sec=excluded.offset_sec,"
+                    " story_cursor_ts=excluded.story_cursor_ts,"
+                    " revision=timeline_clock.revision+1, updated_at=excluded.updated_at",
+                    (bid, int(bool(locked)), offset, story, _now()),
+                )
+            # 开锁/解锁都可能发生在回复进行中；重置起点，避免旧计时跨过开关操作。
+            self._reset_open_clock_anchors(conn, ids, now, story)
+        return {"ok": True, "bot_ids": ids, "locked": bool(locked), "story_ts": story}
+
+    def set_timeline_clock_time(
+        self, bot_ids: List[str], story_ts: float, real_now: Optional[float] = None
+    ) -> Dict[str, Any]:
+        """同步三入口产生的新剧情时刻到锁时钟（不改变锁定状态）。"""
+        ids = list(dict.fromkeys(str(x) for x in (bot_ids or []) if str(x)))
+        if not ids:
+            return {"ok": False, "error": "没有可更新的 Bot"}
+        now = float(real_now if real_now is not None else time.time())
+        story = float(story_ts)
+        offset = story - now
+        with self.write() as conn:
+            for bid in ids:
+                row = conn.execute(
+                    "SELECT locked FROM timeline_clock WHERE bot_id = ?", (bid,)
+                ).fetchone()
+                locked = bool(row["locked"]) if row else False
+                conn.execute(
+                    "INSERT INTO timeline_clock(bot_id, locked, offset_sec, story_cursor_ts, revision, updated_at)"
+                    " VALUES(?,?,?,?,1,?) ON CONFLICT(bot_id) DO UPDATE SET"
+                    " offset_sec=excluded.offset_sec, story_cursor_ts=excluded.story_cursor_ts,"
+                    " revision=timeline_clock.revision+1, updated_at=excluded.updated_at",
+                    (bid, int(locked), offset, story, _now()),
+                )
+            self._reset_open_clock_anchors(conn, ids, now, story)
+        return {"ok": True, "bot_ids": ids, "story_ts": story}
+
+    def _advance_clock_scope(
+        self, conn: sqlite3.Connection, bot_ids: List[str], target_story_ts: float
+    ) -> None:
+        ids = list(dict.fromkeys(str(x) for x in (bot_ids or []) if str(x)))
+        if not ids:
+            return
+        marks = ",".join("?" for _ in ids)
+        rows = conn.execute(
+            f"SELECT bot_id, locked, story_cursor_ts FROM timeline_clock WHERE bot_id IN ({marks})",
+            ids,
+        ).fetchall()
+        if len(rows) != len(ids) or any(not bool(row["locked"]) for row in rows):
+            return
+        target = max(float(target_story_ts), *(float(row["story_cursor_ts"] or 0.0) for row in rows))
+        conn.execute(
+            f"UPDATE timeline_clock SET story_cursor_ts = ?, offset_sec = ?,"
+            f" revision = revision + 1, updated_at = ? WHERE bot_id IN ({marks}) AND locked = 1",
+            [target, target - time.time(), _now(), *ids],
+        )
+
+    def record_private_clock_reply(
+        self, delivery_id: str, reply_at: str, message_id: str = ""
+    ) -> bool:
+        """结算私聊回复；锁定或在途中切换时，给回复气泡写入精确剧情偏移。"""
+        did = str(delivery_id or "")
+        reply_ts = self._clock_timestamp(reply_at)
+        if not did or reply_ts <= 0:
+            return False
+        with self.write() as conn:
+            row = conn.execute(
+                "SELECT target_bot_id, room_id, group_id, clock_anchor_real, clock_anchor_story"
+                " FROM delivery WHERE delivery_id = ?", (did,)
+            ).fetchone()
+            if not row or str(row["group_id"] or "") or not str(row["room_id"] or "").startswith("private_"):
+                return False
+            anchor_real = float(row["clock_anchor_real"] or 0.0)
+            anchor_story = float(row["clock_anchor_story"] or 0.0)
+            if anchor_real <= 0 or anchor_story <= 0:
+                return False
+            target = anchor_story + max(0.0, reply_ts - anchor_real)
+            if message_id:
+                conn.execute(
+                    "UPDATE message SET story_offset_sec = ? WHERE message_id = ?",
+                    (target - reply_ts, str(message_id)),
+                )
+            clock = conn.execute(
+                "SELECT locked, story_cursor_ts FROM timeline_clock WHERE bot_id = ?",
+                (str(row["target_bot_id"]),),
+            ).fetchone()
+            if not clock or not bool(clock["locked"]):
+                return False
+            current = float(clock["story_cursor_ts"] or 0.0)
+            if target <= current:
+                return False
+            conn.execute(
+                "UPDATE timeline_clock SET story_cursor_ts = ?, offset_sec = ?,"
+                " revision = revision + 1, updated_at = ? WHERE bot_id = ? AND locked = 1",
+                (target, target - time.time(), _now(), str(row["target_bot_id"])),
+            )
+            return True
 
     # ── 房间 ────────────────────────────────────────────────────────────
 
@@ -1893,22 +2158,41 @@ class ChatroomLedger:
             "delivered_at", "collected_at", "baseline_ts",
             "group_id", "group_name", "sender_platform", "sender_account",
             "sender_nickname", "attempts", "seq",
-            "turn_id", "wave", "segments",
+            "turn_id", "wave", "segments", "clock_anchor_real", "clock_anchor_story",
         )
-        values = (
+        values = [
             delivery_id, segment_id, room_id, target_bot_id,
             sender_member_id, content, DELIVERY_PENDING, created,
             "", "",
             float(baseline_ts if baseline_ts is not None else time.time()),
             group_id, group_name, sender_platform, sender_account,
             sender_nickname, 0, int(seq),
-            str(turn_id or ""), int(wave), str(segments or ""),
-        )
+            str(turn_id or ""), int(wave), str(segments or ""), 0.0, 0.0,
+        ]
         placeholders = ",".join("?" for _ in columns)
         with self.write() as conn:
+            if not str(group_id or "") and str(room_id or "").startswith("private_") and not str(turn_id or ""):
+                clock = conn.execute(
+                    "SELECT locked, story_cursor_ts FROM timeline_clock WHERE bot_id = ?",
+                    (str(target_bot_id),),
+                ).fetchone()
+                if clock and bool(clock["locked"]):
+                    active = conn.execute(
+                        "SELECT clock_anchor_real, clock_anchor_story FROM delivery"
+                        " WHERE target_bot_id = ? AND group_id = '' AND room_id LIKE 'private_%'"
+                        " AND state IN (?, ?) AND clock_anchor_real > 0"
+                        " ORDER BY clock_anchor_real LIMIT 1",
+                        (str(target_bot_id), DELIVERY_PENDING, DELIVERY_DELIVERED),
+                    ).fetchone()
+                    if active:
+                        values[-2] = float(active["clock_anchor_real"] or 0.0)
+                        values[-1] = float(active["clock_anchor_story"] or 0.0)
+                    else:
+                        values[-2] = time.time()
+                        values[-1] = float(clock["story_cursor_ts"] or 0.0)
             conn.execute(
                 f"INSERT INTO delivery({','.join(columns)}) VALUES ({placeholders})",
-                values,
+                tuple(values),
             )
         return self.get_delivery(delivery_id)
 
@@ -2575,6 +2859,7 @@ class ChatroomLedger:
         tid = str(turn_id or "")
         if not mid or not tid:
             return False
+        reply_ts = self._clock_timestamp(created_at)
         with self.write() as conn:
             cur = conn.execute(
                 "INSERT OR IGNORE INTO turn_reply"
@@ -2587,7 +2872,57 @@ class ChatroomLedger:
                     str(created_at or ""),
                 ),
             )
-            return cur.rowcount > 0
+            inserted = cur.rowcount > 0
+            if not inserted or reply_ts <= 0:
+                return inserted
+            turn = conn.execute(
+                "SELECT formation, clock_anchor_real, clock_anchor_story, clock_scope_json"
+                " FROM turn WHERE turn_id = ?", (tid,)
+            ).fetchone()
+            if not turn:
+                return inserted
+            scope_ids = self._clock_scope_ids(turn["clock_scope_json"])
+            anchor_real = float(turn["clock_anchor_real"] or 0.0)
+            anchor_story = float(turn["clock_anchor_story"] or 0.0)
+            if not scope_ids or anchor_real <= 0 or anchor_story <= 0:
+                return inserted
+            marks = ",".join("?" for _ in scope_ids)
+            clock_rows = conn.execute(
+                f"SELECT bot_id, locked, story_cursor_ts FROM timeline_clock WHERE bot_id IN ({marks})",
+                scope_ids,
+            ).fetchall()
+            if len(clock_rows) != len(scope_ids):
+                return inserted
+            reply_story_ts = anchor_story + max(0.0, reply_ts - anchor_real)
+            conn.execute(
+                "UPDATE message SET story_offset_sec = ? WHERE message_id = ?",
+                (reply_story_ts - reply_ts, mid),
+            )
+            if any(not bool(r["locked"]) for r in clock_rows):
+                return inserted
+            reply_rows = conn.execute(
+                "SELECT wave, created_at FROM turn_reply WHERE turn_id = ?",
+                (tid,),
+            ).fetchall()
+            if not reply_rows:
+                return inserted
+            if str(turn["formation"] or "") == "composite":
+                last_wave = max(int(r["wave"] or 0) for r in reply_rows)
+                reply_rows = [r for r in reply_rows if int(r["wave"] or 0) == last_wave]
+            latest_reply = max(
+                (self._clock_timestamp(r["created_at"]) for r in reply_rows),
+                default=0.0,
+            )
+            if latest_reply <= 0:
+                return inserted
+            target = anchor_story + max(0.0, latest_reply - anchor_real)
+            target = max(target, *(float(r["story_cursor_ts"] or 0.0) for r in clock_rows))
+            conn.execute(
+                f"UPDATE timeline_clock SET story_cursor_ts = ?, offset_sec = ?,"
+                f" revision = revision + 1, updated_at = ? WHERE bot_id IN ({marks}) AND locked = 1",
+                [target, target - time.time(), _now(), *scope_ids],
+            )
+            return inserted
 
     def prior_wave_replies(self, turn_id: str, before_wave: int) -> List[Dict[str, Any]]:
         """本轮里**排在我前面那些波次**已经说完的发言（按波次、时刻升序）。
@@ -2812,17 +3147,54 @@ class ChatroomLedger:
     #    不存的话「这一轮为什么是串行」事后无法复现、无法重演（FR-05/FR-14）。
 
     def save_turn(self, turn: Dict[str, Any]) -> Dict[str, Any]:
-        """登记一轮（含 seed 与阵型计划）。覆盖式写入（同 turn_id 重存）。"""
+        """登记一轮；锁定时快照 Bot 范围与共享计时起点。"""
         turn_id = str(turn.get("turn_id") or "")
         if not turn_id:
             raise LedgerError("save_turn 需要 turn_id")
         plan = turn.get("plan") or {}
         plan_json = plan if isinstance(plan, str) else json.dumps(plan, ensure_ascii=False)
+        scope_ids = list(dict.fromkeys(
+            str(x) for x in (turn.get("clock_scope_bot_ids") or []) if str(x)
+        ))
+        scope_json = json.dumps(scope_ids, ensure_ascii=False)
+        anchor_real = 0.0
+        anchor_story = 0.0
         with self.write() as conn:
+            if scope_ids:
+                marks = ",".join("?" for _ in scope_ids)
+                clock_rows = conn.execute(
+                    f"SELECT bot_id, locked, story_cursor_ts FROM timeline_clock WHERE bot_id IN ({marks})",
+                    scope_ids,
+                ).fetchall()
+                if len(clock_rows) == len(scope_ids) and all(bool(r["locked"]) for r in clock_rows):
+                    open_rows = conn.execute(
+                        "SELECT turn_id, clock_scope_json, clock_anchor_real, clock_anchor_story"
+                        " FROM turn WHERE state = 'open' AND clock_anchor_real > 0"
+                    ).fetchall()
+                    active_anchors = []
+                    wanted = set(scope_ids)
+                    for old in open_rows:
+                        if not wanted.intersection(self._clock_scope_ids(old["clock_scope_json"])):
+                            continue
+                        active = conn.execute(
+                            "SELECT 1 FROM delivery WHERE turn_id = ? AND state IN (?, ?) LIMIT 1",
+                            (str(old["turn_id"]), DELIVERY_PENDING, DELIVERY_DELIVERED),
+                        ).fetchone()
+                        if active:
+                            active_anchors.append((
+                                float(old["clock_anchor_real"] or 0.0),
+                                float(old["clock_anchor_story"] or 0.0),
+                            ))
+                    if active_anchors:
+                        anchor_real, anchor_story = min(active_anchors, key=lambda x: x[0])
+                    else:
+                        anchor_real = float(turn.get("clock_start_real") or time.time())
+                        anchor_story = max(float(r["story_cursor_ts"] or 0.0) for r in clock_rows)
             conn.execute(
                 "INSERT OR REPLACE INTO turn(turn_id, room_id, segment_id, seed,"
-                " strategy, formation, plan_json, state, created_at)"
-                " VALUES (?,?,?,?,?,?,?,?,?)",
+                " strategy, formation, plan_json, state, created_at, clock_anchor_real,"
+                " clock_anchor_story, clock_scope_json)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     turn_id,
                     str(turn.get("room_id") or ""),
@@ -2833,6 +3205,9 @@ class ChatroomLedger:
                     plan_json,
                     str(turn.get("state") or "open"),
                     str(turn.get("created_at") or _now()),
+                    anchor_real,
+                    anchor_story,
+                    scope_json,
                 ),
             )
         row = self.get_turn(turn_id)
@@ -3184,6 +3559,7 @@ class ChatroomLedger:
             "emoji_data": emoji if is_inline(emoji) else "",
             "voice_id": m.get("voice_id") or "",
             "time": _page_clock(m.get("created_at")),
+            "story_offset_sec": m.get("story_offset_sec"),
         }
         if emoji and not is_inline(emoji):
             row.update(pack_media(emoji, f"msg:{mid}", prefix="emoji_"))

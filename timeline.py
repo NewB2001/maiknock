@@ -206,6 +206,107 @@ class TimelineState:
         return self.mode == MODE_BACK
 
 
+@dataclass(frozen=True)
+class ClockState:
+    """剧情时间锁的纯状态模型；共享持久化由 chatroom ledger 负责。
+
+    ``offset_sec`` 保持既有未锁行为；锁定时 ``story_cursor_ts`` 是当前剧情时刻。
+    回复结算使用回合起点快照，因此同一轮的并行回复按最新回复时间推进，不累加各 Bot 耗时。
+    """
+
+    locked: bool = False
+    offset_sec: float = 0.0
+    story_cursor_ts: float = 0.0
+    revision: int = 0
+
+    def story_now(self, real_now: float) -> float:
+        if self.locked and self.story_cursor_ts > 0:
+            return float(self.story_cursor_ts)
+        return float(real_now) + float(self.offset_sec)
+
+    def effective_offset(self, real_now: float) -> float:
+        return self.story_now(real_now) - float(real_now)
+
+    def lock(self, real_now: float) -> "ClockState":
+        if self.locked:
+            return self
+        return replace(
+            self,
+            locked=True,
+            story_cursor_ts=self.story_now(real_now),
+            revision=self.revision + 1,
+        )
+
+    def unlock(self, real_now: float) -> "ClockState":
+        if not self.locked:
+            return self
+        story = self.story_now(real_now)
+        return replace(
+            self,
+            locked=False,
+            offset_sec=story - float(real_now),
+            story_cursor_ts=story,
+            revision=self.revision + 1,
+        )
+
+    def set_story_time(self, target_story_ts: float, real_now: float) -> "ClockState":
+        target = float(target_story_ts)
+        if self.locked:
+            return replace(
+                self,
+                story_cursor_ts=target,
+                revision=self.revision + 1,
+            )
+        return replace(
+            self,
+            offset_sec=target - float(real_now),
+            revision=self.revision + 1,
+        )
+
+    def advance_to_reply(
+        self, anchor_real_ts: float, anchor_story_ts: float, reply_real_ts: float
+    ) -> "ClockState":
+        """按某个共享回合的最新实际回复时刻推进；重复/乱序事件不会倒拨时钟。"""
+        if not self.locked:
+            return self
+        elapsed = max(0.0, float(reply_real_ts) - float(anchor_real_ts))
+        target = float(anchor_story_ts) + elapsed
+        if self.story_cursor_ts >= target:
+            return self
+        return replace(
+            self,
+            story_cursor_ts=target,
+            revision=self.revision + 1,
+        )
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "locked": bool(self.locked),
+            "offset_sec": float(self.offset_sec),
+            "story_cursor_ts": float(self.story_cursor_ts),
+            "revision": int(self.revision),
+        }
+
+    @classmethod
+    def from_dict(cls, raw: Any) -> "ClockState":
+        if not isinstance(raw, dict):
+            return cls()
+        try:
+            offset = float(raw.get("offset_sec") or 0.0)
+        except (TypeError, ValueError):
+            offset = 0.0
+        try:
+            cursor = float(raw.get("story_cursor_ts") or 0.0)
+        except (TypeError, ValueError):
+            cursor = 0.0
+        try:
+            revision = max(0, int(raw.get("revision") or 0))
+        except (TypeError, ValueError):
+            revision = 0
+        locked = bool(raw.get("locked")) and cursor > 0
+        return cls(locked=locked, offset_sec=offset, story_cursor_ts=cursor, revision=revision)
+
+
 def _as_optional_float(value: Any) -> Optional[float]:
     if value is None:
         return None

@@ -209,6 +209,18 @@ class ChatroomApiMixin:
             # （见 plugin.py 顶部加载逻辑）—— 复用同一份，避免第二份状态口径。
             _tl = _sys.modules.get("maiknock_timeline")
             now = _time.time()
+
+            async def _attach_clock_status(data: Dict[str, Any]) -> Dict[str, Any]:
+                status = await svc.shell_timeline_clock_status(
+                    room_id=room_id, peer_member_id=peer_member_id
+                )
+                if status.get("ok"):
+                    data["locked"] = bool(status.get("locked"))
+                    data["clock_mode"] = str(status.get("mode") or "")
+                    data["story_ts"] = float(status.get("story_ts") or data.get("story_ts") or now)
+                    data["story_now"] = str(status.get("story_now") or data.get("story_now") or "")
+                return data
+
             # ★ 2026-12-04 修「时光机弹窗显示错 Bot 的剧情时间」：
             #   插件是**跨 Bot** 的：页面里选中的私聊对象才是「当前 Bot」，
             #   剧情时间必须随它走。各 Bot 独立进程、独立 tl_self.json ⇒
@@ -223,25 +235,25 @@ class ChatroomApiMixin:
                 if target_bid and my_bid and target_bid != my_bid:
                     peer_state = self._load_peer_timeline(target_bid)
                     if peer_state is not None:
-                        return {
+                        return await _attach_clock_status({
                             "ok": True,
                             "story_now": _tl.format_story_ts(peer_state, now),
                             "story_ts": float(peer_state.story_now(now)),
                             "mode": str(getattr(peer_state, "mode", "") or ""),
                             "from_peer": True,
-                        }
+                        })
                     # ★ 2026-12-04 修「改 Bot2 时 Bot1 剧情时间跟着变」：
                     #   对方 Bot 还没拨过时间线（tl_self.json 不存在）⇒ 不能退回
                     #   读本进程本地时间线——本进程是「当前 Bot」，本地时间是当前
                     #   Bot 的，会串给对方显示（实测 Bot2 add 3d 后 Bot1 也显示成
                     #   三天后）。按「未启用」返回现实时间。
-                    return {
+                    return await _attach_clock_status({
                         "ok": True,
                         "story_now": _tl.format_story_ts(_tl.TimelineState(), now),
                         "story_ts": float(now),
                         "mode": "off",
                         "from_peer": True,
-                    }
+                    })
             # ★ 2026-12-05 修「卧室用时光机、客厅剧情时间跟着变」：
             #   上面那段跨 Bot 只读**只管私聊**（`peer_member_id and not room_id`），
             #   群聊分支一直是 `self._load_timeline(sid)` —— 而时间线是**每只 Bot
@@ -275,41 +287,62 @@ class ChatroomApiMixin:
                     if room_bids and my_bid and my_bid not in room_bids:
                         peer_state = self._load_peer_timeline(room_bids[0])
                         if peer_state is not None:
-                            return {
+                            return await _attach_clock_status({
                                 "ok": True,
                                 "story_now": _tl.format_story_ts(peer_state, now),
                                 "story_ts": float(peer_state.story_now(now)),
                                 "mode": str(getattr(peer_state, "mode", "") or ""),
                                 "from_peer": True,
-                            }
+                            })
                         # 对方 Bot 还没落盘时间线 ⇒ 按「未启用」返回现实时间，
                         # **不能**退回读本进程（那正是串台的根源）。
-                        return {
+                        return await _attach_clock_status({
                             "ok": True,
                             "story_now": _tl.format_story_ts(_tl.TimelineState(), now),
                             "story_ts": float(now),
                             "mode": "off",
                             "from_peer": True,
-                        }
+                        })
             sid = svc._stream_session_id(room_id, peer_member_id, my_member_id)
             state = self._load_timeline(sid)          # type: ignore[attr-defined]
             if state is not None and _tl is not None:
-                return {
+                return await _attach_clock_status({
                     "ok": True,
                     "story_now": _tl.format_story_ts(state, now),
                     "story_ts": float(state.story_now(now)),
                     "mode": str(getattr(state, "mode", "") or ""),
-                }
+                })
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": f"读剧情时间失败：{exc}"}
         # 时间线模块没就绪 ⇒ 退回现实时间当锚点（时光机仍可用）
-        return {
+        fallback = {
             "ok": False,
             "story_now": _time.strftime("%Y-%m-%d %H:%M:%S"),
             "story_ts": float(_time.time()),
             "mode": "",
             "error": "剧情时间线模块未就绪，暂用现实时间",
         }
+        # ★ 2026-12-11 时间锁：共享时钟**独立于** tl_self.json —— 即使本进程读
+        #   不到时间线状态，「注入旁白」里的只读锁状态也必须显示出来，否则锁定
+        #   的 Bot 会看起来像「没锁」。时钟读不到就原样返回兜底值（与旧行为一致）。
+        try:
+            return await _attach_clock_status(fallback)
+        except Exception:  # noqa: BLE001
+            return fallback
+
+    @API("shell_timeline_clock_status", description="读取单 Bot 或关联房间组的剧情时间锁状态", version="1")
+    async def shell_timeline_clock_status(
+        self, room_id: str = "", peer_member_id: str = ""
+    ) -> Dict[str, Any]:
+        return await self._svc_call("shell_timeline_clock_status", room_id, peer_member_id)
+
+    @API("shell_timeline_clock_set", description="设置单 Bot 或关联房间组的剧情时间锁", version="1")
+    async def shell_timeline_clock_set(
+        self, locked: bool, room_id: str = "", peer_member_id: str = ""
+    ) -> Dict[str, Any]:
+        return await self._svc_call(
+            "shell_timeline_clock_set", locked, room_id, peer_member_id
+        )
 
     @API("shell_bot_timeline_status", description="读取各 Bot 的剧情时间档案（加人校验/对齐用）", version="1")
     async def shell_bot_timeline_status(self) -> Dict[str, Any]:

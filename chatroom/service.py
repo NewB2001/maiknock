@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import json
@@ -220,6 +221,209 @@ class ChatroomService:
         member = self._member_map().get(str(member_id or "")) or {}
         return str(member.get("bot_id") or "")
 
+    def _timeline_clock_fallback(self, bot_id: str) -> Dict[str, Any]:
+        """没有共享时钟行时，从该 Bot 自己的 tl_self.json 建未锁视图。"""
+        plugin = self._plugin
+        bid = str(bot_id or "")
+        my_bid = str(getattr(plugin, "_chatroom_bot_id", "") or "")
+        state = None
+        try:
+            if bid and bid == my_bid and hasattr(plugin, "_load_timeline"):
+                state = plugin._load_timeline("")
+            elif bid and hasattr(plugin, "_load_peer_timeline"):
+                state = plugin._load_peer_timeline(bid)
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[聊天室][时间锁] 读取 Bot 时间线失败（Bot=%s）：%r", bid[:12], exc)
+        now = time.time()
+        offset = float(getattr(state, "offset_sec", 0.0) or 0.0) if state is not None else 0.0
+        return {
+            "bot_id": bid,
+            "locked": False,
+            "offset_sec": offset,
+            "story_cursor_ts": now + offset,
+            "revision": 0,
+        }
+
+    async def _timeline_clock_state(self, bot_id: str) -> Dict[str, Any]:
+        ledger = self._ledger()
+        bid = str(bot_id or "")
+        if ledger is not None and bid:
+            try:
+                row = await ledger.run(ledger.get_timeline_clock, bid)
+                if row is not None:
+                    return dict(row)
+            except Exception as exc:  # noqa: BLE001
+                _log.warning("[聊天室][时间锁] 读取共享时钟失败（Bot=%s）：%r", bid[:12], exc)
+        return self._timeline_clock_fallback(bid)
+
+    async def _clock_scope_bot_ids(self, room_id: str) -> List[str]:
+        source = self._room_by_id(str(room_id or ""))
+        if source is None:
+            return []
+        rooms = [source] + self._rooms_connected_to(str(room_id))
+        ids: List[str] = []
+        seen: Set[str] = set()
+        pool = self._member_map()
+        for room in rooms:
+            for mid in await self._room_bot_member_ids_live(room):
+                member = pool.get(str(mid)) or {}
+                bid = str(member.get("bot_id") or "")
+                if bid and bid not in seen:
+                    seen.add(bid)
+                    ids.append(bid)
+        return ids
+
+    @staticmethod
+    def _clock_updated_at_epoch(value: Any) -> float:
+        """账本时间戳兼容数字 epoch 与 `_now()` 写入的本地日期串。"""
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            text = str(value or "").strip()
+            for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S"):
+                try:
+                    return float(time.mktime(time.strptime(text, fmt)))
+                except (TypeError, ValueError, OverflowError):
+                    continue
+        return 0.0
+
+    @staticmethod
+    def _clock_story_now(clock: Dict[str, Any], real_now: float) -> float:
+        if bool(clock.get("locked")) and float(clock.get("story_cursor_ts") or 0.0) > 0:
+            return float(clock["story_cursor_ts"])
+        return float(real_now) + float(clock.get("offset_sec") or 0.0)
+
+    async def shell_timeline_clock_status(
+        self, room_id: str = "", peer_member_id: str = ""
+    ) -> Dict[str, Any]:
+        """读取私聊单 Bot 或房间连通组的时间锁状态及当前剧情时刻。"""
+        if await self._data_source() != "real":
+            return {"ok": True, "mode": "mock", "locked": False, "story_now": ""}
+        ledger = self._ledger()
+        if ledger is None:
+            return {"ok": False, "error": "共享账本没开，无法读取时间锁状态"}
+        if room_id:
+            ids = await self._clock_scope_bot_ids(str(room_id))
+            if not ids:
+                return {"ok": False, "error": "房间不存在或没有 Bot 成员"}
+            room = self._room_by_id(str(room_id)) or {}
+            names = [str(room.get("name") or room_id)]
+            names.extend(str(r.get("name") or r.get("room_id") or "")
+                         for r in self._rooms_connected_to(str(room_id)))
+            mode = "room"
+        elif peer_member_id:
+            peer_id = str(peer_member_id)
+            bid = self._bot_id_of_member(peer_id)
+            if not bid:
+                return {"ok": False, "error": "私聊对象不可用"}
+            peer_room = next(
+                (room for room in (self._rooms or [])
+                 if peer_id in {str(x) for x in (room.get("member_ids") or [])}),
+                None,
+            )
+            if peer_room is not None:
+                peer_room_id = str(peer_room.get("room_id") or "")
+                ids = await self._clock_scope_bot_ids(peer_room_id) or [bid]
+                names = [str(peer_room.get("name") or peer_room_id)]
+                names.extend(
+                    str(r.get("name") or r.get("room_id") or "")
+                    for r in self._rooms_connected_to(peer_room_id)
+                )
+                mode = "room"
+            else:
+                ids = [bid]
+                mode = "private"
+                names = []
+        else:
+            return {"ok": False, "error": "缺少房间或私聊 Bot"}
+        now = time.time()
+        states = [await self._timeline_clock_state(bid) for bid in ids]
+        story = [self._clock_story_now(state, now) for state in states]
+        locked_values = {bool(state.get("locked")) for state in states}
+        if len(locked_values) == 1 and states and next(iter(locked_values)):
+            aligned = len({round(float(s.get("story_cursor_ts") or 0.0)) for s in states}) == 1
+        elif len(locked_values) == 1:
+            aligned = len({round(float(s.get("offset_sec") or 0.0)) for s in states}) == 1
+        else:
+            aligned = False
+        return {
+            "ok": True,
+            "mode": mode,
+            "locked": next(iter(locked_values)) if len(locked_values) == 1 else False,
+            "story_ts": max(story) if story else now,
+            "story_now": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(max(story) if story else now)),
+            "consistent": aligned,
+            "bot_count": len(ids),
+            "room_names": names,
+        }
+
+    async def shell_timeline_clock_set(
+        self, locked: bool, room_id: str = "", peer_member_id: str = ""
+    ) -> Dict[str, Any]:
+        """设置私聊单 Bot 或房间连通组的时间锁；成员范围在一个账本事务中更新。"""
+        if await self._data_source() != "real":
+            return {"ok": False, "error": "请在真实运行模式下操作时间锁"}
+        ledger = self._ledger()
+        if ledger is None:
+            return {"ok": False, "error": "共享账本没开，无法修改时间锁"}
+        if room_id:
+            ids = await self._clock_scope_bot_ids(str(room_id))
+            if not ids:
+                return {"ok": False, "error": "房间不存在或没有 Bot 成员"}
+        elif peer_member_id:
+            peer_id = str(peer_member_id)
+            if self._bot_in_any_group(peer_id):
+                return {"ok": False, "error": "该 Bot 已加入房间，请使用「房间」行的集体锁定开关"}
+            bid = self._bot_id_of_member(peer_id)
+            if not bid:
+                return {"ok": False, "error": "私聊对象不可用"}
+            ids = [bid]
+        else:
+            return {"ok": False, "error": "缺少房间或私聊 Bot"}
+        now = time.time()
+        states = [await self._timeline_clock_state(bid) for bid in ids]
+        stories = [self._clock_story_now(state, now) for state in states]
+        lock_values = {bool(state.get("locked")) for state in states}
+        if len(lock_values) == 1 and states and next(iter(lock_values)):
+            aligned = len({round(float(s.get("story_cursor_ts") or 0.0)) for s in states}) == 1
+        elif len(lock_values) == 1:
+            aligned = len({round(float(s.get("offset_sec") or 0.0)) for s in states}) == 1
+        else:
+            aligned = False
+        if not aligned:
+            return {
+                "ok": False,
+                "timeline_mismatch": True,
+                "error": "关联 Bot 的锁定状态或剧情时间不一致；请先用「同步剧情时间」对齐，再操作。",
+            }
+        current_locked = bool(states[0].get("locked"))
+        story_now = max(stories)
+        if current_locked == bool(locked):
+            return {"ok": True, "locked": current_locked, "story_ts": story_now, "unchanged": True}
+        try:
+            result = await ledger.run(
+                ledger.set_timeline_clock_group, ids, bool(locked), story_now, now
+            )
+        except Exception as exc:  # noqa: BLE001
+            _log.warning(
+                "[聊天室][时间锁] 写入锁状态失败（bots=%s）：%r",
+                ",".join(str(x)[:12] for x in ids), exc,
+            )
+            return {"ok": False, "error": f"时间锁状态写入失败：{exc}"}
+        if not result.get("ok"):
+            return result
+        room_names = []
+        if room_id:
+            source = self._room_by_id(str(room_id)) or {}
+            room_names = [str(source.get("name") or room_id)]
+            room_names.extend(str(r.get("name") or r.get("room_id") or "")
+                              for r in self._rooms_connected_to(str(room_id)))
+        return {
+            "ok": True, "locked": bool(locked),
+            "story_ts": float(result.get("story_ts") or story_now),
+            "bot_count": len(ids), "room_names": room_names,
+        }
+
     def _write_bot_timeline_archive(
         self, bot_member_ids: List[str], session_id: str, story_ts: float = 0.0,
         *, allow_local_fallback: bool = True,
@@ -260,37 +464,26 @@ class ChatroomService:
         except Exception as exc:  # noqa: BLE001
             _log.warning("[聊天室][时间档案] 写入失败：%r", exc)
 
-    def _member_timeline_mismatch(self, room: Dict[str, Any], member_id: str) -> bool:
-        """待加 Bot 与房间内第一个 Bot 的剧情时间是否不同（精确到秒）。
-
-        房间内没有 Bot、或任一方没有档案 ⇒ 不拦（没有可比基准）。
-        """
-        plugin = self._plugin
-        if plugin is None or not hasattr(plugin, "_load_bot_timelines"):
-            return False
-        try:
-            archive = plugin._load_bot_timelines()
-        except Exception:  # noqa: BLE001
-            return False
-        # 房间内第一个 Bot（按 member_ids 顺序，最早加入的在前）
+    async def _member_timeline_mismatch(self, room: Dict[str, Any], member_id: str) -> bool:
+        """待加 Bot 与房间首只 Bot 的实时剧情时刻/锁状态是否不同。"""
         first_bot_id = ""
         for mid in room.get("member_ids", []) or []:
-            m = self._member_map().get(str(mid)) or {}
-            if m.get("kind") == "bot":
-                first_bot_id = str(m.get("bot_id") or "")
+            member = (self._member_map() or {}).get(str(mid)) or {}
+            if member.get("kind") == "bot":
+                first_bot_id = str(member.get("bot_id") or "")
                 break
         new_bot_id = self._bot_id_of_member(member_id)
         if not first_bot_id or not new_bot_id:
             return False
-        first = archive.get(first_bot_id) or {}
-        new = archive.get(new_bot_id) or {}
-        first_ts = float(first.get("story_ts") or 0.0)
-        new_ts = float(new.get("story_ts") or 0.0)
-        if not first_ts or not new_ts:
-            return False
-        # 精确到秒：四舍五入到秒再比（档案是 epoch 浮点，截断会把同一秒内
-        # 的微小差误判成跨秒——实测 1796400000.12 与 +0.9 会被 int 误判）。
-        return round(first_ts) != round(new_ts)
+        now = time.time()
+        first = await self._timeline_clock_state(first_bot_id)
+        new = await self._timeline_clock_state(new_bot_id)
+        first_ts = self._clock_story_now(first, now)
+        new_ts = self._clock_story_now(new, now)
+        # 同房 Bot 自然增长规则也必须一致；即使这一秒刚好显示同一时刻，
+        # 锁状态不同仍会在之后分叉，所以不能靠“时间恰好相同”放行。
+        return (round(first_ts) != round(new_ts)
+                or bool(first.get("locked")) != bool(new.get("locked")))
 
     # ---- 群聊时间线的「业务绑定」与连坐（2026-12-04）------------------------
     # 用户拍板三条规则：
@@ -431,29 +624,23 @@ class ChatroomService:
         return 0.0
 
     async def shell_bot_timeline_status(self) -> Dict[str, Any]:
-        """读所有受管 Bot 的剧情时间档案，给前端下拉/校验用（不抛异常）。"""
-        plugin = self._plugin
-        if plugin is None or not hasattr(plugin, "_load_bot_timelines"):
-            return {"ok": True, "bots": []}
-        try:
-            archive = plugin._load_bot_timelines()
-        except Exception as exc:  # noqa: BLE001
-            return {"ok": False, "error": f"读剧情时间档案失败：{exc!r}", "bots": []}
+        """读取实时剧情时刻与锁状态，给同步弹窗和加人校验用。"""
         items: List[Dict[str, Any]] = []
+        now = time.time()
         for member_id, member in (self._member_map() or {}).items():
             if not member or member.get("kind") != "bot":
                 continue
             bid = str(member.get("bot_id") or "")
             if not bid:
                 continue
-            entry = archive.get(bid) or {}
+            clock = await self._timeline_clock_state(bid)
             items.append({
                 "member_id": str(member_id),
                 "bot_id": bid,
                 "display_name": str(member.get("display_name") or bid[:8]),
-                "story_ts": float(entry.get("story_ts") or 0.0),
-                "updated_at": float(entry.get("updated_at") or 0.0),
-                # 2026-12-04：进了群聊的 Bot 私聊时光机要隐藏，前端据此判断
+                "story_ts": self._clock_story_now(clock, now),
+                "locked": bool(clock.get("locked")),
+                "updated_at": self._clock_updated_at_epoch(clock.get("updated_at")),
                 "in_group": self._bot_in_any_group(str(member_id)),
             })
         return {"ok": True, "bots": items}
@@ -481,17 +668,15 @@ class ChatroomService:
         if guard is not None:
             return guard
         plugin = self._plugin
-        if plugin is None or not hasattr(plugin, "_load_bot_timelines"):
-            return {"ok": False, "error": "插件不支持剧情时间档案"}
+        if plugin is None:
+            return {"ok": False, "error": "插件未就绪"}
         src_bid = self._bot_id_of_member(source_member_id)
         dst_bid = self._bot_id_of_member(target_member_id)
         if not src_bid or not dst_bid:
             return {"ok": False, "error": "源或目标 Bot 无效"}
-        archive = plugin._load_bot_timelines()
-        entry = archive.get(src_bid)
-        if not entry or not float((entry or {}).get("story_ts") or 0.0):
-            return {"ok": False, "error": "参考 Bot 还没有剧情时间记录"}
-        story_ts = float(entry["story_ts"])
+        now_for_align = time.time()
+        src_clock = await self._timeline_clock_state(src_bid)
+        story_ts = self._clock_story_now(src_clock, now_for_align)
         # 目标时刻写成绝对时间串（set 支持 YYYY-MM-DD HH:MM:SS）。
         timestr = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(story_ts))
         my_bot_id = str(getattr(plugin, "_chatroom_bot_id", "") or "")
@@ -500,14 +685,10 @@ class ChatroomService:
         # ★ 2026-12-04 幕为准（国强拍板）：同步开倒车 = 被扫掉的幕「灰 N 忘 N」，
         #   0 个被扫幕就啥也别干（只拨表针）。先按流算被扫幕 + B，再改时间。
         #   判据 = 页面口径「created_at + 冻结偏移 > 同步点」（= 你看到的多出的幕）。
-        dst_entry = archive.get(dst_bid) or {}
-        dst_archive_ts = float(dst_entry.get("story_ts") or 0.0)
-        if local_dst:
-            pre_offset = self._current_timeline_offset()
-            pre_story_ts = float(time.time()) + pre_offset
-        else:
-            pre_offset = (dst_archive_ts - float(time.time())) if dst_archive_ts else 0.0
-            pre_story_ts = dst_archive_ts
+        pre_offset = self._timeline_persisted_offset(dst_bid)
+        pre_story_ts = self._clock_story_now(
+            await self._timeline_clock_state(dst_bid), time.time()
+        )
         void_report: Dict[str, Any] = {"skipped": True, "reason": "非回退同步，无需置灰"}
         memory_reports: List[Dict[str, Any]] = []
         hide_boundary = -1.0
@@ -2812,7 +2993,7 @@ class ChatroomService:
         #   只对 Bot 生效；「我的角色」是用户本人，不受此约束。
         #   房间还没有 Bot（或两边没档案）时不拦——没基准可比。
         if str(member.get("kind") or "") == "bot":
-            mismatch = self._member_timeline_mismatch(room, member_id)
+            mismatch = await self._member_timeline_mismatch(room, member_id)
             if mismatch:
                 return {
                     "ok": False,
@@ -2870,7 +3051,7 @@ class ChatroomService:
         # ★ 2026-12-04：替换 = 加入房间，走与「添加」同一条剧情时间校验。
         #   曾经漏了这里 ⇒ 用「替换」绕开「添加失败…时间线不同」的拦截。
         if str(new_member.get("kind") or "") == "bot":
-            mismatch = self._member_timeline_mismatch(room, new_member_id)
+            mismatch = await self._member_timeline_mismatch(room, new_member_id)
             if mismatch:
                 return {
                     "ok": False,
@@ -3344,7 +3525,18 @@ class ChatroomService:
         except (TypeError, ValueError, OverflowError):
             return {"ok": False, "reason": "截断点没有可用的发言时间"}
         try:
-            result = await plugin.apply_timeline_silent_back(stamp, stream_id)
+            story_offset = target.get("story_offset_sec")
+            if story_offset is None:
+                story_offset = self._timeline_persisted_offset(
+                    str(getattr(plugin, "_chatroom_bot_id", "") or "")
+                )
+            target_story_ts = stamp + float(story_offset or 0.0)
+        except (TypeError, ValueError):
+            target_story_ts = 0.0
+        try:
+            result = await plugin.apply_timeline_silent_back(
+                stamp, stream_id, target_story_ts=target_story_ts or None
+            )
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "reason": f"静默回退异常：{exc!r}"}
         out = dict(result) if isinstance(result, dict) else {"ok": bool(result)}
@@ -3541,14 +3733,56 @@ class ChatroomService:
         return float(target) - time.time()
 
     def _current_timeline_offset(self) -> float:
-        """当前 Bot 自己的剧情偏移（固定键 self）。没拨过返回 0.0。"""
-        plugin = self._plugin
-        getter = getattr(plugin, "_current_timeline_offset", None)
-        if getter is None:
-            return 0.0
+        """兼容 mock / 旧同步调用的本地 offset。"""
+        getter = getattr(self._plugin, "_current_timeline_offset", None)
         try:
-            return float(getter() or 0.0)
+            return float(getter() or 0.0) if getter is not None else 0.0
         except Exception:  # noqa: BLE001
+            return 0.0
+
+    async def _effective_timeline_offset(self, bot_id: str = "") -> float:
+        """读取目标 Bot 的有效偏移；远端未有时钟行时读其 tl_self。"""
+        plugin = self._plugin
+        bid = str(bot_id or getattr(plugin, "_chatroom_bot_id", "") or "")
+        ledger = self._ledger()
+        if bid and ledger is not None:
+            try:
+                row = await ledger.run(ledger.get_timeline_clock, bid)
+                if row is not None:
+                    now = time.time()
+                    if bool(row.get("locked")):
+                        return float(row.get("story_cursor_ts") or 0.0) - now
+                    return float(row.get("offset_sec") or 0.0)
+                    # plugin imports the pure timeline module as ``tl``; the local
+                    # self offset remains a safe fallback if that module is unavailable.
+            except Exception as exc:  # noqa: BLE001
+                _log.warning("[聊天室][时间锁] 读取 Bot 时钟失败（Bot=%s）：%r", bid[:12], exc)
+        host_bid = str(getattr(plugin, "_chatroom_bot_id", "") or "")
+        if bid and host_bid and bid != host_bid:
+            peer_reader = getattr(plugin, "_load_peer_timeline", None)
+            if peer_reader is not None:
+                try:
+                    state = peer_reader(bid)
+                    if state is not None:
+                        return float(getattr(state, "offset_sec", 0.0) or 0.0)
+                except Exception as exc:  # noqa: BLE001
+                    _log.warning("[聊天室][时间锁] 读远端 Bot 时间失败（Bot=%s）：%r", bid[:12], exc)
+        return self._current_timeline_offset()
+
+    def _timeline_persisted_offset(self, bot_id: str = "") -> float:
+        """读取旧时间线落盘偏移，供缺少幕偏移快照的历史幕回退使用。"""
+        plugin = self._plugin
+        bid = str(bot_id or getattr(plugin, "_chatroom_bot_id", "") or "")
+        host_bid = str(getattr(plugin, "_chatroom_bot_id", "") or "")
+        try:
+            if bid and bid == host_bid:
+                getter = getattr(plugin, "_current_timeline_offset", None)
+                return float(getter() or 0.0) if getter is not None else 0.0
+            peer_reader = getattr(plugin, "_load_peer_timeline", None)
+            state = peer_reader(bid) if bid and peer_reader is not None else None
+            return float(getattr(state, "offset_sec", 0.0) or 0.0)
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[聊天室][时间锁] 读取旧时间线偏移失败（Bot=%s）：%r", bid[:12], exc)
             return 0.0
 
     @staticmethod
@@ -3958,29 +4192,33 @@ class ChatroomService:
                 min_boundary = boundary
         return min_boundary
 
-    async def _cutoff_stamp(self, ledger: Any, room_id: str, cutoff_seq: int) -> float:
-        """读截断点那一幕的**发言时刻**（真实 epoch）；拿不到返回 0。
-
-        「回到此处」群发时它有两个用途：
-        ① 算那一幕的剧情时刻（``+ 旧偏移``）⇒ 按幕判据扫幕/忘的 ``new_story``；
-        ② 原样投给其他 Bot 的 ``/mktl sback``，让对方进程按同一个时刻静默回退。
-
-        ⚠️ 故意**不复用** ``_silent_timeline_back`` 里的读法：那个函数在
-        「读段失败 / 截断点没有发言时间」时只回一句 reason，本进程直调失败
-        不该连累其他 Bot 的跨进程回退 —— 这里独立读一次，拿不到就跳过群发。
-        """
+    async def _cutoff_info(
+        self, ledger: Any, room_id: str, cutoff_seq: int
+    ) -> Dict[str, Any]:
+        """读截断幕的真实时刻和它创建时冻结的剧情偏移。"""
         try:
             segments = await self._alread(ledger.list_segments, room_id, True)
         except Exception:  # noqa: BLE001
-            return 0.0
+            return {"stamp": 0.0, "story_offset_sec": None}
         target = next(
             (s for s in (segments or []) if int(s.get("seq") or 0) == int(cutoff_seq)), None
         )
         raw = str((target or {}).get("created_at") or "")
         try:
-            return float(time.mktime(time.strptime(raw, "%Y-%m-%d %H:%M:%S")))
+            stamp = float(time.mktime(time.strptime(raw, "%Y-%m-%d %H:%M:%S")))
         except (TypeError, ValueError, OverflowError):
-            return 0.0
+            return {"stamp": 0.0, "story_offset_sec": None}
+        try:
+            raw_offset = (target or {}).get("story_offset_sec")
+            story_offset = float(raw_offset) if raw_offset is not None else None
+        except (TypeError, ValueError):
+            story_offset = None
+        return {"stamp": stamp, "story_offset_sec": story_offset}
+
+    async def _cutoff_stamp(self, ledger: Any, room_id: str, cutoff_seq: int) -> float:
+        """兼容旧调用方：只取截断幕的真实发言时刻。"""
+        info = await self._cutoff_info(ledger, room_id, cutoff_seq)
+        return float(info.get("stamp") or 0.0)
 
     async def shell_truncate_from(self, room_id: str, cutoff_seq: int) -> Dict[str, Any]:
         """「回到此处」：作废段序号 ≥ ``cutoff_seq`` 的内容 + 秘密回退剧情时间线。
@@ -4065,11 +4303,17 @@ class ChatroomService:
         host_affected = bool(my_bot_id) and my_bot_id in seen_bids
 
         # 截断点那一幕的发言时刻（真实 epoch）——扫幕判据与跨 Bot 投递都用它
-        stamp = await self._cutoff_stamp(ledger, room_id, cutoff)
-        # 改时间**前**的冻结偏移（判据要用老偏移；NULL 偏移的老幕退回它）
-        pre_offset = self._current_timeline_offset()
-        # 那一幕的剧情时刻 = 发言时刻 + 旧偏移（正是 apply_timeline_silent_back 的结果）
-        new_story = (stamp + pre_offset) if stamp > 0 else 0.0
+        cutoff_info = await self._cutoff_info(ledger, room_id, cutoff)
+        stamp = float(cutoff_info.get("stamp") or 0.0)
+        # 改时间**前**的冻结偏移（旧幕无快照时才作兜底）
+        pre_offset = self._timeline_persisted_offset(
+            affected_bids[0] if affected_bids else my_bot_id
+        )
+        cutoff_offset = cutoff_info.get("story_offset_sec")
+        if cutoff_offset is None:
+            cutoff_offset = pre_offset
+        # 锁定后当前有效偏移会随现实空闲时间变化；截断幕必须用它创建时冻结的偏移。
+        new_story = (stamp + float(cutoff_offset or 0.0)) if stamp > 0 else 0.0
 
         # ① 灰 + 忘：每只受影响 Bot 的**全部流**（含连坐房间、含它自己的私聊线程）。
         #    「灰到哪忘到哪」；0 个被扫幕就只拨表针。跨进程也删得到（bot_id 路由）。
@@ -4116,7 +4360,7 @@ class ChatroomService:
                     ledger.enqueue_delivery(
                         delivery_id=f"{trunc_segment}_sback{seq}",
                         target_bot_id=str(item["target_bot_id"]),
-                        content=f"/mktl sback {stamp:.3f}",
+                        content=f"/mktl sback {stamp:.3f} {new_story:.3f}",
                         room_id=str(item["room_id"]),
                         segment_id=trunc_segment,
                         # 系统身份：连坐同步，不伪装成旁白/用户发言
@@ -4249,11 +4493,11 @@ class ChatroomService:
         # 截断点那一幕的发言时刻（真实 epoch）——扫幕判据与跨 Bot 投递都用它。
         # ⚠️ 故意不复用 _silent_timeline_back 里的读法：本进程直调失败不该连累
         #   对方进程的跨 Bot 回退（与 P0-3 同款考量）。
-        stamp = await self._cutoff_stamp(ledger, thread_id, cutoff)
+        cutoff_info = await self._cutoff_info(ledger, thread_id, cutoff)
+        stamp = float(cutoff_info.get("stamp") or 0.0)
 
-        # 改时间**前**的冻结偏移（判据要用老偏移；NULL 偏移的老幕退回它）。
-        # ★ 跨 Bot 时必须读**对方进程**落盘的那份 —— 用宿主的偏移去判对方的幕，
-        #   会把对方的幕扫错（与私聊时光机 4736-4749 同款处理）。
+        # 旧幕缺少快照时，使用目标 Bot 自己落盘的旧偏移兜底；新锁时钟的动态
+        # 有效偏移不能倒套到历史发言时间。跨 Bot 必须读对方的 tl_self.json。
         pre_offset = 0.0
         if cross_bot:
             peer_state = None
@@ -4265,13 +4509,16 @@ class ChatroomService:
                     peer_state = None
             pre_offset = (
                 float(getattr(peer_state, "offset_sec", 0.0) or 0.0)
-                if peer_state is not None else 0.0
+                if peer_state is not None else self._timeline_persisted_offset(target_bid)
             )
         else:
-            pre_offset = self._current_timeline_offset()
+            pre_offset = self._timeline_persisted_offset(target_bid)
 
-        # 那一幕的剧情时刻 = 发言时刻 + 旧偏移（正是 apply_timeline_silent_back 的结果）
-        new_story = (stamp + pre_offset) if stamp > 0 else 0.0
+        # 截断幕使用创建时冻结的偏移；新锁时钟不能把当前偏移倒套到旧发言时间上。
+        cutoff_offset = cutoff_info.get("story_offset_sec")
+        if cutoff_offset is None:
+            cutoff_offset = pre_offset
+        new_story = (stamp + float(cutoff_offset or 0.0)) if stamp > 0 else 0.0
 
         # ① 灰 + 忘：**目标 Bot** 的全部流（含它其他私聊线程）。
         #    「灰到哪忘到哪」；0 个被扫幕就只拨表针。跨进程也删得到（bot_id 路由）。
@@ -4303,7 +4550,7 @@ class ChatroomService:
                 ledger.enqueue_delivery(
                     delivery_id=f"truncp_{int(time.time() * 1000)}_sback{seq}",
                     target_bot_id=target_bid,
-                    content=f"/mktl sback {stamp:.3f}",
+                    content=f"/mktl sback {stamp:.3f} {new_story:.3f}",
                     room_id=thread_id,
                     segment_id="",
                     sender_member_id=str(my_member_id or ""),
@@ -5377,7 +5624,23 @@ class ChatroomService:
         #    按 5% 概率把某个 Bot 踢出接话名单 ⇒ 她退化成静默者、整幕不说话，
         #    而状态条只显示阵型「并行」⇒ 看着像 bug）。阵型随机仍在
         #    ``formation.plan_formation`` 内部用同一个 seed ⇒ 可复现不变。
+        clock_start_real = time.time()
         seed = await self._next_turn_seed()
+        # 计时范围包含当前房间与共有 Bot 连通房间；禁言者也在共享剧情时钟范围内。
+        clock_scope_bot_ids: List[str] = []
+        clock_scope_seen: Set[str] = set()
+        for _bot in bots or []:
+            _bid = str(_bot.get("bot_id") or "")
+            if _bid and _bid not in clock_scope_seen:
+                clock_scope_seen.add(_bid)
+                clock_scope_bot_ids.append(_bid)
+        for _linked_room in self._rooms_connected_to(str(room.get("room_id") or "")):
+            for _mid in await self._room_bot_member_ids_live(_linked_room):
+                _member = (self._member_map() or {}).get(_mid) or {}
+                _bid = str(_member.get("bot_id") or "")
+                if _bid and _bid not in clock_scope_seen:
+                    clock_scope_seen.add(_bid)
+                    clock_scope_bot_ids.append(_bid)
         # ⚠️ **禁言的 Bot 一律不许接话**（永久静默者）：把她从点名名单和候选池
         #    里剔掉 ⇒ 她本轮没有台词单在途 ⇒ 自动落进现成的静默者只读通道
         #    （旁听单 / 看全单 / 补投单）：看得见、记忆照常补写、绝不开口。
@@ -5442,6 +5705,8 @@ class ChatroomService:
                     "plan": plan.to_dict(),
                     "state": "open",
                     "created_at": stamp,
+                    "clock_start_real": clock_start_real,
+                    "clock_scope_bot_ids": clock_scope_bot_ids,
                 }
             )
             seq = ledger.next_delivery_seq()
@@ -5705,7 +5970,9 @@ class ChatroomService:
                 mention_name_of=lambda member_id: str(
                     (pool.get(member_id) or {}).get("display_name") or member_id
                 ),
-                story_offset_sec=self._current_timeline_offset(),
+                story_offset_sec=await self._effective_timeline_offset(
+                    str((bots[0] if bots else {}).get("bot_id") or "")
+                ),
             )
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": f"写投递任务失败：{exc}"}
@@ -5966,20 +6233,8 @@ class ChatroomService:
             else:
                 new_story_pv = float(anchor) + delta_sec_pv
         if is_backward_pv and ledger is not None:
-            if cross_bot:
-                # 跨 Bot：判据里的老偏移要用**对方进程**落盘的那份
-                peer_state = None
-                if plugin is not None and hasattr(plugin, "_load_peer_timeline"):
-                    try:
-                        peer_state = plugin._load_peer_timeline(target_bot_id)
-                    except Exception:  # noqa: BLE001
-                        peer_state = None
-                pre_offset_pv = (
-                    float(getattr(peer_state, "offset_sec", 0.0) or 0.0)
-                    if peer_state is not None else 0.0
-                )
-            else:
-                pre_offset_pv = self._current_timeline_offset()
+            # 时钟表在锁态下是目标 Bot 的当前真值；未初始化时回退到其 tl_self。
+            pre_offset_pv = await self._effective_timeline_offset(target_bot_id)
             affected_bid_pv = target_bot_id if cross_bot else (my_bot_id or target_bot_id)
             rep_pv = await self._swept_for_bot(
                 ledger, affected_bid_pv, float(new_story_pv), pre_offset_pv,
@@ -6322,7 +6577,9 @@ class ChatroomService:
         host_affected = bool(my_bot_id) and my_bot_id in seen_bids
         if is_backward and ledger is not None:
             # 改时间前判据要用老偏移（NULL 偏移的幕退回它，前端同款）
-            pre_offset = self._current_timeline_offset()
+            pre_offset = self._timeline_persisted_offset(
+            affected_bids[0] if affected_bids else my_bot_id
+        )
             for _bid in affected_bids:
                 rep = await self._swept_for_bot(
                     ledger, _bid, float(new_story), pre_offset,
@@ -7162,7 +7419,7 @@ class ChatroomService:
             delivery_rows = [{"content": text, "segments": ""} for text in texts]
 
         # ★ 2026-12-04：普通聊天幕的冻结偏移，提前在事件循环上取（别在账本线程里读文件）。
-        _normal_offset = self._current_timeline_offset()
+        _normal_offset = await self._effective_timeline_offset(str(peer.get("bot_id") or ""))
 
         def _do() -> int:
             ledger.append_segment(thread_id, segment_id, "normal", messages, _normal_offset)
