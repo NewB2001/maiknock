@@ -221,7 +221,7 @@ def _emoji_uri_by_hash(
         finally:
             conn.close()
         if not row or not row[0]:
-            _log.info(
+            _log.debug(
                 "[聊天室][表情回读] hash=%s 在宿主图片库没找到，本次只留文字",
                 image_hash[:8],
             )
@@ -231,7 +231,7 @@ def _emoji_uri_by_hash(
         if not path.is_absolute():
             path = db_path.parent.parent / rel
         if not path.is_file():
-            _log.info(
+            _log.debug(
                 "[聊天室][表情回读] hash=%s 的文件不存在：%s",
                 image_hash[:8], path,
             )
@@ -239,7 +239,7 @@ def _emoji_uri_by_hash(
         encoded = base64.b64encode(path.read_bytes()).decode("ascii")
         if not encoded:
             return None
-        _log.info("[聊天室][表情回读] hash=%s 已从宿主图片库补齐", image_hash[:8])
+        _log.debug("[聊天室][表情回读] hash=%s 已从宿主图片库补齐", image_hash[:8])
         return f"data:{image_mime_of_base64(encoded)};base64,{encoded}"
     except (OSError, sqlite3.Error, ValueError) as exc:
         _log.debug(
