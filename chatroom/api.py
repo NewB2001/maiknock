@@ -481,6 +481,10 @@ class ChatroomApiMixin:
         """把某房间的群员按给定 member_id 顺序重排。"""
         return await self._svc_call("shell_reorder_members", room_id=room_id, order=order)
 
+    @API("shell_sfx_enabled_get", description="读取插件配置窗口里的页面音效开关（默认开）", version="1")
+    async def shell_sfx_enabled_get(self) -> Dict[str, Any]:
+        return await self._svc_call("shell_sfx_enabled_get")
+
     @API("shell_delete_my_role", description="删除一个我的角色（假数据）", version="1")
     async def shell_delete_my_role(self, member_id: str) -> Dict[str, Any]:
         """删除一个「我的角色」。

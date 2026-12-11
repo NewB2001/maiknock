@@ -2108,6 +2108,18 @@ class ChatroomService:
             return {"ok": False, "error": f"写「麦麦找你」配置失败：{exc}"}
         return {"ok": True, "config": cfg}
 
+    async def shell_sfx_enabled_get(self) -> Dict[str, Any]:
+        """读插件配置窗口里的「启用页面音效」（默认开）。"""
+        plugin = getattr(self, "_plugin", None)
+        cfg = {}
+        if plugin is not None:
+            try:
+                cfg = await plugin._plugin_config()
+            except Exception as exc:  # noqa: BLE001
+                _log.warning("[聊天室] 读取音效配置失败：%r", exc)
+        section = cfg.get("plugin") if isinstance(cfg, dict) else {}
+        return {"ok": True, "enabled": bool((section or {}).get("sfx_enabled", True))}
+
     async def shell_add_my_role(
         self,
         display_name: str,

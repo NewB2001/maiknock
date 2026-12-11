@@ -533,6 +533,10 @@ class PluginSection(PluginConfigBase):
     config_version: str = Field(
         default=VERSION, description="配置结构版本（宿主要求保留此项，无需修改）",
         json_schema_extra={"label": "配置版本", "hidden": True})
+    sfx_enabled: bool = Field(
+        default=True,
+        description="页面操作音效总开关（默认打开）。关闭后聊天室页面不再播放任何提示音。",
+        json_schema_extra={"label": "启用页面音效"})
 
 
 class ReplyFormatConfig(PluginConfigBase):
@@ -559,6 +563,18 @@ class ReplyFormatConfig(PluginConfigBase):
     # ⚠️ 配置窗口只有一个中文下拉档位——档位自带字数范围，从源头防呆：
     #    用户选不到「最大 < 最小」，不需要任何数值输入校验（0.3.3 用户拍板）
     #    「自由」= 不注入任何字数契约，麦麦完全自己决定篇幅
+    # 宿主开关快捷入口：会直接写回宿主 bot_config.toml（上下游冲突，必须放在一起配）
+    enable_response_post_process: bool = Field(
+        default=True,
+        description="宿主开关快捷入口（对应 [response_post_process] enable_response_post_process）。"
+                    "关掉后宿主不再做错别字/分段等后处理；本插件的小说体格式由自己保证，不受影响。",
+        json_schema_extra={"label": "宿主·启用回复后处理"})
+    remove_bracket_content: bool = Field(
+        default=False,
+        description="宿主开关快捷入口（对应 [response_post_process] remove_bracket_content）。"
+                    "⚠️ 开启会清掉（）里的动作/环境描写，残掉本插件的「小说体格式」，建议保持关闭。",
+        json_schema_extra={"label": "宿主·清理括号内容（会残掉小说体）"})
+
     回复篇幅: Literal[
         "简短（60-200字）",
         "适中（100-400字）",
@@ -586,6 +602,14 @@ class ChatroomConfig(PluginConfigBase):
         description="mock = 演示模式，全部是假数据、不连接任何 Bot（出厂状态）；"
         "real = 正式模式，真的递话、真的收回复。出问题时把它切回 mock 就是一个总后门。",
         json_schema_extra={"label": "数据来源"})
+    # 宿主开关快捷入口：消息气泡数量（对应 [response_splitter] enable）
+    enable_response_splitter: bool = Field(
+        default=True,
+        description="宿主开关快捷入口（对应 [response_splitter] enable）。"
+                    "开=长回复会拆成多条气泡；关=单气泡。"
+                    "⚠️ 麦麦聊天室内的台词流由插件强制单气泡（splitter_guard），这个开关主要影响普通群聊。",
+        json_schema_extra={"label": "宿主·启用回复分割（气泡数量）"})
+
     # 账本路径与消息服务 Key 都自动推导（见 _chatroom_init / _chatroom_gateway_bootstrap），
     # 不暴露给用户：账本按工作区根算 ⇒ 各 Bot 天然一致；Key 读本 Bot 的 bot_config.toml ⇒ 凭据不散落。
     # 递话 / 收话 / 单气泡是聊天室的 innate 行为，恒开：不暴露开关。
@@ -619,6 +643,11 @@ class MemoryCrossConfig(PluginConfigBase):
                     "只在「允许跨聊天流拉起记忆」打开时生效；总闸关闭时会被强制关闭。"
                     "⚠️ 修改后需重启 Bot 才会生效。",
         json_schema_extra={"label": "群聊拉起私聊记忆"})
+    mentioned_bot_reply: bool = Field(
+        default=False,
+        description="宿主开关快捷入口（对应 bot_config.toml 的 mentioned_bot_reply）。"
+                    "开启它可能会导致麦麦Bot多嘴（提到名字就更容易回复，真群聊里也会生效）。",
+        json_schema_extra={"label": "提及必回复（开启它可能会导致麦麦Bot多嘴）"})
     chat_summary_writeback_message_threshold: int = Field(
         default=18, ge=1, le=1000,
         description="攒够多少条消息才把聊天内容写成长期记忆（默认 18，宿主原值 36）。"
@@ -863,6 +892,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         #    等用户点保存就永远看不到这组配置（鸡生蛋）。
         try:
             self._sync_memory_cross_config({})
+            self._sync_host_shortcuts({})
         except Exception as exc:  # noqa: BLE001
             logger.warning("[MaiKnock][跨流记忆] 启动回显失败：%r", exc)
         # C-2：加载即体检——用插件自己的模型校验一遍读到的配置，
@@ -2311,6 +2341,80 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         "heuristic_memory_recall_window_size": 20,
     }
 
+    # 2026-12-11：宿主开关快捷入口 —— 插件配置窗口 ⇄ 宿主 bot_config.toml
+    # (插件分组, 字段名, 宿主表(空=根), 宿主键, 是否布尔, 宿主缺键时的缺省)
+    _HOST_SHORTCUTS = (
+        ("plugin", "sfx_enabled", "", "sfx_enabled", True, True),
+        ("reply_format", "enable_response_post_process", "response_post_process", "enable_response_post_process", True, True),
+        ("reply_format", "remove_bracket_content", "response_post_process", "remove_bracket_content", True, False),
+        ("chatroom", "enable_response_splitter", "response_splitter", "enable", True, True),
+        ("memory_cross", "mentioned_bot_reply", "", "mentioned_bot_reply", True, False),
+    )
+
+    @staticmethod
+    def _ensure_toml_key(text: str, section: str, key: str, token: str) -> str:
+        """在指定 TOML 表里确保有 ``key = token``（有则替换，无则追加到表尾）。"""
+        pat = re.compile(rf"(?m)^([ \t]*{re.escape(key)}[ \t]*=[ \t]*)([^\s#]+)([ \t]*(?:#.*)?)$")
+        if pat.search(text):
+            return pat.sub(lambda m: m.group(1) + token + m.group(3), text)
+        sec = re.search(rf"(?m)^\[{re.escape(section)}\]\s*$", text)
+        if sec is None:
+            return text.rstrip() + f"\n\n[{section}]\n{key} = {token}\n"
+        nxt = re.search(r"(?m)^\[", text[sec.end():])
+        pos = sec.end() + (nxt.start() if nxt else len(text) - sec.end())
+        before, after = text[:pos], text[pos:]
+        return before.rstrip() + f"\n{key} = {token}\n" + after.lstrip("\n")
+
+    def _sync_host_shortcuts(self, cfg: Dict[str, Any]) -> None:
+        """把插件配置里的宿主快捷开关写回 bot_config.toml；空 cfg=启动回显，只补缺键不覆盖。"""
+        echo_only = not isinstance(cfg, dict) or not cfg
+        root = self._chatroom_instance_root()
+        if root is None:
+            return
+        host_cfg = root / "config" / "bot_config.toml"
+        plugin_cfg_path = Path(__file__).parent / "config.toml"
+        try:
+            if not host_cfg.is_file():
+                return
+            host_text = host_cfg.read_text(encoding="utf-8")
+            host_data = tomllib.loads(host_text) if tomllib else {}
+            plugin_text = plugin_cfg_path.read_text(encoding="utf-8") if plugin_cfg_path.is_file() else ""
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MaiKnock][宿主快捷开关] 读取配置失败：%r", exc)
+            return
+
+        new_host, new_plugin = host_text, plugin_text
+        for section, field, host_section, host_key, as_bool, default in self._HOST_SHORTCUTS:
+            table = host_data.get(host_section) if host_section else host_data
+            host_val = (table or {}).get(host_key, default)
+            raw = (cfg.get(section) or {}).get(field) if isinstance(cfg, dict) else None
+            if raw is None or echo_only:
+                # 启动回显：只补插件配置里缺的键，绝不覆盖用户已保存的值 / 反向冲掉宿主
+                token = "true" if bool(host_val) else "false"
+                pat = re.compile(rf"(?m)^([ \t]*{re.escape(field)}[ \t]*=[ \t]*)([^\s#]+)([ \t]*(?:#.*)?)$")
+                if not pat.search(new_plugin):
+                    new_plugin = self._ensure_toml_key(new_plugin, section, field, token)
+                continue
+            val = bool(raw)
+            token = "true" if val else "false"
+            new_host, _ = self._replace_toml_value(new_host, host_key, val, as_bool)
+            new_plugin = self._ensure_toml_key(new_plugin, section, field, token)
+
+        if new_host == host_text and new_plugin == plugin_text:
+            return
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+        for path, old, new in ((host_cfg, host_text, new_host), (plugin_cfg_path, plugin_text, new_plugin)):
+            if new == old:
+                continue
+            try:
+                backup = path.with_name(path.name + f".bak-host-shortcuts-{stamp}")
+                backup.write_bytes(path.read_bytes())
+                path.write_text(new, encoding="utf-8")
+                logger.info("[MaiKnock][宿主快捷开关] 已写回 %s（备份 %s）", path.name, backup.name)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[MaiKnock][宿主快捷开关] 写回 %s 失败：%r", path.name, exc)
+        self._config_cache = None
+
     @staticmethod
     def _replace_toml_value(text: str, key: str, value: Any, as_bool: bool) -> Tuple[str, bool]:
         """只替换 ``key = 旧值`` 的值部分，保留行尾注释与其余所有内容。"""
@@ -2441,6 +2545,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         # 跨流记忆：配置窗口保存 ⇒ 联动后写回宿主 bot_config.toml（失败只记日志，不影响插件）
         try:
             self._sync_memory_cross_config(raw_cfg)
+            self._sync_host_shortcuts(raw_cfg)
         except Exception as exc:  # noqa: BLE001
             logger.warning("[MaiKnock][跨流记忆] 配置写回失败：%r", exc)
         # F-10：config.toml 可能被改过（WebUI 保存 / 手编），重新检测旧格式接管

@@ -854,6 +854,10 @@
               "max_length": 64
             }
           }
+        },
+        "get_sfx_enabled": {
+          "api": "shell_sfx_enabled_get",
+          "parameters": {}
         }
       }
     }

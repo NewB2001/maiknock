@@ -161,6 +161,7 @@
   .side > .panel { flex: 1 1 0; min-height: 0; }
   #panel-private { flex: 4 1 0; }
   #panel-my-roles { flex: 6 1 0; }
+  /* 2026-12-11：房间硬上限 4 个 ⇒ 恢复固定 4:6 比例，不再自适应 */
   #panel-rooms { flex: 4 1 0; }
   #panel-members { flex: 6 1 0; }
 
@@ -691,12 +692,21 @@
   .bot-clock-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 8px 0 12px; }
   .bot-clock-label { font-size: 12px; color: var(--muted); }
   .bot-clock-row .icon-btn { flex: 0 0 auto; }
+  /* 2026-12-11：时间锁文案本身就是按钮；已锁黄色，像房间行「图片」那样 */
+  .bot-clock-label-btn {
+    background: transparent !important; border: 0 !important; padding: 0 !important;
+    color: var(--muted); font: inherit; font-size: 12px; cursor: pointer;
+  }
+  .bot-clock-label-btn[data-locked="true"] { color: #e8b84b !important; }
+  .bot-clock-label-btn:not(:disabled):hover { color: #e8b84b !important; }
   /* 2026-12-11：房间行本来就挤（名字/改名/导出/锁/删除），锁按钮必须短且不被压缩，
      否则「已锁定」会被截成「已锁」还叠出省略号。完整含义放 title。 */
   .room-clock-toggle {
     flex: 0 0 auto; white-space: nowrap; min-width: 42px;
     padding-left: 6px; padding-right: 6px; font-size: 11px;
   }
+  .room-clock-toggle.is-locked { color: #e8b84b !important; }
+  .room-clock-toggle.is-locked { font-weight: 700; }
   /* 同步按钮跟「抹除剧情」同款：红底白字方框（宿主主题可能把 danger 渲染成描边，
      这里显式钉死成实心红底白字，圆角沿用基类以免跟抹除剧情对不上） */
   #bot-edit-sync.maibot-button-danger {
@@ -1828,7 +1838,11 @@
     min-width: 0;
   }
   /* 保留「不勾选=随机接话」提示词，但压缩边距让整块更矮；只隐藏没用的 turn-hint */
-  #composer .composer-foot #speaker-hint-title { margin-bottom: 2px; font-size: 11px; }
+  /* 2026-12-11：提示词与多选框同行，灰小字、不额外占一行 */
+  #composer .composer-foot #speaker-checks-wrap { display: flex; align-items: center; gap: 8px; }
+  #composer .composer-foot #speaker-hint-title {
+    margin: 0; font-size: 11px; white-space: nowrap; color: var(--muted);
+  }
   #composer .composer-foot #turn-hint { display: none; }
   #composer .composer-foot .checks { gap: 6px; }
 
@@ -2845,12 +2859,6 @@
     cursor: default;
   }
 
-  /* 2026-12-06：音效静音开关（左下角，沿用 .icon-btn 风格：透明底、8px 圆角、muted 字色） */
-  #sfx-toggle {
-    position: fixed; left: 10px; bottom: 10px; z-index: 500;
-    font-size: 14px; padding: 5px 7px;
-  }
-  #sfx-toggle:hover { color: var(--primary); border-color: var(--primary); }
 
   /* 2026-12-09：窄屏 media query 里的 `height:auto !important` 会把固定高度顶掉，
      这里用更高优先级压住 —— 消息窗高度恒定，聊天区才不会因附件条出现/消失而跳。 */
@@ -2887,6 +2895,37 @@
     transform: translateY(-3px) scale(1.12);
     z-index: 3;
   }
+  /* 2026-12-11：标签式消息窗不再跟聊天区融为一体 —— 像输入框式那样留左右边距、
+     上深下浅两层配色（顶部台词区 #252525，底部操作栏 #3A3A3A） */
+  /* 2026-12-11：直接照抄私聊输入框式盒模型 —— 外框 #2E2E2E、内框 #252525、
+     底栏透明露出外框色；margin:0、padding:0 6px，不再另造边距/双框 */
+  #composer:not([hidden]):not(.is-single-role) {
+    margin: 0 !important;
+    padding: 0 6px !important;
+    gap: 0 !important;
+    height: 100% !important;
+    background: #2e2e2e !important;
+    border: 1px solid var(--border) !important;
+    box-sizing: border-box;
+  }
+  #composer:not([hidden]):not(.is-single-role) .script-rows {
+    padding: 10px 12px;
+    border: 0 !important;
+    background: #252525;
+    box-sizing: border-box;
+  }
+  #composer:not([hidden]):not(.is-single-role) .composer-foot {
+    background: transparent !important;
+    border: 0 !important;
+    padding: 0;
+    margin: 0;
+  }
+  /* 2026-12-11：房间行选中态有 `.memberlist li.is-current * {color:#fff!important}`，
+     必须放最后并用 ID 选择器压住，已锁才是黄色 */
+  #roomlist li .room-clock-toggle.is-locked { color: #e8b84b !important; }
+  /* 2026-12-11：关联组左边粗彩条（inset 阴影不占布局宽度） */
+  #roomlist > li.room-group-marked { box-shadow: inset 4px 0 0 var(--room-group-color, transparent); }
+  #roomlist > li.room-group-marked .room-name { padding-left: 4px; }
   #composer .composer-toggle, #composer-private .composer-toggle { border-radius: 0 !important; }
   /* 2026-12-09：文本栏与底部操作栏无缝贴合（原来 .composer 的 10px gap 把两截分开） */
   #composer.is-single-role, #composer-private { gap: 0; }
@@ -2908,20 +2947,18 @@
   /* ★ 2026-12-10：群聊「标签式」（多角色，非 .is-single-role）时展开按钮也要
      排在接话多选框**右边**、稳稳占最右。上面 order:3 在接话框隐藏时会被
      其它 order:0 元素挤到中间；这里给标签式单独加大 order 并推到末尾。 */
+  /* 2026-12-11：接话框可见时它靠右、展开按钮紧跟；接话框被隐藏时展开按钮自己靠最右 */
   #composer:not(.is-single-role) .composer-foot .composer-toggle { order: 99; margin-left: auto; }
+  /* ⚠️ 收起态接话框只是 display:none、hidden 属性仍在 ⇒ 必须额外排除 .is-collapsed，
+     否则「贴接话框」规则继续命中，把展开按钮拉回左边 */
+  #composer:not([hidden]):not(.is-collapsed):not(.is-single-role) .composer-foot:has(#speaker-checks-wrap:not([hidden])) .composer-toggle { margin-left: 0; }
   #composer:not(.is-single-role) .composer-foot #speaker-checks-wrap { order: 2; margin-left: auto; }
   /* 主网格第二行原本有 20% 下限 ⇒ 收起后底下会空一截，这里改成贴着 44px 窄栏 */
   .main:has(#composer.is-collapsed), .main:has(#composer-private.is-collapsed) {
     grid-template-rows: minmax(0, 1fr) 44px !important;
   }
-  /* ★ 2026-12-10 修（第二版）：标签式消息窗按标签行数两挡高度。
-     ⚠️ 上一版漏了 :not([hidden]) ⇒ 私聊视图时 #composer 虽隐藏但仍在 DOM 里，
-     :has() 照样命中 ⇒ 把私聊输入框窗口一起撑高（用户实机发现）。
-     现在必须同时满足：①群聊窗口可见（非 hidden）②多角色标签式（非 is-single-role）
-     ③未收起（非 is-collapsed）⇒ 只改群聊视图的网格行高，私聊/单角色零影响。 */
-  /* ★ 2026-12-11：高度不再拍像素 —— 用 JS 实测一行标签 offsetHeight 写入
-     --composer-h1 / --composer-h2（见 syncComposerHeightForRows）。
-     回退值只是 JS 未跑时的兜底，正常情况一律被变量覆盖。 */
+  /* 2026-12-11：标签式两挡高度恢复 —— 私聊/单角色仍走 8:2；只有群聊多角色标签式
+     按实际标签行数用 --composer-h1/h2 自动长高（1 行矮挡、2 行高挡）。 */
   .main:has(#composer:not([hidden]):not(.is-single-role):not(.is-collapsed)) {
     grid-template-rows: minmax(0, 1fr) var(--composer-h1, 200px) !important;
   }
@@ -3077,6 +3114,8 @@
           <button class="maibot-button maibot-button-secondary" type="button" id="time-machine-btn" disabled
                   title="用旁白推动剧情，可指定时间。">注入旁白</button>
           <div id="speaker-checks-wrap">
+            <!-- 2026-12-11：恢复提示词，跟多选框同一行，不撑高底部栏 -->
+            <span class="field-title" id="speaker-hint-title">不勾选=随机接话</span>
             <div class="checks" id="speaker-checks"></div>
             <div class="muted" id="turn-hint" style="margin-top:6px"></div>
           </div>
@@ -3171,8 +3210,8 @@
       <!-- 2026-12-04：第一行显示当前 Bot 自己的剧情线（打开时现填），第二行才是目标下拉 -->
       <div class="bot-edit-current" id="bot-edit-current">当前Bot的剧情时间线：—</div>
       <div class="bot-clock-row" id="bot-clock-row" hidden>
-        <span class="bot-clock-label" id="bot-clock-label">时间锁：读取中…</span>
-        <button class="icon-btn" type="button" id="bot-clock-toggle" disabled>锁定</button>
+        <!-- 2026-12-11：删掉单独「锁定」按钮，文案本身即按钮（已锁/未锁） -->
+        <button class="bot-clock-label bot-clock-label-btn" type="button" id="bot-clock-toggle" disabled>时间锁：读取中…</button>
       </div>
       <label for="bot-edit-target">目标Bot</label>
       <select id="bot-edit-target"></select>
@@ -4020,16 +4059,107 @@
 
   /* ── 房间 ─────────────────────────────────────────────── */
 
+  // 2026-12-11：关联组 = 靠「共有 Bot」连通的房间传递闭包（与后端时间锁口径一致）。
+  // 同组同色、组内相邻；整组按「组内最近操作过的房间」排序。
+  // 2026-12-11：用户要求只用黑灰两色、相邻关联组交替（#252525 / #3A3A3A）
+  var ROOM_GROUP_COLORS = ["#252525", "#3A3A3A"];
+  var roomGroupColorMap = {};
+  function roomBotIds(room) {
+    var out = {};
+    (room && room.member_ids || []).forEach(function (id) {
+      var m = memberById(id);
+      if (m && m.kind === "bot") { out[String(id)] = true; }
+    });
+    return Object.keys(out);
+  }
+  function roomGroupSnapshot() {
+    var rooms = state.rooms || [];
+    var parent = {};
+    rooms.forEach(function (r) { parent[String(r.room_id)] = String(r.room_id); });
+    function find(x) {
+      while (parent[x] !== x) { parent[x] = parent[parent[x]]; x = parent[x]; }
+      return x;
+    }
+    function union(a, b) {
+      var ra = find(String(a)), rb = find(String(b));
+      if (ra !== rb) { parent[rb] = ra; }
+    }
+    var botOwner = {};
+    rooms.forEach(function (r) {
+      roomBotIds(r).forEach(function (bid) {
+        if (botOwner[bid] !== undefined) { union(botOwner[bid], r.room_id); }
+        else { botOwner[bid] = String(r.room_id); }
+      });
+    });
+    var groups = {};
+    rooms.forEach(function (r, i) {
+      var key = find(String(r.room_id));
+      if (!groups[key]) { groups[key] = { rooms: [], bots: {}, score: -i }; }
+      groups[key].rooms.push(r);
+      roomBotIds(r).forEach(function (bid) { groups[key].bots[bid] = true; });
+      groups[key].score = Math.max(groups[key].score, -i);
+    });
+    Object.keys(groups).forEach(function (key) {
+      var g = groups[key];
+      var ids = Object.keys(g.bots).sort();
+      var groupKey = ids.join("|");
+      g.color = "";
+      if (!groupKey) { return; }
+      // 按发现顺序分配尚未使用的颜色，保证不同组不撞色且同组稳定
+      if (!roomGroupColorMap[groupKey]) {
+        var used = {};
+        Object.keys(roomGroupColorMap).forEach(function (k) { used[roomGroupColorMap[k]] = true; });
+        var free = ROOM_GROUP_COLORS.filter(function (c) { return !used[c]; });
+        roomGroupColorMap[groupKey] = free.length
+          ? free[0]
+          : ROOM_GROUP_COLORS[Object.keys(roomGroupColorMap).length % ROOM_GROUP_COLORS.length];
+      }
+      g.color = roomGroupColorMap[groupKey];
+    });
+    return groups;
+  }
+  function orderedRoomsForDisplay() {
+    var rooms = state.rooms || [];
+    if (rooms.length < 2) { return rooms.slice(); }
+    var groups = roomGroupSnapshot();
+    var touch = String(state.lastRoomTouchId || state.currentRoomId || "");
+    var keys = Object.keys(groups);
+    keys.sort(function (a, b) {
+      var ga = groups[a], gb = groups[b];
+      var ta = ga.rooms.some(function (r) { return String(r.room_id) === touch; }) ? 1 : 0;
+      var tb = gb.rooms.some(function (r) { return String(r.room_id) === touch; }) ? 1 : 0;
+      if (ta !== tb) { return tb - ta; }
+      return gb.score - ga.score;
+    });
+    var out = [];
+    keys.forEach(function (key) { out = out.concat(groups[key].rooms); });
+    return out;
+  }
+
   function renderRooms() {
     var list = $("roomlist");
     list.innerHTML = "";
     $("room-count").textContent = state.rooms.length + " 个";
     updateComposerDisabled();
-    state.rooms.forEach(function (room) {
+    var createBtn = $("room-create-form") && $("room-create-form").querySelector("button[type=submit]");
+    if (createBtn) {
+      createBtn.disabled = state.rooms.length >= 4;
+      createBtn.title = createBtn.disabled ? "最多 4 个房间，先删掉一个再新建" : "新建房间";
+    }
+    var roomGroups = roomGroupSnapshot();
+    orderedRoomsForDisplay().forEach(function (room) {
       var li = document.createElement("li");
+      var groupKey = "";
+      Object.keys(roomGroups).some(function (key) {
+        if (roomGroups[key].rooms.indexOf(room) >= 0) { groupKey = key; return true; }
+        return false;
+      });
+      if (groupKey && roomGroups[groupKey].color) {
+        li.classList.add("room-group-marked");
+        li.style.setProperty("--room-group-color", roomGroups[groupKey].color);
+      }
       li.setAttribute("data-room-id", room.room_id);
-      // 2026-12-08：拖拽触发范围从整行缩到 span.room-name（拖起只认名字标签）
-      li.classList.add("draggable-row");
+      // 2026-12-11：房间行改按关联组自动排序，取消行内拖拽（含 grab 光标/落点指示）
       if (room.room_id === state.currentRoomId) { li.className += " is-current"; }
       var isEditing = room.room_id === state.editingRoomId;
 
@@ -4061,17 +4191,16 @@
         var name = document.createElement("span");
         name.className = "room-name";
         name.textContent = room.name;
-        name.draggable = true;   // 2026-12-08：只有名字标签能拖起整行
         // 2026-12-04：取消房间行的鼠标悬浮提示（用户嫌 room_id 那串碍眼）
         name.onclick = function () { switchRoom(room.room_id); };
+        // 2026-12-11：跟「我的角色」一致 —— 单击切换，双击名字改名
+        name.title = "双击改名";
+        name.ondblclick = function (event) {
+          event.stopPropagation();
+          state.editingRoomId = room.room_id;
+          renderRooms();
+        };
         li.appendChild(name);
-
-        var rename = document.createElement("button");
-        rename.type = "button";
-        rename.className = "icon-btn";
-        rename.textContent = "改名";
-        rename.onclick = function () { state.editingRoomId = room.room_id; renderRooms(); };
-        li.appendChild(rename);
       }
 
       // 编辑态只留「确认」，导出/删除先收起，避免误触
@@ -4084,18 +4213,21 @@
         exportButton.onclick = function () { exportRoom(room); };
         li.appendChild(exportButton);
 
-        var clockButton = document.createElement("button");
-        clockButton.type = "button";
-        clockButton.className = "icon-btn room-clock-toggle";
-        clockButton.textContent = "…";
-        clockButton.disabled = true;
-        clockButton.title = "管理当前房间及共有 Bot 连通房间的集体剧情时间锁";
-        clockButton.onclick = function (event) {
-          if (event && event.stopPropagation) { event.stopPropagation(); }
-          toggleRoomClock(room.room_id, clockButton);
-        };
-        li.appendChild(clockButton);
-        refreshRoomClockStatus(room.room_id, clockButton, false);
+        // 2026-12-11：房间没有 Bot 就没有时间锁可管，整个按钮不显示（别丢「无Bot」术语给用户）
+        if (roomBotIds(room).length) {
+          var clockButton = document.createElement("button");
+          clockButton.type = "button";
+          clockButton.className = "icon-btn room-clock-toggle";
+          clockButton.textContent = "…";
+          clockButton.disabled = true;
+          clockButton.title = "管理当前房间及共有 Bot 连通房间的集体剧情时间锁";
+          clockButton.onclick = function (event) {
+            if (event && event.stopPropagation) { event.stopPropagation(); }
+            toggleRoomClock(room.room_id, clockButton);
+          };
+          li.appendChild(clockButton);
+          refreshRoomClockStatus(room.room_id, clockButton, false);
+        }
 
         var remove = document.createElement("button");
         remove.type = "button";
@@ -4132,6 +4264,7 @@
 
   function applyRoomClockStatus(button, data) {
     if (!button) { return; }
+    button.classList.remove("is-locked");
     if (!data || !data.ok) {
       var clockError = String((data && data.error) || "读取时间锁状态失败");
       var noBot = clockError.indexOf("没有 Bot 成员") >= 0;
@@ -4149,8 +4282,9 @@
       return;
     }
     button.textContent = data.locked ? "已锁" : "未锁";
-    button.title = (data.locked ? "点击解锁" : "点击锁定")
-      + "当前房间及关联房间的 " + Number(data.bot_count || 0) + " 只 Bot";
+    button.classList.toggle("is-locked", !!data.locked);   // 已锁=黄色
+    button.title = (data.locked ? "已锁定" : "未锁定")
+      + Number(data.bot_count || 0) + "个Bot剧情时间线的自然增长";
     button.setAttribute("aria-pressed", data.locked ? "true" : "false");
     button.disabled = false;
   }
@@ -4170,18 +4304,20 @@
         locked: desired
       });
       if (!result || !result.ok) {
-        showError((result && result.error) || "修改时间锁失败");
+        setNotice($("room-error"), "err", (result && result.error) || "修改时间锁失败");
         delete roomClockStatusCache[roomId];
         await refreshRoomClockStatus(roomId, button, true);
         return;
       }
       delete roomClockStatusCache[roomId];
       await refreshRoomClockStatus(roomId, button, true);
-      var scopeNames = (result.room_names || cached.data.room_names || []).filter(Boolean);
-      showInfo((desired ? "已锁定" : "已解锁") + "关联 Bot 的剧情时间"
-        + (scopeNames.length ? "（" + scopeNames.join("、") + "）" : ""));
+      // 2026-12-11：提示收敛成一句「已锁定/解锁“房间名”及其相关房间的剧情时间」
+      var room = (state.rooms || []).find(function (r) { return r.room_id === roomId; });
+      var roomName = (room && room.name) || (cached.data.room_names || []).filter(Boolean)[0] || "该房间";
+      setNotice($("room-error"), "ok",
+        (desired ? "已锁定" : "已解锁") + "“" + roomName + "”及其相关房间的剧情时间");
     } catch (error) {
-      showError("修改时间锁失败：" + (error && error.message ? error.message : error));
+      setNotice($("room-error"), "err", "修改时间锁失败：" + (error && error.message ? error.message : error));
       delete roomClockStatusCache[roomId];
       await refreshRoomClockStatus(roomId, button, true);
     }
@@ -4527,6 +4663,7 @@
   function switchRoom(roomId) {
     saveGroupDraft();        // 2026-12-08：先存旧房间草稿
     state.currentRoomId = roomId;
+    state.lastRoomTouchId = roomId;   // 2026-12-11：整组按最近操作房间置顶
     loadGroupDraft();        // 再取目标房间草稿
     // 分隔符的日期跟「时光机」同口径（2026-12-01）：切房间就换一条时间线
     ensureStoryOffset("group", true, true);
@@ -4589,6 +4726,10 @@
       return;
     }
     clearNotice($("room-error"));   // 已经输入了 ⇒ 上次那条提示可以收掉
+    if ((state.rooms || []).length >= 4) {
+      setNotice($("room-error"), "err", "最多 4 个房间，先删掉一个再新建");
+      return;
+    }
     if ((state.rooms || []).some(function (room) { return room.name === name; })) {
       // 2026-12-05：重名提示挪到「房间」窗口自己的标题行（跟群员窗口一致，可双击隐藏）
       setNotice($("room-error"), "err", "请勿重复使用「" + name + "」");
@@ -5188,7 +5329,10 @@
       var free = freeByKind[chosen] || [];
       kindSelect.disabled = !hasRoom || !anyFree;
       memberSelect.disabled = !hasRoom || !free.length;
-      addButton.disabled = !hasRoom || !free.length;
+      // 2026-12-11：房间硬上限 6 个角色（我的角色 + 麦麦Bot）
+      var fullMembers = !!room && (room.member_ids || []).length >= 5;
+      addButton.disabled = !hasRoom || !free.length || fullMembers;
+      addButton.title = fullMembers ? "一个房间最多 5 个角色（我的角色+麦麦Bot）" : "";
       memberSelect.innerHTML = "";
       if (!hasRoom || !free.length) {
         var done = document.createElement("option");
@@ -5578,15 +5722,24 @@
         var footH = composer.querySelector(".composer-foot");
         var chrome = (headH ? headH.offsetHeight : 0) + (footH ? footH.offsetHeight : 0);
         var pad = 0;
-        var flexGap = 20;   // .composer 是 flex column、gap:10px ⇒ head/标签区/foot 之间 2 个 gap
+        var flexGap = 0;   // 2026-12-11：标签式已改成跟私聊一致 gap:0（不再写死 20）
         try {
           var ccs = window.getComputedStyle(composer);
           pad = (parseFloat(ccs.paddingTop) || 0) + (parseFloat(ccs.paddingBottom) || 0);
-          flexGap = (parseFloat(ccs.rowGap || ccs.gap) || 10) * 2;
-        } catch (e2) { pad = 0; flexGap = 20; }
-        // ★ 2026-12-11：漏算 flexGap 曾让两挡各矮 20px ⇒ 窄窗口下 6 个标签挤出滚动条。
-        var one = Math.ceil(chrome + pad + flexGap + rowH + gap);
-        var two = Math.ceil(chrome + pad + flexGap + rowH * 2 + gap * 2);
+          var rawGap = parseFloat(ccs.rowGap || ccs.gap);
+          flexGap = (isFinite(rawGap) ? rawGap : 10) * 2;
+        } catch (e2) { pad = 0; flexGap = 0; }
+        // 2026-12-11：私聊同款盒模型下 .script-rows 自带 10px 上下 padding，必须计入；
+        // gap 只在两行之间出现一次，单行不该加。
+        var rowsPad = 0, rowsBorder = 0;
+        try {
+          var rcs = window.getComputedStyle(box);
+          rowsPad = (parseFloat(rcs.paddingTop) || 0) + (parseFloat(rcs.paddingBottom) || 0);
+          rowsBorder = (parseFloat(rcs.borderTopWidth) || 0) + (parseFloat(rcs.borderBottomWidth) || 0);
+        } catch (e3) { rowsPad = 0; rowsBorder = 0; }
+        // +4px 缓冲：实测因边框/子像素仍会差 2px，补掉避免任何滚动条
+        var one = Math.ceil(chrome + pad + flexGap + rowsPad + rowsBorder + rowH) + 4;
+        var two = Math.ceil(chrome + pad + flexGap + rowsPad + rowsBorder + rowH * 2 + gap) + 4;
         document.documentElement.style.setProperty("--composer-h1", one + "px");
         document.documentElement.style.setProperty("--composer-h2", two + "px");
       }
@@ -7127,10 +7280,10 @@
       var data = await enqueueQuery("story_now", params);
       panel.anchorTs = data && data.story_ts ? Number(data.story_ts) : 0;
       if (data && data.story_now) {
-        var clockState = data.locked ? "已锁定" : "未锁定";
-        var clockEntry = data.clock_mode === "room" ? "房间行" : "同步剧情时间";
+        // 2026-12-11：统一口径「已锁/未锁」，操作入口固定指到麦麦Bot头像的同步页
         panel.anchorNode.textContent = "当前剧情时间线：" + data.story_now
-          + "　时间锁：" + clockState + "（到「" + clockEntry + "」操作）";
+          + "　时间锁：" + (data.locked ? "已锁" : "未锁")
+          + "（如需修改，请前往 麦麦Bot头像-同步剧情时间 操作。）";
       } else {
         panel.anchorNode.textContent = "当前剧情时间线：（读不到）";
       }
@@ -11439,6 +11592,31 @@
      入口在麦麦Bot 行「编辑」。下拉框列可用 Bot（排除禁用 + 当前 Bot，
      没档案的不列——没有可比时间），选中才有「开始同步」。        */
   var botEditMemberId = "";
+  // 2026-12-11：同步页打开时定时刷新「当前Bot的剧情时间线」（原来只在打开瞬间取一次）
+  var botEditClockTimer = null;
+  var botEditClockBusy = false;
+  async function refreshBotEditCurrentClock() {
+    var pane = $("role-detail-sync-pane");
+    var overlay = $("role-detail-overlay");
+    if (!botEditMemberId || !pane || pane.hidden || (overlay && overlay.hidden) || botEditClockBusy) { return; }
+    botEditClockBusy = true;
+    try {
+      var params = { peer_member_id: botEditMemberId };
+      if (state.privateSpeaker) { params.my_member_id = state.privateSpeaker; }
+      var data = await enqueueQuery("story_now", params);
+      if (data && data.story_now) {
+        $("bot-edit-current").textContent = "当前Bot的剧情时间线：" + data.story_now;
+      }
+    } catch (error) { /* 轮询失败静默，不打断用户操作 */ }
+    finally { botEditClockBusy = false; }
+  }
+  function startBotEditClockPolling() {
+    stopBotEditClockPolling();
+    botEditClockTimer = setInterval(refreshBotEditCurrentClock, 3000);
+  }
+  function stopBotEditClockPolling() {
+    if (botEditClockTimer) { clearInterval(botEditClockTimer); botEditClockTimer = null; }
+  }
 
   function closeBotEdit() {
     botEditMemberId = "";
@@ -11462,29 +11640,28 @@
 
   function applyPrivateClockStatus(data) {
     var row = $("bot-clock-row");
-    var label = $("bot-clock-label");
+    // 2026-12-11：独立的「锁定/解锁」按钮已删，状态文案本身即按钮
     var button = $("bot-clock-toggle");
-    if (!row || !label || !button) { return; }
+    if (!row || !button) { return; }
     var inRoom = !!(data && data.clock_mode === "room") || peerInGroup(botEditMemberId);
     row.hidden = false;
+    button.dataset.locked = "";
     if (inRoom) {
       // 入房后由「房间」行的集体总阀统一管理：这里只读显示，不给操作入口，
       // 但**不能整行藏起来**（用户会以为开关丢了）。
-      label.textContent = (data && data.ok && typeof data.locked === "boolean")
-        ? ("时间锁：" + (data.locked ? "已锁定" : "未锁定") + "（由房间行统一管理）")
+      button.textContent = (data && data.ok && typeof data.locked === "boolean")
+        ? ("时间锁（由房间行统一管理）：" + (data.locked ? "已锁" : "未锁"))
         : "时间锁：由房间行统一管理";
-      button.textContent = "在房间行操作";
       button.disabled = true;
       button.title = "该 Bot 已加入房间，请到「房间」窗口对应房间行的锁开关操作";
       return;
     }
     if (!data || !data.ok || typeof data.locked !== "boolean") {
-      label.textContent = "时间锁状态：读取失败";
+      button.textContent = "时间锁：读取失败";
       button.disabled = true;
       return;
     }
-    label.textContent = "时间锁：" + (data.locked ? "已锁定" : "未锁定");
-    button.textContent = data.locked ? "解锁" : "锁定";
+    button.textContent = "时间锁：" + (data.locked ? "已锁" : "未锁");
     button.dataset.locked = data.locked ? "true" : "false";
     button.disabled = false;
     button.title = data.locked ? "点击解锁（只有 Bot 回复耗时会计入剧情时间）" : "点击锁定剧情时间";
@@ -11634,6 +11811,8 @@
     var sync = which === "sync";
     var reset = which === "reset";
     var proactive = which === "proactive";
+    if (sync) { startBotEditClockPolling(); }
+    else { stopBotEditClockPolling(); }
     $("role-detail-sync-pane").hidden = !sync;
     $("role-detail-reset-pane").hidden = !reset;
     $("role-detail-proactive-pane").hidden = !proactive;
@@ -11653,6 +11832,7 @@
   }
 
   function closeRoleDetail() {
+    stopBotEditClockPolling();
     if (!$("role-detail-reset-pane").hidden) { closeCleanup(); }
     roleDetailMemberId = "";
     roleDetailDisplayName = "";
@@ -12744,32 +12924,17 @@
         src.start(0);
       } catch (e) {}
     }
-    function toggleBtn() {
-      var btn = document.createElement("button");
-      btn.type = "button";
-      btn.id = "sfx-toggle";
-      btn.className = "icon-btn";   // 2026-12-06：沿用当前 UI 的行内按钮风格
-      btn.title = muted ? "开启音效" : "关闭音效";
-      btn.setAttribute("aria-label", btn.title);
-      // 2026-12-06：灰色 SVG 喇叭（stroke=currentColor 继承 .icon-btn 的 muted 灰），
-      // 不用彩色 emoji，跟微信风格一致；静音时多一道斜杠。
-      var ICON_SOUND = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H3v6h3l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 5.5a9 9 0 0 1 0 13"/></svg>';
-      var ICON_MUTE = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H3v6h3l5 4V5z"/><path d="m16 9 5 6M21 9l-5 6"/></svg>';
-      function paint() {
-        btn.innerHTML = muted ? ICON_MUTE : ICON_SOUND;
-        btn.title = muted ? "开启音效" : "关闭音效";
-        btn.setAttribute("aria-label", btn.title);
-        btn.style.opacity = muted ? ".55" : "1";
-      }
-      paint();
-      btn.onclick = function (e) {
-        e.stopPropagation();
-        muted = !muted;
-        try { localStorage.setItem(KEY, muted ? "1" : "0"); } catch (err) {}
-        paint();
-        if (!muted) { unlock(); play("tick", .5); }
-      };
-      document.body.appendChild(btn);
+    // 2026-12-11：左下角喇叭按钮已删，开关移到插件配置窗口（默认开）
+    function loadConfig() {
+      try {
+        if (!window.maibot || !window.maibot.action) { return; }
+        window.maibot.action("get_sfx_enabled").then(function (result) {
+          if (result && typeof result.enabled === "boolean") {
+            muted = !result.enabled;
+            try { localStorage.setItem(KEY, muted ? "1" : "0"); } catch (err) {}
+          }
+        }, function () { /* 读不到就沿用本地缓存/默认开 */ });
+      } catch (e) {}
     }
     // 2026-12-06：所有弹窗出现时也响一声（复用换行音效 tick）。
     // 用 MutationObserver 监听 hidden 属性 true→false，一处覆盖全部弹窗，
@@ -12791,7 +12956,7 @@
         }).observe(el, { attributes: true, attributeFilter: ["hidden"], attributeOldValue: true });
       });
     }
-    return { unlock: unlock, play: play, toggleBtn: toggleBtn, watchPopups: watchPopups, isMuted: function () { return muted; } };
+    return { unlock: unlock, play: play, loadConfig: loadConfig, watchPopups: watchPopups, isMuted: function () { return muted; } };
   })();
 
   // 2026-12-05：全局键盘导航 —— ①上下键切列表选中行 ②Tab 切私聊/群聊拨片 ③ESC 兜底关弹窗
@@ -12928,13 +13093,6 @@
       }
     });
     // 2026-12-05：三个列表行拖拽换位置（事件委托挂在 ul 上，一次绑定即可）
-    installListDrag("roomlist", "data-room-id", function (ids) {
-      state.rooms = ids.map(function (id) {
-        return (state.rooms || []).find(function (r) { return r.room_id === id; });
-      }).filter(Boolean);
-      renderRooms();
-      saveReorder("reorder_rooms", ids, "房间");
-    });
     installListDrag("private-peers", "data-peer-id", function (ids) {
       state.peerOrder = ids;
       renderPrivatePeers();
@@ -12990,7 +13148,7 @@
     });
     bindKeyboardNav();
     // 2026-12-06：音效 —— 创建静音钮 + 弹窗监听 + 首次点击解锁 AudioContext
-    sfx.toggleBtn();
+    sfx.loadConfig();
     sfx.watchPopups();
     document.addEventListener("pointerdown", function once() {
       sfx.unlock();
