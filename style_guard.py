@@ -57,6 +57,7 @@ CONTRACT_BOTH = (
     "然后说出口。两者是并列的两个括号块：【】里只放内心，（）里只放动作——"
     "内心必须写在【】里面，动作必须写在（）里面；"
     "两块都不能写成没有括号的裸文字，也不要互相塞内容。"
+    "（）里必须写满动作内容，不要只写一对空括号再把动作写到括号外面。"
     "三者都要有，随对话自然重复出现，不要把同类内容全堆在开头或结尾。"
     "每一小段（从【开始到下一段【之前）之间空一行，即连续两个换行。"
 )
@@ -70,6 +71,7 @@ CONTRACT_INNER_ONLY = (
 CONTRACT_ACTION_ONLY = (
     "每说一小段话，都必须先用（）写对应的环境/肢体动作，然后说出口——"
     "（）块不可缺少，一段都不能少，动作必须写在（）里面，不能写成没有括号的裸文字。"
+    "（）里必须写满动作内容，不要只写一对空括号再把动作写到括号外面。"
     "同时严格禁止内心想法：全文不要出现任何【】，"
     "不要写「心想」「内心」这类描写。这两条泾渭分明：禁写内心不代表可以省略（）。"
     "每一小段（从（开始到下一段（之前）之间空一行，即连续两个换行。"
@@ -80,6 +82,11 @@ CONTRACT_NONE = "只输出角色说出口的话，不要任何括号描写。每
 #: 宿主只认 `(`/`[`/`（`（utils.py:451-456），中文【】不会被宿主清理）
 INNER_BLOCK_RE = re.compile(r"【[^】]*】")
 ACTION_BLOCK_RE = re.compile(r"（[^）]*）")
+#: 非空动作块判定（2026-12-11）：上面的 ACTION_BLOCK_RE 用 `*`，空 `（）` 也算
+#: 「块存在」，模型写出 `（）愣了一下……`（括号空、动作裸奔在括号外）时守卫放行，
+#: 裸动作既显示在气泡里又被 TTS 念出来。缺块判定改用本正则；删块仍用原正则，
+#: 保持「开关关闭时空括号也能删掉」的既有行为不变。
+ACTION_BLOCK_NONEMPTY_RE = re.compile(r"（[^）]+）")
 
 #: 默认显式内心标记（规格 §3.4）
 DEFAULT_INNER_MARKERS: List[str] = ["内心：", "内心:", "心声：", "心想：", "暗想：", "OS："]
@@ -250,7 +257,8 @@ def enforce(
 
     # ---- 步骤②：缺块判定（只看打开的开关；判定按整条回复）----
     has_inner = bool(INNER_BLOCK_RE.search(converted))
-    has_action = bool(ACTION_BLOCK_RE.search(converted))
+    # 2026-12-11：空 `（）` 不算有效动作块 ⇒ 越狱裸动作触发重生（删块仍用原正则）
+    has_action = bool(ACTION_BLOCK_NONEMPTY_RE.search(converted))
     if inner_enabled and not has_inner:
         return EnforceResult(retry_reason=retry_reason_inner, matched_rule=RULE_INNER_MISSING, converted=n_conv)
     if action_enabled and not has_action:

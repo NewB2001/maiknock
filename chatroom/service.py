@@ -2601,6 +2601,42 @@ class ChatroomService:
             report["member_id"] = member_id
             report["removed_from_rooms"] = removed_rooms
             report["preview"] = probe.get("preview") or {}
+
+            # ★ 2026-12-11：重置删掉了「我的角色私聊流 + 房间群流」
+            #   （resolve_target 把 user_role 账号全列进删除集合），必须立刻重建，
+            #   否则相通组没成员、第一幕注入旁白时 Bot 回复无处投递
+            #   （宿主报「未找到聊天流」×N ⇒ 前端显示「不回复」）。
+            #   重建失败只记 warning 并写进 report，**不把重置本身的 ok 改成 false**
+            #   —— 数据已删成功，失败的是收尾；与 api.py 写操作收尾同款策略。
+            #   execute_cleanup 跑在线程池里（同步，不能 await），所以重建放这层 async。
+            #   ensure_host_chat_streams 幂等：已存在的跳过、被删的重建+预热+关阀；
+            #   mock 模式它自己会 skip。预热只进内存上下文、不进消息库、不烧 token
+            #   ⇒ 刚清空的数据不会被污染。
+            try:
+                stream_report = await self.ensure_host_chat_streams()
+                report["rebuild_streams"] = stream_report
+                if not stream_report.get("ok"):
+                    report.setdefault("warnings", []).append(
+                        "宿主聊天流重建未完全成功：" + str(stream_report.get("error") or "部分失败")[:200]
+                    )
+            except Exception as exc:  # noqa: BLE001
+                report["rebuild_streams"] = {"ok": False, "error": repr(exc)}
+                report.setdefault("warnings", []).append("宿主聊天流重建失败：%s" % (exc,))
+                _log.warning("[聊天室] 重置后重建聊天流异常：%r", exc)
+            # 流齐了再同步相通组（成员范围层），失败同上不推翻重置结果。
+            try:
+                sg_report = await self.sync_sharing_group()
+                report["rebuild_sharing_group"] = sg_report
+                if not sg_report.get("ok"):
+                    report.setdefault("warnings", []).append(
+                        "相通组同步失败："
+                        + str(sg_report.get("errors") or sg_report.get("error") or "未知原因")[:200]
+                    )
+            except Exception as exc:  # noqa: BLE001
+                report["rebuild_sharing_group"] = {"ok": False, "error": repr(exc)}
+                report.setdefault("warnings", []).append("相通组同步失败：%s" % (exc,))
+                _log.warning("[聊天室] 重置后相通组同步异常：%r", exc)
+
             slot.update(state="done", ok=bool(report.get("ok")), report=report, progress="完成")
             if not report.get("ok"):
                 _log.error("[聊天室] 清理 Bot「%s」未完全成功：%s", bot_name,

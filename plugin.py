@@ -17,8 +17,8 @@ _check_version_consistency() 比对并告警。
     按「体量/性质超补丁号 ⇒ 涨号」的既有判据（0.3.0 同判据）升 minor。
     本版本含消息分段两条新行为：
     - 功能 A 回复字数配置（新纯逻辑模块 reply_length.py + 配置节 [reply_length] 的
-      「回复篇幅」下拉）：简短（60-200字）/ 适中（100-400字）/ 详细（150-600字）/ 自由，
-      四档；字数下限恒为 60（用户铁律）；「自由」= 只放开字数，小说体格式、内心/动作
+      「回复篇幅」下拉）：超短（50-170字）/ 简短（60-200字）/ 适中（100-400字）/ 详细（150-600字）/ 自由，
+      五档；字数下限 50（2026-12-11 新增「超短」档后由 60 下调）；「自由」= 只放开字数，小说体格式、内心/动作
       开关、段落空行全都照常遵守；软约束（请求前注入中文契约），无硬截断。
     - 功能 B 段落间空行（style_guard.normalize_paragraph_breaks）：**插件被动技能**，
       没有开关、不用配置、所有字数档位生效（含「自由」）；段起点按内心/动作开关组合
@@ -576,6 +576,7 @@ class ReplyFormatConfig(PluginConfigBase):
         json_schema_extra={"label": "宿主·清理括号内容（会残掉小说体）"})
 
     回复篇幅: Literal[
+        "超短（50-170字）",
         "简短（60-200字）",
         "适中（100-400字）",
         "详细（150-600字）",
@@ -583,7 +584,7 @@ class ReplyFormatConfig(PluginConfigBase):
     ] = Field(
         default="简短（60-200字）",
         description="选一个档位决定麦麦一条回复的篇幅。字数按全文算（含【】内心和（）动作），"
-        "上限是硬性的。简短=60到200字，适中=100到400字，"
+        "上限是硬性的。超短=50到170字，简短=60到200字，适中=100到400字，"
         "详细=150到600字，自由=不限制、麦麦自己决定。",
         json_schema_extra={"label": "回复篇幅（一句话选档位）"})
 
@@ -3403,8 +3404,17 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             if m.get("is_command") or m.get("is_notify"):
                 continue
             info = m.get("message_info") or {}
-            if (info.get("user_info") or {}).get("user_id") == "self":
-                continue  # 麦麦自己的发言不算"用户说话"
+            uid = str((info.get("user_info") or {}).get("user_id") or "")
+            acc = str(m.get("account_id") or "")
+            # 麦麦自己的发言不算"用户说话"。
+            # 2026-12-11 加固：uid/acc 任一为 self 都排除，与 privateguard.is_self_message 对齐
+            # （WebUI 通道实测两者都可能记 self，只判 uid 有漏网前科）。
+            if uid == "self" or acc == "self":
+                continue
+            # 2026-12-11 加固：旁白/群员代发等非真人身份不算"用户开过口"，
+            # 否则空流里落了 g1_narrator*/peer.* 消息就会被误判成有真实发言。
+            if uid.startswith("g1_narrator") or uid.startswith("peer."):
+                continue
             real.append(m)
         return real
 

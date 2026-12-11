@@ -2420,14 +2420,16 @@
   /* 2026-12-08：群聊剧情旁白头像用用户提供的图片。
      插件页面由宿主代理提供，相对路径拿不到静态文件 ⇒ 内嵌 data URI。
      🎬 字符由 ::before 覆盖，这里取消它，改用背景图。 */
-  #timeline .msg.kind-narrator .avatar {
+  #timeline .msg.kind-narrator .avatar,
+  #private-timeline .msg.kind-narrator .avatar {
     font-size: 0 !important;
     background-image: url("data:image/jpeg;base64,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");
     background-size: cover;
     background-position: center;
   }
-  #timeline .msg.kind-narrator .avatar::before { content: none; }
-  /* 私聊旁白维持原来的 🎬（上面那条只在群聊 #timeline 内覆盖） */
+  #timeline .msg.kind-narrator .avatar::before,
+  #private-timeline .msg.kind-narrator .avatar::before { content: none; }
+  /* 2026-12-11：私聊旁白也用同一张头像（之前只在群聊 #timeline 生效） */
   .msg.kind-narrator .avatar { font-size: 0 !important; }
   .msg.kind-narrator .avatar::before { content: "🎬"; font-size: 16px; line-height: 1; }
 
@@ -3321,6 +3323,7 @@
     errorTimer: null,
     privateSpeaker: "",
     timeline: {},
+    roomHasChat: {},   // 2026-12-11：房间是否有聊天记录（决定「导出」按钮显隐）
     privateThreads: [],
     currentRoomId: null,
     currentThreadId: null,
@@ -4205,13 +4208,20 @@
 
       // 编辑态只留「确认」，导出/删除先收起，避免误触
       if (!isEditing) {
-        var exportButton = document.createElement("button");
-        exportButton.type = "button";
-        exportButton.className = "icon-btn";
-        exportButton.textContent = "导出";
-        exportButton.title = "导出这个房间的聊天记录";
-        exportButton.onclick = function () { exportRoom(room); };
-        li.appendChild(exportButton);
+        // 2026-12-11：没有聊天记录的房间不显示「导出」（空记录导不出东西）
+        var cachedSegments = state.timeline[room.room_id];
+        var hasChat = cachedSegments
+          ? cachedSegments.length > 0
+          : !!state.roomHasChat[room.room_id];
+        if (hasChat) {
+          var exportButton = document.createElement("button");
+          exportButton.type = "button";
+          exportButton.className = "icon-btn";
+          exportButton.textContent = "导出";
+          exportButton.title = "导出这个房间的聊天记录";
+          exportButton.onclick = function () { exportRoom(room); };
+          li.appendChild(exportButton);
+        }
 
         // 2026-12-11：房间没有 Bot 就没有时间锁可管，整个按钮不显示（别丢「无Bot」术语给用户）
         if (roomBotIds(room).length) {
@@ -6569,6 +6579,7 @@
       //    ★ 2026-12-05：force=true 时**必须重绘**（对齐刚扫掉一批幕）。
       if (!force && timelinesEqual(state.timeline[roomId], segments)) { return; }
       state.timeline[roomId] = segments;
+      state.roomHasChat[roomId] = segments.length > 0;
       syncUnreadRoom(roomId);
       if (state.currentRoomId === roomId && !noRender) { renderTimeline(); }
       return segments;
@@ -6634,6 +6645,34 @@
     state.truncateTarget = { scope: scope, index: index };
     // 保持滚动位置：点「回到此处」不该把聊天窗口拽到最底端
     renderScope(scope, true);
+  }
+
+  // ★ 2026-12-11 A：操作级 in-flight 去重（防「卡一下点了两次」⇒ 消息发两遍 / Bot 两次等待中）。
+  //   同一个入口在上一条 async 链跑完前再点 ⇒ 直接忽略。key 按「入口 + scope + 目标幕」，
+  //   不同房间/不同幕互不误伤。锁一直持有到整条链 settle（含 Bot 接话轮询）才释放。
+  //   ⚠️ 只包在**按钮事件层**：replayTruncate 内部会调 confirmTruncate，
+  //      两者若共一把锁会自己锁死自己 ⇒ 用不同 key 前缀（replay: / truncate:）。
+  //   ⚠️ onAccepted 在「真正拿到锁」瞬间回调（B：点下即关窗），重复点不会误关。
+  var _actionOnceLocks = Object.create(null);
+  function runActionOnce(key, fn, onAccepted) {
+    if (_actionOnceLocks[key]) { return; }
+    _actionOnceLocks[key] = true;
+    try {
+      if (typeof onAccepted === "function") { onAccepted(); }
+      var r = fn();
+      // fn 为 async ⇒ 返回 Promise；等它 settle 才解锁（Bot 轮询全程都在锁内）
+      if (r && typeof r.then === "function") {
+        return r.then(
+          function (v) { delete _actionOnceLocks[key]; return v; },
+          function (e) { delete _actionOnceLocks[key]; throw e; }
+        );
+      }
+      delete _actionOnceLocks[key];
+      return r;
+    } catch (e) {
+      delete _actionOnceLocks[key];
+      throw e;
+    }
   }
 
   function cancelTruncate() {
@@ -7091,7 +7130,10 @@
     generate.id = "tm-generate";   // 2026-12-05：跟「发送消息」同款绿底白字
     generate.textContent = "生成剧情";
     generate.onclick = function () {
-      generatePlot(scope, number.value, unit.value, plot.value, panel, direction.value, plot);
+      // ★ 2026-12-11 A+B：同一弹窗连点去重 + 点下即关窗（关窗只 hidden，DOM 引用仍在）
+      runActionOnce("narrator:" + scope, function () {
+        return generatePlot(scope, number.value, unit.value, plot.value, panel, direction.value, plot);
+      }, closeTimeMachine);
     };
     panel.appendChild(generate);
 
@@ -7434,13 +7476,26 @@
         var merged = Object.assign({}, first, {
           content: plotMessages.map(function (m) { return String(m.content || ""); }).join("\n")
         });
-        // 普通的非旁白消息（理论上剧情段没有）照旧逐条画在合并泡后面
+        // ★ 2026-12-11：旁白是「因」、Bot 回复是「果」——按账本顺序合并泡必须在前。
+        //    旧代码把非旁白消息先画、合并泡最后画，理由是「剧情段理论上没有非旁白消息」；
+        //    但 Bot 回复会由 collector 按 segment_id 挂回同一剧情段（第一幕注入旁白后
+        //    必现）⇒ 回复被画到旁白上面，时间显示也跟着倒挂。
+        //    改为按 renderList 的实际顺序输出：走到「第一条旁白」时画合并泡（吸收全部
+        //    旁白），其余消息（Bot 回复/其它）保持原位相对顺序 ⇒ 旁白在前、回复在后。
+        var mergedDrawn = false;
         renderList.forEach(function (message) {
-          if (plotMessages.indexOf(message) < 0) {
-            appendMessageRow(wrap, message, segment.story_offset_sec, didReorder);
+          if (plotMessages.indexOf(message) >= 0) {
+            if (!mergedDrawn) {
+              appendMessageRow(wrap, merged, segment.story_offset_sec, didReorder);
+              mergedDrawn = true;
+            }
+            return;
           }
+          appendMessageRow(wrap, message, segment.story_offset_sec, didReorder);
         });
-        appendMessageRow(wrap, merged, segment.story_offset_sec, didReorder);
+        if (!mergedDrawn) {  // 兜底：理论上不会发生（plotMessages 都来自 renderList）
+          appendMessageRow(wrap, merged, segment.story_offset_sec, didReorder);
+        }
         return wrap;
       }
     }
@@ -7879,7 +7934,12 @@
     // 2026-12-06 用户要求：普通灰按钮（跟「添加消息」一样），不再用 danger 红边
     ok.className = "maibot-button maibot-button-plain";
     ok.textContent = "抹除剧情";
-    ok.onclick = function () { confirmTruncate(scope, target.index); };
+    ok.onclick = function () {
+      // ★ 2026-12-11 A+B：连点去重 + 点下即收起气泡（cancelTruncate 会保住滚动位置）
+      runActionOnce("truncate:" + scope + ":" + target.index, function () {
+        return confirmTruncate(scope, target.index);
+      }, cancelTruncate);
+    };
     actions.appendChild(ok);
     // ★ 2026-12-04「重放剧情」：抹除 + 把作废段的「我的角色 / 旁白」原文重新投一遍。
     //   用途：想回到这一幕，但懒得把台词再敲一遍。
@@ -7912,7 +7972,13 @@
     }
     replay.title = replay.disabled ? "所有 Bot 都已禁言"
       : "抹除剧情后，把这一幕的台词和旁白重新说一遍，让 Bot 重新接话";
-    if (!_allMuted) { replay.onclick = function () { replayTruncate(scope, target.index); }; }
+    if (!_allMuted) { replay.onclick = function () {
+      // ★ 2026-12-11 A+B：连点去重 + 点下即收起气泡。
+      //   key 用 replay: 前缀，与内部 confirmTruncate 的 truncate: 分开，避免自锁。
+      runActionOnce("replay:" + scope + ":" + target.index, function () {
+        return replayTruncate(scope, target.index);
+      }, function () { cancelTruncate(); });
+    }; }
     actions.appendChild(replay);
     var cancel = document.createElement("button");
     cancel.type = "button";
@@ -13448,6 +13514,16 @@
       state.rooms = data.rooms || [];
       state.timeline = data.timeline || {};
       state.privateThreads = data.private_threads || [];
+      // 2026-12-11：房间时间线懒加载 ⇒ 启动时单独探一下每个房间有没有记录（最多 4 个）
+      (state.rooms || []).forEach(function (room) {
+        enqueueQuery("timeline", { room_id: room.room_id }).then(function (data2) {
+          state.roomHasChat[room.room_id] = !!((data2 && data2.segments || []).length);
+          renderRooms();
+        }, function () {
+          state.roomHasChat[room.room_id] = false;
+          renderRooms();
+        });
+      });
       state.privateTimeline = {};
       // 2026-12-04：先从账本读折叠态，再收敛 —— 顺序不能反，
       // 否则空态 prune 会把已存的有效状态当孤儿清掉。

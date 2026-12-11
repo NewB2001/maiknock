@@ -489,6 +489,10 @@ def preview_cleanup(
                 conn, "delivery", "target_bot_id=?", (bot_id,)
             )
             counts["ledger.errors"] = _count(conn, "error_report", "bot_id=?", (bot_id,))
+            # 2026-12-11：共享剧情时钟行（重置时会按 bot_id 精确删，预览如实显示）
+            counts["ledger.timeline_clock"] = _count(
+                conn, "timeline_clock", "bot_id=?", (bot_id,)
+            )
             counts["ledger.room_memberships"] = _count(
                 conn, "room_member", f"member_id IN ({ph_m})", member_ids,
             )
@@ -686,6 +690,14 @@ def _purge_ledger(
         # ④ 投递任务（含私聊，上面可能已删掉私聊的，幂等）
         cur = conn.execute("DELETE FROM delivery WHERE target_bot_id=?", (bot_id,))
         counts["deliveries"] = int(cur.rowcount or 0)
+
+        # ④b 剧情时间线共享时钟（2026-12-11 用户实测「重置数据清不掉剧情时间」）。
+        #    弹窗显示的时间走 service._timeline_clock_state → 优先读这张表；
+        #    旧版 reset_timeline 只删插件文件 tl_*.json，表里这行没动 ⇒ 时间不变。
+        #    这里按 bot_id 精确删（不碰别的 Bot），跟 delivery 同事务。
+        if _table_exists(conn, "timeline_clock"):
+            cur = conn.execute("DELETE FROM timeline_clock WHERE bot_id=?", (bot_id,))
+            counts["timeline_clock"] = int(cur.rowcount or 0)
 
         # ⑤ 语音附件本体
         if voice_ids:
