@@ -41,7 +41,9 @@ from . import (
     ledger,
     medianotice,
     mock_data,
+    private_pause,
     privateguard,
+    puppet,
     service,
     splitter_guard,
     talkrules,
@@ -51,6 +53,7 @@ from . import (
 from .gateway import GatewayPool, MaimConnection, build_envelope
 from .identity import session_id_for_group, session_id_for_private, virtual_group_id
 from .ledger import ChatroomLedger
+from .puppet import should_abort_reply
 from .service import ChatroomService
 from .talkvalve import TalkValve
 from .worker import DeliveryWorker
@@ -75,9 +78,11 @@ __all__ = [
     "medianotice",
     "mock_data",
     "privateguard",
+    "puppet",
     "service",
     "session_id_for_group",
     "session_id_for_private",
+    "should_abort_reply",
     "splitter_guard",
     "talkrules",
     "talkvalve",

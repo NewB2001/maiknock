@@ -36,6 +36,7 @@ class ChatroomApiMixin:
         "shell_add_member", "shell_remove_member", "shell_replace_member",
         "shell_create_member", "shell_update_member",
         "shell_add_my_role", "shell_delete_my_role", "shell_reorder_my_roles",
+        "shell_convert_bot_to_puppet", "shell_restore_puppet_to_bot",
         "shell_reorder_rooms", "shell_reorder_peers", "shell_reorder_members",
         "shell_add_peer", "shell_delete_peer",
         "shell_proactive_config_save",
@@ -444,6 +445,16 @@ class ChatroomApiMixin:
         上游登记过的角色，下游（房间群员、剧本框的角色下拉）才选得到。
         """
         return await self._svc_call("shell_add_my_role", display_name, avatar=avatar, persona_label=persona_label)
+
+    @API("shell_convert_bot_to_puppet", description="把麦麦 Bot 剪切进我的角色窗口（傀儡 Bot）", version="1")
+    async def shell_convert_bot_to_puppet(self, member_id: str) -> Dict[str, Any]:
+        """让这只 Bot 出现在「我的角色」窗口；Bot 本体不动，只翻 puppet 标记。"""
+        return await self._svc_call("shell_convert_bot_to_puppet", member_id)
+
+    @API("shell_restore_puppet_to_bot", description="把傀儡 Bot 还原回麦麦Bot窗口", version="1")
+    async def shell_restore_puppet_to_bot(self, member_id: str) -> Dict[str, Any]:
+        """让这只 Bot 回到「麦麦Bot」窗口；Bot 本体不动，只翻 puppet 标记。"""
+        return await self._svc_call("shell_restore_puppet_to_bot", member_id)
 
     @API("shell_add_peer", description="新建一个私聊对象（Bot）并登记（假数据）", version="1")
     async def shell_add_peer(self, bot_id: str) -> Dict[str, Any]:

@@ -494,6 +494,26 @@
             }
           }
         },
+        "convert_bot_to_puppet": {
+          "api": "shell_convert_bot_to_puppet",
+          "parameters": {
+            "member_id": {
+              "type": "string",
+              "required": true,
+              "max_length": 64
+            }
+          }
+        },
+        "restore_puppet_to_bot": {
+          "api": "shell_restore_puppet_to_bot",
+          "parameters": {
+            "member_id": {
+              "type": "string",
+              "required": true,
+              "max_length": 64
+            }
+          }
+        },
         "update_member": {
           "api": "shell_update_member",
           "parameters": {

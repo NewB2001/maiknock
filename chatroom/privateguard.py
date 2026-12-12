@@ -225,6 +225,7 @@ def pick_unanswered_ex(
     max_age: float = MAX_AGE_SECONDS,
     planning_started: float = 0.0,
     planning_returned: float = 0.0,
+    chase_bot_sender: bool = False,
 ) -> Tuple[Optional[Dict[str, Any]], str]:
     """同 :func:`pick_unanswered`，但额外返回**没挑中的原因**。
 
@@ -265,8 +266,10 @@ def pick_unanswered_ex(
 
     if is_self_message(last):
         return None, REASON_ANSWERED
-    if _user_id(last).startswith("bot."):
+    if not chase_bot_sender and _user_id(last).startswith("bot."):
         # Bot↔Bot 私聊：接话节奏由聊天室的投递/阀门管，不在这里催。
+        # ★ 2026-12-12 傀儡 Bot：傀儡那条流里说话的是**用户替她开口**的傀儡
+        #   （对方该回话）⇒ 由调用方按流传 chase_bot_sender=True 放行。
         return None, REASON_ANSWERED
 
     age = now - stamp
@@ -291,13 +294,16 @@ def pick_unanswered(
     max_age: float = MAX_AGE_SECONDS,
     planning_started: float = 0.0,
     planning_returned: float = 0.0,
+    chase_bot_sender: bool = False,
 ) -> Optional[Dict[str, Any]]:
     """从最近消息里挑出「对方最后一条、且还没被回应」的那条。
 
     没有未应答消息时返回 None。判据：
 
     - 最后一条是麦麦自己发的 ⇒ 已经回应过（她说完话对方还没接，不是「她没回」）；
-    - 最后一条来自另一个 Bot（``bot.`` 前缀）⇒ 接话节奏归聊天室管，不催；
+    - 最后一条来自另一个 Bot（``bot.`` 前缀）⇒ 接话节奏归聊天室管，不催
+      （★ 2026-12-12 傀儡 Bot：傀儡那条流例外 —— 那里说话的是用户替她开口的傀儡，
+      对方该回话 ⇒ 调用方传 ``chase_bot_sender=True``）；
     - 最后一条是通知（``is_notify``）⇒ 不算对方在等回复；
     - 年龄不到 ``min_age`` ⇒ 她可能正在想，别催；
     - 年龄超过 ``max_age`` ⇒ 旧账不翻；
@@ -311,6 +317,7 @@ def pick_unanswered(
         messages, now,
         min_age=min_age, max_age=max_age,
         planning_started=planning_started, planning_returned=planning_returned,
+        chase_bot_sender=chase_bot_sender,
     )
     return pending
 
@@ -364,6 +371,7 @@ async def guard_once(
     gap: float = REFIRE_GAP_SECONDS,
     planning_started: float = 0.0,
     planning_returned: float = 0.0,
+    chase_bot_sender: bool = False,
 ) -> Optional[Dict[str, Any]]:
     """巡一条私聊流。返回**新的**触发记录；没触发就原样把 ``record`` 带回来。
 
@@ -375,6 +383,10 @@ async def guard_once(
     ⚠️ ``planning_started`` / ``planning_returned``：该流最近一次 planner 的
     「开始 / 返回」时刻（插件的 planner 钩子记）⇒ 用来判断她是否**正在处理**
     这条消息（见 :func:`is_thinking`）。
+
+    ⚠️ ``chase_bot_sender``（2026-12-12 傀儡 Bot）：这条流是**傀儡的** ⇒
+    说话的是用户替她开口的傀儡 ⇒ 对方该回话 ⇒ 即使发件人带 ``bot.`` 前缀
+    也要追（默认 False = 保持「Bot↔Bot 私聊不催」的老口径）。
     """
     sid = str(session_id or "").strip()
     if not sid:
@@ -399,6 +411,7 @@ async def guard_once(
         messages, now,
         min_age=min_age, max_age=max_age,
         planning_started=planning_started, planning_returned=planning_returned,
+        chase_bot_sender=chase_bot_sender,
     )
     if pending is None:
         # ★ 2026-12-09 23:31 回归修复：只有「她已经回应 / 没得追 / 旧账」才作废

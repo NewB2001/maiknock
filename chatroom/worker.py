@@ -24,9 +24,11 @@ import asyncio
 import json
 import logging
 import re
+import time
 from typing import Any, Dict, Optional
 
 from .identity import session_id_for_group
+from .puppet import puppet_bot_ids
 
 _log = logging.getLogger("plugin.maiknock.webui_companion")
 
@@ -45,6 +47,10 @@ _LISTEN_PEER_RE = re.compile(r"_listen_peer_[0-9A-Za-z]+$")
 
 #: 领单间隔（秒）。太小会空转刷日志，太大会让"点了发送"迟迟没反应。
 DEFAULT_POLL_INTERVAL = 2.0
+
+#: 「我是不是傀儡」的刷新间隔（秒）—— 2026-12-12 傀儡Bot。
+#: 决定的是「用户点『回到麦麦Bot』后多久恢复开口」，2 秒足够跟手。
+PUPPET_STATE_REFRESH_SECONDS = 2.0
 
 #: 递话失败最多重试几次（超过就标超时）
 DEFAULT_MAX_ATTEMPTS = 3
@@ -73,6 +79,8 @@ class DeliveryWorker:
         valve: Any = None,
         rpc_allowed: Optional[Any] = None,
         on_listen_delivered: Optional[Any] = None,
+        on_puppet_state: Optional[Any] = None,
+        on_puppet_private_pause: Optional[Any] = None,
     ) -> None:
         self._ledger = ledger
         self._gateway = gateway
@@ -95,6 +103,17 @@ class DeliveryWorker:
         #   开口时才写记忆 ⇒ 静默者永远记不住）。签名见 deliver_once 里的调用。
         #   ⚠️ 同步/异步都接受；任何异常只记日志，绝不影响投递主链路。
         self._on_listen_delivered = on_listen_delivered
+        # ★ 2026-12-12 傀儡Bot：把「我是不是傀儡」的变化**报给插件**。
+        #    插件的回复钩子（``maisaka.replyer.before_request``）要靠它判断
+        #    要不要拦下这次回复 ⇒ 钩子里不能读账本（会阻塞事件循环），
+        #    所以由这个后台循环定期读账本、把结果缓存给钩子。
+        self._on_puppet_state = on_puppet_state
+        self._puppet_state: Optional[bool] = None
+        self._puppet_refreshed_at: float = 0.0
+        # ★ 2026-12-12 傀儡Bot：私聊「按流禁言」回调。回投单投递前调用，
+        #    确保这条私聊流 paused=true（宿主走「静默消费」⇒ 不进 Planner）。
+        #    ⚠️ 必须是 async 回调（内部走线程池 HTTP proxy），不可阻塞事件循环。
+        self._on_puppet_private_pause = on_puppet_private_pause
 
     # ---- 统计 ----
 
@@ -242,6 +261,52 @@ class DeliveryWorker:
             return task
         return self._strip_self_mentions(task)
 
+    async def refresh_puppet_state(self, force: bool = False) -> bool:
+        """刷新「我是不是傀儡」并（状态变化时）通知插件。
+
+        ★ 2026-12-12：傀儡的「只读不回」要覆盖**所有**聊天流（群聊 / 私聊 /
+        「麦麦找你」），而不只是排阵层 ⇒ 需要一个**全局**开关。
+        这里读共享账本（唯一真相源，跨进程一致），把结果交给插件的回复钩子。
+
+        ⚠️ 带节流（默认 2 秒）：这是后台循环，别把账本读得太频繁。
+        ⚠️ 读失败 ⇒ 沿用上一次的结果（宁可保持现状，也不要突然放行/突然闭嘴）。
+        """
+        now = time.monotonic()
+        if not force and (now - self._puppet_refreshed_at) < PUPPET_STATE_REFRESH_SECONDS:
+            return bool(self._puppet_state)
+        self._puppet_refreshed_at = now
+        value = await self._am_i_puppet()
+        if value != self._puppet_state:
+            self._puppet_state = value
+            callback = self._on_puppet_state
+            if callback is not None:
+                try:
+                    callback(bool(value))
+                except Exception as exc:  # noqa: BLE001
+                    self._log.warning(
+                        "[聊天室] 傀儡状态回调失败（Bot %s）：%r", self._bot_id[:12], exc
+                    )
+        return bool(value)
+
+    async def _am_i_puppet(self) -> bool:
+        """我（这个 Bot 进程）是不是「傀儡 Bot」—— 发言权归用户，我永远不自己接话。
+
+        ★ 2026-12-12：傀儡 Bot = 被用户从「麦麦Bot」窗口剪切进「我的角色」窗口的那只
+        宿主 Bot（本体不变，只是业务上归我管）。她**自己绝不开口**（否则就是多嘴）。
+
+        ⚠️ 判定必须**读共享账本**（``member.puppet``）：剪切动作发生在别的 Bot 进程的
+        网页端，账本是唯一真相源（各 Bot 进程各读各的，判定结果一致）。
+
+        这是**投递层的兜底**：排阵层（service）已经不给傀儡排台词单了，但万一有别的
+        路径递了单过来，这一层保证她**不开口**（台词单取消，只读单走「只读不回」三道闸）。
+        """
+        try:
+            rows = await self._ledger.run(self._ledger.list_members, "bot")
+        except Exception as exc:  # noqa: BLE001
+            self._log.warning("[聊天室] 查傀儡标记失败（Bot %s）：%r", self._bot_id[:12], exc)
+            return False
+        return str(self._bot_id or "") in puppet_bot_ids(rows or [])
+
     async def _close_valve_for_silent(self, group_id: str) -> bool:
         """静默者投递前/后关阀并**回读核实**。True = 已核实关上。"""
         if self._valve is None or not group_id:
@@ -271,8 +336,24 @@ class DeliveryWorker:
            是休眠（宿主实例还没建，只有消息进流才建）⇒ 只能先投、投完立刻关；
         ② 剥掉内容里对「我自己」的 @（@提及 = 强制查看，无视频率）；
         ③ 投完立刻再关一次阀并核实，sweep 继续兜底。
+
+        ★ 2026-12-12 私聊「按流禁言」：``group_id`` 为空 = 私聊回投单。私聊流
+        宿主**不看频率门控**（private/scheduling.py 明写「私聊不设动态门控」）⇒
+        光关群聊阀门没用，必然白烧一轮 Planner 才被 replyer 钩子 abort。
+        投递前调 ``on_puppet_private_pause(sender_account)`` 让这条私聊流
+        paused=true（宿主走「静默消费」⇒ 不进 Planner）。回调内部幂等 + 线程池 HTTP，
+        任何失败只记日志、不挡投递主链路。
         """
         did = str(task.get("delivery_id") or "")
+        # 私聊流（group_id 空）⇒ 按流禁言：确保这条流 paused，消息照进、不进 Planner。
+        if not group_id and self._on_puppet_private_pause is not None:
+            sender_account = str(task.get("sender_account") or "")
+            try:
+                await self._on_puppet_private_pause(sender_account)
+            except Exception as exc:  # noqa: BLE001
+                self._log.warning(
+                    "[聊天室] 私聊流禁言回调失败（%s）：%r", sender_account[:24], exc
+                )
         closed = await self._close_valve_for_silent(group_id)
         if not closed:
             if not self._valve_dormant(group_id):
@@ -486,6 +567,36 @@ class DeliveryWorker:
         raw_group_id = str(task.get("group_id") or "")
         room_id = str(task.get("room_id") or "")
         is_line = bool(str(task.get("turn_id") or ""))
+        # ★ 2026-12-12「傀儡 Bot」：**永远禁言** —— 她的发言权归用户（我替她说）。
+        #    台词单（「你该说这句」）对她没有意义 —— 取消，不递（也免得占住队首）；
+        #    只读单（旁听/先看）照常投进她的流（她得看得见场面、记忆照常补写），
+        #    但走「只读不回」三道闸（关阀核实 / 剥@ / 投后再关核实）保证她不开口。
+        if await self._am_i_puppet():
+            if is_line:
+                did = str(task.get("delivery_id") or "")
+                try:
+                    await self._ledger.run(self._ledger.cancel_delivery, did, self._bot_id)
+                except Exception as exc:  # noqa: BLE001
+                    self._log.warning("[聊天室] 傀儡 Bot 取消台词单失败（%s）：%r", did[:40], exc)
+                self._log.info("[聊天室] 傀儡 Bot 不接话，已取消台词单：%s", did[:40])
+                return 0
+            did = str(task.get("delivery_id") or "")
+            delivered = await self._deliver_silent(task, raw_group_id)
+            # ★ 2026-12-12：**傀儡的所有只读单递到即收口**（群聊旁听 listen / 先看 see /
+            #   回投 _back）—— 傀儡永远不回话 ⇒ 没人会把它们标成 collected ⇒
+            #   ① 她的回读循环一直盯着这条流（每 2 秒 RPC，挤占组件调用 IPC）；
+            #   ② 更严重：`pending_collect_targets` 把这些 delivered 单当在途 ⇒
+            #      `_inflight_turns_by_flow` 给她所在的**群聊房间**挂一个假「在途轮」
+            #      ⇒ 前端群员窗/消息窗一直禁用（用户报「把傀儡当普通 Bot 在等回复」）。
+            #   这些单的目的只是「把话送进她的流」，递到即完成，不需要收件回执。
+            #   ⚠️ 台词单（is_line）在上面 553 行已 cancel + return，走不到这里 ⇒
+            #      这里只会碰到只读单，收口不影响「等回复」语义。
+            if delivered:
+                try:
+                    await self._ledger.run(self._ledger.mark_collected, did)
+                except Exception as exc:  # noqa: BLE001
+                    self._log.warning("[聊天室] 傀儡只读单收口失败（%s）：%r", did[:40], exc)
+            return 1 if delivered else 0
         # ★ 2026-12-06「只读不回」（用户拍板）：静默者是**只读不回，不是不读不回**。
         #   只进流不接话的单（看全单/用户台词旁听单）如果属于一个「本轮没有台词单
         #   在途」的 Bot ⇒ 它是静默者 ⇒ 消息**照常投进它的聊天流**（她得读到），
@@ -521,6 +632,8 @@ class DeliveryWorker:
         self._stopping = False
         while not self._stopping:
             try:
+                # ★ 2026-12-12：先把「我是不是傀儡」刷新出来（回复钩子要用）。
+                await self.refresh_puppet_state()
                 await self.deliver_once()
             except asyncio.CancelledError:
                 return

@@ -58,6 +58,7 @@ from .identity import (
     DEFAULT_PLATFORM, account_of, session_id_for_group,
     session_id_for_private, virtual_group_id,
 )
+from .puppet import can_speak_as, drop_ids, is_puppet_member, puppet_member_ids
 from .ledger import (
     PROACTIVE_CONFIG_KEY, VOIDED_FOLD_KEY, default_proactive_config,
     parse_proactive_config, serialize_proactive_config,
@@ -891,7 +892,11 @@ class ChatroomService:
         """
         ids: List[str] = []
         for member in self._member_pool():
-            if str(member.get("kind") or "") != "user_role":
+            kind = str(member.get("kind") or "")
+            # 2026-12-12：自建角色 + 当过傀儡的 Bot（puppet_pin=1，还原后仍常驻）
+            is_self_role = kind == "user_role"
+            is_pinned_bot = kind == "bot" and bool(member.get("puppet_pin"))
+            if not (is_self_role or is_pinned_bot):
                 continue
             account = str(member.get("account") or "")
             if account:
@@ -1000,6 +1005,20 @@ class ChatroomService:
             if not account:
                 continue
             targets.append((f"role:{member_id}", {
+                "platform": str(member.get("platform") or DEFAULT_PLATFORM),
+                "chat_type": "private",
+                "user_id": account,
+            }))
+        # 2026-12-12：当过傀儡的 Bot（puppet_pin=1）—— 即使已还原回「麦麦Bot」
+        # 也照常建流，保证它的私聊聊天流常驻、不随还原而消失。
+        # 只用 puppet_pin（常驻标记），不看当前 puppet，还原后依然命中。
+        for member in self._member_pool():
+            if str(member.get("kind") or "") != "bot" or not member.get("puppet_pin"):
+                continue
+            account = str(member.get("account") or "").strip()
+            if not account:
+                continue
+            targets.append((f"puppet:{member.get('member_id')}", {
                 "platform": str(member.get("platform") or DEFAULT_PLATFORM),
                 "chat_type": "private",
                 "user_id": account,
@@ -1539,6 +1558,10 @@ class ChatroomService:
                 None,
             )
             member_id = member["member_id"] if member else f"bot_{entry['bot_id']}"
+            # 2026-12-12 傀儡 Bot：已剪切进「我的角色」窗口的 Bot，不再出现在
+            # 「麦麦Bot」窗口。只是显示归属变化，宿主里的 Bot 本体/config 都不动。
+            if member and member.get("puppet"):
+                continue
             # ⚠️ 名字也要用**解析后**的（bot_config.toml 的 nickname），
             #    而不是内存副本里的旧值 —— 否则改名后 peer_name 永久是旧名。
             profile = await self._load_bot_profile(entry["bot_id"])
@@ -1566,7 +1589,12 @@ class ChatroomService:
         return next((room for room in self._rooms if room["room_id"] == room_id), None)
 
     def _my_role_list(self) -> List[Dict[str, Any]]:
-        """「我的角色」列表（有序）。"""
+        """「我的角色」列表（有序）。
+
+        2026-12-12 傀儡 Bot：除了自建的 user_role，还纳入带 ``puppet=True`` 的
+        Bot 成员 —— 这是把麦麦 Bot「剪切」进本窗口的实现：Bot 本体（kind/bot_id/
+        人设/头像/记忆）一律不动，只加一个标记让它在「我的角色」窗口显示。
+        """
         pool = self._member_map()
         ordered: List[Dict[str, Any]] = []
         seen = set()
@@ -1579,6 +1607,13 @@ class ChatroomService:
         for member in pool.values():
             if member.get("kind") == "user_role" and member["member_id"] not in seen:
                 ordered.append(member)
+                seen.add(member["member_id"])
+        # 傀儡 Bot：本体是 Bot，因 puppet 标记出现在「我的角色」窗口（排在自建角色之后）
+        for member in pool.values():
+            if (member.get("puppet") and member.get("kind") == "bot"
+                    and member["member_id"] not in seen):
+                ordered.append(member)
+                seen.add(member["member_id"])
         return ordered
 
     async def _bot_avatar_from_disk(self, workspace: Any, directory: str, bot_id: str) -> str:
@@ -2217,6 +2252,74 @@ class ChatroomService:
             "managed_bots": await self._managed_bot_list(),
             "member_pool": [await self._resolve_member(item) for item in self._member_pool()],
             "created": member,
+        }
+
+    async def shell_convert_bot_to_puppet(self, member_id: str) -> Dict[str, Any]:
+        """2026-12-12：把一只麦麦 Bot「剪切」进「我的角色」窗口（傀儡 Bot）。
+
+        ★ 语义（用户拍板）：傀儡 Bot **就是原来那只 Bot 本体** —— 让它进入
+        「我的角色」窗口，而不是新造一套 Bot。所以这里只翻 ``puppet`` 标记，
+        kind / bot_id / bot_name / 人设 / 头像 / 记忆全部原封不动，恢复时翻回来即可。
+        """
+        member = self._member_map().get(str(member_id or ""))
+        if member is None or member.get("kind") != "bot" or not member.get("bot_id"):
+            return {"ok": False, "error": "只能把麦麦 Bot 转成傀儡 Bot"}
+        if member.get("puppet"):
+            return {"ok": False, "error": "这只 Bot 已经是傀儡 Bot 了"}
+        member["puppet"] = True
+        # 2026-12-12：打上常驻标记 —— 一旦当过傀儡，宿主聊天流 + 相通组成员
+        # 永久保留（还原成普通 Bot 时也不清除，见 shell_restore_puppet_to_bot）。
+        member["puppet_pin"] = True
+        return {
+            "ok": True,
+            "my_roles": self._my_role_list(),
+            "peers": self._peer_list(),
+            "managed_bots": await self._managed_bot_list(),
+            "member_pool": [await self._resolve_member(m) for m in self._member_pool()],
+            "rooms": self._rooms,
+        }
+
+    async def shell_restore_puppet_to_bot(self, member_id: str) -> Dict[str, Any]:
+        """2026-12-12：把傀儡 Bot「还原」回「麦麦Bot」窗口（只翻 puppet 标记）。
+
+        ⚠️ ``puppet_pin`` **不清** —— 这条 Bot 的宿主聊天流和相通组成员是
+        常驻的，还原只是显示归属回到「麦麦Bot」，流本身不删（用户拍板）。
+
+        ⚠️ 2026-12-12 用户拍板：**还在房间里时不给解除**（前端的「回到麦麦Bot」
+        按钮同时隐藏，这里是后端兜底）—— 解除要按「先退出房间 → 再解除」的顺序，
+        否则群里一个成员的身份在半路变了，房间名单和她此刻的样子对不上。
+        """
+        member = self._member_map().get(str(member_id or ""))
+        if member is None or not member.get("puppet"):
+            return {"ok": False, "error": "这个角色不是傀儡 Bot"}
+        # ⚠️ ``self._rooms`` 在这里就是**账本实时**的：api 层对改动类操作先跑
+        #    ``refresh_before_write()``（= 重新读账本覆盖内存态）⇒ 别的进程
+        #    刚把她加进房间，这里立刻看得到。
+        still_in = [
+            str(room.get("name") or room.get("room_id") or "")
+            for room in self._rooms
+            if str(member_id) in (room.get("member_ids") or [])
+        ]
+        if still_in:
+            return {"ok": False, "error": "她还在房间里，先把她移出房间再来"}
+        member["puppet"] = False
+        # puppet_pin 保持 True，不动 —— 保证建流/相通组清单仍认它。
+        # ★ 2026-12-12：还原 = 变回正常 Bot ⇒ 清掉它私聊流的「按流禁言」规则，
+        #   否则它当傀儡期间设的 paused=true 会残留，导致还原后私聊被静默吞掉
+        #   （用户硬要求：还原后的 Bot 私聊必须恢复正常回复）。只删 bot.* 规则。
+        clear_hook = getattr(self._plugin, "_chatroom_clear_puppet_private_pauses", None)
+        if clear_hook is not None:
+            try:
+                await clear_hook()
+            except Exception as exc:  # noqa: BLE001
+                _log.warning("[聊天室] 还原后清除私聊禁言失败：%r", exc)
+        return {
+            "ok": True,
+            "my_roles": self._my_role_list(),
+            "peers": self._peer_list(),
+            "managed_bots": await self._managed_bot_list(),
+            "member_pool": [await self._resolve_member(m) for m in self._member_pool()],
+            "rooms": self._rooms,
         }
 
     async def _refresh_peer_status(self) -> None:
@@ -3141,6 +3244,27 @@ class ChatroomService:
             ids |= {str(x) for x in (rows or []) if str(x)}
         except Exception as exc:  # noqa: BLE001
             _log.warning("[聊天室][禁言] 读禁言名单失败（room=%s）：%r", room_id, exc)
+        return ids
+
+    async def _puppet_member_ids(self) -> set:
+        """全部「傀儡 Bot」成员的 member_id（**账本实时** ⇒ 跨进程可见）。
+
+        ★ 2026-12-12：傀儡 Bot = 被用户接管的宿主 Bot —— 她的**发言权归用户**
+        （我替她说），她自己**永远闭嘴**（否则就是多嘴）。
+
+        ⚠️ 必须读账本：剪切动作发生在别的 Bot 进程的网页端，账本是唯一真相源
+        （同 ``_muted_member_ids`` 的口径：账本实时 + 内存态兜底）。
+        """
+        ledger = self._ledger()
+        ids: set = set()
+        if ledger is not None:
+            try:
+                rows = await self._alread(ledger.list_members, "bot")
+                ids |= puppet_member_ids(rows)
+            except Exception as exc:  # noqa: BLE001
+                _log.warning("[聊天室][傀儡] 读成员表失败：%r", exc)
+        # 内存态兜底（mock 模式账本只读时靠它生效）
+        ids |= puppet_member_ids((self._member_map() or {}).values())
         return ids
 
     async def _apply_mutes_to_rooms(self) -> None:
@@ -4518,7 +4642,7 @@ class ChatroomService:
         )
         if guard is not None:
             return guard
-        if speaker is None or speaker.get("kind") != "user_role":
+        if speaker is None or not can_speak_as(speaker):
             return {"ok": False, "error": f"我的角色不可用：{my_member_id}"}
         speaker_account = str(speaker.get("account") or "")
         if not speaker_account:
@@ -4712,7 +4836,9 @@ class ChatroomService:
                 continue
             mid = str(m.get("speaker_member_id") or "")
             member = pool.get(mid) or {}
-            if member.get("kind") == "user_role":
+            # ★ 2026-12-12 傀儡 Bot：她以自己的身份说的话**也是「你」说的**
+            #   （发言权归用户）⇒ 一样算「这一幕有你的发言」。
+            if can_speak_as(member):
                 has_replayable = True
                 break
         return {
@@ -4764,7 +4890,8 @@ class ChatroomService:
                     return {"ok": True, "only_bot_spoke": False, "seq": cutoff}
                 continue
             member = pool.get(str(m.get("speaker_member_id") or "")) or {}
-            if member.get("kind") == "user_role":
+            # ★ 2026-12-12 傀儡 Bot：她以自己的身份说的话**也是「你」说的**。
+            if can_speak_as(member):
                 return {"ok": True, "only_bot_spoke": False, "seq": cutoff}
         # ★ 群聊：一律拒绝 + 抛异常（前端 showError，后端这里抛）
         raise ValueError(
@@ -5697,6 +5824,15 @@ class ChatroomService:
         if muted:
             named_in_room = [mid for mid in named_in_room if mid not in muted]
             member_wave_source = [mid for mid in member_wave_source if mid not in muted]
+        # ★ 2026-12-12「傀儡 Bot」：**永远禁言** —— 她的发言权归用户（我替她说），
+        #    排阵一律不给她台词单 ⇒ 她自己绝不接话（避免多嘴）。
+        #    ⚠️ 与「禁言」**并列**而不是并进去：禁言是「房间 × Bot」的手动开关
+        #    （前端有开关按钮），傀儡是**成员级、全局**的；混在一起会让前端的
+        #    禁言开关显示错状态（点「解除禁言」也解不掉傀儡）。
+        puppet_ids = await self._puppet_member_ids()
+        if puppet_ids:
+            named_in_room = drop_ids(named_in_room, puppet_ids)
+            member_wave_source = drop_ids(member_wave_source, puppet_ids)
         rand_candidates = list(member_wave_source)
         plan = formation.plan_formation(seed, rand_candidates, named_in_room)
         allowed_speakers = set(rand_candidates)
@@ -5804,6 +5940,15 @@ class ChatroomService:
                 #      波次/接力（turn_id 空 ⇒ collector 的波次门控拿不到 turn）。
                 for bot in bots:
                     bot_member_id = str(bot.get("member_id") or "")
+                    # ★ 2026-12-12：**不把发言人自己那句回投给她自己** ——
+                    #   傀儡当发言人时，这条旁听单会把「她自己说的话」送进她自己的流，
+                    #   宿主据此把 `bot.<她自己的 id>` 登记成「他者」并建人物画像，
+                    #   插件的旁听记忆补写还会把它写成**她自己名下**的人物事实
+                    #   ⇒ 宿主重算她自己的画像（白烧 token）。
+                    #   用户 2026-12-12 拍板：自己给自己画像是明显冗余 ⇒ 撤掉。
+                    #   ⚠️ 别人说的话照常投给她（她得听得见场面）。
+                    if bot_member_id and bot_member_id == str(line.get("member_id") or ""):
+                        continue
                     in_wave = bot_member_id in member_wave
                     if in_wave and index == 0:
                         continue      # 第一行的接话者 ⇒ 留给下面第二趟的台词单
@@ -6084,7 +6229,7 @@ class ChatroomService:
             return guard
         speaker_id = str(my_member_id or "").strip() or str(self._last_used_role or "")
         speaker = pool.get(speaker_id)
-        if speaker is None or speaker.get("kind") != "user_role":
+        if speaker is None or not can_speak_as(speaker):
             return {"ok": False, "error": f"我的角色不可用：{speaker_id}"}
         speaker_account = str(speaker.get("account") or "")
         if not speaker_account:
@@ -6750,6 +6895,14 @@ class ChatroomService:
                 bot for bot in (other_bots or [])
                 if str(bot.get("member_id") or "") not in muted_src
             ]
+        # ★ 2026-12-12「傀儡 Bot」：**永远禁言** —— 她的发言权归用户，
+        #    时光机也不许点名让她开口。
+        puppet_src = await self._puppet_member_ids()
+        if puppet_src:
+            other_bots = [
+                bot for bot in (other_bots or [])
+                if str(bot.get("member_id") or "") not in puppet_src
+            ]
         if other_bots and mktl_texts:
             # ★ 2026-12-06「同一幕只说一句」（实测 bug 修复）：
             #   群聊时光机同一幕里，本 Bot 的台词单（排阵产出，turn_id 非空）
@@ -7395,7 +7548,8 @@ class ChatroomService:
             mid = str(item.get("speaker_member_id") or "").strip()
             text = str(item.get("text") or "").strip()
             member = pool.get(mid)
-            if member is None or member.get("kind") != "user_role":
+            # ★ 2026-12-12 傀儡 Bot：她也能当发言人（发言权归用户，用户手动发）。
+            if member is None or not can_speak_as(member):
                 return {"ok": False, "error": f"发言人不是你的角色：{mid or '（空）'}"}
             # 空文本只在**带图**时放行（纯图消息：只发图不打字）
             if not text and not image_pairs:
@@ -7419,6 +7573,12 @@ class ChatroomService:
         speaker_account = str(speaker.get("account") or "")
         if not speaker_account:
             return {"ok": False, "error": "发言角色没有账号（平台身份缺失）"}
+        # ★ 2026-12-12 傀儡 Bot：发言人是傀儡时，**不再给她自己投一份** ——
+        #   那一版（自留份）实测是纯浪费：宿主会把 `bot.<她自己的 id>` 登记成
+        #   「他者」并建人物画像，插件的旁听记忆补写还会把这句话写成**她自己名下**
+        #   的人物事实 ⇒ 宿主重算她自己的画像（白烧 token）。
+        #   用户 2026-12-12 拍板：自己给自己画像是明显冗余 ⇒ 撤掉。
+        #   她要听得见的是**对方的话**（走 collector 的回投，见 collector._queue_back_for_puppet）。
         thread_id = f"private_{peer_member_id}_{speaker['member_id']}"
         session_id = session_id_for_private(speaker_account, str(speaker.get("platform") or DEFAULT_PLATFORM))
         stamp = time.strftime("%Y-%m-%d %H:%M:%S")
@@ -7556,10 +7716,11 @@ class ChatroomService:
             return {"ok": False, "error": f"私聊对象不存在：{peer_member_id}"}
 
         # 私聊里说话的是「我」——发言人从所有我方角色里认
-        user_roles = [m for m in pool.values() if m["kind"] == "user_role"]
-        by_id = {m["member_id"]: m for m in user_roles}
+        # ★ 2026-12-12 傀儡 Bot：她也在「我的角色」里 ⇒ 也能当发言人。
+        my_speakers = [m for m in pool.values() if can_speak_as(m)]
+        by_id = {m["member_id"]: m for m in my_speakers}
         by_name: Dict[str, List[Dict[str, Any]]] = {}
-        for member in user_roles:
+        for member in my_speakers:
             by_name.setdefault(member["display_name"], []).append(member)
 
         raw: List[Dict[str, str]] = []

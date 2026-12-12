@@ -242,7 +242,9 @@ SCHEMA: Tuple[str, ...] = (
         account        TEXT NOT NULL DEFAULT '',
         status         TEXT NOT NULL DEFAULT '',     -- 接入状态（四态）
         last_active_at REAL NOT NULL DEFAULT 0,      -- 私聊排序用
-        created_at     TEXT NOT NULL DEFAULT ''
+        created_at     TEXT NOT NULL DEFAULT '',
+        puppet         INTEGER NOT NULL DEFAULT 0,   -- 2026-12-12 傀儡Bot：1=已剪切进「我的角色」窗口（本体不变）
+        puppet_pin     INTEGER NOT NULL DEFAULT 0    -- 2026-12-12 傀儡Bot聊天流常驻：1=曾转过傀儡，宿主聊天流/相通组永久保留（还原不清除）
     )
     """,
     # ── 上游名单（我的角色 / 私聊对象）──────────────────────────────────
@@ -466,6 +468,12 @@ SCHEMA: Tuple[str, ...] = (
 #: ⚠️ 表结构会随开发演进 ⇒ 必须有迁移，否则老账本会一直缺列。
 #:    格式：{表名: {列名: "列定义"}}
 MIGRATIONS: Dict[str, Dict[str, str]] = {
+    "member": {
+        # 2026-12-12 傀儡Bot：旧账本没有这列，补上（0=普通成员，1=已剪切进我的角色窗口）
+        "puppet": "INTEGER NOT NULL DEFAULT 0",
+        # 2026-12-12 傀儡Bot聊天流常驻：1=曾转过傀儡，宿主聊天流/相通组永久保留（还原不清除）
+        "puppet_pin": "INTEGER NOT NULL DEFAULT 0",
+    },
     "message": {
         "quote": "TEXT NOT NULL DEFAULT ''",
         # 回复可覆盖所属幕的偏移，确保同轮回复/解锁后的气泡时间与共享时钟一致。
@@ -759,6 +767,12 @@ class ChatroomLedger:
             added = _ensure_columns(conn, table, columns)
             if added:
                 self._log_migration(table, added)
+        # 2026-12-12：backfill —— 迁移前已是傀儡(puppet=1)的老行补上常驻标记，
+        # 让它们在本次升级后就享受「聊天流/相通组常驻」，不用重新转一次。
+        # 幂等：只把 pin 从 0 补成 1，不动已经 pin=1 或普通 Bot。
+        conn.execute(
+            "UPDATE member SET puppet_pin=1 WHERE puppet=1 AND puppet_pin=0"
+        )
         conn.execute("CREATE INDEX IF NOT EXISTS idx_error_report_last_seen ON error_report(last_seen)")
         # 只读（mock 演示）：跳过所有**直连写**的启动维护 —— 它们不经过 write()，
         # 不受 write() 的回滚保护。DDL / 补列是幂等的结构操作，保留。
@@ -1284,9 +1298,23 @@ class ChatroomLedger:
             for row in rows:
                 room_id = str(row["room_id"])
                 # 取一条投递反查 (对方 bot_id, 发言人 member_id)
+                # ⚠️ 2026-12-12：口径改成「**发起方那条**」，不再是「最后一条」。
+                #   线程 id 是 `private_<对方>_<发言人>`，方向由**发起方**决定；
+                #   而这条线程里还会有两类**方向相反**的单：
+                #   ① 自投单（发言人投给自己，傀儡时代的自留份）—— target == 发言人自己的 bot_id；
+                #   ② 回投单（对方 Bot 把回复投回发言人，delivery_id 以 `_back` 结尾）。
+                #   原来 `ORDER BY seq DESC` 取最后一条 ⇒ 一旦线程里出现这两类单，
+                #   线程就被认成「对方是我自己」⇒ 页面按 (对方, 发言人) 找不到这一对，
+                #   整条私聊显示成「还没有聊天记录」（实测 2026-12-12 09:04）。
+                #   ⇒ 先排除自投单，再让回投单排到最后，最后按时间/序号取最早那条。
                 drow = conn.execute(
-                    "SELECT target_bot_id, sender_member_id FROM delivery"
-                    " WHERE room_id = ? ORDER BY seq DESC LIMIT 1",
+                    "SELECT d.target_bot_id, d.sender_member_id FROM delivery d"
+                    " LEFT JOIN member m ON m.member_id = d.sender_member_id"
+                    " WHERE d.room_id = ?"
+                    "   AND (COALESCE(m.bot_id, '') = '' OR d.target_bot_id != m.bot_id)"
+                    " ORDER BY (CASE WHEN d.delivery_id LIKE '%\\_back' ESCAPE '\\' THEN 1 ELSE 0 END) ASC,"
+                    "          d.created_at ASC, d.seq ASC"
+                    " LIMIT 1",
                     (room_id,),
                 ).fetchone()
                 out.append(
@@ -2458,10 +2486,14 @@ class ChatroomLedger:
           ⇒ 取消后 30 分钟内回读仍盯着这条流，她那句话会如实画到页面上，
           页面与群里不再对不上（不产生孤儿）。
           「停止」只管未来（这一波作废）；要抹掉已经说出口的话用「回到此处-抹除剧情」。
+        ⚠️ **回投单不取消**（2026-12-12）：``delivery_id`` 以 ``_back`` 结尾的是
+          「把对方的回复送进傀儡自己的流」—— 它不属于「这一波要不要接话」，
+          取消掉 = 傀儡永远听不到那句回复（用户拍板的硬需求）。
         """
         with self.write() as conn:
             cur = conn.execute(
-                "UPDATE delivery SET state = ? WHERE room_id = ? AND state IN (?, ?)",
+                "UPDATE delivery SET state = ? WHERE room_id = ? AND state IN (?, ?)"
+                " AND delivery_id NOT LIKE '%\\_back' ESCAPE '\\'",
                 (DELIVERY_CANCELLED, room_id, DELIVERY_PENDING, DELIVERY_DELIVERED),
             )
             return int(cur.rowcount or 0)
@@ -3689,7 +3721,8 @@ class ChatroomLedger:
                 conn.execute(
                     "INSERT OR REPLACE INTO member(member_id, kind, display_name, avatar,"
                     " persona_label, sort_order, bot_id, platform, account, status,"
-                    " last_active_at, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                    " last_active_at, created_at, puppet, puppet_pin)"
+                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (
                         str(member.get("member_id") or ""),
                         str(member.get("kind") or "user_role"),
@@ -3703,6 +3736,8 @@ class ChatroomLedger:
                         str(member.get("status") or ""),
                         float(member.get("last_active_at") or 0),
                         str(member.get("created_at") or ""),
+                        1 if member.get("puppet") else 0,
+                        1 if member.get("puppet_pin") else 0,
                     ),
                 )
             for list_id, order in (("my_roles", my_roles), ("peers", peers)):
@@ -3738,6 +3773,11 @@ class ChatroomLedger:
             if not rooms and not has_state:
                 return None
             members = [dict(r) for r in conn.execute("SELECT * FROM member").fetchall()]
+            # 2026-12-12 傀儡Bot：DB 里是 0/1，还原成 bool 给内存成员用
+            #   puppet_pin = 曾转过傀儡的常驻标记（还原不清除，聊天流/相通组永久保留）
+            for m in members:
+                m["puppet"] = bool(m.get("puppet"))
+                m["puppet_pin"] = bool(m.get("puppet_pin"))
             room_members = [
                 dict(r) for r in conn.execute(
                     "SELECT room_id, member_id FROM room_member ORDER BY room_id, sort_order"

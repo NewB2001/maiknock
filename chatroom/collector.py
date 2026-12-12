@@ -127,17 +127,31 @@ def classify_message(message: Dict[str, Any]) -> Tuple[str, str, str]:
     """认一条消息 ⇒ (类别, 账号, 昵称)。
 
     类别：
-    - ``bot``    —— 本 Bot 的回复（``self`` / 账号以 ``bot.`` 开头）
-    - ``user``  —— 我方角色（账号以 ``user.`` 开头）
-    - ``peer``  —— **别的 Bot 的台词**（账号以 ``peer.`` 开头，广播来的历史消息）
-    - ``other`` —— 其它（旁白、未知来源）
+    - ``bot``    —— **本 Bot 自己开口**（账号是字面量 ``self``）
+    - ``member`` —— **某个 Bot 成员以自己身份说的台词**（账号 ``bot.<bot_id>``）
+    - ``user``   —— 我方角色（账号以 ``user.`` 开头）
+    - ``peer``   —— **别的 Bot 的台词**（账号以 ``peer.`` 开头，广播来的历史消息）
+    - ``other``  —— 其它（旁白、未知来源）
+
+    ★ 2026-12-12 傀儡 Bot：**``bot.<bot_id>`` 不是「本 Bot 的回复」**。
+      宿主给「Bot 自己发的消息」用的账号是字面量 ``self``（见 :data:`HOST_SELF_ACCOUNT`），
+      ``bot.<bot_id>`` 是**某个成员的身份** —— 傀儡 Bot 由用户代她开口时用的就是这个账号。
+      ⇒ 归成独立的 ``member`` 类：**不写账本**（发送方那边已经把这条台词写进
+        时间线了，在这再写一遍就是同一个气泡出现两次），但宿主照样把发言人
+        登记成「他者」、建人物画像。
+
+    ⚠️ 实机核对（2026-12-12）：三个实例的 ``person_info`` 里只有 ``peer.*`` /
+      ``user.*`` / ``g1_narrator*`` 这几种发件人，**从没出现过 ``bot.*``**
+      ⇒ 改这一刀不会动到任何既有行为。
     """
     info = message.get("message_info") if isinstance(message.get("message_info"), dict) else {}
     user = info.get("user_info") if isinstance(info.get("user_info"), dict) else {}
     account = str(user.get("user_id") or "")
     nickname = str(user.get("user_nickname") or user.get("user_cardname") or "")
-    if account == HOST_SELF_ACCOUNT or account.startswith(BOT_ACCOUNT_PREFIX):
+    if account == HOST_SELF_ACCOUNT:
         return "bot", account, nickname
+    if account.startswith(BOT_ACCOUNT_PREFIX):
+        return "member", account, nickname
     if account.startswith(USER_ACCOUNT_PREFIX):
         return "user", account, nickname
     if account.startswith(PEER_ACCOUNT_PREFIX):
@@ -535,6 +549,83 @@ class ReplyCollector:
             found = self._ledger.find_member_by_bot_id(bot_id)
             return found or f"bot_{bot_id}"
         return account
+
+    async def _queue_back_for_puppet(
+        self,
+        *,
+        room_id: str,
+        segment_id: str,
+        reply_delivery: Dict[str, Any],
+        message_id: str,
+        text: str,
+        member_id: str,
+        nickname: str,
+    ) -> bool:
+        """★ 2026-12-12 傀儡 Bot：把这条私聊回复**回投**进傀儡自己的聊天流。
+
+        傀儡本体是一只真 Bot —— 用户替她开口，她自己那条流里必须**听得见对方回的话**。
+        不回投的话：她既不知道对方说了什么，也建不出对方的画像，
+        用户替她写的下一句台词就完全没有依据（用户 2026-12-12 拍板：这是硬需求）。
+
+        ⚠️ **只投给傀儡**（``member.puppet=1`` 且 ``kind=bot``）。普通「我的角色」是
+           用户自己在网页上看回复，**不需要**回投（投了只会白白多一条陌生人消息）。
+        ⚠️ ``turn_id`` 留空 ⇒ 她的 worker 走「只读不回」三道闸，``maisaka.replyer``
+           钩子照样 abort ⇒ 她**绝不会**因为这句话自己开口。
+        ⚠️ **幂等**：``delivery_id`` 由 ``message_id`` 派生，已存在就跳过
+           （回读每轮重扫历史，靠 ``written`` 已经挡掉绝大部分，再加这一道）。
+        ⚠️ 任何异常只记日志 —— 回投失败绝不能影响「回复入账」这条主链路。
+        """
+        speaker_mid = str((reply_delivery or {}).get("sender_member_id") or "")
+        if not speaker_mid or not str(text or "").strip():
+            return False
+        try:
+            member = await self._ledger.run(self._ledger.get_member, speaker_mid)
+        except Exception as exc:  # noqa: BLE001
+            self._log.warning("[聊天室] 回投前查对方成员失败（%s）：%r", speaker_mid[:24], exc)
+            return False
+        if not member:
+            return False
+        if not member.get("puppet") or str(member.get("kind") or "") != "bot":
+            return False        # 对方不是傀儡 ⇒ 用户自己在网页上看得到，不用回投
+        target_bot_id = str(member.get("bot_id") or "")
+        if not target_bot_id or target_bot_id == self._bot_id:
+            return False
+        delivery_id = f"{message_id}_back"
+        try:
+            if await self._ledger.run(self._ledger.get_delivery, delivery_id):
+                return False    # 已经投过
+            seq = await self._ledger.run(self._ledger.next_delivery_seq)
+            await self._ledger.run(
+                self._ledger.enqueue_delivery,
+                delivery_id=delivery_id,
+                target_bot_id=target_bot_id,
+                content=str(text or ""),
+                room_id=str(room_id or ""),
+                segment_id=str(segment_id or ""),
+                sender_member_id=str(member_id or ""),
+                sender_platform=DEFAULT_PLATFORM,
+                sender_account=f"{BOT_ACCOUNT_PREFIX}{self._bot_id}",
+                sender_nickname=str(nickname or member_id or ""),
+                # ⚠️ group_id 留空 ⇒ 私聊（worker 传 None，信封不带 group_info）
+                group_id="",
+                group_name="",
+                seq=int(seq or 0),
+                # ⚠️ turn_id 留空 ⇒ 只进流不接话（她绝不因此开口）
+                turn_id="",
+                wave=0,
+                segments="",
+            )
+        except Exception as exc:  # noqa: BLE001
+            self._log.warning(
+                "[聊天室] 回投给傀儡 Bot %s 失败（message=%s）：%r",
+                target_bot_id[:12], str(message_id)[:24], exc,
+            )
+            return False
+        self._log.info(
+            "[聊天室] 已把这条私聊回复回投给傀儡 Bot %s：%s",
+            target_bot_id[:12], str(text)[:40],
+        )
+        return True
 
     # ★ 2026-12-06「一条通道」改造：旧的无差别回灌 ``_fanout_to_peer_bots`` 已删除。
     #   它是「每说一句就投给房间里**所有**其他 Bot」—— 自嗨的燃料：
@@ -935,6 +1026,13 @@ class ReplyCollector:
                 #      登记成他者并建画像」，账本侧不需要它。
                 if kind == "peer":
                     continue
+                if kind == "member":
+                    # ★ 2026-12-12 傀儡 Bot：``bot.<bot_id>`` = **某个 Bot 成员
+                    #   以自己身份说的台词**（用户代傀儡开口时用的账号）。
+                    #   发送方已经把这条台词写进时间线了 ⇒ 这里**不能再写一遍**
+                    #   （否则同一个气泡出现两次）。宿主那边照样把发言人登记成
+                    #   「他者」、建人物画像 —— 这条消息没被浪费。
+                    continue
                 if kind != "bot":
                     continue        # 只收 Bot 的回复（我方角色的话是"递出去"的，不回读）
                 message_id = str(message.get("message_id") or "")
@@ -1287,6 +1385,20 @@ class ReplyCollector:
                                 str(reply_delivery_id or "")[:24],
                                 str(message_id or "")[:24], exc,
                             )
+                    # ★ 2026-12-12 傀儡 Bot：这条私聊回复的**对方是傀儡** ⇒
+                    #   回投一份进**她自己那条私聊流**（她必须听得见对面说了什么）。
+                    #   ⚠️ 放在气泡合一之前：被并进前一条的分段也照投 ——
+                    #   宁可她多收到一条，也绝不能让她漏掉后半句。
+                    if str(room_id or "").startswith("private_") and reply_delivery:
+                        await self._queue_back_for_puppet(
+                            room_id=str(room_id or ""),
+                            segment_id=str(segment_id or ""),
+                            reply_delivery=reply_delivery,
+                            message_id=str(message_id or ""),
+                            text=str(text or ""),
+                            member_id=str(member_id or ""),
+                            nickname=str(nickname or ""),
+                        )
                     # ── 精确标记这一条投递为已收回 ──
                     # ⚠️⚠️ **原来是「本 Bot 收到任何回复就把所有 delivered 都标 collected」
                     #    ⇒ 会在 Bot 还没真回复时**提前推进波次门控**（实测踩过：

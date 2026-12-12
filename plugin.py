@@ -835,6 +835,10 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         # 我是哪个 Bot（从工作区 registry 反查，chatroom/hostinfo.py）
         self._chatroom_bot_id: str = ""
         self._chatroom_bot_name: str = ""
+        # ★ 2026-12-12 傀儡Bot：我是不是「傀儡」（发言权归用户、永远只读不回）。
+        #    ⚠️ 由投递 worker 的后台循环刷新（它读共享账本）⇒ **钩子里只读这份缓存**，
+        #    绝不在钩子里查账本（宿主在等钩子返回，同步 SQLite 读会阻塞事件循环）。
+        self._chatroom_am_puppet: bool = False
         # 工作区根（Path 或 None）
         self._chatroom_workspace = None
         # maim 网关连接池（跨 Bot 递话的通道，chatroom/gateway.py）
@@ -1346,6 +1350,8 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             valve=self._chatroom_valve,
             rpc_allowed=lambda: getattr(self, "_chatroom_api_busy", 0) == 0,
             on_listen_delivered=self._chatroom_on_listen_delivered,
+            on_puppet_state=self._chatroom_on_puppet_state,
+            on_puppet_private_pause=self._chatroom_puppet_private_pause,
         )
         worker.start()
         self._chatroom_worker = worker
@@ -1364,6 +1370,93 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         #    都会连累回读起不来 ⇒ Bot 思考了、回复却永远进不了账本、页面一直等待。
         #    回读是采集主链路，不能被错误提示这种附属功能牵连。
         await self._chatroom_start_collector()
+
+    def _chatroom_on_puppet_state(self, is_puppet: bool) -> None:
+        """worker 报了「我是不是傀儡」⇒ 更新缓存（回复钩子读它）。
+
+        ★ 2026-12-12 傀儡Bot：傀儡 = **发言权归用户** ⇒ 她自己永远只读不回。
+        这个开关是**全局**的（群聊 / 私聊 / 「麦麦找你」一视同仁），
+        「回到麦麦Bot」一点就恢复（worker 2 秒内读到新状态）。
+        """
+        flag = bool(is_puppet)
+        if flag == bool(getattr(self, "_chatroom_am_puppet", False)):
+            return
+        self._chatroom_am_puppet = flag
+        logger.info(
+            "[MaiKnock][傀儡] 我%s傀儡 Bot（发言权归用户，只读不回）",
+            "是" if flag else "不是",
+        )
+
+    # ------------------------------------------------------------------
+    # 傀儡 Bot 私聊流「按流禁言」（2026-12-12）
+    #   ★ 业务语义（用户拍板）：禁言 = 只读不回、**不进 Planner**，且粒度是
+    #     「Bot 内的每条聊天流」——某 Bot 对 A 私聊流禁言，不影响它对 B 私聊流
+    #     或任何群聊流。私聊流的暂停由宿主 per-session 规则控制（静默消费），
+    #     所以这里走宿主现成 API，不改宿主源码。
+    # ------------------------------------------------------------------
+
+    async def _chatroom_puppet_private_pause(self, user_id: str) -> None:
+        """私聊回投单投递前：确保这条 bot.* 私聊流 paused=true（消息进流、不进 Planner）。
+
+        由 worker 的 ``on_puppet_private_pause`` 回调触发；HTTP proxy 是阻塞 IO，
+        必须丢线程池，绝不阻塞事件循环。幂等由 manager 读 config 判断（已有规则
+        就跳过，不重复触发宿主热重载）。任何失败只记日志，不挡投递主链路。
+        """
+        workspace = getattr(self, "_chatroom_workspace", None)
+        bot_id = str(getattr(self, "_chatroom_bot_id", "") or "")
+        if workspace is None or not bot_id:
+            return
+        if mk_chatroom is None or not hasattr(mk_chatroom, "private_pause"):
+            return
+
+        def _run():
+            try:
+                mgr = mk_chatroom.private_pause.PrivatePauseManager(workspace, bot_id)
+                return mgr.ensure_paused(str(user_id or ""))
+            except Exception as exc:  # noqa: BLE001
+                return {"ok": False, "error": repr(exc)}
+
+        try:
+            import asyncio
+            report = await asyncio.to_thread(_run)
+            if report.get("ok") and not report.get("skipped"):
+                logger.info(
+                    "[MaiKnock][傀儡] 私聊流禁言已设（消息照进、不进 Planner）：%s",
+                    str(user_id or "")[:28],
+                )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MaiKnock][傀儡] 私聊流禁言回调异常：%r", exc)
+
+    async def _chatroom_clear_puppet_private_pauses(self) -> None:
+        """「回到麦麦Bot」还原后：清除本 Bot 所有 bot.* 私聊流的暂停规则。
+
+        ★ 用户硬要求：还原后的 Bot 是正常 Bot，私聊必须恢复正常回复 —— 不能
+          因为当过傀儡就一直被禁言。只删 bot.* 规则，user.* / 用户手动设的
+          暂停规则一律保留。
+        """
+        workspace = getattr(self, "_chatroom_workspace", None)
+        bot_id = str(getattr(self, "_chatroom_bot_id", "") or "")
+        if workspace is None or not bot_id:
+            return
+        if mk_chatroom is None or not hasattr(mk_chatroom, "private_pause"):
+            return
+
+        def _run():
+            try:
+                mgr = mk_chatroom.private_pause.PrivatePauseManager(workspace, bot_id)
+                return mgr.clear_bot_rules()
+            except Exception as exc:  # noqa: BLE001
+                return {"ok": False, "error": repr(exc)}
+
+        try:
+            import asyncio
+            report = await asyncio.to_thread(_run)
+            logger.info(
+                "[MaiKnock][傀儡] 还原后清除私聊禁言规则：cleared=%s failed=%s",
+                report.get("cleared"), report.get("failed"),
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MaiKnock][傀儡] 清除私聊禁言规则异常：%r", exc)
 
     async def _chatroom_on_listen_delivered(self, task: dict) -> None:
         """旁听单递成功后的记忆补写（2026-12-05「只看不说」缺口二）。
@@ -1611,10 +1704,14 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 self._chatroom_api_busy = int(getattr(self, "_chatroom_api_busy", 0) or 0) + 1
                 try:
                     planning_started, planning_returned = self._chatroom_planning_state(sid)
+                    # ★ 2026-12-12 傀儡 Bot：傀儡那条流里，对方是**用户替她开口**的
+                    #   傀儡 ⇒ 对方该回话 ⇒ 兜底要追（别被「Bot↔Bot 不催」那条规则挡掉）。
+                    _chase_bot = sid in (getattr(self, "_chatroom_puppet_private_session_ids", None) or set())
                     new_record = await guard.guard_once(
                         _fetch, _trigger, sid, records.get(sid), now,
                         planning_started=planning_started,
                         planning_returned=planning_returned,
+                        chase_bot_sender=_chase_bot,
                     )
                 except asyncio.CancelledError:
                     return
@@ -1808,7 +1905,27 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             account = str(member.get("account") or "")
             if account:
                 private_sids.append(mk_chatroom.session_id_for_private(account))
+        # ★ 2026-12-12 傀儡 Bot：**她那条私聊流也要纳入监控** ——
+        #   用户替她开口 ⇒ 对方 Bot 收到的就是这条流；不监控 ⇒
+        #   「必须回应」提示与未应答兜底都不生效 ⇒ 对方可能不回话。
+        #   ⚠️ **跳过我自己那条**（我就是那只傀儡时别逼自己回话 —— 傀儡只读不回）。
+        my_bot_id = str(getattr(self, "_chatroom_bot_id", "") or "")
+        puppet_sids: List[str] = []
+        for member in (member_map or {}).values():
+            if not member.get("puppet") or str(member.get("kind") or "") != "bot":
+                continue
+            if str(member.get("bot_id") or "") == my_bot_id:
+                continue
+            account = str(member.get("account") or "")
+            if not account:
+                continue
+            sid = mk_chatroom.session_id_for_private(account)
+            if sid not in private_sids:
+                private_sids.append(sid)
+            puppet_sids.append(sid)
         self._chatroom_private_session_ids = private_sids
+        # 傀儡那条流的「对方也是 Bot」豁免（私聊兜底用，见 chatroom/privateguard.py）
+        self._chatroom_puppet_private_session_ids = set(puppet_sids)
         # ⚠️ **刷新快照**（Hook 只能读这个，不能碰账本）
         self._chatroom_sessions_cache = dict(out)
         # ★ 2026-12-07「设定卡只活一幕」：顺带把「每个流的当前幕窗口」刷进缓存。
@@ -5234,6 +5351,50 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         new_kwargs = dict(kwargs)
         new_kwargs["items"] = new_items
         return {"action": "continue", "modified_kwargs": new_kwargs}
+
+    # ------------------------------------------------------------------
+    # 傀儡 Bot「永远只读不回」（2026-12-12 用户拍板）
+    #
+    # ⚠️ **为什么群聊已经有两道防线，这里还要第三道**：
+    #    群聊侧靠「排阵剔除 + 投递层取消台词单」已经不会多嘴，
+    #    但**私聊流**（傀儡作为对端被私聊）和「麦麦找你」（她主动找你）
+    #    走的是宿主的**自然回复**链路，根本不经过排阵 ⇒ 那两条防线管不到。
+    #    宿主在 ``maisaka.replyer.before_request`` 提供了 ``action=abort``
+    #    （``chat_loop_service.py`` 的 HookSpec 里 ``allow_abort=True``），
+    #    abort 之后本轮**不产生任何可见回复**（reply 工具只拿到一条
+    #    「本次操作被插件主动拦截」的工具结果，宿主不会替她补话）。
+    #
+    # ⚠️ **放行 ``plugin.replyer``**：那是插件自己触发的生成（「替我想」），
+    #    傀儡在这里是**替用户想一句**，不是自己接话 ⇒ 拦了就废了这个功能。
+    # ------------------------------------------------------------------
+
+    @HookHandler(
+        "maisaka.replyer.before_request",
+        name="maiknock_puppet_mute",
+        mode=HookMode.BLOCKING,
+        order=HookOrder.NORMAL,
+        timeout_ms=3000,
+    )
+    async def _hook_puppet_mute(self, **kwargs):
+        """傀儡 Bot：自然回复一律拦掉（她永远只读不回）。"""
+        if not getattr(self, "_chatroom_am_puppet", False):
+            return {"action": "continue"}
+        request_type = str(kwargs.get("request_type") or "")
+        try:
+            should_abort = mk_chatroom.should_abort_reply(request_type)
+        except Exception:  # noqa: BLE001
+            should_abort = True
+        if not should_abort:
+            return {"action": "continue"}
+        logger.info(
+            "[MaiKnock][傀儡] 拦下本次自然回复（发言权归用户）：request_type=%s session=%s",
+            request_type or "（空）",
+            str(kwargs.get("session_id") or "")[:12],
+        )
+        return {
+            "action": "abort",
+            "custom_result": {"reason": "傀儡 Bot：发言权归用户（只读不回）"},
+        }
 
     # ------------------------------------------------------------------
     # 小说体风格守卫（规格 §3.1 / §3.3 / §3.7）
