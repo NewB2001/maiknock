@@ -294,6 +294,24 @@ class ChatroomService:
             return float(clock["story_cursor_ts"])
         return float(real_now) + float(clock.get("offset_sec") or 0.0)
 
+    @staticmethod
+    def _clocks_aligned(states: List[Dict[str, Any]], real_now: Optional[float] = None) -> bool:
+        """★ 全系统唯一的「多 Bot 剧情时间是否一致」判据（2026-12-16 统一口径）。
+
+        房间状态 / 时间锁操作 / 群聊加人 / 私聊窗口**全部调这一处**，杜绝
+        「一个变量多套口径」。判据：locked 状态全相同，且实时剧情时刻严格相等
+        （round 到秒）——源头已改为「当前线程一次写共享表」，不再有跨进程
+        慢半拍的偏差，因此不需要容差、也不能放宽（放宽会让加人校验漏拦）。
+        """
+        if not states:
+            return False
+        now = float(real_now if real_now is not None else time.time())
+        locked_values = {bool(s.get("locked")) for s in states}
+        if len(locked_values) != 1:
+            return False
+        stamps = {round(float(ChatroomService._clock_story_now(s, now))) for s in states}
+        return len(stamps) == 1
+
     async def shell_timeline_clock_status(
         self, room_id: str = "", peer_member_id: str = ""
     ) -> Dict[str, Any]:
@@ -341,12 +359,7 @@ class ChatroomService:
         states = [await self._timeline_clock_state(bid) for bid in ids]
         story = [self._clock_story_now(state, now) for state in states]
         locked_values = {bool(state.get("locked")) for state in states}
-        if len(locked_values) == 1 and states and next(iter(locked_values)):
-            aligned = len({round(float(s.get("story_cursor_ts") or 0.0)) for s in states}) == 1
-        elif len(locked_values) == 1:
-            aligned = len({round(float(s.get("offset_sec") or 0.0)) for s in states}) == 1
-        else:
-            aligned = False
+        aligned = self._clocks_aligned(states, now)
         return {
             "ok": True,
             "mode": mode,
@@ -385,12 +398,7 @@ class ChatroomService:
         states = [await self._timeline_clock_state(bid) for bid in ids]
         stories = [self._clock_story_now(state, now) for state in states]
         lock_values = {bool(state.get("locked")) for state in states}
-        if len(lock_values) == 1 and states and next(iter(lock_values)):
-            aligned = len({round(float(s.get("story_cursor_ts") or 0.0)) for s in states}) == 1
-        elif len(lock_values) == 1:
-            aligned = len({round(float(s.get("offset_sec") or 0.0)) for s in states}) == 1
-        else:
-            aligned = False
+        aligned = self._clocks_aligned(states, now)
         if not aligned:
             return {
                 "ok": False,
@@ -479,12 +487,473 @@ class ChatroomService:
         now = time.time()
         first = await self._timeline_clock_state(first_bot_id)
         new = await self._timeline_clock_state(new_bot_id)
-        first_ts = self._clock_story_now(first, now)
-        new_ts = self._clock_story_now(new, now)
-        # 同房 Bot 自然增长规则也必须一致；即使这一秒刚好显示同一时刻，
-        # 锁状态不同仍会在之后分叉，所以不能靠“时间恰好相同”放行。
-        return (round(first_ts) != round(new_ts)
-                or bool(first.get("locked")) != bool(new.get("locked")))
+        # ★ 2026-12-16：统一走 _clocks_aligned（时间+锁状态一个口径），
+        #   杜绝与私聊窗口/房间/时间锁判断口径分裂。
+        return not self._clocks_aligned([first, new], now)
+
+    async def _sback_my_puppet(
+        self, my_member_id: str, stamp: float, new_story: float,
+        thread_id: str, speaker_account: str, speaker: Dict[str, Any],
+    ) -> Optional[Dict[str, Any]]:
+        """私聊「回到此处」：用**相同参数**让我方傀儡 Bot 一起静默回退。
+
+        2026-12-12「私聊双Bot同时改时间」：回到此处回退了对方 Bot 的时间，
+        我方傀儡必须退到**同一时刻**，否则两只不一致 ⇒ 一致性禁用窗口锁死私聊。
+        直接复用 sback 命令（参数 = 截断点 epoch + 回退后剧情 epoch），
+        两只 Bot 用同一组参数 ⇒ 结果绝对一致，且不依赖跨进程读取对方新时间。
+        只对「我方是傀儡 Bot、没进群」生效；否则返回 None。
+        """
+        pool = self._member_map() or {}
+        mine = pool.get(str(my_member_id or "")) or {}
+        if str(mine.get("kind") or "") != "bot" or not mine.get("puppet"):
+            return None
+        if not str(mine.get("bot_id") or ""):
+            return None
+        if self._bot_in_any_group(str(my_member_id or "")):
+            return None
+        ledger = self._ledger()
+        if ledger is None:
+            return None
+        my_bid = str(mine.get("bot_id") or "")
+
+        def _enqueue() -> int:
+            seq = ledger.next_delivery_seq()
+            ledger.enqueue_delivery(
+                delivery_id=f"truncp_dual_{int(time.time() * 1000)}_sback{seq}",
+                target_bot_id=my_bid,
+                content=f"/mktl sback {float(stamp):.3f} {float(new_story):.3f}",
+                room_id=thread_id,
+                segment_id="",
+                sender_member_id=str(my_member_id or ""),
+                sender_platform=str(speaker.get("platform") or DEFAULT_PLATFORM),
+                sender_account=speaker_account,
+                sender_nickname=str(speaker.get("display_name") or ""),
+                group_id="", group_name="",
+                seq=seq, turn_id="", wave=0,
+            )
+            return 1
+
+        try:
+            queued = await ledger.run(_enqueue)
+            _log.info(
+                "[聊天室][私聊双Bot时间] 我方傀儡 %s 已投 sback 同步回退（stamp=%.3f story=%.3f）",
+                str(my_member_id)[:20], float(stamp), float(new_story),
+            )
+            return {"ok": True, "queued": queued}
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[聊天室][私聊双Bot时间] 我方傀儡 sback 投递失败：%r", exc)
+            return {"ok": False, "error": str(exc)}
+
+    async def _align_my_puppet_to_peer(
+        self, peer_member_id: str, my_member_id: str, target_story_ts: float,
+        thread_id: str, speaker_account: str, speaker: Dict[str, Any],
+    ) -> Optional[Dict[str, Any]]:
+        """私聊改时间后，把我方**傀儡 Bot** 也设到同一剧情时刻（双Bot同步）。
+
+        2026-12-12 用户拍板：私聊「傀儡 Bot + 正常 Bot」且两者剧情时间相同、
+        都没进群时，改剧情时间要**同时改两只**。否则只改了对方、我方不动 ⇒
+        两者立刻不一致 ⇒ 刚加的「一致性禁用窗口」会把私聊锁死。
+
+        ⚠️ **不读对方的新时间**（跨 Bot 时对方是异步改的，读共享时钟可能拿到
+           旧值）——直接用时光机算好的绝对目标时刻 ``target_story_ts``，
+           两只设到同一个值 ⇒ 必然一致、无时序依赖。
+        ⚠️ **不带剧情正文** —— ``_cmd_timeline`` 只在有 prompt 时开口，
+           纯 set 命令只改时间不说话 ⇒ 傀儡照旧闭嘴（发言权归用户）。
+
+        满足全部条件才同步（否则返回 None）：
+          - 我方是 Bot 且 puppet=True（不是纯我的角色）；
+          - 我方 bot_id 有效、与对方不同；
+          - 我方不在任何房间（进群的 Bot 私聊改时间已被后台锁封闭）。
+        """
+        pool = self._member_map() or {}
+        mine = pool.get(str(my_member_id or "")) or {}
+        peer = pool.get(str(peer_member_id or "")) or {}
+        if str(mine.get("kind") or "") != "bot" or not mine.get("puppet"):
+            return None
+        my_bid = str(mine.get("bot_id") or "")
+        peer_bid = str(peer.get("bot_id") or "")
+        if not my_bid or not peer_bid or my_bid == peer_bid:
+            return None
+        if self._bot_in_any_group(str(my_member_id or "")):
+            return None
+        if not target_story_ts or float(target_story_ts) <= 0:
+            return None
+        ledger = self._ledger()
+        if ledger is None:
+            return None
+        timestr = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(float(target_story_ts)))
+        plugin = self._plugin
+        my_bot_id = str(getattr(plugin, "_chatroom_bot_id", "") or "") if plugin else ""
+
+        # 我方傀儡就是本进程宿主 ⇒ 本地直调纯 set（无 prompt ⇒ 不开口）
+        if my_bid == my_bot_id and plugin is not None and hasattr(plugin, "apply_timeline_direct"):
+            try:
+                await plugin.apply_timeline_direct("set", timestr, "dual_puppet_sync", "g1_narrator")
+                _log.info(
+                    "[聊天室][私聊双Bot时间] 我方傀儡 %s 本地直调 set 到 %s（不开口）",
+                    str(my_member_id)[:20], timestr,
+                )
+                return {"ok": True, "mode": "local", "story_ts": float(target_story_ts)}
+            except Exception as exc:  # noqa: BLE001
+                _log.warning("[聊天室][私聊双Bot时间] 我方傀儡本地直调失败：%r", exc)
+                return {"ok": False, "error": str(exc)}
+
+        # 我方傀儡是别的进程 ⇒ 投纯 set 命令（无正文 ⇒ 不开口）
+        def _enqueue() -> int:
+            seq = ledger.next_delivery_seq()
+            ledger.enqueue_delivery(
+                delivery_id=f"dualp_{int(time.time() * 1000)}_set{seq}",
+                target_bot_id=my_bid,
+                content=f"/mktl set {timestr}",
+                room_id=thread_id,
+                segment_id="",
+                sender_member_id=str(my_member_id or ""),
+                sender_platform=str(speaker.get("platform") or DEFAULT_PLATFORM),
+                sender_account=speaker_account,
+                sender_nickname=str(speaker.get("display_name") or ""),
+                group_id="", group_name="",
+                seq=seq, turn_id="", wave=0,
+            )
+            return 1
+
+        try:
+            queued = await ledger.run(_enqueue)
+            _log.info(
+                "[聊天室][私聊双Bot时间] 我方傀儡 %s 已投纯 set 到 %s（不开口）",
+                str(my_member_id)[:20], timestr,
+            )
+            return {"ok": True, "mode": "cross", "queued": queued, "story_ts": float(target_story_ts)}
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[聊天室][私聊双Bot时间] 我方傀儡 set 投递失败：%r", exc)
+            return {"ok": False, "error": str(exc)}
+
+    async def _apply_timeline_for_bot(
+        self, bot_id: str, sub: str, rest: str,
+        thread_id: str, speaker, speaker_account: str,
+        segment_id: str = "", entry: str = "",
+        account: str = "g1_narrator", hide_boundary: float = -1.0,
+        stream_id_override: str = "",
+    ) -> Optional[Dict[str, Any]]:
+        """★ 公共函数：把一次改剧情时间动作**施加到指定 Bot**。
+
+        这是私聊三个入口（注入旁白 / 抹除剧情 / 重放剧情）改时间的**唯一出口**：
+        传 ``bot_id`` 决定改哪只，函数内部按"是不是本进程宿主"选路：
+          - bot_id == 本进程宿主 ⇒ 本地直调 ``plugin.apply_timeline_direct``，
+            走宿主真正的 ``_cmd_timeline``，改它自己的 tl_self + 共享时钟；
+          - bot_id != 本进程宿主 ⇒ 往账本投 ``/mktl <sub> <rest>`` 给该 bot_id，
+            由对方进程的 ``handle_mk → _cmd_timeline`` 改它自己的时间线。
+
+        参数 ``sub`` / ``rest`` 与时光机命令同口径：
+          - set:  rest = "2026-12-12 18:36:55"（绝对时刻）
+          - add:  rest = "3d"
+          - back: rest = "2h"
+          - sback: rest = "<截断点epoch> <回退后剧情epoch>"（静默回退）
+
+        ⚠️ 不碰弹窗「同步剧情时间」那条链（bot_timeline_align），它是好的。
+        ⚠️ 调用方负责守卫（两只 Bot / 不在群 / 时刻有效），本函数只管执行。
+        """
+        bid = str(bot_id or "")
+        if not bid:
+            return None
+        ledger = self._ledger()
+        if ledger is None:
+            return None
+        plugin = self._plugin
+        if plugin is None:
+            return None
+        my_bot_id = str(getattr(plugin, "_chatroom_bot_id", "") or "")
+        # 每只 bot 可指定自己的流（私聊里目标走 session_id、傀儡走 thread_id）
+        stream_id = str(stream_id_override or thread_id or "")
+
+        # 本进程宿主 ⇒ 本地直调真正的改时间实现
+        if bid == my_bot_id and hasattr(plugin, "apply_timeline_direct"):
+            try:
+                if sub == "sback":
+                    parts = str(rest or "").split()
+                    stamp = float(parts[0]) if parts else 0.0
+                    story = float(parts[1]) if len(parts) > 1 else None
+                    await plugin.apply_timeline_silent_back(
+                        stamp, stream_id, target_story_ts=story
+                    )
+                else:
+                    await plugin.apply_timeline_direct(
+                        sub, rest, stream_id, account, hide_boundary, segment_id
+                    )
+                _log.info(
+                    "[聊天室][改时间·公共] %s：宿主 %s 本地执行 %s %s",
+                    entry or "-", bid[:12], sub, str(rest)[:40],
+                )
+                return {"ok": True, "mode": "local", "bot_id": bid, "sub": sub}
+            except Exception as exc:  # noqa: BLE001
+                _log.warning("[聊天室][改时间·公共] %s 宿主本地执行失败：%r", entry or "-", exc)
+                return {"ok": False, "error": str(exc)}
+
+        # 别的进程 ⇒ 投内部命令给对方，由对方插件改自己的时间线
+        def _enqueue() -> int:
+            seq = ledger.next_delivery_seq()
+            head = f"/mktl@{segment_id}" if segment_id else "/mktl"
+            ledger.enqueue_delivery(
+                delivery_id=f"tlbot_{int(time.time() * 1000)}_{seq}",
+                target_bot_id=bid,
+                content=f"{head} {sub} {rest}".strip(),
+                room_id=stream_id,
+                segment_id=segment_id,
+                sender_member_id=str(getattr(speaker, "get", lambda *_: "")("member_id") or ""),
+                sender_platform=str((speaker.get("platform") if hasattr(speaker, "get") else "") or DEFAULT_PLATFORM),
+                sender_account=str(speaker_account or "g1_narrator_system"),
+                sender_nickname="时光机",
+                group_id="", group_name="",
+                seq=seq, turn_id="", wave=0,
+            )
+            return 1
+
+        try:
+            queued = await ledger.run(_enqueue)
+            _log.info(
+                "[聊天室][改时间·公共] %s：已投 %s 给 Bot %s 执行 %s %s",
+                entry or "-", f"/mktl {sub}", bid[:12], sub, str(rest)[:40],
+            )
+            return {"ok": True, "mode": "cross", "bot_id": bid,
+                    "sub": sub, "queued": queued}
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[聊天室][改时间·公共] %s 跨 Bot 投递失败：%r", entry or "-", exc)
+            return {"ok": False, "error": str(exc)}
+
+    async def _apply_timeline_to_bot_set(
+        self,
+        bot_ids,
+        sub: str,
+        rest,
+        thread_id: str,
+        speaker,
+        speaker_account: str,
+        segment_id: str = "",
+        entry: str = "",
+        account: str = "g1_narrator",
+        hide_boundary: float = -1.0,
+        validate=None,
+        calibrate_story_ts: float = 0.0,
+        clock_only: bool = False,
+    ) -> Dict[str, Any]:
+        """★ 统一集合执行器：一段剧情时间里**所有要改的 Bot** 都从这里走。
+
+        用户 2026-12-12 拍板的架构："把待修改剧情时间的 Bot 整理成集合（放 bot_id），
+        for 循环集合，每次带 bot_id 跑一次改时间代码。"本函数就是这个 for 循环：
+
+          1. **去重保序**：同一个 bot_id 只执行一次（群聊当前房 ∪ 连坐房的场景）。
+          2. **统一预检（事务前半段）**：先用 ``validate`` 回调检查集合里每一只；
+             任何一只不合法 ⇒ **一只都不执行**，直接返回 ok=False。这样不存在
+             "只成功了一部分"。
+          3. **循环执行**：对每只 bot_id 调 ``_apply_timeline_for_bot``（唯一的改时间
+             公共函数：本进程直调真 _cmd_timeline / 别的进程投 /mktl）。
+
+        ⚠️ 事务边界（如实说明）：预检阶段可保证"要么全发起、要么都不发起"；
+           但跨进程投递**没有回执**，投出去后对方是否执行成功本进程无法保证。
+           这是跨进程通信的固有边界，不是本函数漏做。
+
+        参数：
+          - bot_ids: bot_id 集合（可含重复；内部去重保序）。
+          - sub/rest: 改时间命令；rest 可以是 str（所有 Bot 用同一命令），
+            也可以是 ``{bot_id: rest}``（每只 Bot 命令不同——如私聊里目标带剧情
+            正文、我方傀儡只同步纯时间）。
+          - validate: 可选 ``async (bot_id) -> None|str``；返回 None=通过，
+            字符串=拒绝原因。不传则只做"非空 + 是合法 Bot"的通用预检。
+        """
+        # ① 去重保序
+        uniq: List[str] = []
+        seen: set = set()
+        for raw in (bot_ids or []):
+            bid = str(raw or "")
+            if bid and bid not in seen:
+                seen.add(bid)
+                uniq.append(bid)
+        if not uniq:
+            return {"ok": True, "skipped": True, "reason": "集合为空",
+                    "bot_ids": [], "reports": []}
+
+        # ② 统一预检（事务：任一不合法，一个都不执行）
+        ledger = self._ledger()
+        pool = self._member_map() or {}
+        valid_bids = {
+            str(m.get("bot_id") or "")
+            for m in pool.values()
+            if str(m.get("kind") or "") == "bot" and str(m.get("bot_id") or "")
+        }
+        for bid in uniq:
+            # 通用预检：必须是账本里登记过的合法 Bot（傀儡 Bot 的 kind 也是 bot ⇒ 通过）
+            if bid not in valid_bids:
+                return {"ok": False, "error": f"集合里有无效 Bot：{bid[:12]}",
+                        "bot_ids": uniq, "aborted": True, "reports": []}
+            # 场景预检回调
+            if validate is not None:
+                err = await validate(bid)
+                if err:
+                    return {"ok": False, "error": str(err), "bot_ids": uniq,
+                            "aborted": True, "reports": []}
+        _ = ledger  # 预检已用账本；保留句柄以便后续扩展
+
+        # ③ 循环执行：每只 bot_id 带自己的命令跑一次公共函数
+        #    rest 为 dict 时，值可以是：
+        #      · 字符串           → 单条命令
+        #      · spec dict        → {"rest","sub","account","hide_boundary","stream_id"}
+        #      · list[spec|str]   → 该 Bot 要依次执行的多条命令（注入旁白可能 set+hi）
+        #    ——私聊里目标 Bot 带剧情正文+session_id、傀儡只同步纯时间+thread_id。
+        def _as_specs(value) -> List[Dict[str, Any]]:
+            if isinstance(value, (list, tuple)):
+                items = list(value)
+            else:
+                items = [value]
+            out: List[Dict[str, Any]] = []
+            for it in items:
+                if isinstance(it, dict):
+                    out.append({
+                        "rest": it.get("rest", ""),
+                        "sub": str(it.get("sub") or sub),
+                        "account": str(it.get("account") or account),
+                        "hide_boundary": float(it.get("hide_boundary", hide_boundary)),
+                        "stream_id": str(it.get("stream_id") or ""),
+                    })
+                else:
+                    out.append({
+                        "rest": "" if it is None else str(it),
+                        "sub": sub, "account": account,
+                        "hide_boundary": hide_boundary, "stream_id": "",
+                    })
+            return out
+
+        reports: List[Dict[str, Any]] = []
+        # ★ 2026-12-16 clock_only：剧情时间真相源是**一张共享时钟表**，Bot 说话时
+        #   _effective_timeline_state 读的就是它。纯时间对齐（弹窗）根本不需要逐个
+        #   set——那只会在跨进程时慢半拍、用对方 now 把 offset 写歪。这里直接跳过
+        #   set，只靠下面那步「一次写共享表」即可，两只严格相等、零时序问题。
+        if not clock_only:
+            for bid in uniq:
+                raw = rest.get(bid, "") if isinstance(rest, dict) else rest
+                bot_reports: List[Dict[str, Any]] = []
+                for spec in _as_specs(raw):
+                    rep = await self._apply_timeline_for_bot(
+                        bid, spec["sub"], spec["rest"], thread_id, speaker, speaker_account,
+                        segment_id, entry, account=spec["account"],
+                        hide_boundary=spec["hide_boundary"],
+                        stream_id_override=spec["stream_id"],
+                    )
+                    if not isinstance(rep, dict):
+                        rep = {"result": rep}
+                    bot_reports.append({"bot_id": bid, "rest": spec["rest"][:120], **rep})
+                reports.extend(bot_reports)
+        ok = all(bool(r.get("ok")) for r in reports) if reports else True
+
+        # ★ 2026-12-16 完美同步：各 Bot 各自 set 时用各自的 now 反推 offset，
+        #   只要某只卡了几秒/投递慢了几秒，offset 就不同 ⇒ 实时剧情时间出现亚秒~数秒
+        #   偏差，一致性校验会误锁窗口。这里在**所有执行完成后**，用同一个 now 把
+        #   参与集合的 Bot 共享时钟一次性校准到完全相同的 story_ts（offset 相同），
+        #   locked 状态保持现状（不擅自上锁/解锁）。这样无论各自 set 偏差多少，
+        #   最终两只读出的剧情时间严格相等，窗口判定 100% 通过。
+        calib_report: Optional[Dict[str, Any]] = None
+        calib_ts = float(calibrate_story_ts or 0.0)
+        if ok and calib_ts > 0 and len(uniq) >= 2:
+            try:
+                now_calib = time.time()
+                states = [await self._timeline_clock_state(bid) for bid in uniq]
+                locked_vals = {bool(s.get("locked")) for s in states}
+                use_locked = next(iter(locked_vals)) if len(locked_vals) == 1 else False
+                if ledger is None:
+                    ledger = self._ledger()
+                if ledger is not None:
+                    calib_report = await ledger.run(
+                        ledger.set_timeline_clock_group, uniq, use_locked,
+                        calib_ts, now_calib,
+                    )
+                    _log.info(
+                        "[聊天室][改时间·集合] %s：共享时钟已校准 %d 只到同一时刻 %.3f（locked=%s）",
+                        entry or "-", len(uniq), calib_ts, use_locked,
+                    )
+            except Exception as exc:  # noqa: BLE001
+                _log.warning("[聊天室][改时间·集合] %s 共享时钟校准失败：%r", entry or "-", exc)
+                calib_report = {"ok": False, "error": str(exc)}
+
+        _log.info(
+            "[聊天室][改时间·集合] %s：集合 %d 只（去重后）执行完，成功=%s",
+            entry or "-", len(uniq), ok,
+        )
+        return {"ok": ok, "bot_ids": uniq, "reports": reports,
+                "calibration": calib_report}
+
+    async def _private_pair_bot_ids(
+        self, peer_member_id: str, my_member_id: str,
+    ) -> Optional[List[str]]:
+        """私聊「两只 Bot」的守卫：都是 Bot、都没进群 ⇒ 返回两只 bot_id；否则 None。"""
+        if await self._data_source() != "real":
+            return None
+        pool = self._member_map() or {}
+        peer = pool.get(str(peer_member_id or "")) or {}
+        mine = pool.get(str(my_member_id or "")) or {}
+        if str(peer.get("kind") or "") != "bot":
+            return None
+        if str(mine.get("kind") or "") != "bot" or not mine.get("puppet"):
+            return None
+        peer_bid = str(peer.get("bot_id") or "")
+        my_bid = str(mine.get("bot_id") or "")
+        if not peer_bid or not my_bid or peer_bid == my_bid:
+            return None
+        if self._bot_in_any_group(str(peer_member_id or "")):
+            return None
+        if self._bot_in_any_group(str(my_member_id or "")):
+            return None
+        return [peer_bid, my_bid]
+
+    async def shell_private_timeline_consistent(
+        self, peer_member_id: str, my_member_id: str
+    ) -> Dict[str, Any]:
+        """私聊「俩 Bot 剧情时间是否一致」——前端据此禁用当前聊天流右侧窗口。
+
+        2026-12-12 用户拍板：私聊里「对方 Bot」×「我方角色」；
+          ① 我方是**纯角色**（无 bot_id）⇒ 不构成「俩 Bot」⇒ 放行（consistent=True）；
+          ② 我方是**傀儡 Bot**（有 bot_id）⇒ 比对两只 Bot 的实时剧情时刻，
+             秒级口径**照抄 _member_timeline_mismatch**（round(ts) + 锁状态），
+             不一致 ⇒ consistent=False ⇒ 前端禁用当前私聊流右侧窗口。
+
+        ⚠️ 用 ``_timeline_clock_state`` + ``_clock_story_now`` 实时算，
+           **不读 bot_timelines.json 档案快照**（档案滞后、实测差过 7 小时）。
+        ⚠️ 任一方拿不到 bot_id / 账本没开 ⇒ 放行（宁可不禁，也不误伤正常聊天）。
+        """
+        ok_pass = {"ok": True, "consistent": True, "compare": False}
+        if await self._data_source() != "real":
+            return ok_pass
+        ledger = self._ledger()
+        if ledger is None:
+            return ok_pass
+        pool = self._member_map() or {}
+        peer = pool.get(str(peer_member_id or "")) or {}
+        mine = pool.get(str(my_member_id or "")) or {}
+        # 只有「对方是 Bot」且「我方是傀儡 Bot」才比对；否则不构成俩 Bot。
+        if str(peer.get("kind") or "") != "bot" or not mine.get("puppet"):
+            return ok_pass
+        x_bid = str(peer.get("bot_id") or "")
+        y_bid = str(mine.get("bot_id") or "")
+        if not x_bid or not y_bid:
+            return ok_pass
+        now = time.time()
+        try:
+            x_state = await self._timeline_clock_state(x_bid)
+            y_state = await self._timeline_clock_state(y_bid)
+        except Exception as exc:  # noqa: BLE001
+            _log.debug("[聊天室][私聊时间一致性] 读时钟失败，放行：%r", exc)
+            return ok_pass
+        x_ts = self._clock_story_now(x_state, now)
+        y_ts = self._clock_story_now(y_state, now)
+        # ★ 2026-12-16：统一走 _clocks_aligned——与房间/时间锁/加人同口径。
+        #   源头已改为「当前线程一次写共享表」，两只严格相等，无需容差。
+        consistent = self._clocks_aligned([x_state, y_state], now)
+        return {
+            "ok": True,
+            "consistent": bool(consistent),
+            "compare": True,
+            "peer_story_ts": x_ts,
+            "my_story_ts": y_ts,
+            "peer_story_now": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(x_ts)),
+            "my_story_now": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(y_ts)),
+        }
 
     # ---- 群聊时间线的「业务绑定」与连坐（2026-12-04）------------------------
     # 用户拍板三条规则：
@@ -719,49 +1188,19 @@ class ChatroomService:
                     "skipped": True, "reason": "没有被扫的幕 ⇒ 不删记忆（静默感知即可）",
                 })
 
-        if dst_bid == my_bot_id or not my_bot_id:
-            # 目标就是当前进程：本地直调 set（固定键 ⇒ 该 Bot 全部流一起变）。
-            if not hasattr(plugin, "apply_timeline_direct"):
-                return {"ok": False, "error": "插件不支持剧情时间直调"}
-            try:
-                await plugin.apply_timeline_direct(
-                    "set", timestr, "align", "g1_narrator", hide_boundary
-                )
-            except Exception as exc:  # noqa: BLE001
-                return {"ok": False, "error": f"对齐执行失败：{exc!r}"}
-        else:
-            # 目标是另一个 Bot 进程：投递 /mktl set 给对方，由对方插件自己执行。
-            if ledger is None:
-                return {"ok": False, "error": "共享账本没开，无法跨 Bot 对齐"}
-            target_member = (self._member_map() or {}).get(str(target_member_id)) or {}
-            if str(target_member.get("kind") or "") != "bot" or not dst_bid:
-                return {"ok": False, "error": "目标 Bot 不可用"}
-
-            def _enqueue() -> int:
-                seq = ledger.next_delivery_seq()
-                ledger.enqueue_delivery(
-                    delivery_id=f"align_{int(time.time() * 1000)}_{seq}",
-                    target_bot_id=dst_bid,
-                    content=f"/mktl set {timestr}",
-                    room_id=f"align_{dst_bid[:12]}",
-                    segment_id="",
-                    # 系统身份投递：命令是 WebUI 对齐操作，不该伪装成目标 Bot 自己发言。
-                    sender_member_id="g1_narrator",
-                    sender_platform=str(target_member.get("platform") or DEFAULT_PLATFORM),
-                    sender_account="g1_narrator_system",
-                    sender_nickname="时光机对齐",
-                    group_id="",
-                    group_name="",
-                    seq=seq,
-                    turn_id="",
-                    wave=0,
-                )
-                return 1
-
-            try:
-                await ledger.run(_enqueue)
-            except Exception as exc:  # noqa: BLE001
-                return {"ok": False, "error": f"对齐投递失败：{exc!r}"}
+        # ★ 2026-12-12 统一架构：弹窗「同步剧情时间」也走统一集合执行器。
+        #   集合 = 源 + 目标两只 Bot（去重），都拨到同一时刻 story_ts ⇒ 私聊两只
+        #   剧情时间一致，右侧窗口不会被一致性校验锁死。源本来就在该时刻，重设
+        #   一次无副作用；置灰+删记忆只对目标（回退时）在上面按幕干完。
+        align_bids = list(dict.fromkeys([str(src_bid or ""), str(dst_bid or "")]))
+        align_bids = [b for b in align_bids if b]
+        align_report = await self._apply_timeline_to_bot_set(
+            align_bids, "set", timestr, "align", None, "g1_narrator_system",
+            entry="弹窗对齐", account="g1_narrator", hide_boundary=hide_boundary,
+            calibrate_story_ts=float(story_ts), clock_only=True,
+        )
+        if not align_report.get("ok"):
+            return {"ok": False, "error": align_report.get("error") or "对齐执行失败"}
 
         # ★ 幕为准：灰 + 忘都已在 _swept_for_bot 里按被扫幕干完
         #   （truncate_from 置灰 + 逐流删摘要，bot_id 指定目标 Bot）。
@@ -4765,11 +5204,44 @@ class ChatroomService:
                 "[聊天室] 私聊「回到此处」：目标 Bot 不是宿主，"
                 "跳过本进程时间档案写入（不让宿主时间污染对方 Bot）",
             )
+        # ★ 2026-12-12 统一架构：我方傀儡的静默回退走统一集合执行器（公共函数）。
+        #   目标 Bot 的回退保留在上面（_silent_timeline_back 带 boundary 计算，
+        #   不能丢）；这里只把我方傀儡这只加进集合，同一 sback 参数执行。
+        dual_report: Optional[Dict[str, Any]] = None
+        if stamp > 0 and new_story > 0:
+            pair_ids = await self._private_pair_bot_ids(
+                str(peer_member_id or ""), str(my_member_id or "")
+            )
+            if pair_ids:
+                other_bid = pair_ids[1]  # [peer_bid, my_bid]
+                dual_report = await self._apply_timeline_to_bot_set(
+                    [other_bid], "sback", {other_bid: f"{stamp:.3f} {new_story:.3f}"},
+                    thread_id, speaker, speaker_account, "", "抹除剧情·傀儡",
+                )
+                # ★ 2026-12-16 完美同步：目标 Bot 的回退在上面已单独干完，这里把
+                #   两只共享时钟用同一个 now 校准到完全相同的 new_story ⇒ 严格一致。
+                try:
+                    now_calib = time.time()
+                    cal_states = [
+                        await self._timeline_clock_state(b)
+                        for b in (target_bid, other_bid)
+                    ]
+                    lv = {bool(s.get("locked")) for s in cal_states}
+                    use_locked = next(iter(lv)) if len(lv) == 1 else False
+                    cal_ledger = self._ledger()
+                    if cal_ledger is not None:
+                        await cal_ledger.run(
+                            cal_ledger.set_timeline_clock_group,
+                            [target_bid, other_bid], use_locked, float(new_story), now_calib,
+                        )
+                except Exception as exc:  # noqa: BLE001
+                    _log.warning("[聊天室][抹除剧情] 双Bot时钟校准失败：%r", exc)
         return {
             "ok": True,
             "voided": int(count or 0),
             "mode": "real",
             "thread_id": thread_id,
+            "dual_puppet_sback": dual_report,
             "timeline": timeline,
             "memory": memory,
             # ★ P0-2 新增：路由报告（老字段一个没动，前端不受影响）
@@ -6372,30 +6844,9 @@ class ChatroomService:
             # worker 只领 pending ⇒ 标成 delivered 后不会重发种子；
             # 采集器的 pending_collect_targets 正好认 delivered。
             ledger.claim_delivery(seed_id, target_bot_id)
-            # ★ 2026-12-04 跨 Bot 指挥：目标不是当前进程 ⇒ 把内部命令投递进
-            #   对方私聊流，由对方的 worker 领单、对方插件执行（改自己的时间线、
-            #   自己开口）。这是旧版「投递 /mk 命令给目标 Bot」的原路，
-            #   唯一区别是命令前缀换成用户手敲不出来的 /mktl。
-            if cross_bot:
-                for cmd_text in mktl_texts:
-                    seq = ledger.next_delivery_seq()
-                    ledger.enqueue_delivery(
-                        delivery_id=f"{segment_id}_mktl{seq}",
-                        target_bot_id=target_bot_id,
-                        content=cmd_text,
-                        room_id=thread_id,
-                        segment_id=segment_id,
-                        sender_member_id=speaker_id,
-                        sender_platform=str(speaker.get("platform") or DEFAULT_PLATFORM),
-                        sender_account=speaker_account,
-                        sender_nickname=str(speaker.get("display_name") or ""),
-                        group_id="",
-                        group_name="",
-                        seq=seq,
-                        turn_id="",
-                        wave=0,
-                    )
-                return len(mktl_texts)
+            # ★ 2026-12-12 统一架构：跨 Bot 的改时间命令不再在这里手写投递，
+            #   改由下面的「集合执行器」与傀儡一起统一循环发出。本事务只负责
+            #   段 + 静默种子（采集门槛），两者不依赖 mktl 是否同事务。
             return 0
 
         try:
@@ -6440,32 +6891,23 @@ class ChatroomService:
             hide_boundary = hb_pv if hb_pv > 0 else 0.0
         elif delta_sec_pv > 0:
             hide_boundary = 0.0
+        # ★ 2026-12-12 统一架构：目标 Bot 的改时间命令不再就地直调 / 就地投递，
+        #   而是收集成 spec，和傀儡一起交给下面的集合执行器统一循环执行。
+        #   目标 Bot 的命令带剧情正文、走 session_id、g1_narrator_private（会开口）；
+        #   傀儡只同步纯时间、走 thread_id、g1_narrator（不开口）。
+        target_specs: List[Dict[str, Any]] = []
         if plugin is not None and hasattr(plugin, "apply_timeline_direct"):
             for cmd in command_texts:
                 sub, rest = self._split_mk_for_direct(cmd, keep_narrative=True)
                 if not sub:
                     continue
-                # ★ 2026-12-04 跨 Bot 指挥：改时间+开口已投递给对方插件执行，
-                #   本进程**不再本地直调**（否则当前 Bot 的时间线也被改、
-                #   又变成"开口的总是当前 Bot"）。当前 Bot 自己才走直调。
-                if not cross_bot:
-                    try:
-                        # 用 g1_narrator 前缀 hint：让插件 _apply/_cmd_hi 先即时投一条
-                        # 中性种子「（剧情时间已更新）」当 Planner 回复落点，再主动开口；
-                        # 种子用插件系统身份投递（不是「我的角色」），剧情只走 narrative。
-                        await plugin.apply_timeline_direct(
-                            sub, rest, session_id, "g1_narrator_private",
-                            hide_boundary if sub in ("back", "set") else -1.0,
-                            segment_id,
-                        )
-                    except Exception as exc:  # noqa: BLE001
-                        _log.warning("[聊天室] 私聊时光机直调改时间失败（%s）：%r", sub, exc)
-                        continue
-                else:
-                    _log.info(
-                        "[聊天室] 私聊时光机跨 Bot 指挥：%s 已投递给对方 Bot %s 执行",
-                        sub, target_bot_id[:12],
-                    )
+                target_specs.append({
+                    "sub": sub,
+                    "rest": rest,
+                    "account": "g1_narrator_private",
+                    "hide_boundary": hide_boundary if sub in ("back", "set") else -1.0,
+                    "stream_id": session_id,
+                })
                 # ★ 记忆层：add/set 写剧情设定（set 还撤回目标时刻后的旧摘要）；
                 #   back 的「灰 + 忘」已在 _swept_for_bot 干完。私聊的 rest 里
                 #   带剧情原文（keep_narrative=True），取出来写设定。
@@ -6501,6 +6943,36 @@ class ChatroomService:
                 story_ts=story_ts if cross_bot else 0.0,
                 allow_local_fallback=not cross_bot,
             )
+            # ★ 2026-12-12 统一架构：把「待改剧情时间的 Bot」整理成集合，
+            #   一次循环全部执行（改时间走同一个公共函数）。
+            #   · 集合长度 1 = 纯我的角色 + 对方一只 Bot（只改对方）
+            #   · 集合长度 2 = 我方傀儡 Bot + 对方正常 Bot（两只都改）
+            #   目标 Bot 的命令带剧情正文（会开口）；傀儡只同步纯时间（不开口）。
+            #   事务预检：任一只不在合法范围 ⇒ 一只都不执行。
+            if target_specs:
+                rest_by_bot: Dict[str, Any] = {target_bot_id: target_specs}
+                # 我方是傀儡 Bot 时，把它也算进集合（同一绝对时刻、纯时间）
+                pair_ids = await self._private_pair_bot_ids(peer_member_id, speaker_id)
+                my_bid = pair_ids[1] if pair_ids else ""
+                if my_bid and my_bid != target_bot_id:
+                    my_timestr = time.strftime(
+                        "%Y-%m-%d %H:%M:%S", time.localtime(float(new_story_pv))
+                    ) if delta_sec_pv > 0 and new_story_pv > 0 else ""
+                    if my_timestr:
+                        rest_by_bot[my_bid] = {
+                            "sub": "set", "rest": my_timestr,
+                            "account": "g1_narrator", "hide_boundary": -1.0,
+                            "stream_id": thread_id,
+                        }
+                set_result = await self._apply_timeline_to_bot_set(
+                    list(rest_by_bot.keys()), "", rest_by_bot,
+                    thread_id, speaker, speaker_account, segment_id, "注入旁白",
+                    calibrate_story_ts=float(new_story_pv) if my_bid else 0.0,
+                )
+                if not set_result.get("ok"):
+                    _log.warning("[聊天室] 注入旁白·集合改时间被拒：%s", set_result.get("error"))
+                else:
+                    memory_reports.append({"sub": "timeline_bot_set", **set_result})
         else:
             _log.warning("[聊天室] 插件无 apply_timeline_direct，私聊时光机时间变更未生效")
         return {
@@ -6615,7 +7087,8 @@ class ChatroomService:
         return sub, tail
 
     @staticmethod
-    def _skip_hi_command(has_line_inflight: bool, cmd_sub: str) -> bool:
+    def _skip_hi_command(has_line_inflight: bool, cmd_sub: str,
+                         time_only: bool = False) -> bool:
         """跨 Bot 时光机：这个命令要不要**不投**给目标 Bot。
 
         ★ 2026-12-06「同一幕只说一句」：本轮排阵已经给该 Bot 排了台词单
@@ -6624,8 +7097,14 @@ class ChatroomService:
         ⇒「自己回复自己」（实测 2026-12-06 18:52 雏田第一幕）。
         ⇒ 有台词单在途 ⇒ 不投 hi；
           改时间的 add/back/set **照投**（那是跨 Bot 时间同步，不该丢）。
+
+        ★ 2026-12-12 ``time_only``：禁言/傀儡 Bot 只同步时间、不许开口 ⇒
+          无条件跳过 hi，但 add/back/set 照投（进房间一律同步剧情时间）。
         """
-        return bool(has_line_inflight) and str(cmd_sub or "") == "hi"
+        sub = str(cmd_sub or "")
+        if time_only:
+            return sub not in ("set", "back", "add")
+        return bool(has_line_inflight) and sub == "hi"
 
     async def _real_submit_narrator(
         self,
@@ -6889,21 +7368,50 @@ class ChatroomService:
         #   当前 Bot 已由上面的 apply_timeline_direct 直调改过，不重复投。
         #   命令执行方会自己投中性种子当 reply_target，这里只投命令本体。
         # ⚠️ **禁言的 Bot 不许被时光机点名开口**（按**源房间**口径）。
+        # ★ 2026-12-12 修「傀儡/禁言 Bot 剧情时间脱节」：
+        #   原版把这两类 Bot 从 other_bots **整只剔除** —— 连 add/back/set
+        #   时间同步命令一起丢了 ⇒ 它们记忆写了设定、剧情时刻却停在原地，
+        #   与房间其他 Bot 脱节（而「回到此处」不过滤，两操作效果不一致）。
+        #   正确做法（用户铁律：进房间的 Bot 一律同步时间）：
+        #     · 开口（hi）：照旧禁止 —— 发言权归用户/禁言。
+        #     · 时间（set/back/add）：**必须照投** —— 与房间其他 Bot 对齐。
+        #   所以这里不丢弃、只把它们挪进 time_only_bots，投递循环里
+        #   用 _skip_hi_command 的 mute 判据只拦 hi、放行时间命令。
         muted_src = await self._muted_member_ids(str(room.get("room_id") or ""))
-        if muted_src:
-            other_bots = [
-                bot for bot in (other_bots or [])
-                if str(bot.get("member_id") or "") not in muted_src
-            ]
-        # ★ 2026-12-12「傀儡 Bot」：**永远禁言** —— 她的发言权归用户，
-        #    时光机也不许点名让她开口。
         puppet_src = await self._puppet_member_ids()
-        if puppet_src:
-            other_bots = [
-                bot for bot in (other_bots or [])
-                if str(bot.get("member_id") or "") not in puppet_src
-            ]
-        if other_bots and mktl_texts:
+        no_speak_mids = set(muted_src or set()) | set(puppet_src or set())
+        time_only_bots: List[Dict[str, Any]] = []
+        if no_speak_mids:
+            kept = []
+            for bot in (other_bots or []):
+                if str(bot.get("member_id") or "") in no_speak_mids:
+                    time_only_bots.append(bot)
+                else:
+                    kept.append(bot)
+            other_bots = kept
+            if time_only_bots:
+                _log.info(
+                    "[聊天室] 群聊时光机：%d 个禁言/傀儡 Bot 只同步剧情时间、不点名开口",
+                    len(time_only_bots),
+                )
+        if (other_bots or time_only_bots) and mktl_texts:
+            # ★ 2026-12-12：禁言/傀儡 Bot 也进投递循环，但只收时间命令、不收 hi。
+            time_only_bids = {
+                str(b.get("bot_id") or "") for b in time_only_bots
+                if str(b.get("bot_id") or "")
+            }
+            # ★ 2026-12-12 统一集合口径：当前房所有 Bot（含傀儡/禁言）构造成一个
+            #   **去重**的 bot 集合再投递。傀儡 Bot 的 kind 仍是 bot ⇒ 本就在集合里，
+            #   绝不因为它「能当我的角色发言」就从改时间集合里剔除。
+            _cross_seen: set = set()
+            cross_targets: List[Dict[str, Any]] = []
+            for bot in list(other_bots or []) + list(time_only_bots or []):
+                bid = str(bot.get("bot_id") or "")
+                if bid and bid in _cross_seen:
+                    continue
+                if bid:
+                    _cross_seen.add(bid)
+                cross_targets.append(bot)
             # ★ 2026-12-06「同一幕只说一句」（实测 bug 修复）：
             #   群聊时光机同一幕里，本 Bot 的台词单（排阵产出，turn_id 非空）
             #   已经让她在正常轮里接话；跨 Bot 的 "hi" 命令又触发一次主动开口
@@ -6938,10 +7446,13 @@ class ChatroomService:
 
             def _do_cross() -> int:
                 seq = ledger.next_delivery_seq()
-                for bot in other_bots:
+                for bot in cross_targets:
                     bid = str(bot.get("bot_id") or "")
                     for idx, cmd_text in enumerate(mktl_texts):
-                        if self._skip_hi_command(bid in skip_hi_bots, cmd_subs[idx]):
+                        if self._skip_hi_command(
+                            bid in skip_hi_bots, cmd_subs[idx],
+                            time_only=(bid in time_only_bids),
+                        ):
                             continue
                         ledger.enqueue_delivery(
                             delivery_id=f"{segment_id}_xmktl{seq}",

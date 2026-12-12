@@ -349,6 +349,14 @@ class ChatroomApiMixin:
     async def shell_bot_timeline_status(self) -> Dict[str, Any]:
         return await self._svc_call("shell_bot_timeline_status", )
 
+    @API("shell_private_timeline_consistent", description="私聊俩Bot剧情时间是否一致（秒级，禁用右侧窗用）", version="1")
+    async def shell_private_timeline_consistent(
+        self, peer_member_id: str = "", my_member_id: str = ""
+    ) -> Dict[str, Any]:
+        return await self._svc_call(
+            "shell_private_timeline_consistent", peer_member_id, my_member_id
+        )
+
     @API(
         "shell_bot_timeline_align",
         description="把源 Bot 的剧情时间线对齐到目标 Bot",

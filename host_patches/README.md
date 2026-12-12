@@ -62,7 +62,6 @@ python verify_patches.py
 | # | 撤销动作 | 代价 |
 |---|---|---|
 | 5 | 按 `patches\补丁5-跨流记忆剧情事实写回.md` 逐段反向替换后重启。★ **附项 8（2026-12-10，回复模板「不要输出括号」禁令解除，角色扮演专属）走的是 WebUI「Prompt 管理」用户覆盖、不是 site-packages 补丁** ⇒ 单独回滚 = 在 Prompt 管理页把 5 个模板「恢复默认」或删 `data\custom_prompts\zh-CN\` 下对应覆盖与 `.versions\`，**不需停机** | 跨流记忆再次失效（附项 8 单独回滚时：动作/环境圆括号重新开始偶发丢失、被 TTS 当台词念） |
-| 8 | 停宿主 → 用 `backups\2026-12-12-patch8-before\mentions.py.orig` 还原 `src\maisaka\scenes\private\mentions.py`（sha256 `4d407ffa…024fb1870e`）→ 重启 | 傀儡私聊又会被含她名字的回投强制触发 Planner、白烧 token（功能仍正确，只是浪费） |
 
 ### 详情文档
 

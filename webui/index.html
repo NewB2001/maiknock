@@ -3391,6 +3391,10 @@
     //   thinking ⇒ 复用「停止本轮」按钮（语义=停止替我想）+ 冻结操作区；
     //   ready    ⇒ 回复已回填输入框、发送已解锁、按钮文案「再想想」。
     suggestState: {},
+    // 2026-12-12 私聊「俩Bot剧情时间一致性」缓存（按聊天流 key = peer::role）：
+    //   { consistent: bool, compare: bool, at: ts }；compare=false 表示不构成俩Bot（放行）。
+    //   切行/切角色/8s轮询时刷新；不一致 ⇒ 禁用当前私聊流右侧窗口。
+    privateTimeConsistency: {},
     timeline: {},
     roomHasChat: {},   // 2026-12-11：房间是否有聊天记录（决定「导出」按钮显隐）
     privateThreads: [],
@@ -3795,6 +3799,36 @@
     var bots = botMembers();
     return bots.length > 0 && bots.some(function (m) { return !botAvailable(m.status); });
   }
+  // ── 2026-12-12 私聊「俩Bot剧情时间一致性」───────────────────────────
+  // 当前私聊对 = 对方 Bot X（currentPeerId）× 我方角色 Y（privateSpeaker）。
+  // Y 是傀儡 Bot 时才比对 X/Y 的剧情时间（秒级 round，后端口径）；
+  // 不一致 ⇒ 禁用当前聊天流的右侧窗口，强制先去对齐剧情时间。
+  function privatePairKey() {
+    return String(state.currentPeerId || "") + "::" + String(state.privateSpeaker || "");
+  }
+  function privateTimeConsistent() {
+    // 没数据（还没拉取 / 拉取失败）⇒ 放行，绝不误禁。
+    var c = state.privateTimeConsistency[privatePairKey()];
+    return !c || c.consistent !== false;
+  }
+  async function refreshPrivateTimeConsistency() {
+    var peer = String(state.currentPeerId || "");
+    var mine = String(state.privateSpeaker || "");
+    if (!peer || !mine) { return; }
+    try {
+      var data = await enqueueQuery("private_timeline_consistent", {
+        peer_member_id: peer, my_member_id: mine
+      });
+      state.privateTimeConsistency[privatePairKey()] = {
+        consistent: !!(data && data.consistent),
+        compare: !!(data && data.compare),
+        at: Date.now()
+      };
+      updateWindowDisabled();
+    } catch (error) {
+      // 拉取失败 ⇒ 不清旧值、不禁用（宁可放行也不误伤）。
+    }
+  }
   // 私聊可用性（2026-12-03）：同时要有「我的角色」和至少一个状态可用的私聊对象。
   // 受管 Bot 全部禁用 ⇒ 视同没有私聊对象（用户拍板）。
   function hasUsablePrivatePeer() {
@@ -3842,10 +3876,14 @@
       groupBlocked: !hasRoom || noStageRole || noGroupBot,
       noStageRole: noStageRole,
       noGroupBot: noGroupBot,
-      privateUnavailable: noPrivatePair || isPeerUnavailable(state.currentPeerId),
+      // 2026-12-12：俩Bot剧情时间不一致 ⇒ 禁用当前私聊流右侧窗口
+      privateUnavailable: noPrivatePair || isPeerUnavailable(state.currentPeerId)
+        || !privateTimeConsistent(),
       noPrivatePair: noPrivatePair,
       privateComposerDisabled: noPeer || noRole,
-      privateComposerTitle: noRole ? "先在左边「我的角色」里选择一个角色。" : "",
+      privateComposerTitle: !privateTimeConsistent()
+        ? "私聊双方 Bot 的剧情时间不一致，请先在「同步剧情时间」对齐后再聊。"
+        : (noRole ? "先在左边「我的角色」里选择一个角色。" : ""),
       composerSingleRole: composerSimpleStyle()
     };
   }
@@ -4167,6 +4205,7 @@
     }
     loadPrivateDraft();      // 再取「新对方 × 当前角色」这一对的草稿
     syncTimeMachineLock();   // 2026-12-08：切换对象后立刻重算时间组件锁定态
+    refreshPrivateTimeConsistency();  // 2026-12-12：切对象后重算俩Bot剧情时间一致性
     updateBotEditSync();
     // 分隔符的日期跟「时光机」同口径（2026-12-01）：换成新的一对就换时间线
     ensureStoryOffset("private", true, true);
@@ -6739,6 +6778,7 @@
       loadPrivateDraft();      // 再取新角色这一对的草稿
       // 分隔符的日期跟「时光机」同口径（2026-12-01）：换角色 = 换一条私聊时间线
       ensureStoryOffset("private", true, true);
+      refreshPrivateTimeConsistency();  // 2026-12-12：切角色后重算俩Bot剧情时间一致性
       renderMyRoles();
       renderPrivatePeers();
       renderPrivate();
@@ -12108,6 +12148,12 @@
           }
         }
       } catch (error) { /* 私聊线程 */ }
+      // 2026-12-12：私聊视图下低频重算「俩Bot剧情时间一致性」（对方/我方可能异步改了时间）。
+      try {
+        if (isPrivateView() && state.currentPeerId && state.privateSpeaker) {
+          await refreshPrivateTimeConsistency();
+        }
+      } catch (error) { /* 一致性检查失败不影响其他轮询 */ }
     } finally {
       backgroundRefreshBusy = false;
     }
@@ -12333,17 +12379,26 @@
       var params = { peer_member_id: memberId };
       if (state.privateSpeaker) { params.my_member_id = state.privateSpeaker; }
       var nowData = await enqueueQuery("story_now", params);
+      // ★ 2026-12-16：当前Bot时间显示改为跟下拉用**同一批数据**（bot_timeline_status
+      //   的 bots，同一个 now 算出来的 story_ts），再用同一个 botStoryStamp 格式化。
+      //   旧的 nowData.story_now 是**另一次请求、另一个 now**，经秒截断后会跟下拉
+      //   差 1 秒（用户实测弹窗里两处时间永远差一点）。锁状态仍读 nowData。
+      var selfEntry = bots.find(function (b) { return b.member_id === memberId; });
+      var selfStamp = selfEntry ? botStoryStamp(selfEntry.story_ts) : "";
       $("bot-edit-current").textContent = "当前Bot的剧情时间线："
-        + ((nowData && nowData.story_now) ? nowData.story_now : "（读不到）");
+        + (selfStamp || ((nowData && nowData.story_now) ? nowData.story_now : "（读不到）"));
       applyPrivateClockStatus(nowData);
-      // 可用 Bot：排除禁用 + 排除自己 + 必须有剧情时间档案
-      // 2026-12-12：再排掉「剧情时间线跟当前 Bot 完全相同」的项（时间戳相同即视为重复，
-      // 同步过去没有任何意义）；不显示占位项，没选项就禁用下拉并留空白。
-      var currentStamp = (nowData && nowData.story_now) || "";
+      // 可用 Bot：排除禁用 + 排除自己 + 必须有剧情时间档案 + 排除时间已相同的。
+      // ★ 2026-12-16：恢复「排除跟当前 Bot 时间相同」过滤。与旧版不同——现在
+      //   当前 Bot 和每个候选项的 story_ts 都来自**同一批 bots、同一个 now**（selfEntry
+      //   也从 bots 取），不再拿档案快照和实时 story_now 两个口径比，所以不会闪进闪出。
+      //   秒级 round 比较，与后端 _clocks_aligned 口径一致。
+      var selfTs = selfEntry ? Number(selfEntry.story_ts) : 0;
       var available = bots.filter(function (b) {
         if (b.member_id === memberId) { return false; }
         if (!Number(b.story_ts)) { return false; }
-        if (currentStamp && botStoryStamp(b.story_ts) === currentStamp) { return false; }
+        // 时间已和当前 Bot 一致（秒级）⇒ 无需对齐，不列为参照
+        if (selfTs && Math.round(Number(b.story_ts)) === Math.round(selfTs)) { return false; }
         var managed = (state.managedBots || []).find(function (m) {
           return m.peer_member_id === b.member_id;
         });
@@ -14209,6 +14264,8 @@
       if (state.currentRoomId) { loadRoomTimeline(state.currentRoomId); }
       // 私聊线程也懒加载（bootstrap 不带）
       loadPrivateThreads();
+      // 2026-12-12：首屏也算一次俩Bot剧情时间一致性（决定私聊右侧窗是否禁用）
+      refreshPrivateTimeConsistency();
       // 轮询上游错误 + 当前房间时间线（每 8 秒一次）。
       // ⚠️ 时间线常驻刷新（2026-11-27 ㊱）：等待窗口内由 pollRealBeat 每 2s 拉；
       //    收尾后改由这里低频兜底 —— 宿主思考可以远超 600s，collector 30 分钟
