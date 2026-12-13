@@ -1726,6 +1726,20 @@
     font-size: 12px;
     font-weight: 400 !important;
   }
+  /* 2026-12-13：等待中时这颗按钮必须真禁用 —— 不响应 hover/点击，也不再变绿框。 */
+  .script-row-top .script-suggest:disabled,
+  .script-row-top .script-suggest:disabled:hover {
+    opacity: .45 !important;
+    cursor: not-allowed !important;
+    border-color: var(--border) !important;
+    background: var(--soft) !important;
+    pointer-events: none;
+  }
+  /* 同一条消息的「台词框 / 角色下拉 / 双击大文本框入口」一并锁住。 */
+  .script-row.is-suggest-locked .script-row-top > *:not(.script-suggest) {
+    opacity: .55 !important;
+    pointer-events: none;
+  }
   /* 2026-12-08：宿主把 select 包成 .wx-select.script-speaker，真正可见的圆角在
      .wx-select-trigger 上（不是 select 本身）——这里必须针对 wrapper 去掉圆角，
      并去掉右边框，才能跟输入框贴成连体人。 */
@@ -1744,6 +1758,21 @@
   .script-row-actions { display: flex; align-items: center; gap: 4px; padding-top: 5px; }
   /* 2026-12-08：删除按钮推到按钮行最右（选择图片/上移/下移留在左边） */
   .script-row-actions .icon-btn.is-danger { margin-left: auto; }
+  /* 2026-12-13：替我想的等待中挂在「当前消息标签」内部，不占聊天窗顶部 turnstate。
+     turnstate 是「发送消息」才带出的等待条；想话阶段只在自己这一行显示。 */
+  .script-row .suggest-wait, .composer-foot .suggest-wait {
+    display: inline-flex;
+    align-items: center;
+    white-space: nowrap;
+    font-size: 11px;
+    line-height: 1;
+    /* 2026-12-13 用户指定色：消息标签里的等待条固定绿字深底。 */
+    color: #0DA869 !important;
+    padding: 3px 6px;
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    background: #252525 !important;
+  }
 
   .script-row .icon-btn { padding: 3px 2px; font-size: 11px; line-height: 1; white-space: nowrap; }
   /* 2026-12-07：台词行「上移/下移/删除」改成行内文字按钮（跟群员窗口 Bot 行按钮同款，
@@ -1908,6 +1937,9 @@
   #composer.is-single-role #speaker-checks-wrap { order: 2; margin-left: auto; }
   /* 单人说话不需要「添加消息」 */
   #composer.is-single-role #add-line { display: none !important; }
+  /* 2026-12-13 用户定案：标签式每个 .script-row 都有自己的「替我想」，
+     底部操作区不许再出现一个总共的「替我想」。只有单角色输入框式才显示底部按钮。 */
+  #composer:not(.is-single-role) #suggest-beat { display: none !important; }
 
   /* ── 用户发图（2026-11-29）────────────────────────────────
      按钮贴「消息编辑」窗口右下（composer-foot 右端）；图标=lucide
@@ -3433,6 +3465,8 @@
     roomTurns: {},
     // ★ 2026-12-13：群聊「替我想」虚拟轮按房间存 —— 房间A/B可同时想，各自窗口独立显示。
     suggestGroupTurns: {},
+    // ★ 2026-12-13：群聊「替我想」当前操作的行（{roomId,index,memberId}）——行=一条聊天流
+    activeSuggestRow: null,
     // ⚠️ 异常/超时后的「持续锁定」（2026-11-28 用户拍板）：
     //    意外中断（Bot 缺人/上游错误）⇒ 提示点「回到此处」重试；
     //    超时（思考慢）⇒ 提示仍是「等待中」，让用户自己查聊天流/日志。
@@ -4702,6 +4736,8 @@
   // 台词双击弹窗（2026-12-05）：复用导出弹窗的遮罩 + 深色卡片。
   // 只留「<角色>的台词」标题 + 一个可编辑 textarea，输入实时同步回本行输入框。
   function showLineEditor(input, row) {
+    // 2026-12-13：替我想等待中，这一行的台词框和大文本框业务语义相同 ⇒ 一起锁。
+    if (input && input.closest && input.closest(".script-row.is-suggest-locked")) { return; }
     var select = input.parentNode ? input.parentNode.querySelector("select.script-speaker") : null;
     var speaker = "未指派";
     if (select && select.selectedIndex > 0) { speaker = select.options[select.selectedIndex].textContent; }
@@ -4720,6 +4756,8 @@
     var area = document.createElement("textarea");
     area.className = "line-editor-text";
     area.value = row.text || "";
+    area.__suggestRow = row;              // 2026-12-13：想话完成要同步回填这个大文本框
+    state.lineEditorArea = area;
     area.oninput = function () {
       row.text = area.value;
       input.value = area.value;
@@ -4737,6 +4775,7 @@
 
     function closeEditor() {
       if (overlay.parentNode) { overlay.parentNode.removeChild(overlay); }
+      if (state.lineEditorArea === area) { state.lineEditorArea = null; }
       document.removeEventListener("keydown", onEditorKey);
     }
     function onEditorKey(event) { if (event.key === "Escape") { closeEditor(); } }
@@ -5929,6 +5968,8 @@
     renderRowsInto($("script-rows"), state.scriptRows, myRoleMembers(currentRoom()));
     cacheScriptRowDom();
     syncComposerHeightForRows();
+    // 标签式行重绘后，把「替我想」的等待条补回它自己那一行（不画到顶部）。
+    if (typeof renderSuggestWaitBadge === "function") { renderSuggestWaitBadge(); }
   }
 
   // ★ 2026-12-11：标签式消息窗 = 两挡高度 + 6 个封顶（分水岭=一行3个）。
@@ -6297,6 +6338,7 @@
   function scriptRowEl(row, index, roles, list, imgBase) {
     var el = document.createElement("div");
     el.className = "script-row" + (row.member_id ? "" : " is-unassigned");
+    el.dataset.suggestIndex = String(index);   // 群聊替我想行级 key（.script-row div = 一条流）
 
     // 2026-12-07：角色 + 台词包一层 .script-row-top（flex 3:7，不再用 grid 跨列）
     var top = document.createElement("div");
@@ -6353,7 +6395,9 @@
       rowSuggest.className = "maibot-button script-suggest";
       rowSuggest.textContent = "替我想";
       rowSuggest.title = "让这个傀儡 Bot 替我想一句台词";
-      rowSuggest.onclick = function () { suggestThink(); };   // 2026-12-12 接骨架
+      rowSuggest.onclick = function () {
+        suggestThink({ rowIndex: index, memberId: row.member_id, btn: rowSuggest, rowEl: el });
+      };
       top.appendChild(rowSuggest);
     }
 
@@ -6618,6 +6662,11 @@
     if (suggestIsPrivate()) {
       return "private:" + String(state.currentPeerId || "") + "::" + String(state.privateSpeaker || "");
     }
+    // 群聊：按台词行（.script-row）隔离——每行一条聊天流
+    var ar = state.activeSuggestRow;
+    if (ar && String(ar.roomId) === String(state.currentRoomId || "")) {
+      return "row:" + String(ar.roomId) + "::" + String(ar.index);
+    }
     return "room:" + String(state.currentRoomId || "");
   }
   function suggestSlot() {
@@ -6645,8 +6694,64 @@
 
   // 当前房间的群聊 suggest 虚拟轮（按房间存，供显示/计时/判据认领）。
   function groupSuggestTurnHere() {
-    var rid = String(state.currentRoomId || "");
-    return rid ? (state.suggestGroupTurns[rid] || null) : null;
+    return state.suggestGroupTurns[suggestKey()] || null;
+  }
+
+  // ── 替我想的「等待中」只画在消息窗口内部 ────────────────────────
+  // 2026-12-13 用户定案：顶部 turnstate 是「发送消息」专属；替我想的等待
+  // 必须形容当前那一条消息（群聊标签式 = 当前 .script-row），不许顶到聊天窗。
+  function suggestWaitTurnHere() {
+    if (suggestIsPrivate()) {
+      var ps = currentPrivatePair();
+      return (ps && ps.turn && ps.turn.suggest) ? ps.turn : null;
+    }
+    var t = groupSuggestTurnHere();
+    return (t && t.suggest) ? t : null;
+  }
+  function suggestWaitSeconds(turn) {
+    return ((Date.now() - turn.started_at) * state.speed / 1000).toFixed(1) + "s";
+  }
+  function removeSuggestWaitBadges() {
+    var old = document.querySelectorAll(".suggest-wait");
+    for (var i = 0; i < old.length; i += 1) { old[i].remove(); }
+  }
+  function suggestWaitHost() {
+    if (suggestIsPrivate()) {
+      var pf = document.querySelector("#composer-private .composer-foot");
+      return pf || null;
+    }
+    var composer = $("composer");
+    if (!composer) { return null; }
+    // 标签式（多角色）：挂在活动 .script-row 自己的按钮行里。
+    if (!composer.classList.contains("is-single-role")) {
+      var ar = state.activeSuggestRow;
+      if (ar && String(ar.roomId) === String(state.currentRoomId || "")) {
+        var rowEl = document.querySelector(
+          '#script-rows .script-row[data-suggest-index="' + ar.index + '"]');
+        var actions = rowEl && rowEl.querySelector(".script-row-actions");
+        if (actions) { return actions; }
+      }
+    }
+    // 输入框式（单角色）：挂在 composer-foot 里、紧挨「替我想」。
+    return composer.querySelector(".composer-foot");
+  }
+  function renderSuggestWaitBadge() {
+    removeSuggestWaitBadges();
+    var turn = suggestWaitTurnHere();
+    var host = suggestWaitHost();
+    if (!turn || !host) { return; }
+    var badge = document.createElement("span");
+    badge.className = "suggest-wait";
+    badge.dataset.suggestWait = "1";
+    badge.textContent = "等待中 " + suggestWaitSeconds(turn);
+    host.insertBefore(badge, host.firstChild);
+  }
+  function updateSuggestWaitBadge() {
+    var turn = suggestWaitTurnHere();
+    var badge = document.querySelector(".suggest-wait");
+    if (!turn) { if (badge) { badge.remove(); } return; }
+    if (!badge) { renderSuggestWaitBadge(); return; }
+    badge.textContent = "等待中 " + suggestWaitSeconds(turn);
   }
 
   // ── 替我想：复用「发送消息」的 turn 机制 ────────────────────────
@@ -6663,20 +6768,22 @@
         started_at: Date.now(),
         suggest: true
       };
-      renderPrivateTurnState();
+      // 私聊：等待中画在消息窗内部，不再顶到 private-turnstate。
+      renderSuggestWaitBadge();
       startPrivateElapsedTimer();
       syncStopPrivateTurnButton();
     } else {
-      // 按房间存：房间A/B的「替我想」互不覆盖，各自消息窗口独立显示等待。
-      var _rid = String(state.currentRoomId || "");
-      state.suggestGroupTurns[_rid] = {
+      // 按行存（key=suggestKey，行级）：房间A/B、行1/行2互不覆盖。
+      var _key = suggestKey();
+      state.suggestGroupTurns[_key] = {
         room_id: state.currentRoomId,
         turn_id: "__suggest__",
         started_at: Date.now(),
         suggest: true
       };
-      renderTurnState();
-      // 计时器驱动「已等待」跳秒；updateElapsed 已改为认当前房间的 suggest 轮。
+      // 标签式画在自己那一行；输入框式画在 composer-foot。绝不动顶部 turnstate。
+      renderSuggestWaitBadge();
+      // 计时器驱动行内「等待中」跳秒。
       if (state.elapsedTimer) { clearInterval(state.elapsedTimer); }
       state.elapsedTimer = setInterval(updateElapsed, 250);
       syncStopTurnButton();
@@ -6690,17 +6797,18 @@
         ps.turn = null;
         if (!anyPrivateTurnRunning()) { stopPrivateElapsedTimer(); }
       }
+      renderSuggestWaitBadge();
       renderPrivateTurnState();
       syncStopPrivateTurnButton();
     } else {
-      var _rid = String(state.currentRoomId || "");
-      if (_rid) { delete state.suggestGroupTurns[_rid]; }
+      delete state.suggestGroupTurns[suggestKey()];
       // 仅当没有任何房间的 suggest 轮、也没有真实接话轮时才停计时器
       //（别的房间还在想 ⇒ 计时器要继续给它跳秒）。
       var _anySuggest = Object.keys(state.suggestGroupTurns).length > 0;
       if (!_anySuggest && !state.turn && state.elapsedTimer) {
         clearInterval(state.elapsedTimer); state.elapsedTimer = null;
       }
+      renderSuggestWaitBadge();
       renderTurnState();
       syncStopTurnButton();
     }
@@ -6725,34 +6833,36 @@
     privRole = privRole || memberById(state.privateSpeaker) || {};
     var privIsPuppet = !!(privRole.puppet || privRole.bot_id);
     // 群聊按钮：当前房间是否在等 + 房间我的角色里是否有傀儡。
-    var grpWaiting = turnBelongsHere(state.turn) || !!(state.currentRoomId && state.roomTurns[state.currentRoomId])
-      || !!groupSuggestTurnHere();
+    // 替我想不收底栏按钮、不冻结任何窗口 ⇒ grpWaiting 只认真实接话轮
+    var grpWaiting = turnBelongsHere(state.turn) || !!(state.currentRoomId && state.roomTurns[state.currentRoomId]);
     var grpIsPuppet = false;
     for (var _gi = 0; _gi < myRoleMembers(currentRoom()).length; _gi += 1) {
       var _gm = myRoleMembers(currentRoom())[_gi];
       if (_gm && (_gm.puppet || _gm.bot_id)) { grpIsPuppet = true; break; }
     }
     var beat = $("suggest-beat");
-    if (beat) { beat.hidden = grpWaiting || !grpIsPuppet; beat.disabled = false; }
+    // 标签式（多角色）每行已有自己的「替我想」⇒ 底部那个永远不出现。
+    // 只有单角色输入框式才需要底部按钮。
+    var composerEl = $("composer");
+    var tagStyle = !!composerEl && !composerEl.classList.contains("is-single-role");
+    if (beat) { beat.hidden = tagStyle || grpWaiting || !grpIsPuppet; beat.disabled = false; }
     var priv = $("suggest-private");
     if (priv) { priv.hidden = privWaiting || !privIsPuppet; priv.disabled = false; }
-    Array.prototype.forEach.call(document.querySelectorAll(".script-suggest"), function (btn) {
-      // 定案 5/9：标签式永远常显；在途接话或替我想执行中只置灰禁用，不隐藏。
-      btn.hidden = false;
-      btn.disabled = busy || thinking;
-    });
-    Array.prototype.forEach.call(document.querySelectorAll(".script-give-up"), function (btn) {
-      btn.hidden = busy || !thinking;
-      var row = btn.closest(".script-row");
-      var del = row && row.querySelector(".script-row-delete");
-      if (del) { del.hidden = !busy && thinking; }
-    });
+    // 行内按钮状态（文案/禁用/放弃想↔删除）已由 syncSuggestUi 按活动行精确管理，
+    // 这里不再统一刷——否则会把别的行也禁用/显示放弃想（2026-12-13 修复）。
   }
 
   // 当前流的输入框（思考结束把回复全量覆盖进去）
   function suggestInput() {
-    return suggestIsPrivate()
-      ? $("private-text") : $("group-simple-text") || null;
+    if (suggestIsPrivate()) { return $("private-text"); }
+    // 群聊行级：回填到发起那一行的 .script-text
+    var ar = state.activeSuggestRow;
+    if (ar && String(ar.roomId) === String(state.currentRoomId || "")) {
+      var el = document.querySelector(
+        '#script-rows .script-row[data-suggest-index="' + ar.index + '"] .script-text');
+      if (el) { return el; }
+    }
+    return $("group-simple-text") || null;
   }
 
   // 三个「替我想」按钮（台词行 + 群聊底栏 + 私聊底栏）
@@ -6766,7 +6876,17 @@
   }
 
   // ── 点击「替我想」/「再想想」的入口 ──────────────────────────────
-  async function suggestThink() {
+  async function suggestThink(ctx) {
+    ctx = ctx || {};
+    // ★ 2026-12-13 窜台根因：群聊视图下 currentPeerId 仍残留着上一次私聊对象。
+    //   这里一次性定死 scope，后续所有 payload 只认它；绝不按 peerId 反推私聊。
+    var privateMode = suggestIsPrivate();
+    // 群聊行按钮：先认领本行 ⇒ suggestKey/suggestSlot 都按这一行走
+    if (!privateMode && ctx.rowIndex !== undefined && ctx.memberId !== undefined) {
+      state.activeSuggestRow = {
+        roomId: state.currentRoomId, index: ctx.rowIndex, memberId: ctx.memberId
+      };
+    }
     var slot = suggestSlot();
     // ready 态再点 = 「再想想」⇒ 重新生成一次（同一条流、覆盖旧结果）
     var token = ++slot.token;
@@ -6778,9 +6898,12 @@
       var box0 = suggestInput();
       var reply = await callPuppetThink({
         key: suggestKey(),
-        roomId: state.currentRoomId || "",
-        peerId: state.currentPeerId || "",
-        myRoleId: state.privateSpeaker || "",
+        scope: privateMode ? "private" : "room",
+        roomId: privateMode ? "" : String(state.currentRoomId || ""),
+        peerId: privateMode ? String(state.currentPeerId || "") : "",
+        myRoleId: (!privateMode && state.activeSuggestRow)
+          ? String(state.activeSuggestRow.memberId || "")
+          : String(state.privateSpeaker || ""),
         intent: box0 ? String(box0.value || "") : "",
         segmentId: "",
         slot: slot,
@@ -6788,8 +6911,21 @@
       });
       if (token !== slot.token) { return; }   // 已被「停止替我想」取消 ⇒ 丢弃这次结果
       slot.phase = "ready";
+      var text = String(reply || "");
       var box = suggestInput();
-      if (box) { box.value = String(reply || ""); }   // ② 全量覆盖输入框
+      if (box) {
+        box.value = text;
+        // ★ 必须触发 input：台词行的 row.text / 私聊草稿都挂在 oninput 上。
+        //   只改 DOM value 会让「双击大文本框」仍显示旧台词（2026-12-13 实机复现）。
+        if (typeof Event === "function") { box.dispatchEvent(new Event("input", { bubbles: true })); }
+        else if (box.oninput) { box.oninput(); }
+      }
+      // 若用户已经开着「双击大文本框」，同一个业务语义的输入框也同步回填。
+      var arRow = (!privateMode && state.activeSuggestRow)
+        ? state.scriptRows[state.activeSuggestRow.index] : null;
+      if (state.lineEditorArea && arRow && state.lineEditorArea.__suggestRow === arRow) {
+        state.lineEditorArea.value = text;
+      }
       clearSuggestError();
     } catch (err) {
       if (token !== slot.token) { return; }
@@ -6835,10 +6971,52 @@
   function syncSuggestUi() {
     var phase = suggestPhase();
     var thinking = phase === "thinking";
-    suggestButtons().forEach(function (btn) {
-      btn.textContent = phase === "ready" ? "重新想" : "替我想";
+    var label = phase === "ready" ? "重新想" : "替我想";
+    // 底栏两个按钮（输入框式/私聊）
+    ["suggest-beat", "suggest-private"].forEach(function (id) {
+      var b = $(id); if (b) { b.textContent = label; }
+    });
+    // 行内按钮：只刷当前活动行；其它行保持各自的替我想/禁用态
+    var ar = state.activeSuggestRow;
+    Array.prototype.forEach.call(document.querySelectorAll(".script-suggest"), function (b) {
+      var rowEl = b.closest(".script-row");
+      var isActive = ar && rowEl && String(ar.roomId) === String(state.currentRoomId || "")
+        && rowEl.dataset.suggestIndex === String(ar.index);
+      if (isActive) {
+        b.textContent = label;
+        b.disabled = thinking;
+      } else {
+        b.textContent = "替我想";
+        b.disabled = false;
+      }
+    });
+    // 行内「放弃想」/「删除」：只活动行在 thinking 时互换
+    Array.prototype.forEach.call(document.querySelectorAll(".script-row"), function (rowEl) {
+      var isActive = ar && String(ar.roomId) === String(state.currentRoomId || "")
+        && rowEl.dataset.suggestIndex === String(ar.index);
+      var locked = !!(isActive && thinking);
+      rowEl.classList.toggle("is-suggest-locked", locked);
+      var text = rowEl.querySelector(".script-text");
+      var select = rowEl.querySelector("select.script-speaker");
+      if (locked) {
+        if (text) { text.dataset.suggestLocked = "1"; text.readOnly = true; }
+        if (select) { select.dataset.suggestLocked = "1"; select.disabled = true; }
+      } else {
+        if (text && text.dataset.suggestLocked === "1") {
+          text.readOnly = false; delete text.dataset.suggestLocked;
+        }
+        if (select && select.dataset.suggestLocked === "1") {
+          select.disabled = false; delete select.dataset.suggestLocked;
+        }
+      }
+      var giveUp = rowEl.querySelector(".script-give-up");
+      var del = rowEl.querySelector(".script-row-delete");
+      if (giveUp) { giveUp.hidden = !(isActive && thinking); }
+      if (del) { del.hidden = locked; }
     });
     syncSuggestExclusive();
+    // 等待条跟着行按钮状态一起刷新；它只在当前消息标签内部。
+    renderSuggestWaitBadge();
     // 「停止本轮」按钮：thinking 态也要显示（语义=停止替我想）
     syncStopTurnButton();
     syncStopPrivateTurnButton();
@@ -6857,7 +7035,9 @@
   // 返回 Promise<string>；只负责“生成文本”，不碰 UI。
   // 契约：ctx.slot 用来存 request_id 供「停止」取消；ctx.cancelled() 返回是否被取消。
   async function callPuppetThink(ctx) {
-    var privateMode = !!(ctx.peerId) || String(ctx.key || "").indexOf("private:") === 0;
+    // ★ 绝不用 peerId 反推私聊：群聊视图里 currentPeerId 是私聊残留。
+    //   scope 由 suggestThink 在点击当下按 DOM 视图判定并显式传下来。
+    var privateMode = String(ctx.scope || "") === "private";
     var payload = {
       scope: privateMode ? "private" : "room",
       room_id: privateMode ? "" : String(ctx.roomId || ""),
@@ -11528,8 +11708,7 @@
     //   后者按房间存，刷新/重启/切房间回来照样在。
     var inFlightHere = !!(state.currentRoomId && state.roomTurns[state.currentRoomId]);
     // 2026-12-12：房间流「替我想」进行中 ⇒ 也带出这个按钮（语义=停止替我想）
-    var suggestingHere = !!groupSuggestTurnHere();
-    btn.hidden = !(turnBelongsHere(state.turn) || inFlightHere || suggestingHere);
+    btn.hidden = !(turnBelongsHere(state.turn) || inFlightHere);
     syncFreezeUi();   // 2026-12-06：按钮出现/消失 ⇒ 冻结态跟着开/关
   }
 
@@ -11573,8 +11752,7 @@
   function freezeGroup() {
     // ★ 2026-12-10：恢复出来的在途轮同样算「这一轮还在等」⇒ 一并冻住写操作。
     // 2026-12-12：房间流「替我想」进行中也冻住（停止按钮语义=停止替我想）
-    return turnBelongsHere(state.turn) || !!(state.currentRoomId && state.roomTurns[state.currentRoomId])
-      || !!groupSuggestTurnHere();
+    return turnBelongsHere(state.turn) || !!(state.currentRoomId && state.roomTurns[state.currentRoomId]);
   }
   function freezePrivate() {
     // 2026-12-06：逐对存 ⇒ 取「当前这一对」的在途轮次
@@ -11652,8 +11830,7 @@
         //   否则同步顺序会让 exclusive 以为没有停止按钮，发送消息就漏隐藏。
         var stopVisible = g.scope === "group"
           ? (turnBelongsHere(state.turn)
-            || !!(state.currentRoomId && state.roomTurns[state.currentRoomId])
-            || !!groupSuggestTurnHere())
+            || !!(state.currentRoomId && state.roomTurns[state.currentRoomId]))
           : (!!currentPrivatePair().turn || (suggestIsPrivate() && suggestThinking()));
         g.stop.hidden = !stopVisible;
         g.ids.forEach(function (id) {
@@ -11725,12 +11902,16 @@
     // ★ 2026-12-05：收尾提示只给「起轮的那个房间」—— 用户可能已经切走了，
     //   全局收尾不该把 A 房间的结论写到 B 房间的状态条上。
     var here = turnBelongsHere(state.turn);
+    var finishedRoom = state.turn ? String(state.turn.room_id || "") : "";
     if (state.turn) {
       state.turn.final_elapsed = (Date.now() - state.turn.started_at) * state.speed / 1000;
       state.turn.finalized_at = Date.now();   // 2026-12-08：结算时刻，5 秒后状态条自动消失
       state.lastTurn = state.turn;
       clearActiveTurn(state.turn.turn_id);
     }
+    // ★ 2026-12-13：恢复出来的轮也按 roomTurns 存了一份，收尾必须一起清。
+    //   否则 Bot 已经回复完，切走再回来仍看到「停止本轮」、底部按钮全被藏。
+    if (finishedRoom && state.roomTurns[finishedRoom]) { delete state.roomTurns[finishedRoom]; }
     state.turn = null;
     if (state.elapsedTimer) { clearInterval(state.elapsedTimer); state.elapsedTimer = null; }
     syncStopTurnButton();
@@ -11740,7 +11921,7 @@
 
   function stopTurn() {
     // 2026-12-12：房间流「替我想」进行中 ⇒ 这个「停止本轮」= 停止替我想（停傀儡Bot，不停麦麦Bot）
-    if (!suggestIsPrivate() && (!!groupSuggestTurnHere() || (state.turn && state.turn.suggest))) { stopSuggest(); return; }
+    // 替我想的停止走行内「放弃想」；停止本轮只停真实接话轮
     // ★ 2026-12-10：恢复出来的在途轮也要能停（「永远能点停止本轮」）。
     var target = activeTurnForCurrentRoom();
     if (!target) { return; }
@@ -11780,8 +11961,14 @@
     // ★ 2026-12-05：按房间过滤 —— 别的房间的轮次/上一轮不画到当前房间的状态条。
     var turn = state.turn || state.lastTurn;
     if (!turnBelongsHere(turn)) { turn = null; }
-    // 2026-12-13：本房间「替我想」虚拟轮 ⇒ 画它的已等待（与真实接话轮互斥，不会并存）
-    if (!turn) { turn = groupSuggestTurnHere(); }
+    // ★ 2026-12-13：iframe 重建后只恢复了 roomTurns（没有 active_turn 快照）时，
+    //   也要把这一轮的「已等待 X.Xs」画出来，不能只剩一个光秃秃的停止按钮。
+    if (!turn && state.currentRoomId && state.roomTurns[state.currentRoomId]) {
+      turn = state.roomTurns[state.currentRoomId];
+    }
+    // ★ 2026-12-13：顶部 turnstate 只给「发送消息」的在途/结算轮用。
+    //   替我想的等待中已移到消息标签内部（群聊 .script-row / 输入框式 foot），
+    //   这里绝不接 groupSuggestTurnHere()，否则又变成发送消息那套顶部等待。
     // 2026-12-08：结算态（无在途 turn、有 lastTurn）显示 5 秒后自动消失
     if (!state.turn && turn && turn.finalized_at && Date.now() - turn.finalized_at >= 5000) {
       state.lastTurn = null;
@@ -11843,11 +12030,16 @@
   }
 
   function updateElapsed() {
-    if (!state.elapsedNode) { return; }
-    var _turn = turnBelongsHere(state.turn) ? state.turn : groupSuggestTurnHere();
-    if (!_turn) { return; }
-    var scaled = (Date.now() - _turn.started_at) * state.speed / 1000;
-    state.elapsedNode.textContent = scaled.toFixed(1) + "s";
+    // 顶部的「已等待」只属于真实发送消息轮（本地 turn 或账本恢复的 roomTurns）。
+    var realTurn = turnBelongsHere(state.turn)
+      ? state.turn
+      : (state.currentRoomId ? (state.roomTurns[state.currentRoomId] || null) : null);
+    if (state.elapsedNode && realTurn) {
+      var scaled = (Date.now() - realTurn.started_at) * state.speed / 1000;
+      state.elapsedNode.textContent = scaled.toFixed(1) + "s";
+    }
+    // 替我想的等待中在自己的消息标签/foot 里跳秒。
+    updateSuggestWaitBadge();
   }
 
   // ⚠️ 真模式私聊：台词已递进对方 Bot 的专属私聊流，回复由她异步产生
@@ -11986,6 +12178,13 @@
     var box = $("private-turnstate");
     // 2026-12-06：取「当前这一对」的状态（逐对存 ⇒ 切走再回来原样还在）
     var ps = currentPrivatePair();
+    // ★ 2026-12-13：替我想的等待中在消息窗内部，不占顶部 private-turnstate。
+    if (ps.turn && ps.turn.suggest) {
+      box.hidden = true;
+      state.privateElapsedNode = null;
+      syncPrivateWaitingMarks();
+      return;
+    }
     var turn = ps.turn || ps.lastTurn;
     // 2026-12-08：私聊结算态也在 5 秒后自动消失
     if (!ps.turn && turn && turn.finalized_at && Date.now() - turn.finalized_at >= 5000) {
@@ -12042,9 +12241,11 @@
   function updatePrivateElapsed() {
     // 2026-12-06：只刷「当前这一对」的计时节点（切走的那对不显示，但计时继续在跑）
     var ps = currentPrivatePair();
-    if (!state.privateElapsedNode || !ps.turn) { return; }
-    var scaled = (Date.now() - ps.turn.started_at) * state.speed / 1000;
-    state.privateElapsedNode.textContent = scaled.toFixed(1) + "s";
+    if (state.privateElapsedNode && ps.turn && !ps.turn.suggest) {
+      var scaled = (Date.now() - ps.turn.started_at) * state.speed / 1000;
+      state.privateElapsedNode.textContent = scaled.toFixed(1) + "s";
+    }
+    updateSuggestWaitBadge();
   }
 
   // 「已等待」计时器：只要还有任何一对在等就一直跑 ⇒ 切走再回来时长是准的
@@ -12065,8 +12266,8 @@
   //   否则后续刷新仍是慢速的（用户观察：切回私聊/群聊才刷成新值，但之后仍静态）。
   function resumeElapsedOnVisible() {
     if (document.hidden) { return; }
-    // 群聊：本房间有在途轮 ⇒ 立刻刷一次，并重建定时器（幂等：先清再建）
-    if ((state.turn && turnBelongsHere(state.turn)) || groupSuggestTurnHere()) {
+    // 群聊：本房间有在途轮或「替我想」行内等待 ⇒ 立刻刷一次并重建定时器
+    if ((state.turn && turnBelongsHere(state.turn)) || suggestWaitTurnHere()) {
       updateElapsed();
       if (state.elapsedTimer) { clearInterval(state.elapsedTimer); }
       state.elapsedTimer = setInterval(updateElapsed, 250);
@@ -14518,7 +14719,10 @@
         for (var i = 0; i < flows.length; i += 1) {
           var flow = flows[i] || {};
           var room = String(flow.room_id || "");
-          if (!room) { continue; }
+          // ★ 2026-12-13：没有 turn_id 的不是「等回复的台词单」，是旁听/先看/回投
+          //   等只读投递。傀儡 Bot 的只读单递到未收口时会混进 inflight_turns ⇒
+          //   这里直接不恢复，绝不给房间挂假在途。
+          if (!room || !String(flow.turn_id || "")) { continue; }
           if (room.indexOf("private_") === 0) {
             // 私聊流：private_<peer>_<my> —— 优先用**当前选的角色**从尾部切；
             // 但重载后默认角色未必是这张单的角色，所以再从 private_threads 里
@@ -14556,6 +14760,16 @@
           }
         }
       })();
+
+      // ★ 2026-12-13：只有 roomTurns 恢复、没有 active_turn 快照时，也要启动收尾轮询。
+      //   否则切走再回来 Bot 已经回完了，前端却没人收尾 ⇒ 停止本轮永远挂着。
+      if (!state.turn && state.currentRoomId && state.roomTurns[state.currentRoomId]) {
+        state.turn = state.roomTurns[state.currentRoomId];
+        syncStopTurnButton();
+        if (state.elapsedTimer) { clearInterval(state.elapsedTimer); }
+        state.elapsedTimer = setInterval(updateElapsed, 250);
+        resumeRealBeat(state.turn.room_id, state.turn.turn_id);
+      }
 
       renderRooms();
       renderMembers();
