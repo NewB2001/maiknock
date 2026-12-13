@@ -3890,8 +3890,15 @@
   function applyUiState(s) {
     var mainEl = document.querySelector("main.main");
     if (mainEl) {
-      mainEl.classList.toggle("is-unavailable", s.groupBlocked);
-      mainEl.title = s.groupBlocked ? "请让房间内 我的角色 与 麦麦Bot 的数量同时>=1" : "";
+      // ★ 2026-12-13 修「群聊禁用窜台到私聊」：main 的整窗禁用是群聊口径
+      //   （房间内角色/Bot 齐不齐），只能作用于群聊模式。私聊模式的可用性
+      //   由下面 private-view 的 privateUnavailable 单独管，不能拿群聊状态
+      //   把私聊窗口也灰掉、还挂群聊提示（实测「回到麦麦Bot」后私聊被误禁）。
+      var pvEl0 = $("private-view");
+      var inPrivateMode = !!(pvEl0 && !pvEl0.hidden);
+      var mainBlocked = !inPrivateMode && s.groupBlocked;
+      mainEl.classList.toggle("is-unavailable", mainBlocked);
+      mainEl.title = mainBlocked ? "请让房间内 我的角色 与 麦麦Bot 的数量同时>=1" : "";
     }
     ["private-view", "composer-private"].forEach(function (id) {
       var el = $(id);
@@ -6346,11 +6353,24 @@
 
     var del = document.createElement("button");
     del.type = "button";
-    del.className = "icon-btn is-danger";
+    del.className = "icon-btn is-danger script-row-delete";
     del.textContent = "删除";
     del.title = "删掉这一行";
     del.onclick = function () { removeRow(row); };
     actions.appendChild(del);
+    // 2026-12-13：「替我想」执行中，删除位换成「放弃想」——
+    // 防止后端还没跑完就把前端入口关掉（傀儡Bot 行才有这个按钮）
+    if (speakerMember.puppet) {
+      var giveUp = document.createElement("button");
+      giveUp.type = "button";
+      giveUp.className = "icon-btn is-danger script-give-up";
+      giveUp.textContent = "放弃想";
+      giveUp.title = "停止这次替我想";
+      giveUp.onclick = function () { stopSuggest(); };
+      giveUp.hidden = !suggestThinking();
+      actions.appendChild(giveUp);
+      del.hidden = suggestThinking();
+    }
 
     // 行下略缩图条：选了图才出现，图N 角标接着前面行的张数往下编。
     // 拖拽换位（行内，2026-11-30 三版·Pointer 自实现，实现在 bindAttachStripDrag）：
@@ -6512,18 +6532,12 @@
   // 2026-12-12 傀儡Bot：「替我想」按钮显隐 —— 只看当前选中的「我的角色」是不是傀儡Bot
   //（bot_id 非空）。后端逻辑这一轮不做，按钮点了先什么都不干（纯前端壳）。
   function updateSuggestButtons() {
-    var role = memberById(state.privateSpeaker) || {};
-    // 2026-12-12 修复：puppet 优先于 bot_id —— 台词行用 puppet 判定，两处口径统一。
-    var isPuppet = !!(role.puppet || role.bot_id);
+    // 文案随当前聊天流的 suggest 状态走；显隐/禁用统一交给 syncSuggestExclusive()
     ["suggest-beat", "suggest-private"].forEach(function (id) {
       var btn = $(id);
-      if (btn) { btn.hidden = !isPuppet; }
+      if (btn) { btn.textContent = suggestPhase() === "ready" ? "重新想" : "替我想"; }
     });
-    // 状态恢复：文案随「当前这一条聊天流」的 suggest 状态走（idle=替我想 / ready=再想想）
-    ["suggest-beat", "suggest-private"].forEach(function (id) {
-      var btn = $(id);
-      if (btn) { btn.textContent = suggestPhase() === "ready" ? "再想想" : "替我想"; }
-    });
+    syncSuggestExclusive();
   }
 
   // ════════════════════════════════════════════════════════════════════════
@@ -6533,7 +6547,7 @@
   //   ① 点击 ⇒ 跟「发送消息」一样带出「停止本轮」、冻住操作区（含「替我想」自己）；
   //      此时的「停止本轮」语义 = 停止这次「替我想」（停的是傀儡Bot，不是当前聊天的麦麦Bot）。
   //   ② 思考结束 ⇒ 回复全量覆盖进输入框，「发送消息」可点（不灰禁）。
-  //   ③ 思考结束 ⇒ 按钮文案变「再想想」，直到点「发送消息」才变回「替我想」；仅限当前聊天流。
+  //   ③ 思考结束 ⇒ 按钮文案变「重新想」，直到点「发送消息」才变回「替我想」；仅限当前聊天流。
   //
   // ★★★ 后续 AI 只需填 1 个函数：callPuppetThink()（见下方 TODO）——
   //     把「让傀儡 Bot 生成一句台词」真正接上后端；返回 Promise<string> 即可。
@@ -6557,6 +6571,34 @@
   function suggestPhase() { return suggestSlot().phase; }
   // 当前流是否处于「替我想进行中」——供停止按钮/冻结判据复用
   function suggestThinking() { return suggestPhase() === "thinking"; }
+
+  // 2026-12-13：「发送消息」⇄「替我想」互斥 —— 谁在执行，另一个必须消失。
+  //   · 等对方/群 Bot 回复 ⇒ busyRoom()/busyPrivate() 有值：替我想（底栏 + 行内）全隐藏；
+  //   · 替我想 thinking ⇒ freeze* 让「停止本轮」独占底栏，发送消息自然隐藏；
+  //     替我想自己保持可见但禁用，删除位换成「放弃想」。
+  function syncSuggestExclusive() {
+    var busy = state.currentView === "private" ? !!busyPrivate() : !!busyRoom();
+    var thinking = suggestThinking();
+    var role = memberById(state.privateSpeaker) || {};
+    var isPuppet = !!(role.puppet || role.bot_id);
+    ["suggest-beat", "suggest-private"].forEach(function (id) {
+      var btn = $(id);
+      if (!btn) { return; }
+      btn.hidden = thinking || busy || !isPuppet;
+      btn.disabled = busy;
+    });
+    Array.prototype.forEach.call(document.querySelectorAll(".script-suggest"), function (btn) {
+      // 行内在等回复时整颗藏掉；替我想执行中只禁用不隐藏。
+      btn.hidden = busy;
+      btn.disabled = busy || thinking;
+    });
+    Array.prototype.forEach.call(document.querySelectorAll(".script-give-up"), function (btn) {
+      btn.hidden = busy || !thinking;
+      var row = btn.closest(".script-row");
+      var del = row && row.querySelector(".script-row-delete");
+      if (del) { del.hidden = !busy && thinking; }
+    });
+  }
 
   // 当前流的输入框（思考结束把回复全量覆盖进去）
   function suggestInput() {
@@ -6631,20 +6673,10 @@
   function syncSuggestUi() {
     var phase = suggestPhase();
     var thinking = phase === "thinking";
-    var role = memberById(state.privateSpeaker) || {};
-    var isPuppet = !!(role.puppet || role.bot_id);
     suggestButtons().forEach(function (btn) {
-      btn.textContent = phase === "ready" ? "再想想" : "替我想";
-      // ★ 2026-12-12 修复：三个按钮统一在这里管显隐（不再靠 exclusive 的 base 记忆）。
-      //   thinking ⇒ 隐藏（需求①「包括替我想本身」）；否则台词行按自身 puppet 判定已决定，
-      //   底栏两个按当前角色是否傀儡显示。
-      if (btn.classList.contains("script-suggest")) {
-        btn.hidden = thinking;
-      } else {
-        btn.hidden = thinking || !isPuppet;
-      }
-      btn.disabled = thinking;
+      btn.textContent = phase === "ready" ? "重新想" : "替我想";
     });
+    syncSuggestExclusive();
     // 「停止本轮」按钮：thinking 态也要显示（语义=停止替我想）
     syncStopTurnButton();
     syncStopPrivateTurnButton();
@@ -7290,10 +7322,15 @@
     };
   }
 
-  async function confirmTruncate(scope, index) {
+  // ★ 2026-12-13：opts.story_landing = 落点口径 ——
+  //   "prev"   = 落到**前一幕**的剧情时间（「抹除剧情」按钮用）
+  //   "cutoff" = 落到**这一幕**的剧情时间（「剧情重放」用，老口径）
+  //   不传     = 老口径（后端按老口径兜底）
+  async function confirmTruncate(scope, index, opts) {
     var segments = segmentsOf(scope);
     var target = segments[index];
     var seq = target ? target.seq : 0;
+    var landing = (opts && opts.story_landing) ? String(opts.story_landing) : "";
     // ⚠️ **真模式**：必须真的写账本（软作废），否则刷新后作废就丢了。
     //    2026-12-03：群聊与私聊都在后端**同时**按这一幕的发言时间回退剧情时间线
     //    （时光机 back，静默：不发种子/不主动开口），Bot 从此当那之后是空白。
@@ -7302,10 +7339,9 @@
     var result = null;
     if (isReal && scope === "group" && state.currentRoomId) {
       try {
-        result = await window.maibot.action("truncate_from", {
-          room_id: state.currentRoomId,
-          cutoff_seq: seq
-        });
+        var payloadG = { room_id: state.currentRoomId, cutoff_seq: seq };
+        if (landing) { payloadG.story_landing = landing; }
+        result = await window.maibot.action("truncate_from", payloadG);
       } catch (error) {
         showError("「回到此处」失败：" + (error && error.message ? error.message : error));
         state.truncateTarget = null;
@@ -7314,11 +7350,13 @@
       }
     } else if (isReal && scope === "private" && state.currentPeerId) {
       try {
-        result = await window.maibot.action("truncate_from_private", {
+        var payloadP = {
           peer_member_id: state.currentPeerId,
           my_member_id: state.privateSpeaker,
           cutoff_seq: seq
-        });
+        };
+        if (landing) { payloadP.story_landing = landing; }
+        result = await window.maibot.action("truncate_from_private", payloadP);
       } catch (error) {
         showError("「回到此处」失败：" + (error && error.message ? error.message : error));
         state.truncateTarget = null;
@@ -7452,7 +7490,8 @@
         // 后端确认「只有 Bot 发言」⇒ 走麦麦找你分支
         if (gr && gr.only_bot_spoke === true) {
           // ① 先抹除记忆（这一步不能省！）
-          await confirmTruncate(scope, index);
+          //    ★ 2026-12-13：重放维持老口径 —— 回到**这一幕**的剧情时间。
+          await confirmTruncate(scope, index, { story_landing: "cutoff" });
           var afterP = segmentsOf(scope);
           if (!afterP[index] || !afterP[index].voided) { return; }
           // ② 再复用「麦麦找你」手动路径（不设冷却、不受免打扰/每日上限限制）
@@ -7481,7 +7520,8 @@
     }
 
     // ① 抹除剧情：复用同一个函数（含真删记忆、静默回退、清锁、重绘）
-    await confirmTruncate(scope, index);
+    //    ★ 2026-12-13：重放维持老口径 —— 回到**这一幕**的剧情时间（不跟抹除混）。
+    await confirmTruncate(scope, index, { story_landing: "cutoff" });
     // confirmTruncate 失败时会自己报错并清 target；这里只在仍有作废段时继续
     // （成功会把段标 voided；mock 模式也是本地作废）。
     var after = segmentsOf(scope);
@@ -7687,7 +7727,13 @@
 
     var plot = document.createElement("textarea");
     plot.className = "tm-plot";
-    plot.placeholder = "此处写入剧情（推荐用旁白视角）…";
+    plot.placeholder = "此处写入剧情（推荐用旁白视角）…\n（回车发送，Shift+回车换行）";
+    // 2026-12-13：回车=生成剧情，Shift+回车=换行；输入法选词回车不触发（跟消息框同口径）
+    plot.onkeydown = function (event) {
+      if (event.key !== "Enter" || event.shiftKey || event.isComposing || event.keyCode === 229) { return; }
+      event.preventDefault();
+      generate.click();
+    };
     panel.appendChild(plot);
 
     var hint = document.createElement("div");
@@ -8495,7 +8541,11 @@
     card.appendChild(text);
     var text2 = document.createElement("div");
     text2.className = "tc-text";
-    text2.textContent = "「抹除剧情」：让麦麦 Bot 按照这一幕的剧情重新回复。";
+    // ★ 2026-12-13：抹除剧情 = 剧情时间回到**前一幕**（summary.keep = 保留的幕数
+    //   = 前一幕的可见序号）。没有前一幕（点的是第一幕）时落回这一幕自己。
+    text2.textContent = summary.keep > 0
+      ? "「抹除剧情」：剧情时间回到第 " + summary.keep + " 幕，并抹掉这一幕及之后的剧情。"
+      : "「抹除剧情」：剧情时间回到这一幕，并抹掉这一幕及之后的剧情。";
     card.appendChild(text2);
 
     var actions = document.createElement("div");
@@ -8508,7 +8558,8 @@
     ok.onclick = function () {
       // ★ 2026-12-11 A+B：连点去重 + 点下即收起气泡（cancelTruncate 会保住滚动位置）
       runActionOnce("truncate:" + scope + ":" + target.index, function () {
-        return confirmTruncate(scope, target.index);
+        // ★ 2026-12-13：抹除剧情 = 回到**前一幕**的剧情时间（不是这一幕自己的）
+        return confirmTruncate(scope, target.index, { story_landing: "prev" });
       }, cancelTruncate);
     };
     actions.appendChild(ok);
@@ -9916,6 +9967,20 @@
     // 2026-12-05：消息编辑窗口标题后的「仅XX可见」小字已删除，不再显示
     var peerNote = $("private-peer-note");
     if (peerNote) { peerNote.hidden = true; }
+    // 2026-12-13：纯看「麦麦Bot」列表 DOM —— 一个 li 都没有（全被搬成傀儡Bot）⇒
+    // 聊天区遮盖，只给「无可用聊天」；不掺状态/配对判断，避免自作聪明误伤。
+    var botListEl = $("private-peers");
+    if (botListEl && botListEl.querySelectorAll("li").length === 0) {
+      box.innerHTML = "";
+      var noBot = document.createElement("div");
+      noBot.className = "empty";
+      noBot.textContent = "无可用聊天";
+      box.appendChild(noBot);
+      renderTruncateBubble("private");
+      restorePlayingVoices(box);
+      syncFreezeUi();
+      return;
+    }
     // ★ 2026-12-04：对方 Bot 已在任一群聊 ⇒ 隐藏私聊时光机。
     //    群聊时间线对该 Bot 的所有聊天流统一；私聊再单独拨会拨出独特时间。
     syncPrivateTimeMachineVisibility();
@@ -9926,7 +9991,7 @@
       empty2.className = "empty";
       // ⚠️ **空态**（2026-11-26 用户拍板）：没有可用私聊对象 ⇒ 给出明确指引
       empty2.textContent = !(state.managedBots || []).length
-        ? "无可用聊天，请检查可用的受管 Bot。"
+        ? "无可用聊天，麦麦Bot区域无可用对象。"
         : (peer
           ? "和「" + peer.display_name + "」还没有聊天记录。"
           : "还没有私聊线程。");
@@ -10337,6 +10402,10 @@
       rows.classList.toggle("is-readonly", roomBusy);
       var inputs = rows.querySelectorAll("input,textarea,select,button");
       for (var i = 0; i < inputs.length; i += 1) {
+        // 2026-12-13：替我想/放弃想由 suggest 状态机独立管禁用，
+        // 不能被这里的 roomBusy 批量重置冲掉。
+        if (inputs[i].classList.contains("script-suggest")
+            || inputs[i].classList.contains("script-give-up")) { continue; }
         inputs[i].readOnly = !!roomBusy && inputs[i].tagName !== "SELECT"
           && inputs[i].tagName !== "BUTTON";
         inputs[i].disabled = !!roomBusy && (inputs[i].tagName === "SELECT"
@@ -11367,6 +11436,7 @@
   // 冻结态总开关：所有「停止本轮」出现/消失的路径都会走到这里。
   function syncFreezeUi() {
     refreshReplayDisabled();   // 2026-12-06：全禁言时禁用重放（任何冻结态同步都刷一次）
+    syncSuggestExclusive();    // 2026-12-13：等待回复 ⇄ 替我想 互相隐藏
     var groupFrozen = freezeGroup();
     var privateFrozen = freezePrivate();
 
@@ -11380,12 +11450,19 @@
         //   原因：这两个按钮 HTML 默认 hidden，由 updateSuggestButtons 按 puppet 显示；
         //   exclusive 用 stopExclusiveBase 记住「初始 hidden=1」⇒ 之后 synFreezeUi 每次都把它藏回去
         //   ⇒ 用户看到「替我想」永远不出现。thinking 态的隐藏交给 syncSuggestUi 直接处理。
-        { foot: $("composer"),   stop: $("stop-turn"),         ids: ["add-line", "submit-beat", "time-machine-btn", "attach-images-group"] },
-        { foot: $("composer-private"), stop: $("stop-private-turn"), ids: ["submit-private", "time-machine-private-btn", "attach-images"] }
+        { foot: $("composer"),   stop: $("stop-turn"),         scope: "group",   ids: ["add-line", "submit-beat", "time-machine-btn", "attach-images-group"] },
+        { foot: $("composer-private"), stop: $("stop-private-turn"), scope: "private", ids: ["submit-private", "time-machine-private-btn", "attach-images"] }
       ];
       groups.forEach(function (g) {
         if (!g.foot || !g.stop) { return; }
-        var stopVisible = !g.stop.hidden;
+        // ★ 2026-12-13：停止按钮的显隐由冻结态自己算，不再读它「当前」hidden ——
+        //   否则同步顺序会让 exclusive 以为没有停止按钮，发送消息就漏隐藏。
+        var stopVisible = g.scope === "group"
+          ? (turnBelongsHere(state.turn)
+            || !!(state.currentRoomId && state.roomTurns[state.currentRoomId])
+            || (state.currentView !== "private" && suggestThinking()))
+          : (!!currentPrivatePair().turn || (state.currentView === "private" && suggestThinking()));
+        g.stop.hidden = !stopVisible;
         g.ids.forEach(function (id) {
           var el = $(id);
           if (!el) { return; }
@@ -12271,21 +12348,54 @@
   function updateBotEditSync() {
     var sel = $("bot-edit-target");
     // 2026-12-08：Bot 已入群 ⇒ 详情弹窗「同步剧情时间」内容区整块禁用
-    var locked = !!botEditMemberId && peerInGroup(botEditMemberId);
+    var inGroup = !!botEditMemberId && peerInGroup(botEditMemberId);
+    // ★ 2026-12-13：Bot 正在回复中（还有没回话的聊天流）⇒ 同步禁用 ——
+    //   此刻注入旁白/回到此处改的时间正与聊天对象联动，再来改时间锁/对齐会把
+    //   两边拨脱轨。口径同「入群禁用」（anyPrivateTurnRunning 的按 Bot 版本）。
+    var replying = !!botEditMemberId && privatePeerIsWaiting(botEditMemberId);
+    var blocked = inGroup || replying;
     var pane = $("role-detail-sync-pane");
-    if (pane) { pane.classList.toggle("is-locked", locked); }
+    if (pane) { pane.classList.toggle("is-locked", blocked); }
     var hint = $("bot-edit-lock-hint");
-    if (hint) { hint.hidden = !locked; }   // 禁用时在原标题位置显示提示
-    // 2026-12-12 用户拍板：入群后把「目标Bot / 开始同步」那块换成**时间锁状态** ——
-    // 那些是操作时才要看的东西，只读态没价值；时间锁状态才有意义。
+    if (hint) {
+      hint.hidden = !blocked;
+      if (replying && !inGroup) {
+        hint.textContent = "这个 Bot 正在回复中，等回复完成后再同步剧情时间";
+      } else {
+        hint.textContent = "退出群聊-房间才可操作";
+      }
+    }
+    // 2026-12-12：入群/回复中把「目标Bot / 开始同步」换成提示（时间锁状态仍常显）。
     var clockRow = $("bot-clock-row");
-    if (clockRow) { clockRow.hidden = false; }   // 时间锁状态常显（入群时由房间行统一管理）
+    if (clockRow) { clockRow.hidden = false; }
+    // ★ 2026-12-13：目标 Bot 没有可用选项（都不可用 / 时间已相同 / 只有自己）⇒
+    //   整个「目标Bot」组件（label + 下拉 + 提示）直接隐藏，不留空壳。
+    var noOptions = !sel || sel.options.length === 0;
     var targetBlock = $("bot-edit-target-block");
-    if (targetBlock) { targetBlock.hidden = locked; }
+    if (targetBlock) { targetBlock.hidden = blocked || noOptions; }
     var actions = $("bot-edit-actions");
-    if (actions) { actions.hidden = locked; }
-    if (sel) { sel.disabled = locked; }
-    $("bot-edit-sync").disabled = locked || !sel || !sel.value;
+    if (actions) { actions.hidden = blocked || noOptions; }
+    if (sel) { sel.disabled = blocked || noOptions; }
+    $("bot-edit-sync").disabled = blocked || noOptions || !sel || !sel.value;
+    // ★ 2026-12-13：时间锁按钮也必须遵守「入群 / 回复中」禁用 —— 否则同步表单
+    //   禁了但锁按钮照样能点，用户在 Bot 回复中改锁 ⇒ 与聊天对象剧情时间脱轨。
+    //   （历史 bug：applyPrivateClockStatus 会把 disabled 无条件改回 false）
+    var clockBtn = $("bot-clock-toggle");
+    if (clockBtn) {
+      clockBtn.dataset.uiBlocked = blocked ? "true" : "false";
+      if (blocked) {
+        clockBtn.disabled = true;
+        clockBtn.title = replying && !inGroup
+          ? "这个 Bot 正在回复中，等回复完成后再改时间锁"
+          : "退出群聊-房间才可操作";
+      } else {
+        // 回复结束 ⇒ 恢复可点（状态文案/title 由 applyPrivateClockStatus 管）
+        clockBtn.disabled = false;
+        var lockOn = clockBtn.dataset.locked === "true";
+        clockBtn.title = lockOn
+          ? "点击解锁（只有 Bot 回复耗时会计入剧情时间）" : "点击锁定剧情时间";
+      }
+    }
   }
 
   function applyPrivateClockStatus(data) {
@@ -12313,8 +12423,13 @@
     }
     button.textContent = "时间锁：" + (data.locked ? "已锁" : "未锁");
     button.dataset.locked = data.locked ? "true" : "false";
-    button.disabled = false;
-    button.title = data.locked ? "点击解锁（只有 Bot 回复耗时会计入剧情时间）" : "点击锁定剧情时间";
+    // ★ 2026-12-13：回复中/入群禁用态优先（updateBotEditSync 用 dataset.uiBlocked 传进来），
+    //   不能被这里无条件改回可点。
+    var uiBlocked = button.dataset.uiBlocked === "true";
+    button.disabled = uiBlocked;
+    button.title = uiBlocked
+      ? (button.title || "当前不可操作")
+      : (data.locked ? "点击解锁（只有 Bot 回复耗时会计入剧情时间）" : "点击锁定剧情时间");
   }
 
   async function togglePrivateClock() {
@@ -12337,6 +12452,10 @@
       if (status && status.ok) {
         $("bot-edit-current").textContent = "当前Bot的剧情时间线：" + status.story_now;
       }
+      // ★ 2026-12-13：时间锁切换后**立刻**重算右侧窗口的「剧情时间一致性」——
+      //   上锁/解锁会改变这只 Bot 的有效剧情时刻，与聊天对象可能脱轨；不刷新的话
+      //   要切一下聊天窗口才禁用（用户实测）。这里主动重拉并触发 updateWindowDisabled。
+      await refreshPrivateTimeConsistency();
       await refreshPrivatePeersForTimeline();
     } catch (error) {
       showError("修改时间锁失败：" + (error && error.message ? error.message : error));

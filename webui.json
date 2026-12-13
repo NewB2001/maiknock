@@ -670,6 +670,12 @@
             "cutoff_seq": {
               "type": "integer",
               "required": true
+            },
+            "story_landing": {
+              "type": "string",
+              "required": false,
+              "max_length": 16,
+              "choices": ["prev", "cutoff"]
             }
           }
         },
@@ -689,6 +695,12 @@
             "cutoff_seq": {
               "type": "integer",
               "required": true
+            },
+            "story_landing": {
+              "type": "string",
+              "required": false,
+              "max_length": 16,
+              "choices": ["prev", "cutoff"]
             }
           }
         },

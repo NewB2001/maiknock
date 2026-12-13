@@ -1078,47 +1078,6 @@ class ChatroomLedger:
         return {str(row["bot_id"]): dict(row) for row in rows}
 
     @staticmethod
-    def _active_reply_story_progress(
-        conn: sqlite3.Connection, bot_ids: List[str], real_now: float, story_now: float
-    ) -> float:
-        """解锁时把已发生的活跃回复耗时结算到切换点，避免解锁瞬间少算。"""
-        wanted = set(str(x) for x in bot_ids if str(x))
-        if not wanted:
-            return float(story_now)
-        rows = conn.execute(
-            "SELECT turn_id, clock_anchor_real, clock_anchor_story, clock_scope_json"
-            " FROM turn WHERE state = 'open' AND clock_anchor_real > 0"
-        ).fetchall()
-        story = float(story_now)
-        for row in rows:
-            scope = set(ChatroomLedger._clock_scope_ids(row["clock_scope_json"]))
-            if not wanted.intersection(scope):
-                continue
-            active = conn.execute(
-                "SELECT 1 FROM delivery WHERE turn_id = ? AND state IN (?, ?) LIMIT 1",
-                (str(row["turn_id"]), DELIVERY_PENDING, DELIVERY_DELIVERED),
-            ).fetchone()
-            if not active:
-                continue
-            anchor_real = float(row["clock_anchor_real"] or 0.0)
-            anchor_story = float(row["clock_anchor_story"] or 0.0)
-            if anchor_real > 0 and anchor_story > 0:
-                story = max(story, anchor_story + max(0.0, float(real_now) - anchor_real))
-        marks = ",".join("?" for _ in wanted)
-        private_rows = conn.execute(
-            "SELECT clock_anchor_real, clock_anchor_story FROM delivery"
-            " WHERE target_bot_id IN (" + marks + ") AND group_id = ''"
-            " AND state IN (?, ?) AND room_id LIKE 'private_%'",
-            [*sorted(wanted), DELIVERY_PENDING, DELIVERY_DELIVERED],
-        ).fetchall()
-        for row in private_rows:
-            anchor_real = float(row["clock_anchor_real"] or 0.0)
-            anchor_story = float(row["clock_anchor_story"] or 0.0)
-            if anchor_real > 0 and anchor_story > 0:
-                story = max(story, anchor_story + max(0.0, float(real_now) - anchor_real))
-        return story
-
-    @staticmethod
     def _reset_open_clock_anchors(
         conn: sqlite3.Connection, bot_ids: List[str], real_now: float, story_now: float
     ) -> None:
@@ -1162,14 +1121,9 @@ class ChatroomLedger:
         now = float(real_now if real_now is not None else time.time())
         story = float(story_ts)
         with self.write() as conn:
-            marks = ",".join("?" for _ in ids)
-            existing = conn.execute(
-                f"SELECT bot_id, locked FROM timeline_clock WHERE bot_id IN ({marks})",
-                ids,
-            ).fetchall()
-            was_locked = len(existing) == len(ids) and all(bool(row["locked"]) for row in existing)
-            if not locked and was_locked:
-                story = self._active_reply_story_progress(conn, ids, now, story)
+            # ★ 2026-12-13（需求 §2.4）：回复中禁止改锁 ⇒ 不再有"回复进行中解锁"
+            #   场景，解锁不再结算在途回复耗时（删掉 _active_reply_story_progress
+            #   调用）。解锁 = 从当前 story_ts 原样恢复自然增长。
             offset = story - now
             for bid in ids:
                 conn.execute(

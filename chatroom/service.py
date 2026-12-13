@@ -253,9 +253,66 @@ class ChatroomService:
                 row = await ledger.run(ledger.get_timeline_clock, bid)
                 if row is not None:
                     return dict(row)
+                # ★ 2026-12-13 克隆即时间一致：共享表里还没有这只 Bot 的时钟行
+                #   （克隆出的新 bot_id 首次出现）⇒ 找一只已有 Bot 的时钟，
+                #   用**同一个 now** 把 offset 播种过来。这样新 Bot 首次读到的
+                #   剧情时刻就与源 Bot 严格相等，不必再手动用弹窗同步。
+                seeded = await self._seed_clock_for_new_bot(ledger, bid)
+                if seeded is not None:
+                    return seeded
             except Exception as exc:  # noqa: BLE001
                 _log.warning("[聊天室][时间锁] 读取共享时钟失败（Bot=%s）：%r", bid[:12], exc)
         return self._timeline_clock_fallback(bid)
+
+    async def _seed_clock_for_new_bot(
+        self, ledger, bot_id: str
+    ) -> Optional[Dict[str, Any]]:
+        """给「共享表里还没行」的新 Bot 播种时钟，取自已登记的某只 Bot。
+
+        读取优先用**已登记 Bot 列表**里第一个有共享时钟的，这样克隆出的新 Bot
+        自动继承源 Bot（或任一现存 Bot）的 offset。locked 状态照抄，story_ts 用
+        该源时钟的当前剧情时刻，now 现场取一次 ⇒ 两边 offset_sec 严格相等。
+        本函数每只 bot_id 只尝试播种一次（进程内标记），失败也不反复重试。
+        """
+        bid = str(bot_id or "")
+        if not bid or ledger is None:
+            return None
+        seeded_set: set = getattr(self, "_clock_seeded_bots", None) or set()
+        if not hasattr(self, "_clock_seeded_bots"):
+            self._clock_seeded_bots = seeded_set
+        if bid in seeded_set:
+            return None
+        seeded_set.add(bid)
+        try:
+            # 候选：账本里所有 kind=bot 的 bot_id（本 Bot 之外），找第一个有共享时钟的。
+            pool_ids = [
+                str(m.get("bot_id") or "")
+                for m in (self._member_map() or {}).values()
+                if str(m.get("kind") or "") == "bot" and str(m.get("bot_id") or "")
+            ]
+            clocks = await ledger.run(ledger.list_timeline_clocks, pool_ids) or {}
+            src = None
+            for other in pool_ids:
+                if other != bid and other in clocks:
+                    src = clocks[other]
+                    break
+            if src is None:
+                return None
+            now = time.time()
+            src_locked = bool(src.get("locked"))
+            src_story = self._clock_story_now(dict(src), now)
+            await ledger.run(
+                ledger.set_timeline_clock_group, [bid], src_locked, src_story, now
+            )
+            row = await ledger.run(ledger.get_timeline_clock, bid)
+            _log.info(
+                "[聊天室][克隆自愈] 新 Bot %s 已从 %s 播种剧情时间（story=%.3f locked=%s）",
+                bid[:12], (src.get("bot_id") or "?")[:12], src_story, src_locked,
+            )
+            return dict(row) if row else None
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[聊天室][克隆自愈] 新 Bot %s 播种剧情时间失败：%r", bid[:12], exc)
+            return None
 
     async def _clock_scope_bot_ids(self, room_id: str) -> List[str]:
         source = self._room_by_id(str(room_id or ""))
@@ -632,7 +689,7 @@ class ChatroomService:
         thread_id: str, speaker, speaker_account: str,
         segment_id: str = "", entry: str = "",
         account: str = "g1_narrator", hide_boundary: float = -1.0,
-        stream_id_override: str = "",
+        stream_id_override: str = "", sender_nickname: str = "",
     ) -> Optional[Dict[str, Any]]:
         """★ 公共函数：把一次改剧情时间动作**施加到指定 Bot**。
 
@@ -672,8 +729,11 @@ class ChatroomService:
                     parts = str(rest or "").split()
                     stamp = float(parts[0]) if parts else 0.0
                     story = float(parts[1]) if len(parts) > 1 else None
+                    # ★ 2026-12-13：共享时钟统一由 service 当前线程校准，
+                    #   这里只做本地 tl_self 的隐藏区间/抹除，不回写共享表。
                     await plugin.apply_timeline_silent_back(
-                        stamp, stream_id, target_story_ts=story
+                        stamp, stream_id, target_story_ts=story,
+                        skip_clock_write=True,
                     )
                 else:
                     await plugin.apply_timeline_direct(
@@ -701,7 +761,10 @@ class ChatroomService:
                 sender_member_id=str(getattr(speaker, "get", lambda *_: "")("member_id") or ""),
                 sender_platform=str((speaker.get("platform") if hasattr(speaker, "get") else "") or DEFAULT_PLATFORM),
                 sender_account=str(speaker_account or "g1_narrator_system"),
-                sender_nickname="时光机",
+                # ★ 2026-12-13：跨进程命令的发言身份必须与「我方角色」一致，
+                #   否则宿主按昵称把私聊会话改名成「时光机的私聊」（同类污染
+                #   之前在剧情旁白上修过），且 sender_account 决定私聊流走向。
+                sender_nickname=str(sender_nickname or "时光机"),
                 group_id="", group_name="",
                 seq=seq, turn_id="", wave=0,
             )
@@ -851,7 +914,9 @@ class ChatroomService:
         #   最终两只读出的剧情时间严格相等，窗口判定 100% 通过。
         calib_report: Optional[Dict[str, Any]] = None
         calib_ts = float(calibrate_story_ts or 0.0)
-        if ok and calib_ts > 0 and len(uniq) >= 2:
+        # ★ 单只 Bot（纯角色场景）也要校准：clock_only 跳过了 set，若长度1不写
+        #   共享表，那只 Bot 的时间就完全没改。故条件是 >=1，不是 >=2。
+        if ok and calib_ts > 0 and len(uniq) >= 1:
             try:
                 now_calib = time.time()
                 states = [await self._timeline_clock_state(bid) for bid in uniq]
@@ -878,6 +943,36 @@ class ChatroomService:
         )
         return {"ok": ok, "bot_ids": uniq, "reports": reports,
                 "calibration": calib_report}
+
+    # ★ 2026-12-13 全系统唯一的「当前线程一次写共享时钟」出口。
+    #   私聊/群聊 × 注入旁白/回到此处，四条路径全部调这里 —— 一个 Bot 集合、
+    #   一个 now、一个 story_ts ⇒ 所有 Bot 的 offset_sec 严格相等。
+    #   各 Bot 进程的改时间动作只动自己的 tl_self，不再各写共享表（见 plugin 侧
+    #   `_cmd_timeline` / `apply_timeline_silent_back` 的 skip_clock_write）。
+    async def _calibrate_shared_clock(
+        self, ledger, bot_ids, story_ts: float, entry: str = ""
+    ) -> Dict[str, Any]:
+        ids = [b for b in dict.fromkeys(str(x or "") for x in (bot_ids or [])) if b]
+        ts = float(story_ts or 0.0)
+        if ledger is None or not ids or ts <= 0:
+            return {"ok": False, "skipped": True, "bot_ids": ids, "story_ts": ts}
+        try:
+            now = time.time()
+            states = [await self._timeline_clock_state(b) for b in ids]
+            lv = {bool(s.get("locked")) for s in states}
+            use_locked = next(iter(lv)) if len(lv) == 1 else False
+            report = await ledger.run(
+                ledger.set_timeline_clock_group, ids, use_locked, ts, now
+            )
+            _log.info(
+                "[聊天室][共享时钟] %s：当前线程一次校准 %d 只到 %.3f（locked=%s）",
+                entry or "-", len(ids), ts, use_locked,
+            )
+            return {"ok": True, "bot_ids": ids, "story_ts": ts,
+                    "locked": use_locked, "report": report}
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[聊天室][共享时钟] %s 校准失败：%r", entry or "-", exc)
+            return {"ok": False, "error": str(exc), "bot_ids": ids}
 
     async def _private_pair_bot_ids(
         self, peer_member_id: str, my_member_id: str,
@@ -1322,30 +1417,110 @@ class ChatroomService:
                     queue.append(room)
         return order
 
-    async def _host_stream_ids(self) -> List[str]:
-        """账本里所有角色/房间对应的宿主 session_id（与自动建流同口径）。
+    def _self_is_normal_bot(self) -> bool:
+        """本进程是不是「正常 Bot」（非傀儡）。
 
-        ⚠️ **房间部分读账本实时快照**，不用本进程内存态 ``self._rooms``：
-        别的进程删了房间时，本进程内存里还留着 ⇒ 相通组会把已删会话当成员
-        留着（``member_ids`` 只收宿主已存在的 session_id，留着就是坏成员）。
+        ★ 2026-12-13：正常 Bot 采集「我的角色流」；傀儡 Bot 反过来采集
+        「正常 Bot 流」（她自己是「我的角色」一员，对自己那类不采集）。
         """
-        ids: List[str] = []
-        for member in self._member_pool():
-            kind = str(member.get("kind") or "")
-            # 2026-12-12：自建角色 + 当过傀儡的 Bot（puppet_pin=1，还原后仍常驻）
-            is_self_role = kind == "user_role"
-            is_pinned_bot = kind == "bot" and bool(member.get("puppet_pin"))
-            if not (is_self_role or is_pinned_bot):
-                continue
-            account = str(member.get("account") or "")
-            if account:
-                ids.append(session_id_for_private(
-                    account, str(member.get("platform") or DEFAULT_PLATFORM)
-                ))
+        bid = str(getattr(self._plugin, "_chatroom_bot_id", "") or "")
+        if not bid:
+            return False
+        for member in (self._member_map() or {}).values():
+            if str(member.get("bot_id") or "") == bid:
+                return str(member.get("kind") or "") == "bot" and not member.get("puppet")
+        return False
+
+    async def _stream_targets(self) -> List[Tuple[str, Dict[str, Any]]]:
+        """本 Bot 要建/加组的宿主流清单（建流与相通组**共用**，保证口径一致）。
+
+        ★ 2026-12-13 用户拍板的新架构：
+        - **正常 Bot**（puppet=0）：采集「我的角色」流 —— 自建 user_role + 当过
+          傀儡的 Bot（puppet_pin=1，含已还原的）。正常 Bot 是采集方。
+        - **傀儡 Bot**（puppet=1）：自己就是「我的角色」一员 ⇒ **不采集我的角色流**；
+          改为**逆向采集每个正常 Bot 的私聊流**，这样它才能把对各正常 Bot 的
+          记忆串在同一个相通组里。
+        - **群聊流**：两种 Bot 都建，口径 = 「加过群」= 账本 rooms 里有；中途退群
+          不删（流留在宿主库），房间真被删了才从清单消失（读实时快照）。
+
+        返回 ``(label, args)``，args 直接可喂给宿主 ``chat.open_session``；
+        session_id 由 ``_host_stream_ids`` 用同一套公式从 args 算。
+        """
+        targets: List[Tuple[str, Dict[str, Any]]] = []
+        normal = self._self_is_normal_bot()
+        live_bids = {
+            str(e.get("bot_id") or "")
+            for e in await self._real_roster()
+            if str(e.get("bot_id") or "")
+        }
+        pool = list(self._member_pool())
+
+        if normal:
+            # 正常 Bot：采集「我的角色」= 自建角色 + 傀儡 Bot（puppet_pin 常驻）
+            for member_id in list(getattr(self, "_my_role_order", []) or []):
+                member = self._member_map().get(str(member_id))
+                if not member or member.get("kind") != "user_role":
+                    continue
+                account = str(member.get("account") or "").strip()
+                if account:
+                    targets.append((f"role:{member_id}", {
+                        "platform": str(member.get("platform") or DEFAULT_PLATFORM),
+                        "chat_type": "private", "user_id": account,
+                    }))
+            # ★ 2026-12-13：排除自己 —— 「回到麦麦Bot」还原后本 Bot puppet=0
+            #   但 puppet_pin=1 常驻，若不排除就会把自己也当「我的角色」采集，
+            #   给自己建一条永远没用的私聊流（实测还原后冒出的多余流）。
+            my_bid = str(getattr(self._plugin, "_chatroom_bot_id", "") or "")
+            for member in pool:
+                if str(member.get("kind") or "") != "bot" or not member.get("puppet_pin"):
+                    continue
+                if my_bid and str(member.get("bot_id") or "") == my_bid:
+                    continue
+                if live_bids and str(member.get("bot_id") or "") not in live_bids:
+                    continue
+                account = str(member.get("account") or "").strip()
+                if account:
+                    targets.append((f"puppet:{member.get('member_id')}", {
+                        "platform": str(member.get("platform") or DEFAULT_PLATFORM),
+                        "chat_type": "private", "user_id": account,
+                    }))
+        else:
+            # 傀儡 Bot：逆向采集「每个正常 Bot」的私聊流（不含自己、不含失效 Bot）
+            for member in pool:
+                if str(member.get("kind") or "") != "bot" or member.get("puppet"):
+                    continue
+                bid = str(member.get("bot_id") or "")
+                if not bid or (live_bids and bid not in live_bids):
+                    continue
+                account = str(member.get("account") or "").strip()
+                if account:
+                    targets.append((f"peer_bot:{member.get('member_id')}", {
+                        "platform": str(member.get("platform") or DEFAULT_PLATFORM),
+                        "chat_type": "private", "user_id": account,
+                    }))
+
+        # 群聊流：读账本实时快照（房间删了才消失；退群不影响 room 存在性口径不变）
         for room in await self._room_snapshot():
             room_id = str(room.get("room_id") or "")
             if room_id:
-                ids.append(session_id_for_group(virtual_group_id(room_id)))
+                targets.append((f"room:{room_id}", {
+                    "platform": DEFAULT_PLATFORM,
+                    "chat_type": "group",
+                    "group_id": virtual_group_id(room_id),
+                }))
+        return targets
+
+    async def _host_stream_ids(self) -> List[str]:
+        """本 Bot 要加进相通组的宿主 session_id（与``_stream_targets``同口径）。"""
+        ids: List[str] = []
+        for _label, args in await self._stream_targets():
+            if str(args.get("chat_type") or "") == "group":
+                ids.append(session_id_for_group(str(args.get("group_id") or "")))
+            else:
+                ids.append(session_id_for_private(
+                    str(args.get("user_id") or ""),
+                    str(args.get("platform") or DEFAULT_PLATFORM),
+                ))
         return ids
 
     async def sync_sharing_group(self, retry_on_not_ready: int = 0) -> Dict[str, Any]:
@@ -1363,6 +1538,8 @@ class ChatroomService:
             if await self._data_source() != "real":
                 result["skipped"] = "mock"
                 return result
+            # ★ 2026-12-13：正常 Bot 与傀儡 Bot 都建相通组，但成员不同（见
+            #   _stream_targets）—— 傀儡 Bot 逆向采集正常 Bot 流来串联记忆。
             if not await self._memory_cross_master():
                 result["skipped"] = "总闸关闭"
                 return result
@@ -1435,42 +1612,10 @@ class ChatroomService:
             result.update(ok=False, error="插件 ctx 未就绪")
             return result
 
-        targets: List[Tuple[str, Dict[str, Any]]] = []
-        for member_id in list(getattr(self, "_my_role_order", []) or []):
-            member = self._member_map().get(str(member_id))
-            if not member or member.get("kind") != "user_role":
-                continue
-            account = str(member.get("account") or "").strip()
-            if not account:
-                continue
-            targets.append((f"role:{member_id}", {
-                "platform": str(member.get("platform") or DEFAULT_PLATFORM),
-                "chat_type": "private",
-                "user_id": account,
-            }))
-        # 2026-12-12：当过傀儡的 Bot（puppet_pin=1）—— 即使已还原回「麦麦Bot」
-        # 也照常建流，保证它的私聊聊天流常驻、不随还原而消失。
-        # 只用 puppet_pin（常驻标记），不看当前 puppet，还原后依然命中。
-        for member in self._member_pool():
-            if str(member.get("kind") or "") != "bot" or not member.get("puppet_pin"):
-                continue
-            account = str(member.get("account") or "").strip()
-            if not account:
-                continue
-            targets.append((f"puppet:{member.get('member_id')}", {
-                "platform": str(member.get("platform") or DEFAULT_PLATFORM),
-                "chat_type": "private",
-                "user_id": account,
-            }))
-        for room in list(self._rooms or []):
-            room_id = str(room.get("room_id") or "").strip()
-            if not room_id:
-                continue
-            targets.append((f"room:{room_id}", {
-                "platform": DEFAULT_PLATFORM,
-                "chat_type": "group",
-                "group_id": virtual_group_id(room_id),
-            }))
+        # ★ 2026-12-13：建流清单与相通组共用 _stream_targets —— 正常 Bot 建
+        # 「我的角色」流，傀儡 Bot 逆向建「正常 Bot」流；群聊两边都按「加过群」
+        # 建（退群不删、房间删了才从清单消失）。
+        targets = await self._stream_targets()
 
         async def _cap_call(name: str, **kwargs):
             return await ctx.call_capability(name, **kwargs)
@@ -4110,6 +4255,8 @@ class ChatroomService:
 
     async def _silent_timeline_back(
         self, ledger, room_id: str, cutoff_seq: int, stream_id: str,
+        stamp: Optional[float] = None, story_ts: Optional[float] = None,
+        skip_clock_write: bool = False,
     ) -> Dict[str, Any]:
         """「回到此处」的内部半步：按截断点那一幕的发言时间秘密回退时间线。
 
@@ -4117,36 +4264,47 @@ class ChatroomService:
         与时光机 ``plan_backward`` 要的 epoch 之间只差一次 mktime。
         ⚠️ 这是**附加效果**，失败不阻断账本作废（页面灰显照常生效），
         只把原因带回前端日志，便于排障。
+
+        ★ 2026-12-13：``stamp`` / ``story_ts`` = 调用方**已经算好的落点**
+          （「抹除剧情」落到**前一幕**时由调用方算好传进来）；
+          不传就按截断点那一幕现算 —— **老口径**（剧情重放走这条路，一个字没改）。
         """
         plugin = self._plugin
         if plugin is None or not hasattr(plugin, "apply_timeline_silent_back"):
             return {"ok": False, "reason": "插件未提供静默回退入口"}
         if not stream_id:
             return {"ok": False, "reason": "聊天流标识缺失"}
-        try:
-            segments = await self._alread(ledger.list_segments, room_id, True)
-        except Exception as exc:  # noqa: BLE001
-            return {"ok": False, "reason": f"读截断点时间失败：{exc}"}
-        target = next(
-            (s for s in (segments or []) if int(s.get("seq") or 0) == int(cutoff_seq)), None
-        )
-        raw = str((target or {}).get("created_at") or "")
-        try:
-            stamp = float(time.mktime(time.strptime(raw, "%Y-%m-%d %H:%M:%S")))
-        except (TypeError, ValueError, OverflowError):
-            return {"ok": False, "reason": "截断点没有可用的发言时间"}
-        try:
-            story_offset = target.get("story_offset_sec")
-            if story_offset is None:
-                story_offset = self._timeline_persisted_offset(
+        target_story_ts = 0.0
+        hide_stamp = 0.0
+        if stamp is not None and float(stamp or 0.0) > 0:
+            hide_stamp = float(stamp)
+            target_story_ts = float(story_ts or 0.0)
+        else:
+            try:
+                segments = await self._alread(ledger.list_segments, room_id, True)
+            except Exception as exc:  # noqa: BLE001
+                return {"ok": False, "reason": f"读截断点时间失败：{exc}"}
+            target = next(
+                (s for s in (segments or []) if int(s.get("seq") or 0) == int(cutoff_seq)), None
+            )
+            raw = str((target or {}).get("created_at") or "")
+            try:
+                hide_stamp = float(time.mktime(time.strptime(raw, "%Y-%m-%d %H:%M:%S")))
+            except (TypeError, ValueError, OverflowError):
+                return {"ok": False, "reason": "截断点没有可用的发言时间"}
+            try:
+                story_offset = target.get("story_offset_sec")
+                if story_offset is None:
+                    story_offset = self._timeline_persisted_offset(
                     str(getattr(plugin, "_chatroom_bot_id", "") or "")
                 )
-            target_story_ts = stamp + float(story_offset or 0.0)
-        except (TypeError, ValueError):
-            target_story_ts = 0.0
+                target_story_ts = hide_stamp + float(story_offset or 0.0)
+            except (TypeError, ValueError):
+                target_story_ts = 0.0
         try:
             result = await plugin.apply_timeline_silent_back(
-                stamp, stream_id, target_story_ts=target_story_ts or None
+                hide_stamp, stream_id, target_story_ts=target_story_ts or None,
+                skip_clock_write=skip_clock_write,
             )
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "reason": f"静默回退异常：{exc!r}"}
@@ -4826,12 +4984,117 @@ class ChatroomService:
             story_offset = None
         return {"stamp": stamp, "story_offset_sec": story_offset}
 
+    @staticmethod
+    def _truncate_landing(
+        segments: List[Dict[str, Any]], cutoff_seq: int,
+        landing: str = "", pre_offset: float = 0.0,
+    ) -> Dict[str, Any]:
+        """算「回到此处」的**落点**：剧情时刻 + 隐藏区间左界（真实轴）。
+
+        ★ 2026-12-13 用户拍板：「回到此处-抹除剧情」应当回到**前一幕**的剧情时间
+          （第 3 幕抹除 ⇒ 回到第 2 幕的剧情时间），而不是第 3 幕自己的。
+          「剧情重放」**维持老口径**（回到第 N 幕的剧情时间）—— 两条路不许混。
+
+        ``landing``：
+        - ``""`` / ``"cutoff"``：老口径 —— 落在**被点的那一幕**（剧情重放走这条）。
+        - ``"prev"``：落在**可见序列**里被点那一幕的**前一幕**（抹除剧情走这条）。
+          可见序列 = 没被作废的幕（页面上的「第 K 幕」就是这套编号）；
+          作废的幕不参与 ⇒ 前一幕 = 抹掉这一幕之前还站着的最后一场。
+
+        返回：
+        - ``stamp``    = 隐藏区间左界（真实 epoch）。抹除口径 = **被点那一幕的发言
+          时刻 − 1s**（这一幕整场都抹掉 ⇒ 整场都得藏干净，与 ``_swept_cutoff``
+          的 B 同一套算法）；老口径 = 被点那一幕的发言时刻。
+        - ``story_ts`` = 剧情时刻（真实 epoch）= 落点那一幕的 ``created_at + 冻结偏移``。
+        - ``seq``      = 落点那一幕的段号；``mode`` = ``"prev"`` / ``"cutoff"``。
+        """
+
+        def _stamp_of(seg: Any) -> float:
+            raw = str((seg or {}).get("created_at") or "")
+            try:
+                return float(time.mktime(time.strptime(raw, "%Y-%m-%d %H:%M:%S")))
+            except (TypeError, ValueError, OverflowError):
+                return 0.0
+
+        def _story_of(seg: Any, fallback: float) -> float:
+            stamp = _stamp_of(seg)
+            if stamp <= 0:
+                return 0.0
+            try:
+                raw = (seg or {}).get("story_offset_sec")
+                offset = float(raw) if raw is not None else float(fallback or 0.0)
+            except (TypeError, ValueError):
+                offset = float(fallback or 0.0)
+            return stamp + offset
+
+        segs = list(segments or [])
+        target = next(
+            (s for s in segs if int(s.get("seq") or 0) == int(cutoff_seq)), None
+        )
+        target_stamp = _stamp_of(target)
+        if str(landing or "").strip().lower() == "prev":
+            prev = None
+            for seg in segs:
+                try:
+                    seq = int(seg.get("seq") or 0)
+                except (TypeError, ValueError):
+                    continue
+                if seq <= 0 or seq >= int(cutoff_seq):
+                    continue
+                if seg.get("voided"):
+                    continue
+                if prev is None or seq > int(prev.get("seq") or 0):
+                    prev = seg
+            if prev is not None:
+                # 隐藏左界 = 被点那一幕的发言时刻 − 1s（这一幕整场抹掉 ⇒ 整场藏干净）
+                hide_stamp = (target_stamp - 1.0) if target_stamp > 0 else _stamp_of(prev)
+                return {
+                    "stamp": max(0.0, float(hide_stamp)),
+                    "story_ts": _story_of(prev, pre_offset),
+                    "seq": int(prev.get("seq") or 0),
+                    "mode": "prev",
+                }
+        # 老口径：落在被点的那一幕（剧情重放走这条）
+        return {
+            "stamp": target_stamp,
+            "story_ts": _story_of(target, pre_offset),
+            "seq": int(cutoff_seq),
+            "mode": "cutoff",
+        }
+
+    async def _truncate_landing_info(
+        self, ledger: Any, room_key: str, cutoff_seq: int,
+        landing: str = "", pre_offset: float = 0.0,
+    ) -> Dict[str, Any]:
+        """读段 + 算落点（``_truncate_landing`` 的账本版外壳）。"""
+        try:
+            segments = await self._alread(ledger.list_segments, room_key, True) or []
+        except Exception:  # noqa: BLE001
+            segments = []
+        return self._truncate_landing(segments, cutoff_seq, landing, pre_offset)
+
+    @staticmethod
+    def _landing_kwargs(
+        landing_info: Dict[str, Any], stamp: float, story_ts: float,
+    ) -> Dict[str, Any]:
+        """「落到前一幕」时的落点覆盖参数；**老口径返回空 dict**。
+
+        ⚠️ 走 **kwargs 而不是显式关键字参数：老口径下这个 dict 是空的 ⇒
+        调用形态与改动前**逐字一致**（既有单测的桩函数只有 4 个位置参数，
+        源码字面断言也照旧成立）。
+        """
+        if str(landing_info.get("mode") or "") == "prev":
+            return {"stamp": float(stamp or 0.0), "story_ts": float(story_ts or 0.0)}
+        return {}
+
     async def _cutoff_stamp(self, ledger: Any, room_id: str, cutoff_seq: int) -> float:
         """兼容旧调用方：只取截断幕的真实发言时刻。"""
         info = await self._cutoff_info(ledger, room_id, cutoff_seq)
         return float(info.get("stamp") or 0.0)
 
-    async def shell_truncate_from(self, room_id: str, cutoff_seq: int) -> Dict[str, Any]:
+    async def shell_truncate_from(
+        self, room_id: str, cutoff_seq: int, story_landing: str = "",
+    ) -> Dict[str, Any]:
         """「回到此处」：作废段序号 ≥ ``cutoff_seq`` 的内容 + 秘密回退剧情时间线。
 
         ⚠️ **不物理删**（FR-12）：只 `voided=1`，查询时过滤。
@@ -4913,18 +5176,20 @@ class ChatroomService:
         my_bot_id = str(getattr(self._plugin, "_chatroom_bot_id", "") or "")
         host_affected = bool(my_bot_id) and my_bot_id in seen_bids
 
-        # 截断点那一幕的发言时刻（真实 epoch）——扫幕判据与跨 Bot 投递都用它
-        cutoff_info = await self._cutoff_info(ledger, room_id, cutoff)
-        stamp = float(cutoff_info.get("stamp") or 0.0)
         # 改时间**前**的冻结偏移（旧幕无快照时才作兜底）
         pre_offset = self._timeline_persisted_offset(
             affected_bids[0] if affected_bids else my_bot_id
         )
-        cutoff_offset = cutoff_info.get("story_offset_sec")
-        if cutoff_offset is None:
-            cutoff_offset = pre_offset
-        # 锁定后当前有效偏移会随现实空闲时间变化；截断幕必须用它创建时冻结的偏移。
-        new_story = (stamp + float(cutoff_offset or 0.0)) if stamp > 0 else 0.0
+        # ★ 2026-12-13：落点口径 —— "prev"（抹除剧情）落到**前一幕**的剧情时间；
+        #   "cutoff"/""（剧情重放）落到**被点那一幕**的剧情时间（老口径，一个字没改）。
+        landing_info = await self._truncate_landing_info(
+            ledger, room_id, cutoff, story_landing, pre_offset
+        )
+        stamp = float(landing_info.get("stamp") or 0.0)
+        # 锁定后当前有效偏移会随现实空闲时间变化；落点必须用它创建时冻结的偏移。
+        new_story = float(landing_info.get("story_ts") or 0.0)
+        # 落点覆盖：只有「落到前一幕」才带；老口径 = 空 ⇒ 调用形态与改动前逐字一致
+        tl_kwargs = self._landing_kwargs(landing_info, stamp, new_story)
 
         # ① 灰 + 忘：每只受影响 Bot 的**全部流**（含连坐房间、含它自己的私聊线程）。
         #    「灰到哪忘到哪」；0 个被扫幕就只拨表针。跨进程也删得到（bot_id 路由）。
@@ -4935,7 +5200,12 @@ class ChatroomService:
                 swept_reports.append({"bot_id": _bid, "report": rep})
 
         # ② 拨表针 + 清剧情设定（本进程那只；其余 Bot 走下面的跨进程投递）
-        timeline = await self._silent_timeline_back(ledger, room_id, cutoff, stream_id)
+        #    ★ 2026-12-13：落点覆盖（老口径为空 ⇒ 与改动前逐字一致）。
+        #    ★ 2026-12-13 统一口径：本进程也只改 tl_self，不写共享时钟 ——
+        #    所有受影响 Bot 的时钟在末尾由当前线程一次校准（见 ④ 之后）。
+        timeline = await self._silent_timeline_back(
+            ledger, room_id, cutoff, stream_id, skip_clock_write=True, **tl_kwargs
+        )
         memory: Dict[str, Any] = {"ok": False, "reason": "时间线未回退，跳过真删"}
         if timeline.get("ok") and timeline.get("target_ts"):
             # ★ 2026-12-03：与时光机 back 完全同构——撤回 add 写的约定 + 真删摘要。
@@ -5027,10 +5297,17 @@ class ChatroomService:
                 "[聊天室] 「回到此处」：宿主 Bot 不在源房间/连坐房间，"
                 "跳过时间档案写入（不让宿主时间污染房间内 Bot）",
             )
+        # ★ 2026-12-13 统一口径（与私聊回到此处同一函数）：本进程与跨进程
+        #   都只改各自 tl_self；共享时钟在这里由当前线程用同一个 now 一次
+        #   校准所有受影响 Bot —— 完美同步，与各进程快慢无关。
+        clock_report = await self._calibrate_shared_clock(
+            ledger, affected_bids, new_story, "群聊回到此处"
+        )
         return {
             "ok": True,
             "voided": int(count or 0),
             "mode": "real",
+            "clock_calibration": clock_report,
             "timeline": timeline,
             "memory": memory,
             # ★ P0-3 新增：群发报告（老字段一个没动，前端不受影响）
@@ -5042,6 +5319,7 @@ class ChatroomService:
 
     async def shell_truncate_from_private(
         self, peer_member_id: str, my_member_id: str, cutoff_seq: int,
+        story_landing: str = "",
     ) -> Dict[str, Any]:
         """私聊「回到此处」：作废该私聊线程 + 秘密回退**私聊对象那只 Bot** 的剧情时间线。
 
@@ -5130,6 +5408,16 @@ class ChatroomService:
         if cutoff_offset is None:
             cutoff_offset = pre_offset
         new_story = (stamp + float(cutoff_offset or 0.0)) if stamp > 0 else 0.0
+        # ★ 2026-12-13：落点口径 —— "prev"（抹除剧情）落到**前一幕**的剧情时间；
+        #   "cutoff"/""（剧情重放）维持上面算的老口径，一个字没改。
+        landing_info = await self._truncate_landing_info(
+            ledger, thread_id, cutoff, story_landing, pre_offset
+        )
+        if str(landing_info.get("mode") or "") == "prev":
+            stamp = float(landing_info.get("stamp") or 0.0)
+            new_story = float(landing_info.get("story_ts") or 0.0)
+        # 落点覆盖：只有「落到前一幕」才带；老口径 = 空 ⇒ 调用形态与改动前逐字一致
+        tl_kwargs = self._landing_kwargs(landing_info, stamp, new_story)
 
         # ① 灰 + 忘：**目标 Bot** 的全部流（含它其他私聊线程）。
         #    「灰到哪忘到哪」；0 个被扫幕就只拨表针。跨进程也删得到（bot_id 路由）。
@@ -5143,8 +5431,10 @@ class ChatroomService:
         memory: Dict[str, Any] = {"ok": False, "reason": "记忆删除已由扫幕按 bot_id 路由完成"}
         cross_queued = 0
         if not cross_bot:
+            # ★ 2026-12-13 统一口径：本进程只改 tl_self，共享时钟在末尾
+            #   由当前线程一次校准（与群聊回到此处同一函数）。
             timeline = await self._silent_timeline_back(
-                ledger, thread_id, cutoff, stream_id
+                ledger, thread_id, cutoff, stream_id, skip_clock_write=True, **tl_kwargs
             )
             if timeline.get("ok") and timeline.get("target_ts"):
                 # ★ 2026-12-03：与时光机 back 完全同构——撤回 add 写的约定 + 真删摘要。
@@ -5212,30 +5502,18 @@ class ChatroomService:
             pair_ids = await self._private_pair_bot_ids(
                 str(peer_member_id or ""), str(my_member_id or "")
             )
-            if pair_ids:
-                other_bid = pair_ids[1]  # [peer_bid, my_bid]
+            other_bid = pair_ids[1] if pair_ids else ""  # [peer_bid, my_bid]
+            if other_bid:
                 dual_report = await self._apply_timeline_to_bot_set(
                     [other_bid], "sback", {other_bid: f"{stamp:.3f} {new_story:.3f}"},
                     thread_id, speaker, speaker_account, "", "抹除剧情·傀儡",
                 )
-                # ★ 2026-12-16 完美同步：目标 Bot 的回退在上面已单独干完，这里把
-                #   两只共享时钟用同一个 now 校准到完全相同的 new_story ⇒ 严格一致。
-                try:
-                    now_calib = time.time()
-                    cal_states = [
-                        await self._timeline_clock_state(b)
-                        for b in (target_bid, other_bid)
-                    ]
-                    lv = {bool(s.get("locked")) for s in cal_states}
-                    use_locked = next(iter(lv)) if len(lv) == 1 else False
-                    cal_ledger = self._ledger()
-                    if cal_ledger is not None:
-                        await cal_ledger.run(
-                            cal_ledger.set_timeline_clock_group,
-                            [target_bid, other_bid], use_locked, float(new_story), now_calib,
-                        )
-                except Exception as exc:  # noqa: BLE001
-                    _log.warning("[聊天室][抹除剧情] 双Bot时钟校准失败：%r", exc)
+            # ★ 2026-12-13 完美同步：与群聊走同一函数 —— 当前线程用同一个
+            #   now 一次校准所有参与 Bot（目标 + 我方傀儡；没有傀儡就只目标），
+            #   严格相等，不受对方线程快慢影响。
+            await self._calibrate_shared_clock(
+                ledger, [target_bid, other_bid], new_story, "私聊回到此处"
+            )
         return {
             "ok": True,
             "voided": int(count or 0),
@@ -6950,29 +7228,48 @@ class ChatroomService:
             #   目标 Bot 的命令带剧情正文（会开口）；傀儡只同步纯时间（不开口）。
             #   事务预检：任一只不在合法范围 ⇒ 一只都不执行。
             if target_specs:
-                rest_by_bot: Dict[str, Any] = {target_bot_id: target_specs}
-                # 我方是傀儡 Bot 时，把它也算进集合（同一绝对时刻、纯时间）
+                # ★ 2026-12-16 时间与开口解耦（根治跨进程覆盖）：
+                #   剧情时间真相源是共享时钟表。旧做法给对方投 /mktl set（带正文，
+                #   改时间+开口合一），但跨进程 set 晚到 1~2 秒，用对方 now 把当前
+                #   线程校准好的 offset 覆盖 ⇒ 两只差几秒 ⇒ 窗口随机锁死。
+                #   现在：时间由当前线程 clock_only 一次写共享表（严格相等）；对方的
+                #   「开口」改用 hi 命令触发（_cmd_hi 只写设定卡+开口，绝不碰时钟）。
                 pair_ids = await self._private_pair_bot_ids(peer_member_id, speaker_id)
                 my_bid = pair_ids[1] if pair_ids else ""
-                if my_bid and my_bid != target_bot_id:
-                    my_timestr = time.strftime(
-                        "%Y-%m-%d %H:%M:%S", time.localtime(float(new_story_pv))
-                    ) if delta_sec_pv > 0 and new_story_pv > 0 else ""
-                    if my_timestr:
-                        rest_by_bot[my_bid] = {
-                            "sub": "set", "rest": my_timestr,
-                            "account": "g1_narrator", "hide_boundary": -1.0,
-                            "stream_id": thread_id,
-                        }
+                # ① 时间：当前线程一次写共享表，集合含对方+我方傀儡（都拨到同一时刻）
+                clock_bids = list(dict.fromkeys([
+                    str(target_bot_id or ""), str(my_bid or "")
+                ]))
+                clock_bids = [b for b in clock_bids if b]
                 set_result = await self._apply_timeline_to_bot_set(
-                    list(rest_by_bot.keys()), "", rest_by_bot,
+                    clock_bids, "", {},
                     thread_id, speaker, speaker_account, segment_id, "注入旁白",
-                    calibrate_story_ts=float(new_story_pv) if my_bid else 0.0,
+                    calibrate_story_ts=float(new_story_pv) if delta_sec_pv > 0 else 0.0,
+                    clock_only=True,
                 )
                 if not set_result.get("ok"):
                     _log.warning("[聊天室] 注入旁白·集合改时间被拒：%s", set_result.get("error"))
                 else:
                     memory_reports.append({"sub": "timeline_bot_set", **set_result})
+                # ② 开口：对方要就着剧情说台词 ⇒ 投 hi（带正文），不碰时钟。
+                #    只有"真要开口"时才投：command_texts 里有 hi 或有时间命令带正文。
+                speak_text = " ".join(str(x).strip() for x in deliver_lines if str(x).strip())
+                if speak_text and plugin is not None:
+                    try:
+                        # ★ 2026-12-13：第 6 个位置参数必须是「我方角色账号」
+                        #   （如 bot.7465…）⇒ 命令投进伊伊那条私聊流，对方回复
+                        #   才能被采集器收回去。原来误传 "g1_narrator_private"，
+                        #   回复跑到旁白账号的流，聊天室永远等不到。
+                        #   account= 关键字只给本地 _cmd_hi 当种子判据，保持不动。
+                        await self._apply_timeline_for_bot(
+                            target_bot_id, "hi", speak_text,
+                            session_id, speaker, speaker_account, segment_id,
+                            "注入旁白", account="g1_narrator_private",
+                            hide_boundary=-1.0, stream_id_override=session_id,
+                            sender_nickname=str(speaker.get("display_name") or ""),
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        _log.warning("[聊天室] 注入旁白·hi 开口投递失败：%r", exc)
         else:
             _log.warning("[聊天室] 插件无 apply_timeline_direct，私聊时光机时间变更未生效")
         return {
@@ -7285,10 +7582,12 @@ class ChatroomService:
                 #   记忆层不受它影响（那是对**房间里每个 Bot** 的，与宿主无关）。
                 if host_affected:
                     try:
+                        # ★ 2026-12-13 统一口径：本进程也只改 tl_self，不写
+                        #   共享时钟；末尾由当前线程一次校准所有受影响 Bot。
                         await plugin.apply_timeline_direct(
                             sub, rest, target_session, narrator_member["account"],
                             hide_boundary if sub in ("back", "set") else -1.0,
-                            segment_id,
+                            segment_id, skip_clock_write=True,
                         )
                     except Exception as exc:  # noqa: BLE001
                         _log.warning("[聊天室] 时光机直调改时间失败（%s）：%r", sub, exc)
@@ -7573,6 +7872,15 @@ class ChatroomService:
                     )
                 except Exception as exc:  # noqa: BLE001
                     _log.warning("[聊天室] 时光机连坐投递失败：%r", exc)
+        # ★ 2026-12-13 统一口径（与私聊注入旁白同一原则）：所有 Bot 只改
+        #   各自 tl_self；共享时钟由当前线程用同一个 now 一次校准到 new_story。
+        #   集合 = 源房间 ∪ 连坐房间的全部 Bot（affected_bids 已去重）。
+        #   不选时间（delta_sec=0 ⇒ 纯 hi 旁白）时不拨表针，跳过。
+        if delta_sec > 0 and new_story > 0:
+            clock_report = await self._calibrate_shared_clock(
+                ledger, affected_bids, new_story, "群聊注入旁白"
+            )
+            result["clock_calibration"] = clock_report
         result["texts"] = texts
         result["bots"] = [str(bot.get("display_name") or "") for bot in bots]
         result["memory"] = memory_reports

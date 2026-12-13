@@ -657,23 +657,36 @@ class ChatroomApiMixin:
         return await self._svc_call("shell_delete_room", room_id)
 
     @API("shell_truncate_from", description="「回到此处」：作废某段及之后，并按发言时间秘密回退剧情时间线", version="1")
-    async def shell_truncate_from(self, room_id: str, cutoff_seq: int) -> Dict[str, Any]:
+    async def shell_truncate_from(
+        self, room_id: str, cutoff_seq: int, story_landing: str = "",
+    ) -> Dict[str, Any]:
         """把段序号 ≥ ``cutoff_seq`` 的段（连同消息行）**软作废**，并接通时光机 back。
 
         ⚠️ **不物理删**（FR-12）：只是 ``voided=1``，查询时过滤掉。
         ⚠️ 粒度 = **段**，明确拒绝按单条消息回滚（段内半截状态会让账目混乱）。
         ⚠️ mock 模式下账本里的房间可能不存在 ⇒ 服务端返回 ok 但不做事，
         由前端做本地作废（壳阶段一直是这么演的）。
+        ⚠️ ``story_landing``（2026-12-13）：落点口径 —— ``"prev"`` 落到**前一幕**的
+        剧情时间（「抹除剧情」）；``"cutoff"``/空 = 老口径，落到**这一幕**的剧情时间
+        （「剧情重放」，一个字没改）。
         """
-        return await self._svc_call("shell_truncate_from", room_id, cutoff_seq)
+        return await self._svc_call(
+            "shell_truncate_from", room_id, cutoff_seq, story_landing
+        )
 
     @API("shell_truncate_from_private", description="私聊「回到此处」：作废该幕及之后，并秘密回退私聊剧情时间线", version="1")
     async def shell_truncate_from_private(
         self, peer_member_id: str, my_member_id: str, cutoff_seq: int,
+        story_landing: str = "",
     ) -> Dict[str, Any]:
-        """私聊版「回到此处」——原来私聊只在前端内存作废，现与群聊同构落账本+回退时间线。"""
+        """私聊版「回到此处」——原来私聊只在前端内存作废，现与群聊同构落账本+回退时间线。
+
+        ⚠️ ``story_landing``（2026-12-13）：同群聊版 —— ``"prev"`` 落到**前一幕**的
+        剧情时间（「抹除剧情」）；空 = 老口径（「剧情重放」）。
+        """
         return await self._svc_call(
-            "shell_truncate_from_private", peer_member_id, my_member_id, cutoff_seq
+            "shell_truncate_from_private", peer_member_id, my_member_id, cutoff_seq,
+            story_landing,
         )
 
     @API("replay_guard_private", description="私聊「重放剧情」前置校验：这一幕有没有旁白/我的角色发言", version="1")

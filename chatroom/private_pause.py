@@ -45,11 +45,22 @@ BOT_ACCOUNT_PREFIX = "bot."
 class PrivatePauseManager:
     """一台 Bot 的私聊流禁言管理器；每次调用自成一次登录会话（无状态、可重入）。"""
 
-    def __init__(self, workspace: Path, bot_id: str, timeout: float = 10.0) -> None:
+    def __init__(
+        self, workspace: Path, bot_id: str, timeout: float = 10.0,
+        config_root: Optional[Path] = None,
+    ) -> None:
         self.workspace = Path(workspace)
         self.bot_id = str(bot_id)
         self.timeout = timeout
+        # ★ 2026-12-13 多 Bot：bot_config.toml 是**每个 Bot 私有**的
+        #   （根工作区一份、bots/<id>/ 下各一份）。克隆 Bot 继承来的暂停规则
+        #   写在它自己那份里 ⇒ 必须从本 Bot 私有目录读，不能读根工作区那份。
+        #   host/config.toml（端口）与 host/webui.json（token）仍在根工作区。
+        self.config_root = Path(config_root) if config_root is not None else Path(workspace)
         self.port = self._read_port()
+
+    def _config_path(self) -> Path:
+        return self.config_root / "config" / "bot_config.toml"
 
     def _read_port(self, default: int = 8001) -> int:
         path = self.workspace / "host" / "config.toml"
@@ -135,7 +146,7 @@ class PrivatePauseManager:
 
     def _already_paused(self, user_id: str, platform: str) -> bool:
         """读 bot_config.toml 判断这条 bot.* 流是否已有 paused=true 规则（幂等用）。"""
-        config = self.workspace / "config" / "bot_config.toml"
+        config = self._config_path()
         if not config.is_file():
             return False
         try:
@@ -212,7 +223,7 @@ class PrivatePauseManager:
         从 bot_config.toml 读现有规则，只删 ``item_id`` 以 bot. 开头的；
         user.* / QQ 号 / 用户手动设的暂停规则一律保留。
         """
-        config = self.workspace / "config" / "bot_config.toml"
+        config = self._config_path()
         if not config.is_file():
             return {"ok": False, "error": "bot_config.toml 不存在", "cleared": 0}
         try:

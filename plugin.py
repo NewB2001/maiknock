@@ -994,18 +994,18 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         if svc is None:
             return None
         try:
-            roles = tuple(sorted(
-                str((m or {}).get("account") or "")
-                for m in svc._member_pool()
-                if str((m or {}).get("kind") or "") == "user_role"
+            # ★ 2026-12-13 修「克隆新 Bot 后傀儡不建流」：签名原来只算 user_role
+            #   + 房间 ⇒ 账本 Bot 成员变化（克隆出新正常 Bot）时签名不变，轮询
+            #   不触发 ⇒ 傀儡 Bot 永远不知道来了新正常 Bot，不建逆向采集流。
+            #   改为直接用建流清单的账号集合做签名（与 _stream_targets 同口径）。
+            targets = await svc._stream_targets()
+            accounts = tuple(sorted(
+                (str((a or {}).get("chat_type") or ""),
+                 str((a or {}).get("user_id") or ""),
+                 str((a or {}).get("group_id") or ""))
+                for _label, a in targets
             ))
-            snapshot = await svc._room_snapshot()
-            if not snapshot:
-                snapshot = svc._rooms_snapshot_fallback()
-            rooms = tuple(sorted(
-                str((r or {}).get("room_id") or "") for r in snapshot
-            ))
-            return roles, rooms
+            return accounts
         except Exception as exc:  # noqa: BLE001
             logger.debug("[聊天室][相通组] 读成员签名失败：%r", exc)
             return None
@@ -1377,8 +1377,33 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         ★ 2026-12-12 傀儡Bot：傀儡 = **发言权归用户** ⇒ 她自己永远只读不回。
         这个开关是**全局**的（群聊 / 私聊 / 「麦麦找你」一视同仁），
         「回到麦麦Bot」一点就恢复（worker 2 秒内读到新状态）。
+
+        ★ 2026-12-13 克隆自愈：worker 启动时首次报到「我不是傀儡」，且本进程
+        还没清理过 ⇒ 清一次 bot_config.toml 里**继承来的** bot.* 私聊暂停规则。
+        克隆 Bot 会复制源 Bot 的 bot_config.toml（含傀儡流的 paused=true），
+        新 Bot 不是傀儡却继承了它 ⇒ 收到私聊走宿主「静默消费」不进 Planner ⇒
+        对方永远等不到回复。正常 Bot 之间的私聊不需要、也不该有 bot.* 禁言；
+        这套规则只由插件在「本 Bot 是傀儡、回投流」时写 ⇒ 清掉安全。
+        每进程只做一次，且只删 bot.*（user.* 用户手动规则一律保留）。
         """
         flag = bool(is_puppet)
+        # ★ 克隆自愈：非傀儡 + 本进程首次确认 ⇒ 后台清一次继承来的 bot.* 规则。
+        #   放在 early-return 之前：启动首报 False 时 _chatroom_am_puppet 也是
+        #   False，下面会 return，所以自愈必须在它之前判定。
+        if not flag and not getattr(self, "_chatroom_clone_pause_healed", False):
+            self._chatroom_clone_pause_healed = True
+            try:
+                import asyncio
+                loop = asyncio.get_running_loop()
+                loop.create_task(self._chatroom_clear_puppet_private_pauses())
+            except Exception:  # noqa: BLE001
+                # 没有事件循环时（极少）同步兜底：直接调一次，内部自己起线程。
+                try:
+                    loop = asyncio.new_event_loop()
+                    loop.run_until_complete(self._chatroom_clear_puppet_private_pauses())
+                    loop.close()
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("[MaiKnock][克隆自愈] 清继承禁言失败：%r", exc)
         if flag == bool(getattr(self, "_chatroom_am_puppet", False)):
             return
         self._chatroom_am_puppet = flag
@@ -1394,6 +1419,19 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
     #     或任何群聊流。私聊流的暂停由宿主 per-session 规则控制（静默消费），
     #     所以这里走宿主现成 API，不改宿主源码。
     # ------------------------------------------------------------------
+
+    def _chatroom_pause_mgr(self):
+        """构造本 Bot 私有的 PrivatePauseManager（config/bot_config.toml 按 Bot 隔离）。"""
+        workspace = getattr(self, "_chatroom_workspace", None)
+        bot_id = str(getattr(self, "_chatroom_bot_id", "") or "")
+        if workspace is None or not bot_id or mk_chatroom is None:
+            return None
+        cfg_root = Path(str(getattr(self, "_chatroom_self_directory", "") or workspace))
+        if not cfg_root.is_absolute():
+            cfg_root = Path(workspace) / cfg_root
+        return mk_chatroom.private_pause.PrivatePauseManager(
+            workspace, bot_id, config_root=cfg_root
+        )
 
     async def _chatroom_puppet_private_pause(self, user_id: str) -> None:
         """私聊回投单投递前：确保这条 bot.* 私聊流 paused=true（消息进流、不进 Planner）。
@@ -1411,7 +1449,9 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
 
         def _run():
             try:
-                mgr = mk_chatroom.private_pause.PrivatePauseManager(workspace, bot_id)
+                mgr = self._chatroom_pause_mgr()
+                if mgr is None:
+                    return {"ok": False, "error": "拿不到本 Bot 私有配置目录"}
                 return mgr.ensure_paused(str(user_id or ""))
             except Exception as exc:  # noqa: BLE001
                 return {"ok": False, "error": repr(exc)}
@@ -1443,7 +1483,9 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
 
         def _run():
             try:
-                mgr = mk_chatroom.private_pause.PrivatePauseManager(workspace, bot_id)
+                mgr = self._chatroom_pause_mgr()
+                if mgr is None:
+                    return {"ok": False, "error": "拿不到本 Bot 私有配置目录"}
                 return mgr.clear_bot_rules()
             except Exception as exc:  # noqa: BLE001
                 return {"ok": False, "error": repr(exc)}
@@ -3175,13 +3217,20 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         #   ⚠️ 必须在这里**提前 return**：不走下面的回执/投递逻辑，命令本体被拦截
         #   不进聊天管线（否则「回到此处」会变成麦麦开口说话）。
         if sub == "sback":
-            return await self._cmd_sback(rest, stream_id)
+            # ★ 2026-12-13：跨进程 /mktl 只做隐藏区间/记忆抹除，共享时钟由
+            #   service 层用同一个 now 一次写。不让对方线程拿自己的 now 覆盖
+            #   校准（否则两只 offset 差几秒 ⇒ 一致性校验误锁窗口）。
+            return await self._cmd_sback(rest, stream_id, skip_clock_write=True)
 
         if sub == "hi":
             reply = await self._cmd_hi(rest, stream_id, user_id, segment_id)
         elif sub in ("now", "add", "back", "set"):
+            # ★ 2026-12-13：跨进程 /mktl 时间命令只改本 Bot 的 tl_self、
+            #   共享时钟由发起侧当前线程一次校准（同 sback），杜绝各进程
+            #   用各自 now 写共享表造成的秒级误差。
             reply = await self._cmd_timeline(
-                sub, rest, stream_id, user_id, segment_id=segment_id
+                sub, rest, stream_id, user_id, segment_id=segment_id,
+                skip_clock_write=True,
             )
         else:
             reply = (
@@ -3248,6 +3297,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         user_id_hint: str = "g1_narrator",
         hide_boundary: float = -1.0,
         segment_id: str = "",
+        skip_clock_write: bool = False,
     ) -> str:
         """聊天室时光机直接改剧情时间/触发开口——不经过宿主命令分发。
 
@@ -3277,18 +3327,23 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             )
         if action in ("now", "add", "back", "set"):
             return await self._cmd_timeline(
-                action, rest or "", stream_id, user_id_hint, hide_boundary, segment_id
+                action, rest or "", stream_id, user_id_hint, hide_boundary, segment_id,
+                skip_clock_write=skip_clock_write,
             )
         logger.warning("[MaiKnock] 时光机直调收到未知动作：%s", action)
         return ""
 
     # ---- 「回到此处」秘密接通时光机（2026-12-03）----
-    async def _cmd_sback(self, rest: str, stream_id: str) -> tuple:
+    async def _cmd_sback(
+        self, rest: str, stream_id: str, skip_clock_write: bool = False
+    ) -> tuple:
         """「回到此处」跨 Bot 静默回退的**接收侧**（内部通道，用户手敲不出来）。
 
         ``rest`` = 截断点那一幕 ``created_at`` 的 epoch。语义与本进程直调
         ``apply_timeline_silent_back`` 完全一致：只改时间线 + 清剧情设定，
         **不投种子、不触发开口、无回执**。
+        ``skip_clock_write=True``（2026-12-13，/mktl 跨进程默认）：共享时钟
+        由发起侧当前线程一次校准；这里只改本地 tl_self，绝不回写共享表。
 
         ⚠️ 任何失败都只记日志、不抛：静默通道没有回执可回，抛出去只会被宿主
         翻译成「插件 API 执行失败」噪音，反而盖掉真正的剧情时间问题。
@@ -3303,10 +3358,13 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             return True, "", True
         try:
             if target_story_ts is None:
-                result = await self.apply_timeline_silent_back(target, stream_id)
+                result = await self.apply_timeline_silent_back(
+                    target, stream_id, skip_clock_write=skip_clock_write
+                )
             else:
                 result = await self.apply_timeline_silent_back(
-                    target, stream_id, target_story_ts=target_story_ts
+                    target, stream_id, target_story_ts=target_story_ts,
+                    skip_clock_write=skip_clock_write,
                 )
         except Exception as exc:  # noqa: BLE001
             logger.warning("[MaiKnock] sback 静默回退异常：%r", exc)
@@ -3317,6 +3375,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
     async def apply_timeline_silent_back(
         self, target_ts: float, stream_id: str,
         target_story_ts: Optional[float] = None,
+        skip_clock_write: bool = False,
     ) -> Dict[str, Any]:
         """按目标幕的发言时间把剧情时间线拨回去——用户只看见「回到此处」。
 
@@ -3385,7 +3444,10 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             return {"ok": False, "reason": "时间线状态写入失败"}
         _ledger = getattr(self, "_chatroom_ledger", None)
         _bid = str(getattr(self, "_chatroom_bot_id", "") or "")
-        if _ledger is not None and _bid:
+        # ★ 2026-12-13：跨进程 sback 不回写共享时钟——时钟由发起侧当前线程
+        #   用同一个 now 一次校准所有参与 Bot。对方进程只改自己的 tl_self，
+        #   绝不拿它自己的 now 覆盖（实测覆盖后两只 offset 差 1.4s ⇒ 窗口误锁）。
+        if not skip_clock_write and _ledger is not None and _bid:
             try:
                 await _ledger.run(
                     _ledger.set_timeline_clock_time,
@@ -3851,7 +3913,11 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 target[:12],
             )
             return "触发成功！"
-        if str(user_id_hint or "").startswith("user.") or str(user_id_hint or "").startswith("g1_narrator"):
+        # ★ 2026-12-13：跨 Bot /mktl hi 的 user_id 是「我方 Bot 账号」(bot.…)
+        #   ⇒ 同样要投种子，否则 Planner 没有可回复的真实消息。
+        if (str(user_id_hint or "").startswith("user.")
+                or str(user_id_hint or "").startswith("g1_narrator")
+                or str(user_id_hint or "").startswith("bot.")):
             if not await self._send_text("（剧情时间已更新）", target):
                 return "触发失败：种子消息投递失败（聊天室流需要一条真实消息当回复目标）"
             # ★ 2026-12-09：出站种子**当不了** reply_target（它不在宿主历史里）
@@ -4343,6 +4409,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
     async def _cmd_timeline(
         self, sub: str, rest: str, stream_id: str = "", user_id_hint: str = "",
         hide_boundary: float = -1.0, segment_id: str = "",
+        skip_clock_write: bool = False,
     ) -> str:
         """剧情时间线四命令：now 查看 / add 推进 / back 回退 / set 设定。
 
@@ -4396,7 +4463,10 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 return f"{action}失败：时间线状态写入失败（详见插件日志）"
             _ledger = getattr(self, "_chatroom_ledger", None)
             _bid = str(getattr(self, "_chatroom_bot_id", "") or "")
-            if _ledger is not None and _bid:
+            # ★ 2026-12-13：跨进程 /mktl 与「当前线程统一校准」的直调都不写
+            #   共享时钟——时钟由发起侧当前线程用同一个 now 一次写所有 Bot。
+            #   默认 False 保留「用户手敲 /mk」的旧行为（该入口已取消，留兼容）。
+            if not skip_clock_write and _ledger is not None and _bid:
                 try:
                     await _ledger.run(
                         _ledger.set_timeline_clock_time,
