@@ -1352,6 +1352,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             on_listen_delivered=self._chatroom_on_listen_delivered,
             on_puppet_state=self._chatroom_on_puppet_state,
             on_puppet_private_pause=self._chatroom_puppet_private_pause,
+            on_puppet_think=self._chatroom_puppet_think,
         )
         worker.start()
         self._chatroom_worker = worker
@@ -1370,6 +1371,17 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         #    都会连累回读起不来 ⇒ Bot 思考了、回复却永远进不了账本、页面一直等待。
         #    回读是采集主链路，不能被错误提示这种附属功能牵连。
         await self._chatroom_start_collector()
+
+    async def _chatroom_puppet_think(self, task: dict) -> str:
+        """替我想：worker（傀儡进程）领到任务后回调——用她自己的 ctx 生成台词。
+
+        生成逻辑在 service.generate_puppet_think（能拿 stream_id / 读账本 / 调能力）。
+        任何异常向上抛，由 worker 写 failed 状态；这里不打日志重复报。
+        """
+        svc = self._svc()
+        if svc is None:
+            raise RuntimeError("聊天室服务未就绪")
+        return await svc.generate_puppet_think(task)
 
     def _chatroom_on_puppet_state(self, is_puppet: bool) -> None:
         """worker 报了「我是不是傀儡」⇒ 更新缓存（回复钩子读它）。

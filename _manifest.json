@@ -34,6 +34,8 @@
     "maisaka.proactive.trigger",
     "maisaka.context.append",
     "maisaka.context.resolve_image",
+    "maisaka.reply.generate",
+    "knowledge.search",
     "message.get_recent",
     "send.text",
     "send.image",

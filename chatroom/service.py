@@ -8033,6 +8033,196 @@ class ChatroomService:
         result["memory"] = memory_reports
         return result
 
+    # ── 替我想（2026-12-13）：傀儡想话阶段 ──────────────────────────────
+    def _puppet_think_flow_key(self, scope: str, room_id: str, peer_member_id: str, my_member_id: str) -> str:
+        """想话任务在账本里的聊天流 key，与投递/在途判据同口径。"""
+        sc = str(scope or "").strip()
+        if sc == "private" or str(room_id or "").startswith("private_"):
+            return str(room_id or ("private_%s_%s" % (peer_member_id, my_member_id)))
+        return str(room_id or "")
+
+    async def shell_puppet_think(
+        self, scope: str = "", room_id: str = "", peer_member_id: str = "",
+        my_member_id: str = "", intent: str = "", segment_id: str = "",
+    ) -> Dict[str, Any]:
+        """发起「替我想」：校验双向互斥 + 目标确是傀儡，写一条任务行，立刻返回。
+
+        ③ 不阻塞等结果：前端拿 request_id 去轮询 status。
+        ④ 在途校验复用现有账本在途单判据（_inflight_turns_by_flow / 在途想话行）。
+        """
+        ledger = self._ledger()
+        if ledger is None:
+            return {"ok": False, "error": "共享账本未就绪"}
+        sc = str(scope or "").strip() or ("private" if str(room_id or "").startswith("private_") else "room")
+        rid = self._puppet_think_flow_key(sc, room_id, peer_member_id, my_member_id)
+        mine = str(my_member_id or "")
+
+        # 目标必须是傀儡 Bot（发言权归用户的那只）
+        member = self._member_map().get(mine) or {}
+        if not is_puppet_member(member):
+            return {"ok": False, "error": "当前角色不是傀儡 Bot，不能替它想话"}
+        bid = str(member.get("bot_id") or "")
+        if not bid:
+            return {"ok": False, "error": "这个傀儡 Bot 还没有可识别的 bot_id"}
+
+        # 双向互斥之一：该流正在接话（在途轮）⇒ 拒绝发起
+        try:
+            inflight = await self._inflight_turns_by_flow() or []
+        except Exception:
+            inflight = []
+        if any(str(x.get("room_id") or "") == rid for x in inflight):
+            return {"ok": False, "error": "这一轮还在等回复，等它结束再替我想"}
+
+        # 超时清理（防僵死行卡住后续发送），再写任务
+        try:
+            await self._alread(ledger.expire_stale_puppet_think, 300.0)
+            request_id = "pthink_%s_%s" % (int(time.time() * 1000), format(random.getrandbits(32), "08x"))
+            await self._alread(
+                ledger.create_puppet_think_task,
+                request_id, bid, sc, rid, str(peer_member_id or ""), mine,
+                str(segment_id or ""), str(intent or ""),
+            )
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": "发起想话失败：%s" % exc}
+        return {"ok": True, "request_id": request_id, "bot_id": bid}
+
+    async def shell_puppet_think_status(self, request_id: str = "") -> Dict[str, Any]:
+        """查一条想话任务的状态与文本。"""
+        ledger = self._ledger()
+        if ledger is None or not request_id:
+            return {"ok": False, "error": "查询参数不完整"}
+        try:
+            row = await self._alread(ledger.get_puppet_think_task, request_id)
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": "查询想话状态失败：%s" % exc}
+        if row is None:
+            return {"ok": False, "error": "没有这条想话任务"}
+        return {
+            "ok": True,
+            "status": str(row.get("status") or ""),
+            "text": str(row.get("text") or ""),
+            "error": str(row.get("error") or ""),
+        }
+
+    async def shell_puppet_think_cancel(self, request_id: str = "") -> Dict[str, Any]:
+        """取消一条想话任务（作废任务行；前端 token 是第二道保险）。"""
+        ledger = self._ledger()
+        if ledger is None or not request_id:
+            return {"ok": False, "error": "取消参数不完整"}
+        try:
+            changed = await self._alread(ledger.cancel_puppet_think_task, request_id)
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": "取消想话失败：%s" % exc}
+        return {"ok": True, "cancelled": bool(changed)}
+
+    async def generate_puppet_think(self, task: Dict[str, Any]) -> str:
+        """**在傀儡自己的进程里**执行：只读检索她的记忆 + 拼当前幕材料 + 生成台词。
+
+        ⚠️ 由 plugin 经 worker 回调调用（她有自己的 ctx ⇒ 用她的人设/表达/记忆）。
+        严格只读：不 send、不写 segment/message/delivery、不写记忆。
+        """
+        plugin = self._plugin
+        ctx = getattr(plugin, "ctx", None)
+        if ctx is None:
+            raise RuntimeError("插件 ctx 未就绪")
+
+        room_id = str(task.get("room_id") or "")
+        scope = str(task.get("scope") or "")
+        peer = str(task.get("peer_member_id") or "")
+        mine = str(task.get("my_member_id") or "")
+        intent = str(task.get("intent") or "")
+        seg = str(task.get("segment_id") or "")
+
+        # 1) 宿主 stream_id（现成口径；群聊按虚拟群、私聊按我方角色账号）
+        # ⚠️ 2026-12-13 实机 bug：私聊时任务行的 room_id 存的是内部 flow_key
+        #    （private_<peer>_<my>），不能被 _stream_session_id 当群 id 解析 ——
+        #    那样会算出一个宿主从没建过的群 hash ⇒「未找到已存在的聊天流」。
+        #    私聊必须把 room_id 清空，让 _stream_session_id 走私聊分支按我方账号算。
+        stream_room = "" if str(scope or "").strip() == "private" else room_id
+        stream_id = self._stream_session_id(stream_room, peer, mine)
+        if not stream_id:
+            raise RuntimeError("认不出这条聊天流的宿主会话")
+
+        # 1b) 确保宿主会话存在（幂等）：maisaka.reply.generate 要求流已建。
+        # ⚠️ 2026-12-13 实机：私聊「我方角色 = 本 Bot 自己」（如伊伊=一号）时，
+        #    建流清单刻意排除了自己（注释「给自己建一条永远没用的流」）⇒ 宿主没这条流。
+        #    这里按同一口径补建：只建 ChatSession 会话对象（open_session 不写消息/记忆），
+        #    符合「想话阶段零污染」；已存在时宿主返回 created=false，无副作用。
+        try:
+            if str(scope or "").strip() == "private":
+                me = self._member_map().get(str(mine or "")) or {}
+                account = str(me.get("account") or "")
+                if account:
+                    await ctx.call_capability(
+                        "chat.open_session", platform=DEFAULT_PLATFORM,
+                        chat_type="private", user_id=account,
+                    )
+            else:
+                await ctx.call_capability(
+                    "chat.open_session", platform=DEFAULT_PLATFORM,
+                    chat_type="group", group_id=virtual_group_id(room_id),
+                )
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[替我想] 补建宿主会话失败（继续尝试生成）：%r", exc)
+
+        # 2) 当前幕对话拼 reference（只读账本）
+        parts: List[str] = []
+        try:
+            ledger = self._ledger()
+            timeline = await self._alread(ledger.list_timeline, room_id) if ledger else []
+            cur = None
+            for seg_row in timeline or []:
+                if seg and str(seg_row.get("segment_id") or "") == seg:
+                    cur = seg_row
+                    break
+            if cur is None:
+                for seg_row in reversed(timeline or []):
+                    if not seg_row.get("voided"):
+                        cur = seg_row
+                        break
+            for m in (cur or {}).get("messages", []) or []:
+                who = str(m.get("speaker_name") or "")
+                txt = str(m.get("content") or "").strip()
+                if txt:
+                    parts.append(("%s：" % who if who else "") + txt)
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[替我想] 读当前幕材料失败：%r", exc)
+
+        # 3) 只读检索她自己的记忆（失败不致命）
+        try:
+            search_query = (intent or "".join(parts)[:200] or "最近的剧情与人物关系").strip()
+            mem = await ctx.call_capability(
+                "knowledge.search", query=search_query, limit=5
+            )
+            if isinstance(mem, dict) and mem.get("success") and mem.get("content"):
+                parts.append("[她的记忆] " + str(mem.get("content")))
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[替我想] 记忆检索失败（不影响生成）：%r", exc)
+
+        reference = "\n".join(parts)
+        if intent:
+            reference = "用户想表达的方向：" + intent + "\n" + reference
+        if not reference.strip():
+            reference = "（这段对话还没有台词，按她的人设即兴想一句）"
+
+        # 4) 生成：只出台词正文
+        format_instruction = (
+            "只输出一句台词正文：不要引号、不要旁白、不要动作描写括号、不要前缀。"
+        )
+        res = await ctx.call_capability(
+            "maisaka.reply.generate",
+            stream_id=stream_id,
+            reference=reference[:500000],
+            format_instruction=format_instruction,
+        )
+        if not isinstance(res, dict) or not res.get("success"):
+            err = res.get("error") if isinstance(res, dict) else str(res)
+            raise RuntimeError(str(err or "生成失败"))
+        text = str(res.get("text") or "").strip()
+        if not text:
+            raise RuntimeError("生成返回了空文本")
+        return text
+
     async def shell_submit_beat(
         self,
         room_id: str,

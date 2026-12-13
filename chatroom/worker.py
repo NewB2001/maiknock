@@ -81,6 +81,7 @@ class DeliveryWorker:
         on_listen_delivered: Optional[Any] = None,
         on_puppet_state: Optional[Any] = None,
         on_puppet_private_pause: Optional[Any] = None,
+        on_puppet_think: Optional[Any] = None,
     ) -> None:
         self._ledger = ledger
         self._gateway = gateway
@@ -114,6 +115,9 @@ class DeliveryWorker:
         #    确保这条私聊流 paused=true（宿主走「静默消费」⇒ 不进 Planner）。
         #    ⚠️ 必须是 async 回调（内部走线程池 HTTP proxy），不可阻塞事件循环。
         self._on_puppet_private_pause = on_puppet_private_pause
+        # ★ 2026-12-13 替我想：傀儡自己的进程领单后，调这个回调用她的 ctx 生成台词。
+        #   async (task: dict) -> str；由 plugin 注入（worker 本身没有 ctx）。
+        self._on_puppet_think = on_puppet_think
 
     # ---- 统计 ----
 
@@ -627,6 +631,57 @@ class DeliveryWorker:
             await self._notify_heard(task)
         return 1
 
+    async def puppet_think_once(self) -> int:
+        """替我想：仅**傀儡自己的进程**领一条 pending 任务，生成台词并写回账本。
+
+        ⚠️ 只用她的 ctx（经 ``on_puppet_think`` 回调）调宿主能力 ⇒ 用她的人设/记忆；
+        任务完结**立刻收口**（finish/fail），绝不留在途行（参照回投单教训）。
+        """
+        if self._on_puppet_think is None:
+            return 0
+        if not await self._am_i_puppet():
+            return 0
+        try:
+            rows = await self._ledger.run(self._ledger.next_pending_puppet_think, self._bot_id, 3)
+        except Exception as exc:  # noqa: BLE001
+            self._log.warning("[替我想] 领单失败（Bot %s）：%r", self._bot_id[:12], exc)
+            return 0
+        for task in rows or []:
+            rid = str(task.get("request_id") or "")
+            if not rid:
+                continue
+            # 原子领单（CAS）：别的进程/上一轮已领走就跳过
+            try:
+                claimed = await self._ledger.run(
+                    self._ledger.claim_puppet_think_task, rid, self._bot_id
+                )
+            except Exception:
+                claimed = False
+            if not claimed:
+                continue
+            try:
+                text = await self._on_puppet_think(task)
+                text = str(text or "").strip()
+                if not text:
+                    raise RuntimeError("生成返回了空文本")
+                await self._ledger.run(self._ledger.finish_puppet_think_task, rid, text)
+                self._log.info("[替我想] 任务完成：%s", rid[:40])
+            except asyncio.CancelledError:
+                # 热重载/停机：把行退回去重领，别留 running 僵死
+                try:
+                    await self._ledger.run(self._ledger.fail_puppet_think_task, rid, "生成被中断")
+                except Exception:
+                    pass
+                raise
+            except Exception as exc:  # noqa: BLE001
+                try:
+                    await self._ledger.run(self._ledger.fail_puppet_think_task, rid, str(exc))
+                except Exception:
+                    pass
+                self._log.warning("[替我想] 任务失败（%s）：%r", rid[:40], exc)
+            return 1  # 一轮只处理一条，和 deliver_once 同节奏
+        return 0
+
     async def run_forever(self) -> None:
         """后台循环：每隔 ``poll_interval`` 领一条单。"""
         self._stopping = False
@@ -634,6 +689,12 @@ class DeliveryWorker:
             try:
                 # ★ 2026-12-12：先把「我是不是傀儡」刷新出来（回复钩子要用）。
                 await self.refresh_puppet_state()
+                # 替我想：傀儡进程顺带领想话任务（不新起高频轮询）
+                if self._puppet_state:
+                    try:
+                        await self.puppet_think_once()
+                    except Exception as exc:  # noqa: BLE001
+                        self._log.warning("[替我想] 领单循环异常（Bot %s）：%r", self._bot_id[:12], exc)
                 await self.deliver_once()
             except asyncio.CancelledError:
                 return

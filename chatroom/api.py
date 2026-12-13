@@ -408,6 +408,24 @@ class ChatroomApiMixin:
         """给前端「保存路径」输入框填默认值。"""
         return await self._svc().shell_downloads_dir()
 
+    # ── 替我想（2026-12-13）────────────────────────────────────────────
+    @API("shell_puppet_think", description="傀儡 Bot 替我想一句台词（发起后轮询状态）", version="1")
+    async def shell_puppet_think(
+        self, scope: str = "", room_id: str = "", peer_member_id: str = "",
+        my_member_id: str = "", intent: str = "", segment_id: str = "",
+    ) -> Dict[str, Any]:
+        return await self._svc().shell_puppet_think(
+            scope, room_id, peer_member_id, my_member_id, intent, segment_id
+        )
+
+    @API("shell_puppet_think_status", description="查询替我想任务的进度与台词", version="1")
+    async def shell_puppet_think_status(self, request_id: str = "") -> Dict[str, Any]:
+        return await self._svc().shell_puppet_think_status(request_id)
+
+    @API("shell_puppet_think_cancel", description="停止替我想（作废在途任务）", version="1")
+    async def shell_puppet_think_cancel(self, request_id: str = "") -> Dict[str, Any]:
+        return await self._svc().shell_puppet_think_cancel(request_id)
+
     @API("shell_export_save", description="把房间导出保存到本地下载目录（限 .md/.json）", version="1")
     async def shell_export_save(
         self, room_id: str, fmt: str = "markdown", target_dir: str = ""

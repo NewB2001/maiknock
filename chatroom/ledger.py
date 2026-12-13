@@ -477,6 +477,24 @@ SCHEMA: Tuple[str, ...] = (
         until_ts     REAL NOT NULL DEFAULT 0,
         updated_at   TEXT NOT NULL DEFAULT ''
     )
+    """,    # ── 替我想（2026-12-13）：傀儡「想话阶段」跨进程任务单 ──────────────
+    # 一号写任务 → 傀儡自己进程领单生成 → 写回文本；只回输入框，不进聊天流。
+    """
+    CREATE TABLE IF NOT EXISTS puppet_think_task (
+        request_id      TEXT PRIMARY KEY,
+        bot_id          TEXT NOT NULL DEFAULT '',        -- 哪个傀儡领单
+        scope           TEXT NOT NULL DEFAULT '',        -- room | private
+        room_id         TEXT NOT NULL DEFAULT '',
+        peer_member_id  TEXT NOT NULL DEFAULT '',
+        my_member_id    TEXT NOT NULL DEFAULT '',
+        segment_id      TEXT NOT NULL DEFAULT '',        -- 哪一幕
+        intent          TEXT NOT NULL DEFAULT '',        -- 输入框里已有的字（方向）
+        status          TEXT NOT NULL DEFAULT 'pending', -- pending|running|done|failed|cancelled
+        text            TEXT NOT NULL DEFAULT '',
+        error           TEXT NOT NULL DEFAULT '',
+        created_at      REAL NOT NULL DEFAULT 0,
+        updated_at      REAL NOT NULL DEFAULT 0
+    )
     """,
 )
 
@@ -2405,6 +2423,111 @@ class ChatroomLedger:
                 "UPDATE delivery SET state = ?, collected_at = ? WHERE delivery_id = ?",
                 (DELIVERY_COLLECTED, _now(), delivery_id),
             )
+
+
+    # ── 替我想：傀儡想话任务（跨进程）────────────────────────────────────
+    def create_puppet_think_task(
+        self, request_id: str, bot_id: str, scope: str, room_id: str,
+        peer_member_id: str, my_member_id: str, segment_id: str, intent: str,
+    ) -> bool:
+        """写一条想话任务；同一（傀儡×聊天流×幕）旧的 pending/running 先作废（幂等）。"""
+        bid = str(bot_id or "")
+        rid = str(room_id or "")
+        sid = str(segment_id or "")
+        ts = time.time()
+        with self.write() as conn:
+            # 幂等：同键的在途行先取消，只留最新一条
+            if bid and rid:
+                conn.execute(
+                    "UPDATE puppet_think_task SET status = 'cancelled', updated_at = ?"
+                    " WHERE bot_id = ? AND room_id = ? AND segment_id = ?"
+                    " AND status IN ('pending', 'running')",
+                    (ts, bid, rid, sid),
+                )
+            conn.execute(
+                "INSERT INTO puppet_think_task"
+                " (request_id, bot_id, scope, room_id, peer_member_id, my_member_id,"
+                "  segment_id, intent, status, text, error, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', '', '', ?, ?)",
+                (request_id, bid, str(scope or ""), rid, str(peer_member_id or ""),
+                 str(my_member_id or ""), sid, str(intent or ""), ts, ts),
+            )
+        return True
+
+    def claim_puppet_think_task(self, request_id: str, bot_id: str) -> bool:
+        """傀儡领单：仅把 bot_id 等于自己的 pending 行标成 running（原子 CAS）。"""
+        with self.write() as conn:
+            cur = conn.execute(
+                "UPDATE puppet_think_task SET status = 'running', updated_at = ?"
+                " WHERE request_id = ? AND bot_id = ? AND status = 'pending'",
+                (time.time(), request_id, bot_id),
+            )
+            return bool(cur.rowcount)
+
+    def get_puppet_think_task(self, request_id: str) -> Optional[Dict[str, Any]]:
+        with self.read() as conn:
+            row = conn.execute(
+                "SELECT * FROM puppet_think_task WHERE request_id = ?", (request_id,)
+            ).fetchone()
+        return dict(row) if row is not None else None
+
+    def finish_puppet_think_task(self, request_id: str, text: str) -> bool:
+        with self.write() as conn:
+            cur = conn.execute(
+                "UPDATE puppet_think_task SET status = 'done', text = ?, error = '',"
+                " updated_at = ? WHERE request_id = ? AND status IN ('running', 'pending')",
+                (str(text or ""), time.time(), request_id),
+            )
+            return bool(cur.rowcount)
+
+    def fail_puppet_think_task(self, request_id: str, error: str) -> bool:
+        with self.write() as conn:
+            cur = conn.execute(
+                "UPDATE puppet_think_task SET status = 'failed', error = ?,"
+                " updated_at = ? WHERE request_id = ? AND status IN ('running', 'pending')",
+                (str(error or "")[:500], time.time(), request_id),
+            )
+            return bool(cur.rowcount)
+
+    def cancel_puppet_think_task(self, request_id: str) -> bool:
+        with self.write() as conn:
+            cur = conn.execute(
+                "UPDATE puppet_think_task SET status = 'cancelled', updated_at = ?"
+                " WHERE request_id = ? AND status IN ('running', 'pending')",
+                (time.time(), request_id),
+            )
+            return bool(cur.rowcount)
+
+    def next_pending_puppet_think(self, bot_id: str, limit: int = 5) -> List[Dict[str, Any]]:
+        """傀儡 worker 领单：只查 bot_id 等于自己的 pending 行（不 CAS，CAS 在 claim）。"""
+        with self.read() as conn:
+            rows = conn.execute(
+                "SELECT * FROM puppet_think_task WHERE bot_id = ? AND status = 'pending'"
+                " ORDER BY created_at ASC LIMIT ?",
+                (str(bot_id or ""), max(1, int(limit))),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def has_inflight_puppet_think(self, room_id: str) -> bool:
+        """该聊天流有无任一在途想话任务（任一傀儡）——submit_* 的后端校验用。"""
+        with self.read() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM puppet_think_task WHERE room_id = ?"
+                " AND status IN ('pending', 'running') LIMIT 1",
+                (str(room_id or ""),),
+            ).fetchone()
+        return bool(row)
+
+    def expire_stale_puppet_think(self, timeout_sec: float = 300.0) -> int:
+        """超时作废（防僵死行把发送永久卡住）。"""
+        cutoff = time.time() - max(1.0, float(timeout_sec))
+        with self.write() as conn:
+            cur = conn.execute(
+                "UPDATE puppet_think_task SET status = 'cancelled', updated_at = ?"
+                " WHERE status IN ('pending', 'running') AND created_at < ?",
+                (time.time(), cutoff),
+            )
+            return int(cur.rowcount or 0)
 
     def bot_inflight_line_in_room(self, target_bot_id: str, room_id: str) -> bool:
         """这个 Bot 在该房间里**有没有还没进终态的台词单**（= 它本轮是不是要说话）。
