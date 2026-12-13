@@ -462,6 +462,22 @@ SCHEMA: Tuple[str, ...] = (
         updated_at       TEXT NOT NULL DEFAULT ''
     )
     """,
+    # 聊天室「失忆窗口」：被扫幕抹掉的**真实时间区间**（per-Bot，并集只扩不收）。
+    # ⚠️ 2026-12-13：宿主把每条聊天流的上下文缓存在**内存**里
+    #    （`HEARTFLOW_ACTIVE_RETENTION_SECONDS = 24h` 才淘汰）⇒ 只删 `mai_messages`
+    #    对「她这一轮怎么想」无效：实测「注入旁白 back 3 分」后宿主库精确删掉了
+    #    暗号原文，她**照样把暗号原样答出来**（planner 的内存上下文里还在）。
+    #    ⇒ 必须有一层「遮蔽」：planner 钩子按这个窗口把上下文条目丢掉。
+    #    窗口写进**共享账本**（不是 tl_self.json）⇒ 两个 Bot 进程的钩子都读得到，
+    #    跨 Bot 操作不需要投递、也不会有「谁先谁后」的问题。
+    """
+    CREATE TABLE IF NOT EXISTS hidden_window (
+        bot_id       TEXT PRIMARY KEY,
+        boundary_ts  REAL NOT NULL DEFAULT 0,
+        until_ts     REAL NOT NULL DEFAULT 0,
+        updated_at   TEXT NOT NULL DEFAULT ''
+    )
+    """,
 )
 
 #: 需要在**已存在的表**上补的列（`CREATE TABLE IF NOT EXISTS` 不会加列）。
@@ -1063,6 +1079,54 @@ class ChatroomLedger:
         with self.read() as conn:
             row = conn.execute(
                 "SELECT * FROM timeline_clock WHERE bot_id = ?", (bid,)
+            ).fetchone()
+        return dict(row) if row else None
+
+    def merge_hidden_window(
+        self, bot_id: str, boundary_ts: float, until_ts: float
+    ) -> Dict[str, Any]:
+        """把一段真实时间区间并进该 Bot 的「失忆窗口」（**只扩不收**）。
+
+        语义与 ``timeline.plan_backward`` 的隐藏区间完全一致：多次回退取并集，
+        左界取更早、右界取更晚 ⇒ 已抹掉的时段永远不会「重新想起来」。
+        """
+        bid = str(bot_id or "").strip()
+        try:
+            b = float(boundary_ts)
+            u = float(until_ts)
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "窗口时刻无效"}
+        if not bid or b <= 0 or u <= b:
+            return {"ok": False, "error": "窗口参数不合法"}
+        with self.write() as conn:
+            row = conn.execute(
+                "SELECT boundary_ts, until_ts FROM hidden_window WHERE bot_id = ?",
+                (bid,),
+            ).fetchone()
+            if row:
+                old_b = float(row["boundary_ts"] or 0.0)
+                old_u = float(row["until_ts"] or 0.0)
+                if old_b > 0:
+                    b = min(b, old_b)
+                if old_u > 0:
+                    u = max(u, old_u)
+            conn.execute(
+                "INSERT INTO hidden_window(bot_id, boundary_ts, until_ts, updated_at)"
+                " VALUES(?,?,?,?) ON CONFLICT(bot_id) DO UPDATE SET"
+                " boundary_ts=excluded.boundary_ts, until_ts=excluded.until_ts,"
+                " updated_at=excluded.updated_at",
+                (bid, b, u, _now()),
+            )
+        return {"ok": True, "bot_id": bid, "boundary_ts": b, "until_ts": u}
+
+    def get_hidden_window(self, bot_id: str) -> Optional[Dict[str, Any]]:
+        """读该 Bot 的失忆窗口；没抹过任何时段 ⇒ None。"""
+        bid = str(bot_id or "").strip()
+        if not bid:
+            return None
+        with self.read() as conn:
+            row = conn.execute(
+                "SELECT * FROM hidden_window WHERE bot_id = ?", (bid,)
             ).fetchone()
         return dict(row) if row else None
 
@@ -3347,6 +3411,59 @@ class ChatroomLedger:
                 if hashlib.md5(raw).hexdigest() == image_md5:
                     return str(row["message_id"])
             except Exception:  # noqa: BLE001 - 坏数据跳过，不误删
+                continue
+        return None
+
+    def find_recent_image_other_speaker(
+        self, room_id: str, speaker_member_id: str,
+        image_md5: str, created_after: str, created_before: str = "",
+    ) -> Optional[str]:
+        """找同一房间、**别人**发过、二进制完全相同的图（2026-12-13）。
+
+        用途只有一个：判「引用图片」回显 —— 她**引用**了别人那条图片消息回话时，
+        宿主会把被引那张图的 image 段（hash 指向原图）原样塞进她的回复里，
+        正文变成 ``[图片：描述]``。账本若照收，页面就再画一张一模一样的图，
+        看起来像「她把我的图发回来了」。用户要求把这个概念整个去掉
+        （**文字引用照旧**，见 ``message.quote``）。
+
+        所以判据是：这条回复带的图，**别人**（通常是刚发图的我）已经发过、
+        二进制 MD5 一字不差 ⇒ 不是她新画的图 ⇒ 是被引回显。
+
+        ⚠️ 不按 segment 匹配（段会漂移，同 :meth:`find_recent_same_image_reply`）；
+        ⚠️ 必须排除**自己**：她连着发同一张图（工具裸图 + 补充描述）走的是
+        另一条去重逻辑（同发言人合并），不能在这里被判成引用。
+        ⚠️ 时间窗以**消息自身时刻**为中心（同款理由：reload 补采历史消息时
+        用 wall clock 会把真正的那张图挡在窗外）。
+
+        :param created_after:  下界（含）
+        :param created_before: 上界（含，空 = 不限）
+        :return: 命中的 message_id；没命中 None
+        """
+        if not (room_id and speaker_member_id and image_md5):
+            return None
+        sql = (
+            "SELECT message_id, emoji_data FROM message"
+            " WHERE room_id=? AND speaker_member_id != ?"
+            " AND emoji_data != '' AND voided = 0 AND created_at >= ?"
+        )
+        args: List[Any] = [str(room_id), str(speaker_member_id), str(created_after)]
+        if created_before:
+            sql += " AND created_at <= ?"
+            args.append(str(created_before))
+        sql += " ORDER BY created_at DESC, rowid DESC LIMIT 40"
+        with self.read() as conn:
+            rows = conn.execute(sql, args).fetchall()
+        for row in rows:
+            data = str(row["emoji_data"] or "")
+            if "," not in data:
+                continue
+            try:
+                import base64
+                import hashlib
+                raw = base64.b64decode(data.split(",", 1)[1])
+                if hashlib.md5(raw).hexdigest() == image_md5:
+                    return str(row["message_id"])
+            except Exception:  # noqa: BLE001 - 坏数据跳过，不误判
                 continue
         return None
 

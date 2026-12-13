@@ -126,6 +126,8 @@
     grid-template-columns: minmax(0, 1fr);
     /* 2026-12-09：聊天窗 : 消息窗 = 8 : 2（固定比例，附件不再撑高消息窗） */
     grid-template-rows: minmax(0, 8fr) minmax(0, 2fr);
+    /* 2026-12-13：行2 基线占比 —— 带图时 .main.has-attach 用它 + 附件条高度算新行高 */
+    --composer-share: 20%;
     gap: 0;
     min-height: 0;
     /* ★ 2026-12-10：标签式两挡高度切换平滑（grid 行高过渡） */
@@ -2025,6 +2027,8 @@
     .main {
       grid-template-columns: minmax(0, 1fr);
       grid-template-rows: minmax(0, 1fr) minmax(0, 0.75fr);
+      /* 2026-12-13：窄屏行2 = 0.75/(1+0.75) ⇒ 带图长高的基线跟着换 */
+      --composer-share: 42.857%;
     }
     #stage-view, #private-view { grid-column: 1; grid-row: 1; }
     #composer, #composer-private { grid-column: 1; grid-row: 2; }
@@ -3018,6 +3022,15 @@
   }
   .main:has(#composer.rows-two:not([hidden]):not(.is-single-role):not(.is-collapsed)) {
     grid-template-rows: minmax(0, 1fr) var(--composer-h2, 268px) !important;
+  }
+  /* ★ 2026-12-13：消息窗带图自动长高 —— 附件条高度（JS 实测后写进 --attach-extra）
+     直接加到 grid 行2 上，行1 让出这么多空间：输入框保持原高，不再被图片挤成一条缝。
+     --composer-share = 无附件时行2 的占比（8:2 ⇒ 20%；窄屏 1:0.75 ⇒ 42.857%），
+     用百分比而不是写死像素 ⇒ 窗口缩放时基线自动跟着走。
+     ⚠️ 收起态那条 :has(...is-collapsed) 选择器优先级更高，会盖过这里（JS 也会摘掉类）。 */
+  .main.has-attach {
+    grid-template-rows: minmax(0, 1fr)
+      minmax(0, calc(var(--composer-share, 20%) + var(--attach-extra, 0px))) !important;
   }
   /* 标签式：最多 6 个 = 两行，永不滚动。overflow 仍 auto 作兜底，
      但 6 个封顶 + 高度精确 ⇒ 正常不会出现滚动条。 */
@@ -4103,6 +4116,7 @@
   function syncComposerMode() {
     applyUiState(deriveUiState());
     syncComposerHeightForRows();   // 单角色↔标签式切换时重算高度挡位
+    syncComposerAttachExtra();     // 2026-12-13：换视图/换会话后带图高度重算
   }
 
   function currentRoom() {
@@ -5980,6 +5994,37 @@
     }
     if (probe && probe.parentNode) { probe.parentNode.removeChild(probe); }
   }
+
+  // ★ 2026-12-13：消息窗带图自动长高（用户报「加图后维持原高，把输入框挤成一条缝」）。
+  //   做法：实测附件条高度 ⇒ 写 --attach-extra，CSS 里 .main.has-attach 把它加到
+  //   grid 行2 上（行1 相应让出空间），输入框高度不变、整窗向上长。
+  //   只对「私聊」和「群聊单角色输入框式」生效：标签式的图挂在 .script-row 里，
+  //   由台词区自己滚，不参与这里；收起态（44px 窄栏）也不参与。
+  function syncComposerAttachExtra() {
+    var main = document.querySelector(".main");
+    if (!main) { return; }
+    var isPrivate = state.currentView === "private";
+    var composer = $(isPrivate ? "composer-private" : "composer");
+    var strip = $(isPrivate ? "attach-strip" : "group-attach-strip");
+    var extra = 0;
+    if (composer && strip && !composer.hidden && !strip.hidden
+        && !composer.classList.contains("is-collapsed")
+        && (isPrivate || composer.classList.contains("is-single-role"))) {
+      extra = strip.offsetHeight;   // 条本身高（72px 图 + 上下 padding），换行时自动变高
+      // 兜底：窗口太矮时别让消息窗把聊天区吃光（附件最多再加 55% 的窗口高）
+      var cap = Math.round(main.clientHeight * 0.55);
+      if (extra > cap) { extra = cap; }
+    }
+    if (extra > 0) {
+      main.style.setProperty("--attach-extra", extra + "px");
+      main.classList.add("has-attach");
+    } else {
+      main.classList.remove("has-attach");
+      main.style.removeProperty("--attach-extra");
+    }
+  }
+  // 窗口缩放会让附件条换行数变化 ⇒ 重新量一次（只在带图时有实际动作）
+  window.addEventListener("resize", syncComposerAttachExtra);
 
   // 2026-12-08：按房间缓存已渲染的行节点 —— 切回该房间时直接复用，
   // 宿主的 .wx-select 不会再重新包装一遍（用户报「切换房间回来第一眼下拉框抖动」）。
@@ -10919,6 +10964,8 @@
       cell.appendChild(x);
       strip.appendChild(cell);
     });
+    // 2026-12-13：图多/图少都会改消息窗高度 ⇒ 每次都重算（含清空后的回缩）
+    syncComposerAttachExtra();
   }
 
   async function pushUpload(uid, dataUri) {
@@ -10942,7 +10989,16 @@
     var btn = $(isGroup ? "attach-images-group" : "attach-images");
     var input = $(isGroup ? "group-attach-input" : "attach-input");
     if (!btn || !input) { return; }
-    var arr = isGroup ? state.groupSimpleAttach : state.privateAttach;
+    // ⚠️ 2026-12-13 修「选完图、缩略图不出现（跟没选一样）」：
+    //    附件数组会被**整体换新**——发送成功后 submitPrivate 里
+    //    `state.privateAttach = []`，切窗口/刷新时 loadPrivateDraft 里
+    //    `state.privateAttach = d.attach`。bind 那一刻捕获的 arr 就此变成
+    //    **孤儿数组**：push 进去没人读，renderAttachStrip 读的是新数组
+    //    ⇒ 页面一张缩略图都不画。所以必须**每次现取**（与 renderAttachStrip
+    //    里拖拽那个 getter 同款写法，那里早就踩过同一个坑）。
+    function currentAttach() {
+      return isGroup ? state.groupSimpleAttach : state.privateAttach;
+    }
     var err = isGroup ? showError : showPrivateError;
     btn.addEventListener("click", function () { input.click(); });
     input.addEventListener("change", async function () {
@@ -10950,7 +11006,7 @@
       input.value = "";
       for (var f = 0; f < files.length; f += 1) {
         var file = files[f];
-        if (arr.length >= MAX_ATTACH) {
+        if (currentAttach().length >= MAX_ATTACH) {
           err("一条消息最多带 " + MAX_ATTACH + " 张图。");
           break;
         }
@@ -10967,7 +11023,7 @@
           // eslint-disable-next-line no-await-in-loop
           await pushUpload(uid, dataUri);
           state.localUploads[uid] = dataUri;
-          arr.push({ upload_id: uid, dataUri: dataUri, name: file.name });
+          currentAttach().push({ upload_id: uid, dataUri: dataUri, name: file.name });
         } catch (error) {
           err("图片上传失败：" + error.message);
         }
@@ -13871,6 +13927,7 @@
     btn.setAttribute("aria-expanded", collapsed ? "false" : "true");
     try { localStorage.setItem("maiknock.composer.collapsed." + scope, collapsed ? "1" : "0"); }
     catch (e) { /* 隐私模式下 localStorage 不可用就只管本次会话 */ }
+    syncComposerAttachExtra();   // 2026-12-13：收起/展开后带图高度要跟着摘掉/恢复
   }
 
   function bindEvents() {

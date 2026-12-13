@@ -1647,7 +1647,9 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         )
         logger.info("[MaiKnock][聊天室] 私聊未应答兜底已启动")
 
-    def _chatroom_note_planning(self, session_id: str, *, returned: bool = False) -> None:
+    def _chatroom_note_planning(
+        self, session_id: str, *, returned: bool = False, from_planner: bool = False
+    ) -> None:
         """记「这条流的这一轮**开始处理** / **处理完**」时刻 ⇒ 兜底据此判断「她在处理」。
 
         ⚠️ **为什么需要**（2026-12-09 20:53 实测，用户报「Bot 多嘴」）：
@@ -1670,7 +1672,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             self._chatroom_planning = table
         rec = table.get(sid)
         if not isinstance(rec, dict):
-            rec = {"started": 0.0, "returned": 0.0}
+            rec = {"started": 0.0, "returned": 0.0, "planner_seen": False}
             table[sid] = rec
         now = time.time()
         if returned:
@@ -1679,6 +1681,19 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             # 新一轮规划开始 ⇒ 上一次「已返回」作废（否则会以为规划还挂着）
             rec["started"] = now
             rec["returned"] = 0.0
+        # ★ 2026-12-13：区分「入站记的假在途」和「planner 真启动过」。抹除/时光机
+        #   命令会吞掉宿主调度 ⇒ planner 从不为那条消息启动 ⇒ 入站的 started 是
+        #   假的，兜底却被 240 秒 thinking 窗口拖住（连续抹除+重放表现为没反应）。
+        if from_planner:
+            rec["planner_seen"] = True
+
+    def _chatroom_planner_seen(self, session_id: str) -> bool:
+        """这条流本次「在途」期间 planner 是否真的启动过（见 _chatroom_note_planning）。"""
+        table = getattr(self, "_chatroom_planning", None)
+        if not isinstance(table, dict):
+            return False
+        rec = table.get(str(session_id or ""))
+        return bool(isinstance(rec, dict) and rec.get("planner_seen"))
 
     def _chatroom_planning_state(self, session_id: str) -> Tuple[float, float]:
         """取某条流最近一次 planner 的（开始, 返回）时刻；没有就是 (0, 0)。"""
@@ -1746,6 +1761,12 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 self._chatroom_api_busy = int(getattr(self, "_chatroom_api_busy", 0) or 0) + 1
                 try:
                     planning_started, planning_returned = self._chatroom_planning_state(sid)
+                    # ★ 2026-12-13：入站记了 started 但 planner 从没启动（抹除/时光机
+                    #   命令吞掉宿主调度）⇒ 这是**假在途**，不能让兜底被 240 秒 thinking
+                    #   窗口拖住（连续抹除+重放表现为没反应）。planner 没启动过就把
+                    #   started 当 0 ⇒ is_thinking 走「无信息」分支正常放行 ⇒ 及时催。
+                    if planning_started > 0 and not self._chatroom_planner_seen(sid):
+                        planning_started = 0.0
                     # ★ 2026-12-12 傀儡 Bot：傀儡那条流里，对方是**用户替她开口**的
                     #   傀儡 ⇒ 对方该回话 ⇒ 兜底要追（别被「Bot↔Bot 不催」那条规则挡掉）。
                     _chase_bot = sid in (getattr(self, "_chatroom_puppet_private_session_ids", None) or set())
@@ -4770,6 +4791,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         try:
             state = self._load_timeline(session_id)
             state, clock_locked = await self._effective_timeline_state(state)
+            state = await self._f2_merge_ledger_window(state)
         except Exception as exc:  # noqa: BLE001
             logger.warning("[MaiKnock] 时间线状态读取失败，本轮不改写：%r", exc)
             return None
@@ -4783,6 +4805,56 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         ):
             return None
         return state
+
+    async def _f2_merge_ledger_window(self, state):
+        """把共享账本里的「失忆窗口」并进状态视图（聊天室专用，跨 Bot 共享）。
+
+        ⚠️ 2026-12-13（实测确诊）：宿主把每条聊天流的上下文缓存在**内存**里
+        （``HEARTFLOW_ACTIVE_RETENTION_SECONDS = 24h`` 才淘汰），所以「删宿主
+        ``mai_messages``」只影响**下次重建**——她这一轮该怎么想，全看内存那份。
+        实测「注入旁白 back 3 分」之后：账本已置灰、宿主库已精确删掉暗号原文、
+        记忆摘要也删了，她**照样把暗号原样答出来**（planner 的内存上下文里还在）。
+        唯一的「遮蔽层」在 planner 钩子，但它读的是 ``tl_self.json`` 的隐藏窗口；
+        而注入旁白走的是 ``hi`` 分支（只写剧情提示词），从来不写窗口
+        ⇒ 窗口还是上一次「回到此处」留下的旧区间，判不中。
+        ⇒ 窗口改由 ``_swept_for_bot`` 每次扫幕写进**共享账本**，这里并进状态：
+        两个 Bot 进程都读得到，跨 Bot 不用投递，也不会有先后顺序问题。
+        """
+        if tl is None or state is None:
+            return state
+        bid = str(getattr(self, "_chatroom_bot_id", "") or "")
+        ledger = getattr(self, "_chatroom_ledger", None)
+        if not bid or ledger is None:
+            return state
+        try:
+            row = await ledger.run(ledger.get_hidden_window, bid)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MaiKnock][失忆窗口] 读共享窗口失败（Bot=%s）：%r", bid[:12], exc)
+            return state
+        if not row:
+            return state
+        try:
+            b = float(row.get("boundary_ts") or 0.0)
+            u = float(row.get("until_ts") or 0.0)
+        except (TypeError, ValueError):
+            return state
+        if b <= 0 or u <= b:
+            return state
+        nb, nu = b, u
+        if state.has_hidden_window():
+            nb = min(float(state.boundary_ts), b)
+            nu = max(float(state.hidden_until_ts), u)
+        decl = (getattr(state, "declaration", "") or "").strip()
+        if not decl:
+            # 窗口是账本给的（注入旁白 back 那条路不写声明）⇒ 现场补一代。
+            # 措辞与 plan_backward 同源，避免两套口径。
+            try:
+                decl = tl.build_back_declaration(max(0.0, (nu - nb) / 86400.0))
+            except Exception:  # noqa: BLE001
+                decl = ""
+        return dataclass_replace(
+            state, boundary_ts=nb, hidden_until_ts=nu, declaration=decl
+        )
 
     def _f2_declaration_text(self, state) -> str:
         """取本轮的叙事声明正文。
@@ -4951,7 +5023,18 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             private_sids = set()
         if session_id not in private_sids:
             return {"action": "continue"}
+        # ★ 2026-12-13：命令消息 / 通知**不触发 planner**，绝不能记成「她在处理」。
+        #   实测：抹除剧情的 /mktl sback、时光机 set/back 进流时记了 started 但
+        #   永远没有 returned ⇒ 未应答兜底在后续正常消息上判「她正在处理」⇒
+        #   白等 240 秒假 thinking 窗口，表现为「抹除后重放没反应」（要等 4 分钟
+        #   或手动停止本轮才恢复）。命令/通知一律跳过，让兜底按正常 25 秒触发。
+        if message.get("is_command") or message.get("is_notify"):
+            return {"action": "continue"}
         self._chatroom_note_planning(session_id)
+        # ★ 2026-12-13：新消息进门 ⇒ 新一轮开始，清掉上一轮的「planner 启动过」标记。
+        table = getattr(self, "_chatroom_planning", None)
+        if isinstance(table, dict) and isinstance(table.get(session_id), dict):
+            table[session_id]["planner_seen"] = False
         logger.debug(
             "[MaiKnock][未应答] 她开始处理这条消息（session=%s）",
             session_id[:12],
@@ -4976,7 +5059,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         #    「她正在处理这条消息」，别在她还在飞的时候插进来催（催了就说两遍）。
         #    放在最前面 ⇒ 后面任何提前 return 都不会漏记。
         if session_id:
-            self._chatroom_note_planning(session_id)
+            self._chatroom_note_planning(session_id, from_planner=True)
         if mk_planner is None or tl is None:
             return {"action": "continue"}
         # 按流隔离（2026-11-30）：宿主把本请求的会话 id 放在 kwargs.session_id

@@ -29,6 +29,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import difflib
+import hashlib
 import logging
 import re
 import sqlite3
@@ -632,6 +633,56 @@ class ReplyCollector:
     #   被勾选的 Bot 也会收到对方的话 ⇒ 她闸门开着被唤醒 ⇒ 又说一句 ⇒ 又投回去。
     #   现在只按**轮次规则**投：后答者开口前先看前面波次；静默者等全轮说完再看。
 
+    async def _quoted_image_source(
+        self, room_id: str, member_id: str,
+        sticker_data: str, msg_at: str,
+    ) -> Optional[str]:
+        """判「引用图片」回显 —— 命中返回被引那张图的 message_id（2026-12-13）。
+
+        **背景**（用户实测 2026-12-13 12:35）：我以 Bot1 的身份给 Bot2 发了一张图，
+        她的回复气泡里**又出现了同一张图**。查账本证实：她那条回复
+        （``send_api_1797136527836``）的图与我的原图 base64 **一字不差**
+        （MD5 相同），且 ``reply_to`` 正指向我那条图片消息 —— 也就是说，
+        宿主把她「**引用**我这条图」这件事，实现成了把被引那张图的 image 段
+        （hash 指向原图）原样塞进她的回复，正文给成 ``[图片：描述]``。
+
+        用户要求：**「引用图片」这个概念整个去掉**（文字引用 —— 气泡上那句
+        「她回的是哪句」—— 照旧保留，见 ``message.quote``）。
+
+        判据（只认「别人发过的同一张图」，宁漏不误杀）：
+        同房间 + 发言人不是我 + 二进制 MD5 完全相同 + 时间窗内。
+
+        :param msg_at: 本条回复的**自身时刻**（时间窗基准，别用 wall clock）
+        """
+        if not (room_id and member_id and sticker_data):
+            return None
+        if "," not in sticker_data:
+            return None
+        try:
+            raw = base64.b64decode(sticker_data.split(",", 1)[1])
+            md5 = hashlib.md5(raw).hexdigest()
+        except Exception:  # noqa: BLE001
+            return None
+        if not md5:
+            return None
+        # 时间窗以消息自身时刻为中心：往前 30 分钟（被引的图可能早发了一会儿）、
+        # 往后 120 秒（宿主偶尔把图与回复拆成两条、先后差几十毫秒）。
+        try:
+            base = time.mktime(time.strptime(str(msg_at), "%Y-%m-%d %H:%M:%S"))
+            after = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(base - 1800.0))
+            before = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(base + 120.0))
+        except (TypeError, ValueError):
+            after = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() - 1800.0))
+            before = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() + 120.0))
+        try:
+            return await self._ledger.run(
+                self._ledger.find_recent_image_other_speaker,
+                str(room_id), str(member_id), md5, after, before,
+            )
+        except Exception as exc:  # noqa: BLE001 - 查不到就当没命中，照常入库
+            self._log.warning("[聊天室] 「引用图片」判定失败（跳过判定）：%r", exc)
+            return None
+
     async def _queue_see_for_later_waves(
         self,
         *,
@@ -1172,6 +1223,64 @@ class ReplyCollector:
                         self._ledger.ensure_open_segment, room_id, _offset
                     )
                 member_id = self._member_id_for(account)
+                # ── 「引用图片」不回显（2026-12-13 用户要求把概念整个删掉）────────
+                # 症状：我发一张图 → 她「引用」我那条消息回话 → 宿主把被引那张图的
+                #   image 段（hash 指向**我的原图**）原样塞进她的回复，正文给成
+                #   `[图片：描述]` ⇒ 账本多收一条一模一样的图 ⇒ 页面看起来像
+                #   「她把我的图发回来了」，且把我后续选图/发送的视线全搅乱。
+                # 处置：这条的图**是别人发过的同一张**（MD5 一字不差）⇒ 不是她
+                #   新画的图，是被引回显 ⇒ 丢图。若正文剥掉图片占位后一个字不剩
+                #   （纯回显），连气泡都不写，但仍**收口投递**（否则她这波算没答，
+                #   波次门控要白等 150 秒 —— 同 `blocked_echo` 的处理）。
+                # ⚠️ 只认正文是 `[图片…]` 的真图片：
+                #    · 表情包（`[表情包: …]`）反复发是正常表达，不碰；
+                #    · 工具裸图（正文恰好 `[图片]`）也照判 —— 她**新画**的图不可能
+                #      和别人的图 MD5 一样，判不中；反过来，被引回显若宿主没给描述、
+                #      只留一个 `[图片]`，这里也能兜住。
+                # ⚠️ **文字引用照旧**：`message.quote`（她引用了哪句话）照常入账，
+                #   前端那个引用块不受影响 —— 用户要删的只是「引用图片」。
+                if sticker_data and text.lstrip().startswith("[图片"):
+                    _echo_src = await self._quoted_image_source(
+                        str(room_id), str(member_id), sticker_data, message_time(message)
+                    )
+                    if _echo_src:
+                        sticker_data = ""
+                        _rest = text.strip()
+                        _close = _rest.find("]")
+                        if _close >= 0:
+                            _rest = _rest[_close + 1:].strip()
+                        if not _rest:
+                            self._log.info(
+                                "[聊天室] 「引用图片」不回显（被引 message=%s，本条 message=%s）",
+                                _echo_src[:24], message_id[:24],
+                            )
+                            _rdid = str((reply_delivery or {}).get("delivery_id") or "")
+                            if _rdid:
+                                await self._ledger.run(self._ledger.mark_collected, _rdid)
+                                _tid = str((reply_delivery or {}).get("turn_id") or "")
+                                if _tid:
+                                    await self._ledger.run(
+                                        self._ledger.mark_wave_answered,
+                                        _tid,
+                                        int((reply_delivery or {}).get("wave") or 0),
+                                        self._bot_id,
+                                    )
+                            # 留痕（同复读）：不记的话回读每轮重扫历史都会再判一次。
+                            try:
+                                await self._ledger.run(
+                                    self._ledger.record_merged_message,
+                                    message_id, "quoted_image",
+                                )
+                            except Exception as exc:  # noqa: BLE001
+                                self._log.warning(
+                                    "[聊天室] 记「引用图片」标记失败（下一轮会重判一次）：%r",
+                                    exc,
+                                )
+                            continue
+                        self._log.info(
+                            "[聊天室] 「引用图片」只丢图、保留她自己的话（message=%s）",
+                            message_id[:24],
+                        )
                 # ⚠️ **写账本必须挪到线程里**：SQLite 写是**同步**的，
                 #    跨进程抢锁时会阻塞插件的**事件循环** ⇒ 宿主调不动组件接口
                 #    ⇒ 页面的查询全部超时（实测踩过：bootstrap / errors / timeline 全挂）。

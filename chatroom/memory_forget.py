@@ -122,13 +122,51 @@ class MemoryForgetManager:
 
     # ---------------- 只读定位 ----------------
 
+    def _metadata_db(self) -> Optional[Path]:
+        """**这个 Bot 的**记忆元数据库路径（2026-12-13 修跨 Bot 读错库）。
+
+        ⚠️ 病根：旧版这里硬编码 ``self.workspace / "data" / "a-memorix"`` ——
+        那是**麦麦一号**的库。跨 Bot 场景（在一号的页面里给二号改剧情时间）下
+        ``bot_id`` 是二号，摘要却在 ``<ws>/bots/<二号>/data/a-memorix/...``，
+        于是 ``collect()`` 在**一号的库**里翻半天，一条都翻不到 ⇒
+        「忘」静默失效（返回 ``ok=True / 没有可精确删除的记忆``，看起来还像成功）。
+        用户实测症状：注入旁白回到第 3 幕，剧情时间拨回去了，Bot 却还记得第 3、4 幕
+        并拿来调侃。
+
+        ⚠️ ``memory_write.py::_metadata_db`` 早在 2026-12-05 就修过同一个坑
+        （写记忆读错库 ⇒ 查 person_id 查错人），**删除侧漏改了**。这里照抄同一份
+        解析口径：按 registry 的 ``directory`` 定位本 Bot 真正的库。
+        """
+        try:
+            from .hostinfo import bot_working_dir, read_bots
+        except Exception:  # noqa: BLE001
+            return None
+        root = self.workspace
+        try:
+            for row in read_bots(root):
+                if str(row.get("bot_id") or "") == self.bot_id:
+                    root = bot_working_dir(root, str(row.get("directory") or "."))
+                    break
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[聊天室][真删记忆] 读 Bot 名单失败，退回工作区根：%r", exc)
+        path = root / "data" / "a-memorix" / "metadata" / "metadata.db"
+        return path if path.is_file() else None
+
     def collect(self, chat_id: str, target_ts: float, limit: int = 500) -> List[Dict[str, Any]]:
         """找出该聊天流在 ``target_ts`` 之后产生的记忆段落（摘要 + 人物事实）。
 
         两类都收，判据各自取该类**真正可用**的时间字段：
 
-        1. ``chat_summary:*`` —— 按 ``event_time_start``（准确事件时间）切；
+        1. ``chat_summary:*`` —— 按**时间区间是否与遗忘窗口相交**切
+           （``COALESCE(event_time_end, event_time_start) > target_ts``）；
         2. ``person_fact:*`` —— 按 ``created_at``（生成时间）切。
+
+        ⚠️ 2026-12-13 修「跨幕摘要删不掉」：旧判据是
+        ``event_time_start > target_ts`` —— 只删**整段都落在**窗口之后的摘要。
+        实测一条摘要覆盖 13:10:50~13:16:05（第 1~4 幕），窗口左界 13:13:26，
+        它 ``event_time_start`` 早于左界 ⇒ 整条保住 ⇒ 第 3、4 幕的内容继续躺在
+        摘要里被每轮注入，Bot 照样记得、照样拿来调侃。摘要没法「改一半」，
+        只要**尾巴压进窗口**就必须整条删掉（宁可多忘一幕，也不能漏忘）。
 
         ⚠️ 2026-12-05 修：旧版只认 ``chat_summary:*`` 且要求
         ``event_time_start IS NOT NULL``，把人物事实整体挡在门外 —— 时光机 back
@@ -144,8 +182,8 @@ class MemoryForgetManager:
         """
         if not chat_id or not target_ts:
             return []
-        path = self.workspace / "data" / "a-memorix" / "metadata" / "metadata.db"
-        if not path.is_file():
+        path = self._metadata_db()
+        if path is None:
             return []
         sql = """
             SELECT hash, source, substr(content, 1, 120) AS preview,
@@ -156,8 +194,8 @@ class MemoryForgetManager:
               AND json_extract(metadata, '$.chat_id') = ?
               AND (
                     (source LIKE 'chat_summary:%'
-                     AND event_time_start IS NOT NULL
-                     AND event_time_start > ?)
+                     AND COALESCE(event_time_end, event_time_start) IS NOT NULL
+                     AND COALESCE(event_time_end, event_time_start) > ?)
                  OR (source LIKE 'person_fact:%'
                      AND created_at IS NOT NULL
                      AND created_at > ?)
@@ -212,8 +250,8 @@ class MemoryForgetManager:
         pids = [str(p).strip() for p in (person_ids or []) if str(p).strip()]
         if not cids:
             return result
-        path = self.workspace / "data" / "a-memorix" / "metadata" / "metadata.db"
-        if not path.is_file():
+        path = self._metadata_db()
+        if path is None:
             result["ok"] = False
             result["errors"].append("记忆库不存在")
             return result

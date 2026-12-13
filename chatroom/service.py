@@ -4400,6 +4400,73 @@ class ChatroomService:
             return {"ok": False, "reason": f"真删聊天记录异常：{exc!r}"}
 
     # ---- 时光机 add / back 的记忆副作用（2026-12-03 国强拍板：都要能重算画像）----
+    def _bot_instance_root(self, bot_id: str) -> Optional[Path]:
+        """``bot_id`` → 该 Bot 的**实例根**（含 ``data/MaiBot.db``、``data/a-memorix``）。
+
+        ⚠️ 2026-12-13：``self._workspace()`` 是**共享工作区根**（放 ``host/webui.json``
+        的地方），不是某个 Bot 的实例根。一号的实例根恰好就是工作区根，所以
+        「在一号进程里删一号的记录」一直是对的 —— 一旦跨 Bot（给二号改剧情时间）
+        就会去翻**一号**的 ``data/``，那当然什么都找不到。按 registry 的
+        ``directory`` 定位才准（与 ``memory_write.py`` / ``hostinfo.py`` 同一口径）。
+        """
+        workspace = self._workspace()
+        bid = str(bot_id or "").strip()
+        if workspace is None or not bid:
+            return None
+        try:
+            from .hostinfo import bot_working_dir, read_bots
+        except Exception:  # noqa: BLE001
+            return None
+        try:
+            for row in read_bots(Path(workspace)):
+                if str(row.get("bot_id") or "") == bid:
+                    return bot_working_dir(
+                        Path(workspace), str(row.get("directory") or ".")
+                    )
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[聊天室][真删聊天记录] 读 Bot 名单失败：%r", exc)
+        return None
+
+    async def _purge_host_chat_for_stream(
+        self, bot_id: str, stream_id: str, boundary: float, until: float,
+    ) -> Dict[str, Any]:
+        """把「被忘掉的那一段」在**宿主聊天记录**里也真删掉（2026-12-13）。
+
+        用户实测：注入旁白回到第 3 幕，剧情时间拨回去了，Bot 却还记得第 3、4 幕，
+        还拿这两幕调侃。三层数据里「忘」只做了两层：
+
+        ============  ==========================================  ==========
+        层            处理                                         状态
+        ============  ==========================================  ==========
+        插件账本幕    ``truncate_from`` 置灰（页面看不到）          早就做了
+        记忆库摘要    ``memory_forget`` 软删 ``chat_summary:*``    早就做了
+        宿主聊天记录  ``mai_messages`` —— **一条没删**             这里补上
+        ============  ==========================================  ==========
+
+        宿主每轮把最近消息拼进上下文 ⇒ 不删 ``mai_messages``，
+        「忘记」在聊天记录这一层永远是假的（``host_chat_purge.py`` 早就写好了，
+        只是**从来没人调用**）。
+
+        口径与遮蔽判据完全一致：只删 ``(boundary, until]``，左开右闭；
+        区间之外（拨表之后新产生的对话）一个字不动。失败只回报告，绝不阻断。
+        """
+        sid = str(stream_id or "").strip()
+        if not sid or boundary <= 0 or until <= boundary:
+            return {"ok": True, "skipped": True, "reason": "缺流或窗口为空"}
+        root = self._bot_instance_root(bot_id)
+        if root is None:
+            return {"ok": False, "reason": "定位不到该 Bot 的实例目录"}
+        try:
+            from .host_chat_purge import purge_host_messages
+            import asyncio
+
+            return await asyncio.to_thread(
+                purge_host_messages, root, [sid], float(boundary), float(until)
+            )
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "reason": f"真删聊天记录异常：{exc!r}"}
+
+    # ---- 时光机 add / back 的记忆副作用（2026-12-03 国强拍板：都要能重算画像）----
     async def _timeline_memory_apply(
         self, sub: str, narrative: str, target_ts: float = 0.0,
         bot_id: str = "",
@@ -4646,6 +4713,38 @@ class ChatroomService:
                 if seq > 0:
                     return seq, max(0.0, ts - 1.0)
         return 0, 0.0
+
+    @staticmethod
+    def _swept_until(
+        segments: List[Dict[str, Any]], cutoff_seq: int, exclude_segment_id: str = "",
+    ) -> float:
+        """被扫区间的**右界**（真实轴，给「真删宿主聊天记录」用，2026-12-13）。
+
+        为什么右界不能直接取 ``time.time()``：私聊是先投新旁白幕、再拨表 ——
+        新旁白幕的 ``created_at`` 就是「旧剧情到此为止」的分界线。取 now 会把
+        **她对着新旁白说的那句话**也一起删掉（那已经属于拨表之后的新对话）。
+
+        ⇒ 右界 = 被排除的那一幕（新旁白）的 ``created_at``；没有新幕
+        （「回到此处-抹除」/ 群聊投递在改时间之后）⇒ 删到此刻即可。
+
+        左开右闭 ``(boundary, until]``，与新旁白幕同秒的消息仍算旧剧情（删）。
+        """
+        exclude = str(exclude_segment_id or "").strip()
+        if exclude:
+            for seg in segments or []:
+                if str(seg.get("segment_id") or "") != exclude:
+                    continue
+                try:
+                    if int(seg.get("seq") or 0) < int(cutoff_seq or 0):
+                        break
+                except (TypeError, ValueError):
+                    break
+                raw = str(seg.get("created_at") or "")
+                try:
+                    return float(time.mktime(time.strptime(raw, "%Y-%m-%d %H:%M:%S")))
+                except (TypeError, ValueError, OverflowError):
+                    break
+        return float(time.time())
 
     @staticmethod
     def _align_cutoff_seq(
@@ -4923,7 +5022,31 @@ class ChatroomService:
                 row["forget"] = await self._timeline_memory_apply(
                     "back", "", float(boundary), bot_id=bid
                 )
+                # ★ 2026-12-13 第三层「忘」：宿主聊天记录（mai_messages）。
+                #   前两层（账本幕置灰 / 记忆库摘要软删）早就有，唯独这一层一条不删
+                #   ⇒ 宿主每轮拼上下文时那几幕还在 ⇒ 用户看到「时间拨回去了，她还记得
+                #   第 3、4 幕、还拿来调侃」。右界 = 新旁白幕的时刻（之后的对话不能删）。
+                row["host_purge"] = await self._purge_host_chat_for_stream(
+                    bot_id=bid,
+                    stream_id=stream_id,
+                    boundary=float(boundary),
+                    until=self._swept_until(segments or [], cutoff, exclude),
+                )
             reports.append(row)
+        # ★ 2026-12-13 第四层「忘」：失忆窗口写进**共享账本**（planner 钩子据此遮蔽）。
+        #   前三层（账本置灰 / 记忆摘要 / 宿主 mai_messages）都只管「库里」，
+        #   而宿主把聊天流上下文缓存在内存里、24h 才淘汰 ⇒ 实测「注入旁白 back 3 分」
+        #   之后她照样把已删掉的暗号原样答出来。这一层让 planner 拼上下文时
+        #   直接丢掉窗口内的条目：不重启、不投递（跨 Bot 读同一条账本）。
+        if min_boundary > 0:
+            try:
+                await ledger.run(
+                    ledger.merge_hidden_window, bid, float(min_boundary), float(time.time())
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "[MaiKnock][聊天室] 失忆窗口写入失败（Bot=%s）：%r", bid[:12], exc
+                )
         return {
             "ok": True, "voided": voided_total, "streams": reports,
             "hide_boundary": min_boundary,
@@ -7028,7 +7151,20 @@ class ChatroomService:
             return {"ok": True, "mode": "real", "proactive": "local", "stage": "real"}
 
         clean_lines = [str(x).strip() for x in (lines or []) if str(x).strip()]
-        anchor = float(anchor_ts or 0.0) or time.time()
+        # ★ 2026-12-13 兜底必须用**本流的剧情时间**，绝不能用现实时间。
+        #   前端 anchor_ts 来自 `story_now`（剧情时间）；查询还没回来时是 0，
+        #   老代码 `or time.time()` 就拿现实时间当锚点 ⇒ 「back 10 分」被算成
+        #   倒退 5 小时（实测把二号全房历史扫光、宿主删了 30 条聊天记录）。
+        #   拿不到锚点 ⇒ 按目标 Bot 的共享时钟补（剧情时间 = now + offset）。
+        anchor = float(anchor_ts or 0.0)
+        if anchor <= 0:
+            _anchor_bid = str(peer.get("bot_id") or "")
+            try:
+                anchor = time.time() + float(
+                    await self._effective_timeline_offset(_anchor_bid)
+                )
+            except Exception:  # noqa: BLE001
+                anchor = time.time()
         # ★ 2026-12-04：空剧情+选了时间 ⇒ 报时文案当台词递给 Bot。
         #   私聊剧情提示词走 rest → apply_narrative → timeline.narrative
         #   每轮注入 + 主动开口（2026-12-03 硬隔离后唯一通道）；把报时文案
@@ -7443,8 +7579,19 @@ class ChatroomService:
             #   没选时间才留空占位，与投递条数对齐。
             clock_text = narrator.build_clock_text(number, unit, direction)
             texts = [clock_text] if clock_text else [""]
-        # 锚点缺失时用真实时间兜底（时光机前端总会传 story_ts）
-        anchor = float(anchor_ts or 0.0) or time.time()
+        # 锚点缺失时**用本房间 Bot 的剧情时间**兜底（绝不用现实时间）。
+        # ★ 2026-12-13：老代码 `or time.time()` ⇒ 前端 anchor 没回来时按现实时间
+        #   算，会把「back 10 分」算成倒退几小时，把整房历史扫光。群聊各 Bot
+        #   时钟同组同步 ⇒ 取房间里第一个 Bot 的时钟当参考。
+        anchor = float(anchor_ts or 0.0)
+        if anchor <= 0:
+            _anchor_bid = str((bots[0] or {}).get("bot_id") or "") if bots else ""
+            try:
+                anchor = time.time() + float(
+                    await self._effective_timeline_offset(_anchor_bid)
+                )
+            except Exception:  # noqa: BLE001
+                anchor = time.time()
         # ★ 2026-12-03：账本气泡专用（带【yyyy/mm/dd hh:mm】前缀，空状态无前缀）。
         #    条数与 texts 严格一致；投递正文仍用 texts（无绝对日期，R6-18）。
         display_texts = narrator.build_display_texts(
