@@ -50,8 +50,16 @@
         "private_timeline_consistent": {
           "api": "shell_private_timeline_consistent",
           "parameters": {
-            "peer_member_id": {"type": "string", "required": true, "max_length": 64},
-            "my_member_id": {"type": "string", "required": true, "max_length": 64}
+            "peer_member_id": {
+              "type": "string",
+              "required": true,
+              "max_length": 64
+            },
+            "my_member_id": {
+              "type": "string",
+              "required": true,
+              "max_length": 64
+            }
           }
         },
         "timeline": {
@@ -675,7 +683,10 @@
               "type": "string",
               "required": false,
               "max_length": 16,
-              "choices": ["prev", "cutoff"]
+              "choices": [
+                "prev",
+                "cutoff"
+              ]
             }
           }
         },
@@ -700,7 +711,10 @@
               "type": "string",
               "required": false,
               "max_length": 16,
-              "choices": ["prev", "cutoff"]
+              "choices": [
+                "prev",
+                "cutoff"
+              ]
             }
           }
         },
@@ -901,24 +915,60 @@
         "puppet_think": {
           "api": "shell_puppet_think",
           "parameters": {
-            "scope": {"type": "string", "required": false, "max_length": 16},
-            "room_id": {"type": "string", "required": false, "max_length": 64},
-            "peer_member_id": {"type": "string", "required": false, "max_length": 64},
-            "my_member_id": {"type": "string", "required": false, "max_length": 64},
-            "intent": {"type": "string", "required": false, "max_length": 4000},
-            "segment_id": {"type": "string", "required": false, "max_length": 64}
+            "scope": {
+              "type": "string",
+              "required": false,
+              "max_length": 16
+            },
+            "room_id": {
+              "type": "string",
+              "required": false,
+              "max_length": 64
+            },
+            "peer_member_id": {
+              "type": "string",
+              "required": false,
+              "max_length": 64
+            },
+            "my_member_id": {
+              "type": "string",
+              "required": false,
+              "max_length": 64
+            },
+            "intent": {
+              "type": "string",
+              "required": false,
+              "max_length": 4000
+            },
+            "segment_id": {
+              "type": "string",
+              "required": false,
+              "max_length": 64
+            },
+            "want_image": {
+              "type": "boolean",
+              "required": false
+            }
           }
         },
         "puppet_think_status": {
           "api": "shell_puppet_think_status",
           "parameters": {
-            "request_id": {"type": "string", "required": true, "max_length": 80}
+            "request_id": {
+              "type": "string",
+              "required": true,
+              "max_length": 80
+            }
           }
         },
         "puppet_think_cancel": {
           "api": "shell_puppet_think_cancel",
           "parameters": {
-            "request_id": {"type": "string", "required": true, "max_length": 80}
+            "request_id": {
+              "type": "string",
+              "required": true,
+              "max_length": 80
+            }
           }
         }
       }

@@ -74,6 +74,7 @@ def parse_media_id(media_id: str) -> Optional[Tuple[str, str]]:
     * ``mock-emoji-2`` -> ``("mock-emoji", "2")``
     * ``msg:abc``      -> ``("msg", "abc")``
     * ``voice:abc``    -> ``("voice", "abc")``
+    * ``pthink:abc``   -> ``("pthink", "abc")``（2026-12-14 替我想配图）
     """
     mid = str(media_id or "")
     if mid.startswith("mock-img-"):
@@ -91,6 +92,9 @@ def parse_media_id(media_id: str) -> Optional[Tuple[str, str]]:
     if mid.startswith("voice:"):
         rest = mid[len("voice:"):]
         return ("voice", rest) if rest else None
+    if mid.startswith("pthink:"):
+        rest = mid[len("pthink:"):]
+        return ("pthink", rest) if rest else None
     return None
 
 

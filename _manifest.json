@@ -41,6 +41,7 @@
     "send.image",
     "send.hybrid",
     "api.call",
+    "api.list",
     "chat.get_private_streams",
     "chat.get_group_streams",
     "chat.open_session",

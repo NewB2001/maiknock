@@ -491,6 +491,9 @@ SCHEMA: Tuple[str, ...] = (
         intent          TEXT NOT NULL DEFAULT '',        -- 输入框里已有的字（方向）
         status          TEXT NOT NULL DEFAULT 'pending', -- pending|running|done|failed|cancelled
         text            TEXT NOT NULL DEFAULT '',
+        -- 2026-12-14：图片开关开启时，生图 base64 随任务回传（done 后前端上传成附件）
+        image_base64    TEXT NOT NULL DEFAULT '',
+        want_image      INTEGER NOT NULL DEFAULT 0,  -- 发起时快照图片开关
         error           TEXT NOT NULL DEFAULT '',
         created_at      REAL NOT NULL DEFAULT 0,
         updated_at      REAL NOT NULL DEFAULT 0
@@ -523,6 +526,13 @@ MIGRATIONS: Dict[str, Dict[str, str]] = {
         # ⚠️ Bot 头像 data URI（2026-11-28）：各 Bot 实例把自己的头像写进共享账本，
         #    中控 bootstrap 读全部 ⇒ 前端能看到二号头像（一号读不到二号的磁盘文件）。
         "avatar": "TEXT NOT NULL DEFAULT ''",
+    },
+    "puppet_think_task": {
+        # 2026-12-14：傀儡「替我想」开图片开关时，生图结果（base64）随任务回传，
+        #   前端拿它上传成附件、挂在输入框随「发送消息」一起发。
+        "image_base64": "TEXT NOT NULL DEFAULT ''",
+        # 2026-12-14：发起时快照「这只傀儡的图片开关」，1=要生图；取消后生成完也丢弃
+        "want_image": "INTEGER NOT NULL DEFAULT 0",
     },
     "delivery": {
         "group_id": "TEXT NOT NULL DEFAULT ''",
@@ -2429,6 +2439,7 @@ class ChatroomLedger:
     def create_puppet_think_task(
         self, request_id: str, bot_id: str, scope: str, room_id: str,
         peer_member_id: str, my_member_id: str, segment_id: str, intent: str,
+        want_image: bool = False,
     ) -> bool:
         """写一条想话任务；同一（傀儡×聊天流×幕）旧的 pending/running 先作废（幂等）。"""
         bid = str(bot_id or "")
@@ -2447,10 +2458,10 @@ class ChatroomLedger:
             conn.execute(
                 "INSERT INTO puppet_think_task"
                 " (request_id, bot_id, scope, room_id, peer_member_id, my_member_id,"
-                "  segment_id, intent, status, text, error, created_at, updated_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', '', '', ?, ?)",
+                "  segment_id, intent, want_image, status, text, error, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', '', '', ?, ?)",
                 (request_id, bid, str(scope or ""), rid, str(peer_member_id or ""),
-                 str(my_member_id or ""), sid, str(intent or ""), ts, ts),
+                 str(my_member_id or ""), sid, str(intent or ""), 1 if want_image else 0, ts, ts),
             )
         return True
 
@@ -2471,12 +2482,18 @@ class ChatroomLedger:
             ).fetchone()
         return dict(row) if row is not None else None
 
-    def finish_puppet_think_task(self, request_id: str, text: str) -> bool:
+    def finish_puppet_think_task(
+        self, request_id: str, text: str, image_base64: str = "",
+    ) -> bool:
+        # 2026-12-14：image_base64 = 图片开关开启时傀儡进程生出的图（空串=没要图/生成失败）。
+        # ⚠️ 只在任务仍是 running/pending 时写回：取消(cancelled)后即使图才生成完也不入库
+        #    ⇒ 前端轮询拿不到图，天然实现「停止 ⇒ 图丢弃」。
         with self.write() as conn:
             cur = conn.execute(
-                "UPDATE puppet_think_task SET status = 'done', text = ?, error = '',"
+                "UPDATE puppet_think_task SET status = 'done', text = ?,"
+                " image_base64 = ?, error = '',"
                 " updated_at = ? WHERE request_id = ? AND status IN ('running', 'pending')",
-                (str(text or ""), time.time(), request_id),
+                (str(text or ""), str(image_base64 or ""), time.time(), request_id),
             )
             return bool(cur.rowcount)
 

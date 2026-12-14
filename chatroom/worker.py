@@ -664,8 +664,16 @@ class DeliveryWorker:
                 text = str(text or "").strip()
                 if not text:
                     raise RuntimeError("生成返回了空文本")
-                await self._ledger.run(self._ledger.finish_puppet_think_task, rid, text)
-                self._log.info("[替我想] 任务完成：%s", rid[:40])
+                # 2026-12-14：图片开关开启时，生成逻辑会把图 base64 塞回 task。
+                # finish 的状态守卫（仅 running/pending 可写）保证：任务已被「停止想」
+                # 取消 ⇒ 这里写不回 ⇒ 图自然丢弃，界面不会冒出来。
+                img_b64 = str(task.get("__image_base64") or "") if isinstance(task, dict) else ""
+                await self._ledger.run(
+                    self._ledger.finish_puppet_think_task, rid, text, img_b64
+                )
+                self._log.info(
+                    "[替我想] 任务完成：%s（带图=%s）", rid[:40], bool(img_b64)
+                )
             except asyncio.CancelledError:
                 # 热重载/停机：把行退回去重领，别留 running 僵死
                 try:

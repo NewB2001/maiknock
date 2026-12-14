@@ -1758,9 +1758,9 @@
   .script-row-actions { display: flex; align-items: center; gap: 4px; padding-top: 5px; }
   /* 2026-12-08：删除按钮推到按钮行最右（选择图片/上移/下移留在左边） */
   .script-row-actions .icon-btn.is-danger { margin-left: auto; }
-  /* 2026-12-13：替我想的等待中挂在「当前消息标签」内部，不占聊天窗顶部 turnstate。
-     turnstate 是「发送消息」才带出的等待条；想话阶段只在自己这一行显示。 */
-  .script-row .suggest-wait, .composer-foot .suggest-wait {
+  /* 2026-12-14：等待中只在「标签式」的每个 .script-row 内部显示。
+     输入框式（私聊/单角色）已改为复用顶部状态条，不再往 composer-foot 插徽章。 */
+  .script-row .suggest-wait {
     display: inline-flex;
     align-items: center;
     white-space: nowrap;
@@ -4565,6 +4565,30 @@
     button.disabled = false;
   }
 
+  // 2026-12-14：时间锁是「关联房集体总阀」——改完 A 房要立刻刷新同组其它房间行，
+  // 不能让用户手动切 B 房窗口或 F5。关联口径与列表分组共用 roomGroupSnapshot()。
+  async function refreshRelatedRoomClocks(roomId) {
+    var groups = roomGroupSnapshot();
+    var related = {};
+    Object.keys(groups).forEach(function (key) {
+      var g = groups[key];
+      if (!g.rooms.some(function (r) { return String(r.room_id) === String(roomId); })) { return; }
+      g.rooms.forEach(function (r) { related[String(r.room_id)] = true; });
+    });
+    var list = $("roomlist");
+    if (!list) { return; }
+    var jobs = [];
+    Array.prototype.forEach.call(list.querySelectorAll("li[data-room-id]"), function (li) {
+      var rid = String(li.getAttribute("data-room-id") || "");
+      if (!related[rid] || rid === String(roomId)) { return; }
+      var btn = li.querySelector(".room-clock-toggle");
+      if (!btn) { return; }
+      delete roomClockStatusCache[rid];
+      jobs.push(refreshRoomClockStatus(rid, btn, true));
+    });
+    await Promise.all(jobs);
+  }
+
   async function toggleRoomClock(roomId, button) {
     var cached = roomClockStatusCache[roomId];
     if (!cached || !cached.data || !cached.data.ok || !cached.data.consistent) {
@@ -4587,6 +4611,8 @@
       }
       delete roomClockStatusCache[roomId];
       await refreshRoomClockStatus(roomId, button, true);
+      // 2026-12-14：同组关联房的时间锁按钮同步刷新（原先只有当前行变，B 房要手动切换才更新）
+      await refreshRelatedRoomClocks(roomId);
       // 2026-12-11：提示收敛成一句「已锁定/解锁“房间名”及其相关房间的剧情时间」
       var room = (state.rooms || []).find(function (r) { return r.room_id === roomId; });
       var roomName = (room && room.name) || (cached.data.room_names || []).filter(Boolean)[0] || "该房间";
@@ -5433,6 +5459,17 @@
         (actionsTop || actions).appendChild(mediaPrefButton(mediaRoom.room_id, member.bot_id, "图片", "image"));
         (actionsTop || actions).appendChild(mediaPrefButton(mediaRoom.room_id, member.bot_id, "语音", "voice"));
       }
+    }
+    // 2026-12-14：群员「我的角色」组里的傀儡 Bot —— 补「图片」开关（前端壳子）。
+    //   现状：puppet 走 isBot=false 分支，上面 isBot 那段的媒体开关整个跳过，
+    //   导致这行只有「替换/删除」，缺图片按钮（漏做）。
+    //   需求：与私聊「我的角色」面板的傀儡行一致 —— 只给「图片」，不给「语音」。
+    //   ⚠️ 仅前端壳子：scope/bot_id 口径暂用与私聊傀儡行同款（selfimg_<member>），
+    //   后端群聊生效逻辑留待后续；这里只保证按钮存在、显示、可点不报错。
+    if (member.puppet && member.bot_id && !unavailable) {
+      var gPuppetImgScope = "selfimg_" + member.member_id;
+      actions.appendChild(mediaPrefButton(gPuppetImgScope, member.bot_id, "图片", "image",
+        (member.display_name || "这只傀儡Bot") + "：群聊替我想时带出图片"));
     }
     var remove = document.createElement("button");
     remove.type = "button";
@@ -6697,14 +6734,19 @@
     return state.suggestGroupTurns[suggestKey()] || null;
   }
 
-  // ── 替我想的「等待中」只画在消息窗口内部 ────────────────────────
-  // 2026-12-13 用户定案：顶部 turnstate 是「发送消息」专属；替我想的等待
-  // 必须形容当前那一条消息（群聊标签式 = 当前 .script-row），不许顶到聊天窗。
+  // 2026-12-14 用户定案：等待中按「消息窗口形态」分两种——
+  //   ① 标签式（群聊多 .script-row，每条消息各有自己的「替我想」）⇒ 每个消息标签内部一个专属徽章；
+  //   ② 输入框式（私聊 / 群聊单角色，全程只有一个傀儡 Bot）⇒ 不另造徽章，
+  //      与「发送消息」共用顶部状态条（私聊 #private-turnstate / 群聊 #turnstate）。
+  function suggestIsTagStyle() {
+    if (suggestIsPrivate()) { return false; }
+    var composer = $("composer");
+    return !!composer && !composer.classList.contains("is-single-role");
+  }
+
+  // ── 标签式专属：行内「等待中」徽章的 turn / host ─────────────────
   function suggestWaitTurnHere() {
-    if (suggestIsPrivate()) {
-      var ps = currentPrivatePair();
-      return (ps && ps.turn && ps.turn.suggest) ? ps.turn : null;
-    }
+    if (!suggestIsTagStyle()) { return null; }
     var t = groupSuggestTurnHere();
     return (t && t.suggest) ? t : null;
   }
@@ -6716,24 +6758,19 @@
     for (var i = 0; i < old.length; i += 1) { old[i].remove(); }
   }
   function suggestWaitHost() {
-    if (suggestIsPrivate()) {
-      var pf = document.querySelector("#composer-private .composer-foot");
-      return pf || null;
-    }
+    // 2026-12-14：输入框式不再有专属徽章 —— host 一律返回 null。
+    if (!suggestIsTagStyle()) { return null; }
     var composer = $("composer");
-    if (!composer) { return null; }
+    if (!composer || composer.classList.contains("is-single-role")) { return null; }
     // 标签式（多角色）：挂在活动 .script-row 自己的按钮行里。
-    if (!composer.classList.contains("is-single-role")) {
-      var ar = state.activeSuggestRow;
-      if (ar && String(ar.roomId) === String(state.currentRoomId || "")) {
-        var rowEl = document.querySelector(
-          '#script-rows .script-row[data-suggest-index="' + ar.index + '"]');
-        var actions = rowEl && rowEl.querySelector(".script-row-actions");
-        if (actions) { return actions; }
-      }
+    var ar = state.activeSuggestRow;
+    if (ar && String(ar.roomId) === String(state.currentRoomId || "")) {
+      var rowEl = document.querySelector(
+        '#script-rows .script-row[data-suggest-index="' + ar.index + '"]');
+      var actions = rowEl && rowEl.querySelector(".script-row-actions");
+      if (actions) { return actions; }
     }
-    // 输入框式（单角色）：挂在 composer-foot 里、紧挨「替我想」。
-    return composer.querySelector(".composer-foot");
+    return null;
   }
   function renderSuggestWaitBadge() {
     removeSuggestWaitBadges();
@@ -6768,12 +6805,12 @@
         started_at: Date.now(),
         suggest: true
       };
-      // 私聊：等待中画在消息窗内部，不再顶到 private-turnstate。
-      renderSuggestWaitBadge();
+      // 私聊（输入框式）：复用发送消息那套顶部 private-turnstate。
+      renderPrivateTurnState();
       startPrivateElapsedTimer();
       syncStopPrivateTurnButton();
-    } else {
-      // 按行存（key=suggestKey，行级）：房间A/B、行1/行2互不覆盖。
+    } else if (suggestIsTagStyle()) {
+      // 标签式：按行存虚拟轮，等待中画在每条消息自己的按钮行里。
       var _key = suggestKey();
       state.suggestGroupTurns[_key] = {
         room_id: state.currentRoomId,
@@ -6781,9 +6818,20 @@
         started_at: Date.now(),
         suggest: true
       };
-      // 标签式画在自己那一行；输入框式画在 composer-foot。绝不动顶部 turnstate。
       renderSuggestWaitBadge();
-      // 计时器驱动行内「等待中」跳秒。
+      if (state.elapsedTimer) { clearInterval(state.elapsedTimer); }
+      state.elapsedTimer = setInterval(updateElapsed, 250);
+      syncStopTurnButton();
+    } else {
+      // 群聊输入框式（单角色）：只有一个傀儡 Bot，与发送消息共用顶部 turnstate。
+      // 直接写 state.turn，让已等待/计时/停止本轮/冻结全部走发送消息现成那套。
+      state.turn = {
+        room_id: state.currentRoomId,
+        turn_id: "__suggest__",
+        started_at: Date.now(),
+        suggest: true
+      };
+      renderTurnState();
       if (state.elapsedTimer) { clearInterval(state.elapsedTimer); }
       state.elapsedTimer = setInterval(updateElapsed, 250);
       syncStopTurnButton();
@@ -6800,13 +6848,22 @@
       renderSuggestWaitBadge();
       renderPrivateTurnState();
       syncStopPrivateTurnButton();
-    } else {
+    } else if (suggestIsTagStyle()) {
       delete state.suggestGroupTurns[suggestKey()];
       // 仅当没有任何房间的 suggest 轮、也没有真实接话轮时才停计时器
       //（别的房间还在想 ⇒ 计时器要继续给它跳秒）。
       var _anySuggest = Object.keys(state.suggestGroupTurns).length > 0;
       if (!_anySuggest && !state.turn && state.elapsedTimer) {
         clearInterval(state.elapsedTimer); state.elapsedTimer = null;
+      }
+      renderSuggestWaitBadge();
+      renderTurnState();
+      syncStopTurnButton();
+    } else {
+      // 群聊输入框式：清掉写进 state.turn 的那份 suggest 虚拟轮。
+      if (state.turn && state.turn.suggest) {
+        state.turn = null;
+        if (state.elapsedTimer) { clearInterval(state.elapsedTimer); state.elapsedTimer = null; }
       }
       renderSuggestWaitBadge();
       renderTurnState();
@@ -6907,6 +6964,19 @@
         intent: box0 ? String(box0.value || "") : "",
         segmentId: "",
         slot: slot,
+        // 2026-12-14：私聊「替我想」读傀儡自己的图片开关（selfimg_<member>），
+        //   与麦麦Bot面板开关隔离；只有私聊形态、且这只傀儡开着图片才带图。
+        //   （群聊标签式暂无对应的我方配图开关 ⇒ 恒 false。）
+        wantImage: (privateMode && !!state.privateSpeaker)
+          ? !!(mediaPref("selfimg_" + state.privateSpeaker,
+                         String((memberById(state.privateSpeaker) || {}).bot_id || ""))
+               .image_on)
+          : false,
+        // 生成完成后上传成附件挂到私聊待发框，随「发送消息」一起发。
+        onImage: function (b64) {
+          if (!privateMode) { return Promise.resolve(); }
+          return attachGeneratedImage(b64);
+        },
         cancelled: function () { return token !== slot.token; }
       });
       if (token !== slot.token) { return; }   // 已被「停止替我想」取消 ⇒ 丢弃这次结果
@@ -7044,7 +7114,9 @@
       peer_member_id: privateMode ? String(ctx.peerId || "") : "",
       my_member_id: String(ctx.myRoleId || ""),
       intent: String(ctx.intent || ""),
-      segment_id: String(ctx.segmentId || "")
+      segment_id: String(ctx.segmentId || ""),
+      // 2026-12-14：傀儡「我的角色」图片开关快照（与麦麦Bot面板的开关彻底独立）。
+      want_image: !!ctx.wantImage
     };
     var started = await window.maibot.action("puppet_think", payload);
     if (!started || !started.ok) {
@@ -7060,7 +7132,18 @@
       if (Date.now() > deadline) { throw new Error("她这次想得有点久，还没想出来"); }
       var st = await window.maibot.action("puppet_think_status", { request_id: rid });
       if (!st || !st.ok) { throw new Error((st && st.error) || "查询想话状态失败"); }
-      if (st.status === "done") { return String(st.text || ""); }
+      if (st.status === "done") {
+        // 2026-12-14：图片按分片引用回传（避开宿主 512KiB JSON 预算）；
+        // 取消后后端不回 ref ⇒ 这里不会拿到图 ⇒ 停止想真的能刹住配图。
+        var imgRef = String(st.image_ref || "");
+        if (imgRef && typeof ctx.onImage === "function") {
+          try {
+            var uri = await resolveMedia(imgRef, Number(st.image_chunks || 1));
+            if (uri) { await ctx.onImage(uri); }
+          } catch (e) { /* 图挂失败不影响台词回填 */ }
+        }
+        return String(st.text || "");
+      }
       if (st.status === "failed" || st.status === "cancelled") {
         throw new Error(st.error || "她这次没想出来");
       }
@@ -7268,19 +7351,20 @@
     // 步骤1方案：从麦麦Bot 剪切过来时把原 bot_id 填进来 ⇒ bot_id 非空即傀儡Bot
     var isPuppet = !!member.bot_id;
     if (isPuppet) {
-      // 2026-12-12 傀儡Bot 图片开关（修正）：控制「这只傀儡Bot(作为我的角色) ⇄ 当前私聊对象」这条流。
-      // ★ 我方固定 = 傀儡自己 member.member_id（不是 state.privateSpeaker！），
-      //   否则选中妈妈时点伊伊的开关，会错写到「妈妈 ⇄ 测试机」那条流（后台
-      //   _media_pref_targets 的 scope = private_<对方>_<我的角色>，session 按我的角色账号算）。
-      // 对方 = 当前私聊对象，bot_id 取它的真实 bot_id；提示第一个名字也用傀儡自己。
-      var peer = memberById(state.currentPeerId) || {};
-      var managedPeer = managedBotById(state.currentPeerId) || {};
-      var prefBotId = managedPeer.bot_id || peer.bot_id || "";
-      if (prefBotId && state.currentPeerId) {
-        var prefPair = (member.display_name || "我")
-          + " ⇄ " + (peer.display_name || managedPeer.peer_name || "麦麦Bot");
-        var prefScope = "private_" + state.currentPeerId + "_" + member.member_id;
-        actions.appendChild(mediaPrefButton(prefScope, prefBotId, "图片", "image", prefPair));
+      // 2026-12-14 傀儡Bot「图片」开关（重做）——语义与「麦麦Bot」面板彻底分开：
+      //   · 这里 = 这只傀儡Bot「替我想」生成的台词是否总是带出一张图（我方发言配图）；
+      //   · 麦麦Bot面板 = 对方Bot回复我时带不带图（对方回复配图）。
+      //   ★ 用**独立 scope**（selfimg_<傀儡member> + 傀儡自己的bot_id），绝不复用
+      //     private_<对方>_<我的角色>：否则伊伊⇄伊伊时两边算出同一个键⇒开关联动（2026-12-14 bug）。
+      //   ★ 语音不做：近期没有给「我的角色」开发发送语音功能（傀儡行的台词只是待发文本，
+      //     没有宿主侧的语音回复钩子可挂），故这一行只给「图片」开关。
+      var selfImgScope = "selfimg_" + member.member_id;
+      var selfImgBotId = String(member.bot_id || "");
+      if (selfImgBotId) {
+        var selfImgTip = (member.display_name || "这只傀儡Bot") + "：替我想时带出图片";
+        var selfImgBtn = mediaPrefButton(selfImgScope, selfImgBotId, "图片", "image", "");
+        selfImgBtn.title = selfImgTip;
+        actions.appendChild(selfImgBtn);
       }
       var backBtn = document.createElement("button");
       backBtn.type = "button";
@@ -10733,6 +10817,31 @@
     return ps.turn || ps.lock || null;
   }
 
+  // 2026-12-14：标签式消息窗的「发送消息」显隐判据——
+  // 一张消息标签都没有，或所有标签都既没台词也没图 ⇒ 按钮整个不显示。
+  // 单角色输入框式不走这条（仍用原来的禁用态，按钮常显）。
+  function tagStyleHasSendableLine() {
+    return (state.scriptRows || []).some(function (row) {
+      return (row.text || "").trim() || (row.images || []).length;
+    });
+  }
+
+  // 2026-12-14：当前房间标签式窗口里，任一消息标签的「替我想」仍在执行中。
+  // suggestState 的行级 key = "row:<room_id>::<index>"；兜底认输入框式 "room:<room_id>"。
+  function groupTagSuggestThinking() {
+    if (suggestIsPrivate() || !suggestIsTagStyle()) { return false; }
+    var rid = String(state.currentRoomId || "");
+    if (!rid) { return false; }
+    var prefix = "row:" + rid + "::";
+    var fallback = "room:" + rid;
+    var keys = Object.keys(state.suggestState || {});
+    for (var i = 0; i < keys.length; i += 1) {
+      if (keys[i].indexOf(prefix) !== 0 && keys[i] !== fallback) { continue; }
+      if ((state.suggestState[keys[i]] || {}).phase === "thinking") { return true; }
+    }
+    return false;
+  }
+
   // 「开演」「发送」在内容为空时直接禁用（不点就没提示）；
   // 当前归属正在等回复时也禁用（防手滑再发一条把 Bot 弄乱）。
   function updateSubmitButtons() {
@@ -10786,6 +10895,8 @@
       sendButton.disabled = ((!text || !text.value.trim()) && !state.privateAttach.length) || privateBusy;
       sendButton.title = privateBusy ? "这一对正在等对方回复，换个角色或换个对象可以继续发。" : "";
     }
+    // 2026-12-14：台词/图片/替我想状态变了 ⇒ 重算两条新增的底栏显隐规则
+    syncComposerExclusive();
   }
 
   function collectLines(rows) {
@@ -11300,6 +11411,24 @@
     }
   }
 
+  // 2026-12-14：替我想生成的图片 → 上传成附件挂在私聊输入框，随「发送消息」发出。
+  // ⚠️ 取消后的图后端根本不回（status 守卫丢弃），所以这里不会挂上已作废的图。
+  async function attachGeneratedImage(imageBase64) {
+    var raw = String(imageBase64 || "");
+    if (!raw) { return; }
+    var dataUri = raw.indexOf("data:") === 0 ? raw : ("data:image/png;base64," + raw);
+    if (state.privateAttach.length >= MAX_ATTACH) {
+      showPrivateError("一条消息最多带 " + MAX_ATTACH + " 张图，生成的图没能挂上。");
+      return;
+    }
+    var uid = "up_" + Date.now() + "_" + Math.random().toString(36).slice(2, 8);
+    await pushUpload(uid, dataUri);
+    state.localUploads[uid] = dataUri;
+    state.privateAttach.push({ upload_id: uid, dataUri: dataUri, name: "替我想-生成图.png" });
+    renderAttachStrip();
+    updateSubmitButtons();
+  }
+
   function bindAttachPicker(which) {
     // 2026-12-08：群聊单角色样式复用同一套上传流程，只是换成自己的按钮/数组/错误位
     var isGroup = which === "group";
@@ -11804,6 +11933,43 @@
     }
   }
 
+  // 底栏按钮显隐唯一汇总点（2026-12-10 停止本轮独占 + 2026-12-14 两条新规则）。
+  // 由 syncFreezeUi 和 updateSubmitButtons 共同调用，避免多处写 el.hidden 互相覆盖。
+  // ★ 2026-12-12 修复：suggest-beat / suggest-private **不进 exclusive**。
+  //   这两个按钮 HTML 默认 hidden，由 updateSuggestButtons 按 puppet 显示；
+  //   exclusive 用 stopExclusiveBase 记住「初始 hidden=1」⇒ 之后每次都把它藏回去
+  //   ⇒ 用户看到「替我想」永远不出现。thinking 态的隐藏交给 syncSuggestUi 直接处理。
+  function syncComposerExclusive() {
+    var groups = [
+      { foot: $("composer"),   stop: $("stop-turn"),         scope: "group",   ids: ["add-line", "submit-beat", "time-machine-btn", "attach-images-group"] },
+      { foot: $("composer-private"), stop: $("stop-private-turn"), scope: "private", ids: ["submit-private", "time-machine-private-btn", "attach-images"] }
+    ];
+    groups.forEach(function (g) {
+      if (!g.foot || !g.stop) { return; }
+      // 停止按钮的显隐由冻结态自己算，不读它「当前」hidden（否则同步顺序会漏隐藏发送消息）。
+      var stopVisible = g.scope === "group"
+        ? (turnBelongsHere(state.turn)
+          || !!(state.currentRoomId && state.roomTurns[state.currentRoomId]))
+        : (!!currentPrivatePair().turn || (suggestIsPrivate() && suggestThinking()));
+      g.stop.hidden = !stopVisible;
+      g.ids.forEach(function (id) {
+        var el = $(id);
+        if (!el) { return; }
+        if (el.dataset.stopExclusiveBase === undefined) {
+          el.dataset.stopExclusiveBase = el.hidden ? "1" : "0";
+        }
+        var baseHidden = el.dataset.stopExclusiveBase === "1";
+        // ★ 2026-12-14 动态基态：不写回 dataset，避免把「这一刻没内容」缓存成永久隐藏。
+        //   ① 标签式消息窗没有任何可发台词/图片 ⇒ 收起「发送消息」（只留「添加消息」）。
+        if (g.scope === "group" && id === "submit-beat" && !composerSimpleStyle()
+            && !tagStyleHasSendableLine()) { baseHidden = true; }
+        //   ② 任一消息标签的「替我想」执行中 ⇒ 收起「注入旁白」。
+        if (g.scope === "group" && id === "time-machine-btn" && groupTagSuggestThinking()) { baseHidden = true; }
+        el.hidden = stopVisible ? true : baseHidden;
+      });
+    });
+  }
+
   // 冻结态总开关：所有「停止本轮」出现/消失的路径都会走到这里。
   function syncFreezeUi() {
     refreshReplayDisabled();   // 2026-12-06：全禁言时禁用重放（任何冻结态同步都刷一次）
@@ -11811,39 +11977,7 @@
     var groupFrozen = freezeGroup();
     var privateFrozen = freezePrivate();
 
-    // ★ 2026-12-10：「停止本轮」出现时，底部操作栏**只留它一个**（左侧其他按钮全隐藏），
-    //   它消失后原样恢复。用 hidden 而非 disabled —— 视觉上彻底让位，避免误点。
-    //   ⚠️ 只动「发送消息/添加消息/注入旁白/图片」这几个；展开按钮（composer-toggle）
-    //      和文件 input 不动 —— 用户仍要能收起/展开消息窗。
-    (function syncStopButtonExclusive() {
-      var groups = [
-        // ★ 2026-12-12 修复：suggest-beat / suggest-private **不进 exclusive**。
-        //   原因：这两个按钮 HTML 默认 hidden，由 updateSuggestButtons 按 puppet 显示；
-        //   exclusive 用 stopExclusiveBase 记住「初始 hidden=1」⇒ 之后 synFreezeUi 每次都把它藏回去
-        //   ⇒ 用户看到「替我想」永远不出现。thinking 态的隐藏交给 syncSuggestUi 直接处理。
-        { foot: $("composer"),   stop: $("stop-turn"),         scope: "group",   ids: ["add-line", "submit-beat", "time-machine-btn", "attach-images-group"] },
-        { foot: $("composer-private"), stop: $("stop-private-turn"), scope: "private", ids: ["submit-private", "time-machine-private-btn", "attach-images"] }
-      ];
-      groups.forEach(function (g) {
-        if (!g.foot || !g.stop) { return; }
-        // ★ 2026-12-13：停止按钮的显隐由冻结态自己算，不再读它「当前」hidden ——
-        //   否则同步顺序会让 exclusive 以为没有停止按钮，发送消息就漏隐藏。
-        var stopVisible = g.scope === "group"
-          ? (turnBelongsHere(state.turn)
-            || !!(state.currentRoomId && state.roomTurns[state.currentRoomId]))
-          : (!!currentPrivatePair().turn || (suggestIsPrivate() && suggestThinking()));
-        g.stop.hidden = !stopVisible;
-        g.ids.forEach(function (id) {
-          var el = $(id);
-          if (!el) { return; }
-          if (el.dataset.stopExclusiveBase === undefined) {
-            el.dataset.stopExclusiveBase = el.hidden ? "1" : "0";
-          }
-          var baseHidden = el.dataset.stopExclusiveBase === "1";
-          el.hidden = stopVisible ? true : baseHidden;
-        });
-      });
-    })();
+    syncComposerExclusive();   // 2026-12-14：停止本轮独占 + 两条新增显隐规则统一走这里
 
     // ① 时光机（窗口级）：禁按钮；面板正好开着就收掉（生成剧情也是写入操作）
     var tmGroup = $("time-machine-btn");
@@ -11921,7 +12055,11 @@
 
   function stopTurn() {
     // 2026-12-12：房间流「替我想」进行中 ⇒ 这个「停止本轮」= 停止替我想（停傀儡Bot，不停麦麦Bot）
-    // 替我想的停止走行内「放弃想」；停止本轮只停真实接话轮
+    // 标签式：停止走行内「放弃想」；输入框式（单角色）：suggest 轮写进了 state.turn，
+    // 这里必须分流到 stopSuggest，绝不能拿它去调后端 stop_turn（会误停真实接话）。
+    if (!suggestIsTagStyle() && !suggestIsPrivate() && state.turn && state.turn.suggest) {
+      stopSuggest(); return;
+    }
     // ★ 2026-12-10：恢复出来的在途轮也要能停（「永远能点停止本轮」）。
     var target = activeTurnForCurrentRoom();
     if (!target) { return; }
@@ -12178,13 +12316,8 @@
     var box = $("private-turnstate");
     // 2026-12-06：取「当前这一对」的状态（逐对存 ⇒ 切走再回来原样还在）
     var ps = currentPrivatePair();
-    // ★ 2026-12-13：替我想的等待中在消息窗内部，不占顶部 private-turnstate。
-    if (ps.turn && ps.turn.suggest) {
-      box.hidden = true;
-      state.privateElapsedNode = null;
-      syncPrivateWaitingMarks();
-      return;
-    }
+    // 2026-12-14：私聊（输入框式）「替我想」与发送消息共用顶部状态条 ——
+    // ps.turn.suggest 不再另行隐藏，照常走下面的「已等待 X.Xs」渲染。
     var turn = ps.turn || ps.lastTurn;
     // 2026-12-08：私聊结算态也在 5 秒后自动消失
     if (!ps.turn && turn && turn.finalized_at && Date.now() - turn.finalized_at >= 5000) {
@@ -12241,7 +12374,8 @@
   function updatePrivateElapsed() {
     // 2026-12-06：只刷「当前这一对」的计时节点（切走的那对不显示，但计时继续在跑）
     var ps = currentPrivatePair();
-    if (state.privateElapsedNode && ps.turn && !ps.turn.suggest) {
+    // 2026-12-14：输入框式「替我想」与发送消息共用顶部计时，suggest 轮不能再跳过。
+    if (state.privateElapsedNode && ps.turn) {
       var scaled = (Date.now() - ps.turn.started_at) * state.speed / 1000;
       state.privateElapsedNode.textContent = scaled.toFixed(1) + "s";
     }

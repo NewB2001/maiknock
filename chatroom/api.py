@@ -413,9 +413,11 @@ class ChatroomApiMixin:
     async def shell_puppet_think(
         self, scope: str = "", room_id: str = "", peer_member_id: str = "",
         my_member_id: str = "", intent: str = "", segment_id: str = "",
+        want_image: bool = False,
     ) -> Dict[str, Any]:
         return await self._svc().shell_puppet_think(
-            scope, room_id, peer_member_id, my_member_id, intent, segment_id
+            scope, room_id, peer_member_id, my_member_id, intent, segment_id,
+            want_image,
         )
 
     @API("shell_puppet_think_status", description="查询替我想任务的进度与台词", version="1")

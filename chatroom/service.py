@@ -16,6 +16,7 @@ import logging
 import os
 import random
 import re
+import sqlite3
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
@@ -29,6 +30,7 @@ from .mediaref import (
     pack_media,
     parse_media_id,
 )
+from .imageapi import call_image_api  # 2026-12-14 生图解耦：运行时发现下游生图插件
 from .mock_data import (
     DELAY_MAX_SECONDS,
     DELAY_MIN_SECONDS,
@@ -1689,6 +1691,236 @@ class ChatroomService:
             result["valve_closed"],
         )
         return result
+
+    async def maybe_daily_purge_deleted_bot_streams(self) -> Dict[str, Any]:
+        """每天首次启动清一次僵尸流：读账本 meta 的上次清理日期判断。
+
+        规则（用户 2026-12-14 拍板）：
+          - 账本 meta 有上次日期且 == 今天 ⇒ 不清（今天清过了）；
+          - 有上次日期且 != 今天 ⇒ 清一次，然后把今天写回 meta；
+          - **没有上次日期（首次运行）⇒ 不清，但写入今天作为基线**
+            （否则明天仍是「无记录」，永远不清理）。
+        不依赖运行时长/累计计时 —— 重启不会重置或跳过，只看日历日期。
+        """
+        out: Dict[str, Any] = {"ok": True, "ran": False, "reason": ""}
+        ledger = self._ledger()
+        if ledger is None:
+            out["reason"] = "账本未就绪"
+            return out
+        cfg_cache = getattr(self._plugin, "_chatroom_cfg_cache", None) or {}
+        if cfg_cache.get("auto_purge_deleted_bot_streams", True) is False:
+            out["reason"] = "配置关闭"
+            return out
+        try:
+            today = time.strftime("%Y-%m-%d")
+            last = str(ledger.get_meta("last_zombie_purge_date") or "").strip()
+        except Exception as exc:  # noqa: BLE001
+            out["ok"] = False
+            out["reason"] = f"读日期失败：{exc!r}"
+            return out
+        if not last:
+            # 首次运行：不清，但写入今天作为基线（明天才能比对出「不同日」）
+            try:
+                ledger.set_meta("last_zombie_purge_date", today)
+            except Exception as exc:  # noqa: BLE001
+                out["ok"] = False
+                out["reason"] = f"写基线日期失败：{exc!r}"
+                return out
+            out["reason"] = "首次运行，写入日期基线，不清"
+            return out
+        if last == today:
+            out["reason"] = "今天已清过"
+            return out
+        # 日期不同 ⇒ 清一次
+        report = await self.purge_deleted_bot_streams()
+        out.update(report)
+        out["ran"] = True
+        if report.get("ok"):
+            try:
+                ledger.set_meta("last_zombie_purge_date", today)
+            except Exception as exc:  # noqa: BLE001
+                out["ok"] = False
+                out.setdefault("errors", []).append(f"写回日期失败：{exc!r}")
+        return out
+
+    async def purge_deleted_bot_streams(self) -> Dict[str, Any]:
+        """动态清理：宿主侧已删除的 Bot，清掉本 Bot 侧与它的私聊流 + 账本孤儿数据。
+
+        ★ 2026-12-14 新增（僵尸聊天流）。与 ``ensure_host_chat_streams``（只补建、
+        不删流）配套：那边把已删 Bot 从建流清单里排除，这边把**已经建出来的**
+        私聊流真正清掉，避免删了 Bot 之后私聊流变成僵尸、只能手动清理。
+
+        判据（务必同时满足，防误伤「禁用 / 没开启 / 出 bug」的 Bot）：
+          ① 该 bot_id **不在**宿主 registry 的 bots 表里（宿主侧已删除，权威信号）；
+          ② 它的工作目录**已不存在**（``bot_working_dir`` 判 is_dir）—— 宿主删除
+             会把目录归档到 host/archives/ 或移除；目录还在 ⇒ 只当停用/故障，不清。
+        registry 里还在（哪怕 desired_state=stopped 或心跳超时）⇒ 一律不清。
+
+        删除范围（**不碰记忆层** —— 不让本 Bot「忘记」对方，只清流与孤儿数据）：
+          - 宿主私聊流：本 Bot 主库里 ``bot.<被删bot_id>`` 对应的 session_id，
+            走 ``cleanup.delete_host_sessions``（用本 Bot 的 WebUI 通道删）；
+          - 账本孤儿：``delivery``（target_bot_id=被删 bot）、``room_member`` /
+            ``member``（该 bot 的成员身份）。
+          不调任何记忆库清理（``_purge_memory_db`` / ``purge_session_memory`` / 时间线）。
+
+        失败只记日志、不抛给调用方；小时级调用，性能不敏感。
+        """
+        report: Dict[str, Any] = {
+            "ok": True, "checked": 0, "purged": [], "skipped": [],
+            "host": {}, "ledger": {}, "errors": [],
+        }
+        # mock 模式不碰真实数据
+        try:
+            if await self._data_source() != "real":
+                report["skipped"].append("mock 模式跳过")
+                return report
+        except Exception as exc:  # noqa: BLE001
+            report["ok"] = False
+            report["errors"].append(f"读数据来源失败：{exc!r}")
+            return report
+
+        workspace = self._workspace()
+        ledger_path = self._ledger()
+        my_bid = str(getattr(self._plugin, "_chatroom_bot_id", "") or "")
+        if workspace is None or ledger_path is None or not my_bid:
+            report["skipped"].append("工作区/账本/本 Bot ID 未就绪")
+            return report
+
+        # ① 宿主在册 bot_id 集合（权威信号）
+        try:
+            live_ids = {
+                str(b.get("bot_id") or "")
+                for b in read_bots(workspace)
+                if str(b.get("bot_id") or "")
+            }
+        except Exception as exc:  # noqa: BLE001
+            report["ok"] = False
+            report["errors"].append(f"读宿主 Bot 名单失败：{exc!r}")
+            return report
+        if not live_ids:
+            # 名单读不到时**绝不清理**（宁可漏清，不可误删）
+            report["ok"] = False
+            report["errors"].append("宿主 Bot 名单为空，跳过清理以防误删")
+            return report
+
+        # ② 账本里的 bot 成员，逐个判「已删除」
+        candidates: List[Dict[str, str]] = []
+        try:
+            conn = sqlite3.connect(cleanup_mod._ro_uri(Path(ledger_path)), uri=True, timeout=5.0)
+            try:
+                rows = conn.execute(
+                    "SELECT member_id, bot_id, account FROM member WHERE kind='bot'"
+                ).fetchall()
+            finally:
+                conn.close()
+        except Exception as exc:  # noqa: BLE001
+            report["ok"] = False
+            report["errors"].append(f"读账本 bot 成员失败：{exc!r}")
+            return report
+
+        for member_id, bot_id, account in rows:
+            bid = str(bot_id or "")
+            if not bid or bid == my_bid or bid in live_ids:
+                continue  # 在册 / 自己 → 不清（禁用、故障、stopped 都在册）
+            # 双确认②：工作目录必须已不存在
+            try:
+                entry = next(
+                    (b for b in read_bots(workspace) if str(b.get("bot_id") or "") == bid),
+                    None,
+                )
+                # bot 已从 registry 移除 ⇒ 取不到 directory，用 bots/<bid> 兜底判断
+                directory = str((entry or {}).get("directory") or f"bots/{bid}")
+                work_dir = bot_working_dir(workspace, directory)
+                if work_dir.is_dir():
+                    report["skipped"].append(f"{bid[:8]}：目录仍在，按停用/故障处理")
+                    continue
+            except Exception as exc:  # noqa: BLE001
+                report["errors"].append(f"判目录失败 {bid[:8]}：{exc!r}")
+                continue
+            candidates.append({
+                "bot_id": bid,
+                "member_id": str(member_id or ""),
+                "account": str(account or f"bot.{bid}"),
+            })
+
+        if not candidates:
+            return report
+
+        # ③ 删宿主私聊流（本 Bot 通道）+ 账本孤儿
+        for item in candidates:
+            bid = item["bot_id"]
+            sid = session_id_for_private(item["account"], DEFAULT_PLATFORM)
+            try:
+                host_res = await asyncio.to_thread(
+                    cleanup_mod.delete_host_sessions,
+                    workspace=Path(workspace), sessions=[sid], bot_ids=[my_bid],
+                )
+                report["host"][bid[:8]] = host_res
+                if not host_res.get("ok"):
+                    report["errors"].append(f"删宿主私聊流失败 {bid[:8]}：{host_res.get('errors')}")
+            except Exception as exc:  # noqa: BLE001
+                report["errors"].append(f"删宿主私聊流异常 {bid[:8]}：{exc!r}")
+
+            try:
+                ledger_res = await asyncio.to_thread(
+                    self._purge_deleted_bot_ledger, Path(ledger_path), bid, item["member_id"]
+                )
+                report["ledger"][bid[:8]] = ledger_res
+                if not ledger_res.get("ok"):
+                    report["errors"].append(f"清账本孤儿失败 {bid[:8]}：{ledger_res.get('errors')}")
+            except Exception as exc:  # noqa: BLE001
+                report["errors"].append(f"清账本孤儿异常 {bid[:8]}：{exc!r}")
+
+            report["purged"].append(bid)
+            _log.info(
+                "[聊天室][僵尸流清理] 已清 Bot %s 的私聊流与账本孤儿（记忆未动）", bid[:8]
+            )
+
+        report["ok"] = not report["errors"]
+        report["checked"] = len(rows)
+        return report
+
+    def _purge_deleted_bot_ledger(
+        self, ledger_path: Path, bot_id: str, member_id: str
+    ) -> Dict[str, Any]:
+        """只删账本里该已删 Bot 的孤儿行：delivery / room_member / member。
+
+        绝不碰 message 以外的记忆库、时间线、a_memorix —— 本功能只求「页面清净、
+        无孤儿数据」，不要求本 Bot 忘记对方。message 表里该成员的历史发言保留
+        （它是聊天记录，不是孤儿；删了反而是「忘记」）。
+        """
+        out: Dict[str, Any] = {"ok": True, "bot_id": bot_id, "deleted": {}, "errors": []}
+        if not ledger_path.is_file():
+            out["ok"] = False
+            out["errors"].append(f"账本不存在：{ledger_path}")
+            return out
+        try:
+            conn = sqlite3.connect(str(ledger_path), timeout=5.0)
+            try:
+                with conn:
+                    tables = {
+                        r[0] for r in conn.execute(
+                            "SELECT name FROM sqlite_master WHERE type='table'"
+                        )
+                    }
+                    jobs = [
+                        ("delivery", "DELETE FROM delivery WHERE target_bot_id=?", (bot_id,)),
+                    ]
+                    if member_id and "room_member" in tables:
+                        jobs.append(("room_member", "DELETE FROM room_member WHERE member_id=?", (member_id,)))
+                    if member_id and "member" in tables:
+                        jobs.append(("member", "DELETE FROM member WHERE member_id=?", (member_id,)))
+                    for name, sql, args in jobs:
+                        if name not in tables:
+                            continue
+                        cur = conn.execute(sql, args)
+                        out["deleted"][name] = int(cur.rowcount or 0)
+            finally:
+                conn.close()
+        except Exception as exc:  # noqa: BLE001
+            out["ok"] = False
+            out["errors"].append(f"清账本失败：{exc!r}")
+        return out
 
     def _warmed_sessions(self) -> set:
         """本进程已成功预热过的 session_id（探测失准时的去重兜底）。"""
@@ -3956,6 +4188,25 @@ class ChatroomService:
                 "image_on": bool(rec.get("image_on")),
                 "voice_on": bool(rec.get("voice_on")),
             })
+        # 2026-12-14：傀儡 Bot 的「替我想配图」开关用 selfimg_<member> 独立 scope，
+        #   它不属于 _media_pref_targets（那套是对方Bot回复配图），但前端按钮渲染
+        #   需要读到它的状态 ⇒ 把账本里所有 selfimg_ 记录原样并入返回。
+        #   ⚠️ 不并进来前端 map 就没这个 key ⇒ 按钮永远显示关、点击后重绘又变回关。
+        for _key, _rec in prefs.items():
+            # ⚠️ key 的形状是 "<scope_id>::<bot_id>"，而 scope_id 形如
+            #   "selfimg_bot_hinata" ⇒ 前缀判据必须只到 "selfimg_"，不能写
+            #   "selfimg_::"（那会要求 scope_id 恰好等于 "selfimg_"，永远不成立，
+            #   2026-12-14 实机踩过：按钮永远不亮）。
+            _scope_id = _key.split("::", 1)[0]
+            if not _scope_id.startswith("selfimg_"):
+                continue
+            out.append({
+                "scope": "selfimg",
+                "scope_id": _scope_id,
+                "bot_id": _rec.get("bot_id") or _key.split("::", 1)[1],
+                "image_on": bool(_rec.get("image_on")),
+                "voice_on": False,   # 傀儡无语音开关
+            })
         return {"ok": True, "prefs": out}
 
     async def shell_media_notice(self) -> Dict[str, Any]:
@@ -6204,6 +6455,15 @@ class ChatroomService:
             if ledger is None:
                 return {"ok": False, "error": "账本未开"}
             uri = await self._alread(ledger.get_voice, arg)
+        elif kind == "pthink":
+            # 2026-12-14：傀儡「替我想」生成的配图（arg = request_id）。
+            # 只在任务 done 时给；取消/失败的任务行图为空 ⇒ 取不到 ⇒ 天然丢弃。
+            ledger = self._ledger()
+            if ledger is None:
+                return {"ok": False, "error": "账本未开"}
+            prow = await self._alread(ledger.get_puppet_think_task, arg) or {}
+            if str(prow.get("status") or "") == "done":
+                uri = str(prow.get("image_base64") or "")
         if not uri:
             return {"ok": False, "error": "没有这份媒体"}
         if not isinstance(index, int) or isinstance(index, bool):
@@ -8044,6 +8304,7 @@ class ChatroomService:
     async def shell_puppet_think(
         self, scope: str = "", room_id: str = "", peer_member_id: str = "",
         my_member_id: str = "", intent: str = "", segment_id: str = "",
+        want_image: bool = False,
     ) -> Dict[str, Any]:
         """发起「替我想」：校验双向互斥 + 目标确是傀儡，写一条任务行，立刻返回。
 
@@ -8080,7 +8341,7 @@ class ChatroomService:
             await self._alread(
                 ledger.create_puppet_think_task,
                 request_id, bid, sc, rid, str(peer_member_id or ""), mine,
-                str(segment_id or ""), str(intent or ""),
+                str(segment_id or ""), str(intent or ""), bool(want_image),
             )
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": "发起想话失败：%s" % exc}
@@ -8097,12 +8358,23 @@ class ChatroomService:
             return {"ok": False, "error": "查询想话状态失败：%s" % exc}
         if row is None:
             return {"ok": False, "error": "没有这条想话任务"}
-        return {
+        # 2026-12-14：图片只在 done 且确实生成了才给引用（不整段回 base64，
+        # 走宿主 512 KiB JSON 预算 ⇒ 前端按 shell_media_chunk 分片拼回）。
+        # 取消(cancelled)/失败后即使后台图才回来，finish 因状态守卫写不进去 ⇒
+        # image_base64 为空 ⇒ 这里不给 ref ⇒ 图天然丢弃。
+        _status = str(row.get("status") or "")
+        _img = str(row.get("image_base64") or "") if _status == "done" else ""
+        out: Dict[str, Any] = {
             "ok": True,
-            "status": str(row.get("status") or ""),
+            "status": _status,
             "text": str(row.get("text") or ""),
             "error": str(row.get("error") or ""),
         }
+        if _img:
+            # data URI 前缀由生成端补齐（见 generate_puppet_think）
+            out["image_ref"] = "pthink:" + str(request_id)
+            out["image_chunks"] = media_chunk_count(_img)
+        return out
 
     async def shell_puppet_think_cancel(self, request_id: str = "") -> Dict[str, Any]:
         """取消一条想话任务（作废任务行；前端 token 是第二道保险）。"""
@@ -8221,6 +8493,26 @@ class ChatroomService:
         text = str(res.get("text") or "").strip()
         if not text:
             raise RuntimeError("生成返回了空文本")
+
+        # 2026-12-14 傀儡「我的角色」图片开关：开了就顺带生一张图，随任务回传，
+        #   前端把它上传成附件挂在输入框、跟台词一起「发送消息」发出。
+        #   ⚠️ 仍不 send、不写消息/记忆：只把 base64 塞回 task 给 worker 落库。
+        #   ⚠️ 取消语义：停止想后任务行变 cancelled，worker 的 finish 状态守卫写不回
+        #      ⇒ 就算图这时才生成完也会被丢弃（界面不会出现不该有的图）。
+        #   ⚠️ 语音不做：近期没有给「我的角色」开发发送语音功能，故这里只处理图片。
+        #   ⚠️ 生图解耦：聊天室只当「上游阀门」，用 api.list 运行时发现任一
+        #      提供 generate_image 的插件（不写死绘卷）。换绘图插件不影响这里。
+        if bool(task.get("want_image")):
+            try:
+                img_prompt = text[:120] or "角色回应"
+                preferred = str(task.get("image_api_name") or "")
+                data_uri = await call_image_api(
+                    ctx, img_prompt, preferred=preferred, timeout_ms=300000
+                )
+                if data_uri:
+                    task["__image_base64"] = data_uri
+            except Exception as exc:  # noqa: BLE001
+                _log.warning("[替我想] 生图失败（台词照常返回）：%r", exc)
         return text
 
     async def shell_submit_beat(
