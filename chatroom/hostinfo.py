@@ -23,10 +23,13 @@
 """
 from __future__ import annotations
 
+import logging
 import os
 import sqlite3
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+_log = logging.getLogger("plugin.maiknock.webui_companion")
 
 #: 工作区根下的宿主数据目录名
 HOST_DIR_NAME = "host"
@@ -54,38 +57,50 @@ def find_workspace_root(start: Path, max_up: int = 12) -> Optional[Path]:
     return None
 
 
-def read_bots(workspace_root: Path) -> List[Dict[str, Any]]:
-    """读宿主的受管 Bot 名单（只读）。
+def read_bots_ex(workspace_root: Path) -> Dict[str, Any]:
+    """严格版 ``read_bots``：区分「名单文件不在」与「文件在但读坏了」。
 
-    - 以 **只读 URI** 打开（``mode=ro``）⇒ 绝不会误建/误改宿主文件
-    - 读不到返回 ``[]``（上层据此提示"名单读不到"），**不抛异常**
+    ``missing=True`` 是合法常态（还没建名单）；``error`` 非空才是故障。
+    新代码请用本函数判断该不该按「未启用」静默放行；旧调用点继续走
+    :func:`read_bots`，返回口径不变，但故障会有 WARNING 留下痕迹。
     """
     db = Path(workspace_root) / HOST_DIR_NAME / REGISTRY_FILE_NAME
     if not db.is_file():
-        return []
+        return {"bots": [], "missing": True, "error": None}
     # ⚠️⚠️ **必须用 `Path.as_uri()`**，不能手拼 `f"file:{path}"` ——
     #    Windows 上 `file:E:/Softw/...` **少一个斜杠**，`file:` URI 会被当成
     #    **相对路径** ⇒ 找不到文件 ⇒ 异常 ⇒ 名单读不出来。
-    #    （Linux 上 `file:/abs/path` 合法 ⇒ 这个 bug **只在真机暴露**，离线测不出来！）
+    #    （Linux 上 `file:/abs/path` 合法 ⇒ 这个 bug **只在真机暴露**！）
     try:
         uri = db.resolve().as_uri() + "?mode=ro"
-    except (OSError, ValueError):
-        return []
+    except (OSError, ValueError) as exc:
+        _log.warning("[聊天室] 宿主名单路径解析失败：%r", exc)
+        return {"bots": [], "missing": False, "error": str(exc)}
+    conn = None
     try:
         conn = sqlite3.connect(uri, uri=True, timeout=3.0)
-    except sqlite3.Error:
-        return []
-    try:
         conn.row_factory = sqlite3.Row
         rows = conn.execute(
             "SELECT bot_id, name, directory, desired_state, initialization, error"
             " FROM bots"
         ).fetchall()
-    except sqlite3.Error:
-        return []
+    except sqlite3.Error as exc:
+        _log.warning("[聊天室] 宿主名单读取失败（文件存在）：%r", exc)
+        return {"bots": [], "missing": False, "error": str(exc)}
     finally:
-        conn.close()
-    return [dict(row) for row in rows]
+        if conn is not None:
+            conn.close()
+    return {"bots": [dict(row) for row in rows], "missing": False, "error": None}
+
+
+def read_bots(workspace_root: Path) -> List[Dict[str, Any]]:
+    """读宿主的受管 Bot 名单（只读）。
+
+    - 以 **只读 URI** 打开（``mode=ro``）⇒ 绝不会误建/误改宿主文件
+    - 读不到返回 ``[]``（上层据此提示"名单读不到"），**不抛异常**
+    - 故障不再完全静默：严格版会打 WARNING（F-02）
+    """
+    return read_bots_ex(workspace_root).get("bots") or []
 
 
 def bot_working_dir(workspace_root: Path, directory: str) -> Path:
@@ -158,19 +173,6 @@ def default_ledger_path(workspace_root: Path) -> str:
     两边拿到的是**同一个路径** ✓
     """
     return str(Path(workspace_root) / "maichat" / "chatroom.db")
-
-
-def mock_ledger_path(workspace_root: Path, bot_id: str = "") -> str:
-    """mock 演示库的路径：与真库同目录、按 Bot 隔离。
-
-    2026-12-01：mock 从真库**克隆**一份到这个文件，写操作只落 mock 库；
-    切回 real 时删掉它。真库全程不被 mock 碰。
-
-    ⚠️ 必须按 bot_id 分开：多个 Bot 进程各有自己的 service 内存态，
-    共用一个 mock 库会互相覆盖（实测：一号建的房间被二号写的出厂数据冲掉）。
-    """
-    suffix = ("_" + str(bot_id or "")[:8]) if bot_id else ""
-    return str(Path(workspace_root) / "maichat" / f"chatroom_mock{suffix}.db")
 
 
 def read_webui_port(workspace_root: Path, default: int = 8001) -> int:

@@ -434,6 +434,8 @@ class ReplyCollector:
         #: 插件回读循环 poll 完就取走（``take_reply_sessions``）⇒ 立即关阀 + 闭锁，
         #: 不等 2 秒一轮的 sweep（宿主静默判定就是在这个窗口里放行新一轮的）。
         self._reply_sessions: set = set()
+        #: F-04：回读下限读失败时的 WARNING 去重（同一 room 60 秒一次）。
+        self._collect_floor_warn_at: Dict[str, float] = {}
 
     def _bot_member_ids(self) -> List[str]:
         """这个 Bot 在账本里的所有 member_id（名义 id 可能不是 bot_<bot_id>，要反查）。"""
@@ -1041,17 +1043,29 @@ class ReplyCollector:
             sessions.setdefault(sid, entry[0])
         collected = 0
         for session_id, room_id in list(sessions.items()):
-            fetched = await self._fetch(session_id)
-            # ★ 2026-12-15：该房间的「回读收集下限」（重置插件数据删私聊线程时写入）。
-            #   对方 Bot 的宿主流里仍留着旧历史 ⇒ 不设下限的话，下一轮回读会把
-            #   旧回复当新消息重新灌回账本（用户实机：重置后旧记录跑到第 2 幕）。
+            # ★ F-04：先读回读下限，再拉宿主流。读失败必须 fail-closed：
+            #   「无下限」是合法常态（返回空串），「读失败」是故障（抛异常），
+            #   旧版把两者混为一谈 ⇒ 重置后旧回复整批灌回（用户实机症状）。
             _collect_floor = ""
             try:
                 _collect_floor = await self._ledger.run(
                     self._ledger.get_collect_floor, room_id
                 )
             except Exception as exc:  # noqa: BLE001
-                self._log.warning("[聊天室] 读回读下限失败（按无下限）：%r", exc)
+                _now = time.time()
+                _last = float(self._collect_floor_warn_at.get(room_id) or 0.0)
+                if _now - _last >= 60.0:
+                    self._log.warning(
+                        "[聊天室] 读取回读下限失败，本轮跳过该流（room=%s），旧消息不会写回：%r",
+                        str(room_id)[:16], exc,
+                    )
+                    self._collect_floor_warn_at[room_id] = _now
+                else:
+                    self._log.debug(
+                        "[聊天室] 回读下限持续失败（room=%s）：%r", str(room_id)[:16], exc
+                    )
+                continue
+            fetched = await self._fetch(session_id)
             # ⚠️ 回读每 2 秒一轮、门槛开着时会对**所有房间**都打这条日志
             #    （实测 2 条/2 秒、几千条/小时，把控制台刷爆）。真正的新回复
             #    下面另有「收到回复」INFO；这里降为 DEBUG，只留给排障用。

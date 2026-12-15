@@ -44,6 +44,9 @@
         "errors": {
           "api": "shell_errors"
         },
+        "unread_get": {
+          "api": "shell_unread_get"
+        },
         "bot_timeline_status": {
           "api": "shell_bot_timeline_status"
         },
@@ -159,6 +162,35 @@
         }
       },
       "actions": {
+        "save_unread": {
+          "api": "shell_unread_save",
+          "parameters": {
+            "state_json": {
+              "type": "string",
+              "required": true,
+              "max_length": 65536
+            }
+          }
+        },
+        "replay_guard_private": {
+          "api": "replay_guard_private",
+          "parameters": {
+            "peer_member_id": {
+              "type": "string",
+              "required": true,
+              "max_length": 64
+            },
+            "my_member_id": {
+              "type": "string",
+              "required": false,
+              "max_length": 64
+            },
+            "cutoff_seq": {
+              "type": "integer",
+              "required": true
+            }
+          }
+        },
         "save_proactive_config": {
           "api": "shell_proactive_config_save",
           "parameters": {
@@ -757,6 +789,10 @@
               "type": "string",
               "required": false,
               "max_length": 16
+            },
+            "trigger_proactive": {
+              "type": "boolean",
+              "required": false
             }
           }
         },

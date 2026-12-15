@@ -71,7 +71,10 @@ class ChatroomApiMixin:
             try:
                 await asyncio.wait_for(idle.wait(), timeout=2.0)
             except asyncio.TimeoutError:
-                pass
+                # ★ F-18：等超时后**绝不能**继续调组件——注释明说重叠会死锁。
+                #   以前这里 pass 然后照常 busy+=1，正是「等超时反而撞上去」。
+                _log.warning("[聊天室] 后台回读仍占用通道，本次组件调用已拒绝")
+                return {"ok": False, "error": "后台回读仍在占用通道，请稍后重试"}
         self._chatroom_api_busy = getattr(self, "_chatroom_api_busy", 0) + 1
         try:
             svc = self._svc()
@@ -135,15 +138,15 @@ class ChatroomApiMixin:
             self._chatroom = ChatroomService(self)
         return self._chatroom
 
-    def _load_peer_timeline(self, bot_id: str):
-        """**只读**打开另一个 Bot 的 tl_self.json，解析成 TimelineState。
+    def _load_peer_timeline_ex(self, bot_id: str) -> Dict[str, Any]:
+        """只读打开另一个 Bot 的 tl_self.json，并区分「没落盘」与「读坏了」。
 
-        2026-12-04：插件跨 Bot，页面选中的私聊对象才是「当前 Bot」，剧情时间
-        必须读它自己进程落的那份。按 bot_id → registry directory 定位工作目录，
-        再拼 companion 的 timelines/tl_self.json（与 _timeline_path_for 同公式）。
-        读不到/解析失败返回 None，调用方回退本地口径。
+        返回 ``{"state": Optional[TimelineState], "kind": ok|missing|error,
+        "error": Optional[str]}``。``missing`` 是合法常态，静默按未启用处理；
+        ``error`` 必须向上抛给调用方，绝不伪装成「对方没拨过时间线」（F-02）。
 
-        ⚠️ 只读、绝不写对方文件；用 json 直读，绕开本进程的 _ensure_data_dir_file。
+        ⚠️ 旧包装 :meth:`_load_peer_timeline` 保持 ``Optional[state]`` 签名，
+        service 的兜底路径不受影响。
         """
         import json as _json
         import sys as _sys
@@ -151,28 +154,47 @@ class ChatroomApiMixin:
         try:
             tl = _sys.modules.get("maiknock_timeline")
             if tl is None:
-                return None
+                return {"state": None, "kind": "error", "error": "剧情时间线模块未就绪"}
             workspace = self._svc()._workspace()
             if workspace is None:
-                return None
-            from .hostinfo import bot_working_dir, read_bots
+                return {"state": None, "kind": "error", "error": "宿主工作区定位失败"}
+            from .hostinfo import bot_working_dir, read_bots_ex
+            listed = read_bots_ex(Path(workspace))
+            if listed.get("error"):
+                return {"state": None, "kind": "error", "error": str(listed["error"])}
             entry = next(
-                (b for b in read_bots(Path(workspace)) if str(b.get("bot_id") or "") == bot_id),
+                (b for b in (listed.get("bots") or [])
+                 if str(b.get("bot_id") or "") == bot_id),
                 None,
             )
             if entry is None:
-                return None
+                # 名单里没有这只 Bot：按「对方未登记时间线」处理，不报故障。
+                return {"state": None, "kind": "missing", "error": None}
             work = bot_working_dir(Path(workspace), str(entry.get("directory") or "."))
             path = work / "data" / "plugins" / "maiknock.webui_companion" / "timelines" / "tl_self.json"
-            if not path.is_file():
-                return None
-            raw = _json.loads(path.read_text(encoding="utf-8"))
-            if not isinstance(raw, dict):
-                return None
-            return tl.TimelineState.from_dict(raw)
+            try:
+                exists = path.is_file()
+            except OSError as exc:
+                return {"state": None, "kind": "error", "error": str(exc)}
+            if not exists:
+                return {"state": None, "kind": "missing", "error": None}
+            try:
+                raw = _json.loads(path.read_text(encoding="utf-8"))
+                if not isinstance(raw, dict):
+                    return {
+                        "state": None, "kind": "error",
+                        "error": "剧情时间文件顶层不是对象",
+                    }
+                state = tl.TimelineState.from_dict(raw)
+            except Exception as exc:  # noqa: BLE001
+                return {"state": None, "kind": "error", "error": str(exc)}
+            return {"state": state, "kind": "ok", "error": None}
         except Exception as exc:  # noqa: BLE001
-            _log.debug("[聊天室][时光机] 读对方 Bot %s 时间线失败：%r", str(bot_id)[:8], exc)
-            return None
+            return {"state": None, "kind": "error", "error": str(exc)}
+
+    def _load_peer_timeline(self, bot_id: str):
+        """旧签名包装：读不到/读坏了都返回 None；错误由严格版记录后上抛。"""
+        return self._load_peer_timeline_ex(bot_id).get("state")
 
     @API("shell_bootstrap", description="读取剧本聊天室的初始假数据", version="1")
     async def shell_bootstrap(self) -> Dict[str, Any]:
@@ -234,7 +256,20 @@ class ChatroomApiMixin:
                 target_bid = svc._bot_id_of_member(peer_member_id)
                 my_bid = str(getattr(self, "_chatroom_bot_id", "") or "")
                 if target_bid and my_bid and target_bid != my_bid:
-                    peer_state = self._load_peer_timeline(target_bid)
+                    peer_read = self._load_peer_timeline_ex(target_bid)
+                    if peer_read.get("kind") == "error":
+                        # ★ F-02：文件坏/权限错/registry 读失败 ≠ 对方没拨过时间线。
+                        #   立即返回错误，不调用 _attach_clock_status，也不碰本地读。
+                        _log.warning(
+                            "[聊天室][时光机] 读对方 Bot %s 剧情时间失败：%s",
+                            str(target_bid)[:8], peer_read.get("error"),
+                        )
+                        return {
+                            "ok": False,
+                            "error": "读取对方 Bot 剧情时间失败：" + str(peer_read.get("error") or ""),
+                            "from_peer": True,
+                        }
+                    peer_state = peer_read.get("state")
                     if peer_state is not None:
                         return await _attach_clock_status({
                             "ok": True,
@@ -275,8 +310,11 @@ class ChatroomApiMixin:
             if room_id and not str(peer_member_id or "").strip() and _tl is not None:
                 try:
                     room = svc._room_by_id(str(room_id))
-                except Exception:  # noqa: BLE001
-                    room = None
+                except Exception as exc:  # noqa: BLE001
+                    # ★ F-01：查询异常 ≠ 房间不存在。异常时绝不落到 307-315 读
+                    #   本进程时间线（那正是串台根源），直接明确报错。
+                    _log.warning("[聊天室][时光机] 房间 %s 查询失败：%r", str(room_id)[:16], exc)
+                    return {"ok": False, "error": f"房间查询失败，无法确认房间内 Bot：{exc}"}
                 if room is not None:
                     my_bid = str(getattr(self, "_chatroom_bot_id", "") or "")
                     room_bids: List[str] = []
@@ -286,7 +324,19 @@ class ChatroomApiMixin:
                             room_bids.append(_bid)
                     # 宿主就在这个房间里 ⇒ 走下面的本地读（现状不变）
                     if room_bids and my_bid and my_bid not in room_bids:
-                        peer_state = self._load_peer_timeline(room_bids[0])
+                        peer_read = self._load_peer_timeline_ex(room_bids[0])
+                        if peer_read.get("kind") == "error":
+                            _log.warning(
+                                "[聊天室][时光机] 读房间内 Bot %s 剧情时间失败：%s",
+                                str(room_bids[0])[:8], peer_read.get("error"),
+                            )
+                            return {
+                                "ok": False,
+                                "error": "读取房间内 Bot 剧情时间失败："
+                                         + str(peer_read.get("error") or ""),
+                                "from_peer": True,
+                            }
+                        peer_state = peer_read.get("state")
                         if peer_state is not None:
                             return await _attach_clock_status({
                                 "ok": True,

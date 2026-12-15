@@ -1,5 +1,8 @@
 # -*- coding: utf-8 -*-
-"""麦麦聊天室 · 演示数据（壳阶段原样搬过来，**内容一字未改**）。
+"""麦麦聊天室 · 共享常量与媒体素材池。
+
+模块名沿用历史文件名；这里只保留真模式仍在使用的常量、状态标签、
+延时参数、媒体触发器解析和内置图/音池，不含任何演示模式逻辑。
 
 **基本无 IO**：不联网、无宿主依赖 => 可离线单测；磁盘读只有两处媒体文件夹
 （缺失/为空时静默跳过，见 _load_media_folder）：
@@ -158,33 +161,6 @@ _IDENTITY: Dict[str, Tuple[str, str]] = {
 for _member in MEMBER_POOL:
     _member["platform"], _member["account"] = _IDENTITY[_member["member_id"]]
 
-MANAGED_BOTS: List[Dict[str, Any]] = [
-    {
-        "bot_id": "7465370ac85c480e84eca97e1a0fc606",
-        "bot_name": "麦麦一号",
-        "peer_member_id": "bot_hinata",
-    },
-    {
-        "bot_id": "478de351a42d4ae59a4f1ed9a6a0c2b3",
-        "bot_name": "麦麦二号",
-        "peer_member_id": "bot_sakura",
-    },
-    {
-        "bot_id": "11111111111111111111111111111111",
-        "bot_name": "麦麦三号",
-        "peer_member_id": "bot_kakashi",
-    },
-    {
-        "bot_id": "22222222222222222222222222222222",
-        "bot_name": "麦麦四号",
-        "peer_member_id": "bot_ino",
-    },
-    {
-        "bot_id": "33333333333333333333333333333333",
-        "bot_name": "麦麦五号",
-        "peer_member_id": "bot_shikamaru",
-    },
-]
 
 NARRATOR: Dict[str, Any] = {
     "member_id": "narrator",
@@ -282,34 +258,6 @@ ROOMS: List[Dict[str, Any]] = [
     },
 ]
 
-REPLY_TEMPLATES: Dict[str, List[str]] = {
-    "bot_hinata": [
-        "「{echo}」……鸣人君，别、别介意，我不在意这些的。",
-        "那个……{echo}——听起来是件开心的事呢。",
-        "呜……{echo}。不过，请不要再打架了，好吗？",
-        "「{echo}」……我、我会记住的。",
-    ],
-    "bot_sakura": [
-        "……你们俩能不能别在拉面店门口吵。",
-        "喂！{echo}——这种事要一起扛啦，笨蛋。",
-        "{echo}？哼，我可不会输给这种小场面。",
-    ],
-    "bot_kakashi": [
-        "「{echo}」……嗯，有点意思。",
-        "抱歉我迟到了，路上遇到点小麻烦。{echo}？",
-        "{echo}——这种事，交给我吧。",
-    ],
-    "bot_ino": [
-        "喂喂，{echo}——这可是都听说了哦。",
-        "别小看山中一族的心转身之术，{echo}瞒不过我。",
-        "哼，井野我可不会输给你。",
-    ],
-    "bot_shikamaru": [
-        "「{echo}」……真麻烦。",
-        "啊——{echo}这种事，想想都累。",
-        "算了，反正也没什么大不了的。",
-    ],
-}
 
 # 2026-11-29 清理：STICKER_POOL（「捂脸/点头/叉腰」文本标签词表）随
 # 「【表情包·XX】」文本占位一起废除——表情包一律走真实表情包池 EMOJI_POOL。

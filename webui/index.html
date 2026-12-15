@@ -4881,13 +4881,6 @@
     area.focus();
   }
 
-  // 2026-12-15：mock 模式已删除，红边标识一并移除。
-  // 保留函数体（调用点仍在，改成空操作最省事，避免动多处调用）：
-  // 旧逻辑里 source 兜底是 "mock" ⇒ real 模式下信号一空就误挂红边（截图三段红线的根因）。
-  function applyMockFrame(mode) {
-    document.body.classList.remove("is-mock");
-  }
-
   function copyTo(area, btn) {
     try {
       area.select();
@@ -6946,7 +6939,15 @@
   }
   function suggestEndTurn() {
     if (suggestIsPrivate()) {
-      var ps = currentPrivatePair();
+      // ★ F-14：收尾必须找「当时起轮的那一对」，不能用当前选择——
+      //   切到别的 Bot 后当前这对根本没有 suggest 轮，原实现会把徽章留在发起方。
+      var ps = null;
+      var _keys = Object.keys(state.privateTurns);
+      for (var _ki = 0; _ki < _keys.length; _ki += 1) {
+        var _cand = state.privateTurns[_keys[_ki]];
+        if (_cand && _cand.turn && _cand.turn.suggest) { ps = _cand; break; }
+      }
+      if (!ps) { ps = currentPrivatePair(); }   // 兼容：状态还没写进去时的旧路径
       if (ps.turn && ps.turn.suggest) {
         ps.turn = null;
         if (!anyPrivateTurnRunning()) { stopPrivateElapsedTimer(); }
@@ -7143,18 +7144,34 @@
       if (token !== slot.token) { return; }   // 已被「停止替我想」取消 ⇒ 丢弃这次结果
       slot.phase = "ready";
       var text = String(reply || "");
-      var box = suggestInput();
-      if (box) {
-        box.value = text;
-        // ★ 必须触发 input：台词行的 row.text / 私聊草稿都挂在 oninput 上。
-        //   只改 DOM value 会让「双击大文本框」仍显示旧台词（2026-12-13 实机复现）。
-        if (typeof Event === "function") { box.dispatchEvent(new Event("input", { bubbles: true })); }
-        else if (box.oninput) { box.oninput(); }
-      }
-      // 若用户已经开着「双击大文本框」，同一个业务语义的输入框也同步回填。
-      var arRow = tagStyle ? targetRow : null;
-      if (state.lineEditorArea && arRow && state.lineEditorArea.__suggestRow === arRow) {
-        state.lineEditorArea.value = text;
+      // ★ F-15：文本回填必须像图片回调一样认 startKey。切到别的会话后，
+      //   绝不能把 A 的台词写进 B 的输入框（oninput 会污染 B 的草稿）。
+      var stillHere = suggestKey() === startKey;
+      if (stillHere) {
+        var box = suggestInput();
+        if (box) {
+          box.value = text;
+          // ★ 必须触发 input：台词行的 row.text / 私聊草稿都挂在 oninput 上。
+          //   只改 DOM value 会让「双击大文本框」仍显示旧台词（2026-12-13 实机复现）。
+          if (typeof Event === "function") { box.dispatchEvent(new Event("input", { bubbles: true })); }
+          else if (box.oninput) { box.oninput(); }
+        }
+        // 若用户已经开着「双击大文本框」，同一个业务语义的输入框也同步回填。
+        var arRow = tagStyle ? targetRow : null;
+        if (state.lineEditorArea && arRow && state.lineEditorArea.__suggestRow === arRow) {
+          state.lineEditorArea.value = text;
+        }
+      } else if (privateMode) {
+        // 发起那一对的会话已经切走：把台词回填到**它自己的草稿**，A 的回复
+        // 既不污染 B，也不会丢——切回 A 时 loadPrivateDraft 会原样取回。
+        var _pk = String(startKey || "").slice("private:".length);
+        if (_pk) {
+          var _d = state.privateDraftsByPair[_pk] || { attach: [] };
+          state.privateDraftsByPair[_pk] = {
+            text: text,
+            attach: (_d.attach || []).slice()
+          };
+        }
       }
       clearSuggestError();
     } catch (err) {
@@ -7177,8 +7194,18 @@
       // 后端第二道：真掐在途任务（失败也不挡前端复位）——上游已发出的 token 可能仍会烧。
       try {
         var _cancelResult = window.maibot.action("puppet_think_cancel", { request_id: rid });
-        if (_cancelResult && typeof _cancelResult.catch === "function") { _cancelResult.catch(function () {}); }
-      } catch (e) { /* 桥不可用时忽略 */ }
+        if (_cancelResult && typeof _cancelResult.catch === "function") {
+          _cancelResult.catch(function (error) {
+            // ★ F-17：失败不再静默——前端已停，但后端任务可能还在烧。
+            showError("停止替我想失败，后端任务可能仍在运行：" +
+              (error && error.message ? error.message : String(error || "未知错误")));
+          });
+        } else if (_cancelResult === false) {
+          showError("停止替我想失败：桥不可用，后端任务可能仍在运行。");
+        }
+      } catch (e) {
+        showError("停止替我想失败：" + (e && e.message ? e.message : String(e || "未知错误")));
+      }
     }
     if (slot.timer) { clearTimeout(slot.timer); slot.timer = null; }
     suggestEndTurn();
@@ -7953,7 +7980,7 @@
     //    2026-12-03：群聊与私聊都在后端**同时**按这一幕的发言时间回退剧情时间线
     //    （时光机 back，静默：不发种子/不主动开口），Bot 从此当那之后是空白。
     //    假模式：只有前端内存，照旧本地作废即可（壳阶段一直这么演）。
-    var isReal = state.stage === "real";
+    var isReal = true;
     var result = null;
     if (isReal && scope === "group" && state.currentRoomId) {
       try {
@@ -8084,7 +8111,7 @@
     //   · 群聊 ⇒ 一律拒绝（群聊没有可复用的触发源）；
     //   · 私聊 ⇒ 不拒绝：先抹除记忆，再复用「麦麦找你」手动路径让她再开口。
     var hasReplayable = replayItems.length > 0;
-    var isRealStage = state.stage === "real";
+    var isRealStage = true;
     if (!hasReplayable) {
       if (scope !== "private") {
         showError("这一幕里没有旁白，也没有你的角色发言 —— 群聊不能重放。");
@@ -8210,7 +8237,7 @@
       showError("这一幕你的图片超过 " + MAX_ATTACH + " 张，只重投前 " + MAX_ATTACH + " 张。");
       privateImages = privateImages.slice(0, MAX_ATTACH);
     }
-    var isReal = state.stage === "real";
+    var isReal = true;
     try {
       // 旁白：走时光机 hi（不指定时间 ⇒ 不拨时间线），剧情原文照旧注入
       if (narratorTexts.length) {
@@ -8399,7 +8426,7 @@
     // ⚠️ 私聊时光机（2026-11-27）：私聊不是真一对一，是「我 + Bot + 旁白」三人小群。
     //    后端把剧情作为旁白投进这条私聊流，Bot 就着剧情说台词 ⇒
     //    跟私聊「发送消息」一样走 pollPrivateReal 轮询回传，不再本地插假段。
-    if (scope === "private" && state.stage === "real" && state.currentPeerId) {
+    if (scope === "private" && state.currentPeerId) {
       var pr;
       try {
         pr = await window.maibot.action("submit_narrator_private", {
@@ -8446,7 +8473,7 @@
     // ⚠️ **真模式**：旁白要真的投进虚拟群（固定身份「剧情旁白」），
     //    写进账本后各 Bot 才感知得到「时间过去了/发生了什么」。时间单位只变成
     //    「三天后」这类相对表述，绝不写绝对日期。假模式维持本地插段。
-    if (scope === "group" && state.stage === "real" && state.currentRoomId) {
+    if (scope === "group" && state.currentRoomId) {
       var result;
       try {
         result = await window.maibot.action("submit_narrator", {
@@ -8790,7 +8817,19 @@
     var task = enqueueQuery("story_now", params).then(function (data) {
       delete storyOffsetPending[key];
       var storyTs = data && data.ok ? Number(data.story_ts) || 0 : 0;
-      if (!storyTs) { return null; }
+      if (!storyTs) {
+        // ★ F-23：force 刷新（时光机刚改过时间）失败时，旧偏移必须作废——
+        //   否则界面继续用旧日期，注释承诺的「退回现实时间」根本没发生。
+        if (force) {
+          delete storyOffsets[key];
+          if (state.ready && !noRender && storyScopeKey(scope) === key) {
+            renderScope(scope, true);
+          }
+          showError("剧情时间暂不可用：" +
+            (data && data.error ? data.error : "读取失败"));
+        }
+        return null;
+      }
       var offset = storyTs - Date.now() / 1000;
       var changed = !hit || Math.abs(hit.offset - offset) > 1;
       storyOffsets[key] = { offset: offset, fetchedAt: Date.now() };
@@ -8800,8 +8839,16 @@
         renderScope(scope, true);
       }
       return storyOffsets[key];
-    }, function () {
+    }, function (error) {
       delete storyOffsetPending[key];
+      if (force) {
+        delete storyOffsets[key];
+        if (state.ready && !noRender && storyScopeKey(scope) === key) {
+          renderScope(scope, true);
+        }
+        showError("剧情时间暂不可用：" +
+          (error && error.message ? error.message : "读取失败"));
+      }
       return null;
     });
     storyOffsetPending[key] = task;
@@ -11248,7 +11295,7 @@
     var token = ++state.turnToken;
     var box = $("timeline");
 
-    // ⚠️ **真模式**（real data_source）：台词已写进共享账本，
+    // ⚠️ **真实写账本**：台词已写进共享账本，
     //    回复由各 Bot **异步**产生（不像假数据那样能提前算好节奏）
     //    ⇒ 不做本地假动画，改为**轮询账本时间线**，回复到了就停。
     //    （旧逻辑拿不到 plan.plan 会误报「没有能接话的 Bot」且界面不刷新）
@@ -11515,6 +11562,7 @@
     var speed = Math.max(state.speed || 1, 0.1);
     var deadline = (state.turn ? state.turn.started_at : Date.now()) + 600000 / speed;
     var _imgWaitSince = 0;   // 2026-12-09：等「图片气泡」的起算时刻
+    try {
     while (token === state.turnToken && Date.now() < deadline) {
       await new Promise(function (resolve) { setTimeout(resolve, 2000); });
       if (token !== state.turnToken) { return; }
@@ -11536,8 +11584,11 @@
       mine.forEach(function (s) {
         (s.messages || []).forEach(function (m) {
           if (m.kind === "reply") {
+            // ★ F-07：与 pollRealBeat 同口径——「图片生成失败」文案也算这一路已收口，
+            //   否则恢复轮会一直等一张永远不会到的图。
+            var failed = isMediaFailureMessage(m);
             if (!isImageOnlyMessage(m)) { replied[m.speaker_member_id] = true; }
-            if (isImageOnlyMessage(m)) { repliedMedia[m.speaker_member_id] = true; }
+            if (isImageOnlyMessage(m) || failed) { repliedMedia[m.speaker_member_id] = true; }
           }
         });
       });
@@ -11553,7 +11604,9 @@
       // 都已开口、只差图片 ⇒ 继续等（但有上限：生图失败不能死等）
       if (expected.length && expected.every(function (id) { return replied[id]; })) {
         var _allImages = expected.every(function (id) {
-          return !groupWantImageSnapshot(state.turn, targetRoom, id) || repliedMedia[id];
+          // ★ F-07：这里原先误用只在 pollRealBeat 里定义的 targetRoom ⇒
+          //   文字齐、图片未齐时抛 ReferenceError，恢复轮永久卡死。
+          return !groupWantImageSnapshot(state.turn, roomId, id) || repliedMedia[id];
         });
         if (_allImages) { break; }
         if (!_imgWaitSince) { _imgWaitSince = Date.now(); }
@@ -11564,7 +11617,9 @@
       //   改成同样保守：文字到了继续等图片，但封顶 IMAGE_REPLY_GRACE_MS（生图失败不死等）。
       if (!expected.length && last && (last.messages || []).some(function (m) { return m.kind === "reply"; })) {
         var hasMedia = (last.messages || []).some(function (m) {
-          return m.kind === "reply" && isMediaOnlyMessage(m);
+          if (m.kind !== "reply") { return false; }
+          // ★ F-07：与 pollRealBeat 同口径，媒体失败也算这一路已收口。
+          return isMediaOnlyMessage(m) || isMediaFailureMessage(m);
         });
         if (hasMedia) { break; }
         if (!_imgWaitSince) { _imgWaitSince = Date.now(); }
@@ -11598,6 +11653,16 @@
     } else {
       state.turnLock = null;
       finishTurn(token, token !== state.turnToken ? null : "本轮接话已结束，可以开始下一幕。");
+    }
+    } catch (error) {
+      // ★ F-07：恢复轮询里的任何异常都不能把等待态永久锁住（旧版 targetRoom
+      //   未定义就是这个症状）；错误显式提示， finally 再保证解锁。
+      showError("群聊收尾轮询异常：" + (error && error.message ? error.message : error));
+    } finally {
+      if (token === state.turnToken && state.turn) {
+        state.turnLock = null;
+        finishTurn(token, "收尾检查异常，已解除等待；请查看通知。");
+      }
     }
   }
 
@@ -12354,11 +12419,23 @@
     // ⚠️ 2026-12-07：**必须通知后端**——以前这里只复位 UI，账本里的在途投递
     //   还在悬着（波次门控照旧等着），用户以为叫停了、其实这一轮还在跑。
     //   现在插件不再有「等太久就放弃」的保险丝 ⇒ 叫停只能靠这个按钮。
-    //   fire-and-forget：后端失败也不挡 UI 复位（前端复位是用户的第一诉求）。
+    //   ★ F-17：叫停失败不能再无条件说「已停止」——后端在途单还在，
+    //   下次刷新会重新冒出等待条。失败要显式提示，并把状态条文案改成不确定口径。
+    var stopNote = "本轮已手动停止。";
+    function _stopTurnFailed(error) {
+      var _why = error && error.message ? error.message : String(error || "未知错误");
+      stopNote = "前端已复位，但叫停后端失败：" + _why + "；请刷新确认。";
+      showError("叫停失败，后端可能仍在回复：" + _why);
+      renderTurnState(stopNote);
+    }
     try {
-      window.maibot.action("stop_turn", { room_id: state.currentRoomId })
-        .catch(function () { /* 叫停失败也不影响前端复位 */ });
-    } catch (e) { /* 桥不可用时忽略 */ }
+      var _stopResult = window.maibot.action("stop_turn", { room_id: state.currentRoomId });
+      if (_stopResult && typeof _stopResult.catch === "function") {
+        _stopResult.catch(_stopTurnFailed);
+      } else if (_stopResult === false) {
+        _stopTurnFailed(new Error("桥不可用"));
+      }
+    } catch (e) { _stopTurnFailed(e); }
     // ★ 2026-12-05：只允许停「当前房间」的轮次（按钮已按房间隐藏，这里再兜一道，
     //   防旧 Tab / 直接调函数把别的房间的轮次停掉）。
     //   2026-12-10：target 已由 activeTurnForCurrentRoom() 按当前房间认领 ⇒ 这里直接用它。
@@ -12378,7 +12455,7 @@
     var rid = String(state.currentRoomId || "");
     if (rid && state.roomTurns[rid] === target) { delete state.roomTurns[rid]; }
     syncStopTurnButton();
-    renderTurnState("本轮已手动停止。");
+    renderTurnState(stopNote);
     updateSubmitButtons();   // 手动停止 ⇒ 解锁
   }
 
@@ -12468,6 +12545,36 @@
     updateSuggestWaitBadge();
   }
 
+  // 某轮有没有真回复：发起轮询和「重载后的恢复轮询」共用同一套判据，
+  // 否则会出现「麦麦已经回了、前端却因为没人在轮询而一直锁着发送框」。
+  // ★ 按发起时那一对 + 那一幕定位，不读当前选择 ⇒ 切走/重载都不串台。
+  function privateTurnReplyOf(peerId, myRoleId, segmentId) {
+    var segs = privateSegmentsOf(peerId, myRoleId);
+    var target = String(segmentId || "");
+    var last = target
+      ? (segs.find(function (s) { return s.segment_id === target; }) || null)
+      : (segs.length ? segs[segs.length - 1] : null);
+    var messages = (last && last.messages) || [];
+    // ⚠️ 只把「真正的角色台词」当回复：排除 F2 种子消息（插件投的中性占位，
+    //    collector 通常已跳过它，这里再兜一道，避免它提前收尾）。
+    // ⚠️ 裸图也算「说完」（2026-12-01 用户拍板）：收尾判定只认「有没有 reply」，
+    //    不再藏任何「多等一会儿」的被动机制；迟到的文字说明由 8 秒兜底刷新补上。
+    var hasRealReply = messages.some(function (m) {
+      return m.kind === "reply" && !isImageOnlyMessage(m)
+        && m.content !== "（剧情时间已更新）";
+    });
+    var hasImageReply = messages.some(function (m) {
+      if (m.kind !== "reply") { return false; }
+      if (isImageOnlyMessage(m)) { return true; }
+      if (!m.emoji_data && !m.emoji_ref && !m.emoji_chunks) { return false; }
+      return stripImageCaption(m.content) !== String(m.content || "").trim();
+    });
+    var hasMediaFailure = messages.some(function (m) {
+      return m.kind === "reply" && isMediaFailureMessage(m);
+    });
+    return { hasRealReply: hasRealReply, hasImageReply: hasImageReply, hasMediaFailure: hasMediaFailure };
+  }
+
   // ⚠️ 真模式私聊：台词已递进对方 Bot 的专属私聊流，回复由她异步产生
   //    ⇒ 轮询账本线程直到出现回复（清私有缓存让 segmentsOf 从最新 thread.segments 重建）。
   // ★ 2026-12-06：轮询**绑死在发起时的那一对**（peer × 我的角色）——
@@ -12501,36 +12608,17 @@
       state.privateTimeline = {};          // 清缓存 ⇒ 下次 segmentsOf 重建
       await loadPrivateThreads();
       // 2026-12-06：读**发起时那一对**的线程（不是「当前选择」的那一对）⇒
-      //   用户切走期间也不会把别人的旧回复当成这一轮的回复。
-      var segs = privateSegmentsOf(peerId, myRoleId);
+      //   用户切走期间也不会把别人的旧回复当成这一轮的回复（判据见 privateTurnReplyOf）。
       // 只验本次提交打开的幕；旧幕已经有文字/图片，不能被当成本次回复。
       var targetSegmentId = String((ps.turn || {}).segment_id || "");
-      var last = targetSegmentId
-        ? (segs.find(function (s) { return s.segment_id === targetSegmentId; }) || null)
-        : (segs.length ? segs[segs.length - 1] : null);
-      // ⚠️ 只把「真正的角色台词」当回复：排除 F2 种子消息（插件投的中性占位，
-      //    collector 通常已跳过它，这里再兜一道，避免它提前收尾）。
-      // ⚠️ 裸图也算「说完」（2026-12-01 用户拍板）：收尾判定只认「有没有 reply」，
-      //    不再藏任何「多等一会儿」的被动机制；迟到的文字说明由 8 秒兜底刷新补上。
-      var hasRealReply = !!(last && (last.messages || []).some(function (m) {
-        return m.kind === "reply" && !isImageOnlyMessage(m)
-          && m.content !== "（剧情时间已更新）";
-      }));
-      var hasImageReply = !!(last && (last.messages || []).some(function (m) {
-        if (m.kind !== "reply") { return false; }
-        if (isImageOnlyMessage(m)) { return true; }
-        if (!m.emoji_data && !m.emoji_ref && !m.emoji_chunks) { return false; }
-        return stripImageCaption(m.content) !== String(m.content || "").trim();
-      }));
-      var hasMediaFailure = !!(last && (last.messages || []).some(function (m) {
-        return m.kind === "reply" && isMediaFailureMessage(m);
-      }));
+      var reply = privateTurnReplyOf(peerId, myRoleId, targetSegmentId);
+      var hasRealReply = reply.hasRealReply;
       if (hasRealReply) {
         var wantImage = ps.turn && ps.turn.want_image !== undefined
           ? !!ps.turn.want_image : true;
         // 回复链收口的必要条件：文字/语音回复已出现；若本轮起轮时开图，
         // 还需纯图片气泡已入账。图片先到只记录，不结束等待。
-        if (!wantImage || hasImageReply || hasMediaFailure) { break; }
+        if (!wantImage || reply.hasImageReply || reply.hasMediaFailure) { break; }
         if (!_imgWaitSince) { _imgWaitSince = Date.now(); }
         if (Date.now() - _imgWaitSince >= IMAGE_REPLY_GRACE_MS) { break; }
       }
@@ -12554,6 +12642,55 @@
       finishPrivateTurn(token,
         token === ps.token ? "本轮接话已结束，可以开始发送新消息。" : null,
         peerId, myRoleId);
+    }
+  }
+
+  // ★ F-08（2026-12-16）：iframe 重建后，账本在途单只恢复了 ps.turn / 「停止本轮」
+  //    按钮，没人继续轮询 ⇒ 麦麦明明已经回了，发送框还是灰的、收尾提示也不出。
+  //    这里补上恢复轮的等待：沿用 privateTurnReplyOf 的判据，绑死恢复出来的
+  //    「那一对 × 那一轮」；手动停止或重新发消息令 token/turn 变化 ⇒ 立刻退出，
+  //    绝不把别人的回复误算到这一轮，也不覆盖用户手动停掉的状态。
+  //    封顶仍从后端 created_at 起算 300s（不因重载续命），与 pollPrivateReal 一致。
+  async function resumePrivateBeat(peerId, myRoleId, turnInfo) {
+    var ps = privatePairState(peerId, myRoleId);
+    if (!turnInfo || ps.turn !== turnInfo) { return; }
+    var token = ps.token;
+    var speed = Math.max(state.speed || 1, 0.1);
+    var started = Number(turnInfo.started_at);
+    if (!isFinite(started) || started <= 0) { started = Date.now(); }
+    var deadline = started + 300000 / speed;
+    var wantImage = turnInfo.want_image !== undefined ? !!turnInfo.want_image : true;
+    var imgWaitSince = 0;
+    var hasRealReply = false;
+    // 先查一次再睡：回复在重载前就已经入账的情况下，不必白等 2 秒才解锁。
+    while (token === ps.token && ps.turn === turnInfo) {
+      state.privateTimeline = {};   // 清缓存 ⇒ privateTurnReplyOf 读最新 thread.segments
+      await loadPrivateThreads();
+      if (token !== ps.token || ps.turn !== turnInfo) { return; }
+      var reply = privateTurnReplyOf(peerId, myRoleId, turnInfo.segment_id);
+      hasRealReply = reply.hasRealReply;
+      if (hasRealReply) {
+        if (!wantImage || reply.hasImageReply || reply.hasMediaFailure) { break; }
+        if (!imgWaitSince) { imgWaitSince = Date.now(); }
+        if (Date.now() - imgWaitSince >= IMAGE_REPLY_GRACE_MS) { break; }
+      }
+      if (Date.now() >= deadline) { break; }
+      await new Promise(function (resolve) { setTimeout(resolve, 2000); });
+    }
+    if (token !== ps.token || ps.turn !== turnInfo) { return; }
+    if (!hasRealReply) {
+      var aborted = hadUpstreamError();
+      ps.lock = {
+        peer_member_id: peerId,
+        my_member_id: myRoleId,
+        kind: aborted ? "interrupted" : "timeout",
+        note: aborted ? privateAbortNote() : privateTimeoutNote()
+      };
+      if (privatePairIsCurrent(peerId, myRoleId)) { showReplyMissNotice(true, aborted); }
+      finishPrivateTurn(token, ps.lock.note, peerId, myRoleId);
+    } else {
+      ps.lock = null;
+      finishPrivateTurn(token, "本轮接话已结束，可以开始发送新消息。", peerId, myRoleId);
     }
   }
 
@@ -12585,12 +12722,25 @@
     if (!ps.turn) { return; }
     // ⚠️ 2026-12-07：同 stopTurn —— 叫停要**通知后端**，
     //   否则私聊那条在途投递还在悬着（插件不再有「等太久就放弃」的保险丝）。
+    // ★ F-17：跟群聊同口径——后端叫停失败不能继续报「已手动停止」。
+    var stopNote = "本轮已手动停止。";
+    function _stopPrivateFailed(error) {
+      var _why = error && error.message ? error.message : String(error || "未知错误");
+      stopNote = "前端已复位，但叫停后端失败：" + _why + "；请刷新确认。";
+      showError("叫停失败，后端可能仍在回复：" + _why);
+      renderPrivateTurnState(stopNote);
+    }
     try {
-      window.maibot.action("stop_turn", {
+      var _stopResult = window.maibot.action("stop_turn", {
         peer_member_id: state.currentPeerId,
         my_member_id: state.privateSpeaker
-      }).catch(function () { /* 叫停失败也不影响前端复位 */ });
-    } catch (e) { /* 桥不可用时忽略 */ }
+      });
+      if (_stopResult && typeof _stopResult.catch === "function") {
+        _stopResult.catch(_stopPrivateFailed);
+      } else if (_stopResult === false) {
+        _stopPrivateFailed(new Error("桥不可用"));
+      }
+    } catch (e) { _stopPrivateFailed(e); }
     ps.token += 1;
     var box = $("private-timeline");
     var waiting = box.querySelectorAll(".kind-waiting");
@@ -12605,7 +12755,7 @@
     ps.turn = null;
     if (!anyPrivateTurnRunning()) { stopPrivateElapsedTimer(); }
     syncStopPrivateTurnButton();
-    renderPrivateTurnState("本轮已手动停止。");
+    renderPrivateTurnState(stopNote);
     updateSubmitButtons();   // 手动停止 ⇒ 解锁这一对
   }
 
@@ -12953,19 +13103,6 @@
   async function pollBotStatus() {
     try {
       var data = await enqueueQuery("bot_status");
-      // 2026-12-01：用户切了 mock/real ⇒ 后端状态/名单全变了，轮询逐字段纠偏不够，
-      // 直接重拉 bootstrap 全量刷新（否则私聊对象会一直停在切换前的红/绿状态）。
-      var mode = String((data && data.data_source) || "mock");
-      if (state.bootDataSource && mode !== state.bootDataSource) {
-        state.bootDataSource = mode;
-        applyMockFrame(mode);
-        // 走与「手动刷新私聊对象」同一条成熟路径：重拉 bootstrap + 更新名单/状态 + 重绘。
-        // 不再逐字段纠偏：模式切换时名单/状态全变了，逐字段会漏。
-        await refreshPrivatePeers();
-        return;
-      }
-      state.bootDataSource = mode;
-      applyMockFrame(mode);
       var fresh = (data && data.bots) || [];
       if (!fresh.length) { return; }
       var changed = false;
@@ -15066,7 +15203,6 @@
         if (bell) { positionAlertPop(bell); }
       }
       // 2026-12-08：窗口尺寸变化 ⇒ 重算剧本窗/消息编辑窗高度（聊天窗的 70%）
-      applyMockFrame(state.stage);
     });
 
     // 2026-12-09：主动私聊配对区滚轮一次切一栏。上/下都走同一个函数，
@@ -15098,9 +15234,8 @@
       var data = await enqueueQuery("bootstrap");
       state.version = data.version || "";
       state.notice = data.notice || "";
-      // 真/假模式：real ⇒ 「回到此处」要真的写账本；shell ⇒ 纯前端本地作废
-      state.stage = data.stage || "shell";
-      applyMockFrame(state.stage === "real" ? "real" : "mock");
+      // 聊天室恒 real：台词会真的写进共享账本。
+      state.stage = "real";
       state.timing = data.timing || {};
       state.memberPool = data.member_pool || [];
       state.myRoles = data.my_roles || [];
@@ -15196,17 +15331,25 @@
       //   后端按账本在途单给出「哪些流还没收口」（不受 5 分钟过期限制、群聊私聊都收）。
       //   这里逐流恢复到对应房间/私聊对 ⇒ 切房间、切对象、刷新、重启后按钮都还在，
       //   且只出现在它自己的那个窗口，不会串到别的流上。
-      //   ⚠️ 只负责「按钮可见 + 等了多久」；不动状态规则的收尾，也不替代 activeTurn。
+      //   ⚠️ 2026-12-16 F-08：恢复不只是「按钮可见 + 等了多久」——
+      //   旧版没有轮询，回复进账本后发送框仍锁着；这里同时启动恢复轮收尾轮询。
       (function restoreInflightTurns() {
         var flows = data.inflight_turns || [];
+        var resumedPrivate = [];
         for (var i = 0; i < flows.length; i += 1) {
           var flow = flows[i] || {};
           var room = String(flow.room_id || "");
-          // ★ 2026-12-13：没有 turn_id 的不是「等回复的台词单」，是旁听/先看/回投
-          //   等只读投递。傀儡 Bot 的只读单递到未收口时会混进 inflight_turns ⇒
-          //   这里直接不恢复，绝不给房间挂假在途。
-          if (!room || !String(flow.turn_id || "")) { continue; }
-          if (room.indexOf("private_") === 0) {
+          // ★ 2026-12-16 F-08 订正：2026-12-13 那条「没 turn_id 就一律不恢复」
+          //   对私聊是错的——后端私聊投递本来就不建 turn（service.py 在途单
+          //   turn_id 恒空），真发消息那张单靠 segment_id 定位；真正的只读单
+          //   （旁听/先看/回投）才是 segment_id 空。⇒ 私聊按 segment_id 认，
+          //   群聊仍按 turn_id 认，避免给只读单挂假在途。
+          if (!room) { continue; }
+          var isPrivateFlow = room.indexOf("private_") === 0;
+          if (isPrivateFlow
+            ? !String(flow.segment_id || "")
+            : !String(flow.turn_id || "")) { continue; }
+          if (isPrivateFlow) {
             // 私聊流：private_<peer>_<my> —— 优先用**当前选的角色**从尾部切；
             // 但重载后默认角色未必是这张单的角色，所以再从 private_threads 里
             // 找 thread_id 精确命中的那一对（thread_id 同款公式）兜底。
@@ -15226,8 +15369,13 @@
               strategy_label: flow.label || "等待接话",
               started_at: nowMsFromClock(flow.created_at),
               real: true,
-              restored: true
+              restored: true,
+              // 后端在途单没有图片偏好快照；按当前偏好取一次，避免恢复轮
+              // 因为「没记住要不要等图」而永久卡住或提前收尾。
+              want_image: privateWantImage(peer, mine)
             };
+            resumedPrivate.push({ peer: peer, mine: mine, turn: ps.turn });
+            startPrivateElapsedTimer();
           } else {
             // 群聊流：切到那个房间时由 syncStopTurnButton 按 room_id 认领。
             if (state.roomTurns[room]) { continue; }
@@ -15242,6 +15390,11 @@
             };
           }
         }
+        resumedPrivate.forEach(function (item) {
+          resumePrivateBeat(item.peer, item.mine, item.turn).catch(function (error) {
+            showError("私聊收尾轮询异常：" + (error && error.message ? error.message : error));
+          });
+        });
       })();
 
       // ★ 2026-12-13：只有 roomTurns 恢复、没有 active_turn 快照时，也要启动收尾轮询。

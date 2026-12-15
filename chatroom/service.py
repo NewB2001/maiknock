@@ -1,8 +1,6 @@
 # -*- coding: utf-8 -*-
 """麦麦聊天室 · 中控服务（聊天室的业务逻辑）。
 
-⚠️ **按 ``data_source`` 分流**：mock = 只演演示假数据（不连 Bot）；
-   real = 真递话、真收话。两条路径都已落地，默认 mock（出厂安全）。
 
 无宿主导入（除类型标注）=> 可离线单测。
 """
@@ -39,18 +37,14 @@ from .mock_data import (
     DELAY_SPONTANEOUS_SECONDS,
     EMOJI_POOL,
     IMAGE_POOL,
-    MANAGED_BOTS,
     MEMBER_POOL,
     NARRATOR,
-    REPLY_TEMPLATES,
     ROOMS,
     STATUS_GATEWAY_OFF,
     STATUS_LABELS,
     STATUS_READY,
     STATUS_STOPPED,
     VOICE_POOL,
-    _build_segment,
-    parse_media_triggers,
 )
 from . import botavatar
 from . import medianotice as medianotice_mod
@@ -109,7 +103,7 @@ class ChatroomService:
         self._plugin = plugin
         self._rooms: List[Dict[str, Any]] = [dict(room) for room in ROOMS]
         # 2026-12-01：标记「是否已从账本恢复」。未恢复前 _rooms 还是出厂假数据，
-        # 若这时来写操作会把假房间 persist 进 mock 库 ⇒ 必须先 restore 再写。
+        # 若这时来写操作会把出厂假房间 persist 进真账本 ⇒ 必须先 restore 再写。
         self._state_restored = False
         self._room_counter: int = len(self._rooms)
         # 预置时间线已经占掉第 1、2 幕，第一次提交要从第 3 幕开始，否则幕号会撞车。
@@ -131,7 +125,7 @@ class ChatroomService:
         # 只有最近没操作过任何角色才选前排）。iframe 沙箱没有 localStorage，
         # 跨重载只能记在共享账本的 meta 表里（提交台词时顺手写入，见 _real_submit_*）。
         self._last_used_role: str = ""
-        # 禁言（房间 × Bot）：内存态一份 —— mock 模式下共享账本是**只读**的
+        # 禁言（房间 × Bot）：内存态一份
         # （写事务回滚），靠它保证当次会话内生效；real 模式另存共享账本（跨进程可见）。
         self._room_mutes: Dict[str, Set[str]] = {}
 
@@ -267,6 +261,29 @@ class ChatroomService:
                 _log.warning("[聊天室][时间锁] 读取共享时钟失败（Bot=%s）：%r", bid[:12], exc)
         return self._timeline_clock_fallback(bid)
 
+    async def _timeline_clock_state_required(self, bot_id: str) -> Optional[Dict[str, Any]]:
+        """写路径专用：只读真实共享时钟，失败返回 None，**绝不派生 fallback**。
+
+        F-03：对齐/重置这类会改剧情时间的入口，若源时钟没读到，
+        ``_timeline_clock_fallback`` 的 ``offset=0`` 会让「现在」冒充源时间，
+        随后把精心拨过的日期清零。只读入口继续用宽松版，这里单独收口。
+        """
+        ledger = self._ledger()
+        bid = str(bot_id or "")
+        if ledger is None or not bid:
+            return None
+        try:
+            row = await ledger.run(ledger.get_timeline_clock, bid)
+            if row is not None:
+                return dict(row)
+            seeded = await self._seed_clock_for_new_bot(ledger, bid)
+            return dict(seeded) if seeded is not None else None
+        except Exception as exc:  # noqa: BLE001
+            _log.warning(
+                "[聊天室][对齐中止] 读共享时钟失败（Bot=%s）：%r", bid[:12], exc
+            )
+            return None
+
     async def _seed_clock_for_new_bot(
         self, ledger, bot_id: str
     ) -> Optional[Dict[str, Any]]:
@@ -376,7 +393,7 @@ class ChatroomService:
         self, room_id: str = "", peer_member_id: str = ""
     ) -> Dict[str, Any]:
         """读取私聊单 Bot 或房间连通组的时间锁状态及当前剧情时刻。"""
-        # 2026-12-15：mock 模式已删除（plugin.py 恒 real），时间锁恒走真实账本。
+        # 聊天室恒 real，时间锁直接走真实账本。
         ledger = self._ledger()
         if ledger is None:
             return {"ok": False, "error": "共享账本没开，无法读取时间锁状态"}
@@ -434,9 +451,9 @@ class ChatroomService:
         self, locked: bool, room_id: str = "", peer_member_id: str = ""
     ) -> Dict[str, Any]:
         """设置私聊单 Bot 或房间连通组的时间锁；成员范围在一个账本事务中更新。"""
-        # 2026-12-15：mock 模式已删除（plugin.py 恒 real），时间锁恒走真实账本。
-        #   原 mock 拦截会在配置无 data_source 时误判为 mock，返回
-        #   「请在真实运行模式下操作时间锁」并拒绝置锁 —— 已移除。
+        # 聊天室恒 real，时间锁直接走真实账本。
+        #   旧版曾在此处误判数据来源并拒绝置锁，现已移除。
+        #   不再有演示模式拦截。
         ledger = self._ledger()
         if ledger is None:
             return {"ok": False, "error": "共享账本没开，无法修改时间锁"}
@@ -796,6 +813,7 @@ class ChatroomService:
         validate=None,
         calibrate_story_ts: float = 0.0,
         clock_only: bool = False,
+        clock_states: Optional[Dict[str, Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         """★ 统一集合执行器：一段剧情时间里**所有要改的 Bot** 都从这里走。
 
@@ -918,7 +936,14 @@ class ChatroomService:
         if ok and calib_ts > 0 and len(uniq) >= 1:
             try:
                 now_calib = time.time()
-                states = [await self._timeline_clock_state(bid) for bid in uniq]
+                # ★ F-03：写路径传进来的时钟是严格读到的那一份；不在这里重新
+                #   _timeline_clock_state（那会走 fallback，把未锁时钟误写成 now）。
+                if clock_states is not None:
+                    states = [clock_states.get(bid) for bid in uniq]
+                    if any(s is None for s in states):
+                        raise RuntimeError("参与对齐的 Bot 缺少严格时钟快照")
+                else:
+                    states = [await self._timeline_clock_state(bid) for bid in uniq]
                 locked_vals = {bool(s.get("locked")) for s in states}
                 use_locked = next(iter(locked_vals)) if len(locked_vals) == 1 else False
                 if ledger is None:
@@ -935,6 +960,10 @@ class ChatroomService:
             except Exception as exc:  # noqa: BLE001
                 _log.warning("[聊天室][改时间·集合] %s 共享时钟校准失败：%r", entry or "-", exc)
                 calib_report = {"ok": False, "error": str(exc)}
+        # ★ F-03：共享时钟没写成功就不能报「对齐成功」——否则界面说同步好了，
+        #   实际 Bot 说话读的还是旧时钟。
+        if calib_report is not None and not bool(calib_report.get("ok", True)):
+            ok = False
 
         _log.info(
             "[聊天室][改时间·集合] %s：集合 %d 只（去重后）执行完，成功=%s",
@@ -977,8 +1006,6 @@ class ChatroomService:
         self, peer_member_id: str, my_member_id: str,
     ) -> Optional[List[str]]:
         """私聊「两只 Bot」的守卫：都是 Bot、都没进群 ⇒ 返回两只 bot_id；否则 None。"""
-        if await self._data_source() != "real":
-            return None
         pool = self._member_map() or {}
         peer = pool.get(str(peer_member_id or "")) or {}
         mine = pool.get(str(my_member_id or "")) or {}
@@ -1012,8 +1039,6 @@ class ChatroomService:
         ⚠️ 任一方拿不到 bot_id / 账本没开 ⇒ 放行（宁可不禁，也不误伤正常聊天）。
         """
         ok_pass = {"ok": True, "consistent": True, "compare": False}
-        if await self._data_source() != "real":
-            return ok_pass
         ledger = self._ledger()
         if ledger is None:
             return ok_pass
@@ -1239,7 +1264,21 @@ class ChatroomService:
         if not src_bid or not dst_bid:
             return {"ok": False, "error": "源或目标 Bot 无效"}
         now_for_align = time.time()
-        src_clock = await self._timeline_clock_state(src_bid)
+        # ★ F-03：任何写之前先严格读源/目标时钟与旧偏移。读不到就中止，
+        #   绝不用 fallback 派生的「现在」冒充源时间（会把剧情日期清零）。
+        src_clock = await self._timeline_clock_state_required(src_bid)
+        dst_clock = await self._timeline_clock_state_required(dst_bid)
+        pre_offset = self._timeline_persisted_offset(dst_bid, strict=True)
+        if src_clock is None or dst_clock is None or pre_offset is None:
+            _log.warning(
+                "[聊天室][对齐中止] 源=%s 目标=%s 剧情时钟不可读，未改动剧情时间",
+                str(src_bid)[:12], str(dst_bid)[:12],
+            )
+            return {
+                "ok": False,
+                "error": "源/目标剧情时钟读取失败，已中止对齐（未改动剧情时间）",
+                "clock_unavailable": True,
+            }
         story_ts = self._clock_story_now(src_clock, now_for_align)
         # 目标时刻写成绝对时间串（set 支持 YYYY-MM-DD HH:MM:SS）。
         timestr = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(story_ts))
@@ -1249,10 +1288,7 @@ class ChatroomService:
         # ★ 2026-12-04 幕为准（国强拍板）：同步开倒车 = 被扫掉的幕「灰 N 忘 N」，
         #   0 个被扫幕就啥也别干（只拨表针）。先按流算被扫幕 + B，再改时间。
         #   判据 = 页面口径「created_at + 冻结偏移 > 同步点」（= 你看到的多出的幕）。
-        pre_offset = self._timeline_persisted_offset(dst_bid)
-        pre_story_ts = self._clock_story_now(
-            await self._timeline_clock_state(dst_bid), time.time()
-        )
+        pre_story_ts = self._clock_story_now(dst_clock, time.time())
         void_report: Dict[str, Any] = {"skipped": True, "reason": "非回退同步，无需置灰"}
         memory_reports: List[Dict[str, Any]] = []
         hide_boundary = -1.0
@@ -1292,9 +1328,14 @@ class ChatroomService:
             align_bids, "set", timestr, "align", None, "g1_narrator_system",
             entry="弹窗对齐", account="g1_narrator", hide_boundary=hide_boundary,
             calibrate_story_ts=float(story_ts), clock_only=True,
+            clock_states={str(src_bid): src_clock, str(dst_bid): dst_clock},
         )
         if not align_report.get("ok"):
-            return {"ok": False, "error": align_report.get("error") or "对齐执行失败"}
+            return {
+                "ok": False,
+                "error": align_report.get("error")
+                         or "对齐执行失败（共享时钟未写入）",
+            }
 
         # ★ 幕为准：灰 + 忘都已在 _swept_for_bot 里按被扫幕干完
         #   （truncate_from 置灰 + 逐流删摘要，bot_id 指定目标 Bot）。
@@ -1542,9 +1583,6 @@ class ChatroomService:
         """
         result: Dict[str, Any] = {"ok": True, "skipped": ""}
         try:
-            if await self._data_source() != "real":
-                result["skipped"] = "mock"
-                return result
             # ★ 2026-12-13：正常 Bot 与傀儡 Bot 都建相通组，但成员不同（见
             #   _stream_targets）—— 傀儡 Bot 逆向采集正常 Bot 流来串联记忆。
             if not await self._memory_cross_master():
@@ -1605,11 +1643,8 @@ class ChatroomService:
             "ok": True, "created": 0, "existing": 0, "failed": 0, "details": [],
             "warmed": 0, "warm_skipped": 0, "warm_failed": 0, "valve_closed": 0,
         }
-        # mock = 假数据模式，不碰宿主真实数据
         try:
-            if await self._data_source() != "real":
-                result["skipped"] = "mock"
-                return result
+            pass
         except Exception as exc:  # noqa: BLE001
             result.update(ok=False, error=f"读取数据来源失败：{exc!r}")
             return result
@@ -1744,11 +1779,8 @@ class ChatroomService:
             "ok": True, "checked": 0, "purged": [], "skipped": [],
             "host": {}, "ledger": {}, "errors": [],
         }
-        # mock 模式不碰真实数据
         try:
-            if await self._data_source() != "real":
-                report["skipped"].append("mock 模式跳过")
-                return report
+            pass
         except Exception as exc:  # noqa: BLE001
             report["ok"] = False
             report["errors"].append(f"读数据来源失败：{exc!r}")
@@ -1909,7 +1941,7 @@ class ChatroomService:
         """宿主受管 Bot 列表（私聊对象的可选范围）。
 
         2026-12-01 起两种模式统一：真名单（registry 的名单层 + 账本里各实例
-        自报的握手/风格层），附**四态**。mock 只封写、读继承 real。
+        自报的握手/风格层），附**四态**。
         """
         return await self._real_managed_bot_list()
 
@@ -1933,8 +1965,6 @@ class ChatroomService:
         从没存过」混成同一条路 ⇒ 会把内存房间清空 ⇒ 紧接着 persist_state 就是把
         **空表**写回账本（房间 / 角色 / 群员全没）。所以写前刷新绝不能用它。
         """
-        # 2026-12-01 改：mock 也读真实账本（房间/角色继承 real），只是账本只读、
-        # 写不落盘。这样页面能测到真实数据，切回 real 又是同一份，不再串台。
         ledger = self._ledger()
         if ledger is None:
             return False
@@ -1944,17 +1974,15 @@ class ChatroomService:
             state = await self._alread(ledger.load_state)
         self._state_restored = True   # 防止「未恢复的出厂内存态」被写操作落库
         if not state:
-            # 账本为空就不带出厂演示房间（演示房间只属于老的纯 mock 模式）。
             self._rooms = []
             return False
         if state:
             self._rooms = list(state.get("rooms") or [])
             # 不加载出厂演示房间（2026-12-01）：room_ramen / room_mission /
-            # room_school 是老的 mock 演示房间，早年随「首次迁移」进了账本，
+            # room_school 是早期出厂演示房间，可能随历史迁移留在账本，
             # 之后每次 restore 都被当成合法状态原样读回来（用户看到的就是它们）。
             # 在 restore 入口按 id 过滤：用户新建房间的 id 一律是
             # room_mock_<毫秒时间戳>，永不撞车；只过滤内存态、**不动账本数据**。
-            # mock 继承 real 数据后同样过滤（两种模式看到同一份房间）。
             factory_ids = {str(r.get("room_id") or "") for r in ROOMS}
             kept = [
                 r for r in self._rooms
@@ -2014,7 +2042,6 @@ class ChatroomService:
         ⚠️ **写操作挪到线程里**（同步 SQLite 写跨进程抢锁会阻塞事件循环）。
         """
         # 2026-12-01：写隔离统一交给账本的 readonly 开关（写事务提交时回滚），
-        # 这里不再按 data_source 早退 —— 内存态照常、账本不变，两种模式共用一条路径。
         import asyncio as _asyncio
         ledger = self._ledger()
         if ledger is None:
@@ -2045,11 +2072,8 @@ class ChatroomService:
 
         ⚠️ 读失败**抛异常**、内存不动（见 ``restore_state(strict=True)``）——
         调用方必须中止本次操作，不许接着写。
-        ⚠️ 演示模式（mock）跳过：演示账本只读（写不落盘）且按 Bot 隔离，本来就没有
-        跨进程覆盖问题；反过来刷新会把沙箱里刚做的改动回退掉。
+        ⚠️ 此处直接读真账本并刷新内存态：
         """
-        if await self._data_source() != "real":
-            return
         await self.restore_state(strict=True)
 
     # ---- 真实名单（real 模式）-------------------------------------------
@@ -2301,7 +2325,7 @@ class ChatroomService:
     async def _real_roster(self) -> List[Dict[str, Any]]:
         """真实受管 Bot 名单 = registry（名单层）+ 账本里各实例自报的状态。
 
-        ⚠️ 读不到工作区或账本就返回空列表 —— 调用方据此回落到 mock，
+        ⚠️ 读不到工作区或账本就返回空列表，
         **不抛异常**（聊天室的毛病不该把页面搞崩）。
         ⚠️ 账本读走线程（同步读会阻塞事件循环 ⇒ 宿主调不动组件接口）。
         """
@@ -2315,15 +2339,6 @@ class ChatroomService:
             return []
         statuses = await self._alread(ledger.list_bot_status) or []
         roster = build_roster(bots, statuses)
-        if await self._data_source() != "real":
-            # mock 演示（2026-12-01）：名单/头像/角色名继承 real，但**可用性不跟网关** ——
-            # 演示模式本来就不连网关、不打卡，真状态必然是 stopped ⇒ Bot 整行标红不可用，
-            # 根本没法测前端。故演示下统一归一为 ready（可接入），只影响展示/可点击性。
-            for entry in roster:
-                entry["status"] = STATUS_READY
-                entry["status_label"] = "可接入（演示）"
-                entry["selectable"] = True
-                entry["detail"] = "演示模式：不检查网关状态"
         return roster
 
     async def _real_managed_bot_list(self) -> List[Dict[str, Any]]:
@@ -2606,80 +2621,6 @@ class ChatroomService:
             parsed.append({"speaker": speaker, "line": content, "invalid": ""})
         return parsed
 
-    def _compose_reply(
-        self,
-        member: Dict[str, Any],
-        echo: str,
-        rng: random.Random,
-        trigger_text: str = "",
-    ) -> List[Dict[str, str]]:
-        """造出一条 Bot 的假回复。
-
-        媒体（2026-11-29）**不随机**：用户台词里带触发词才出——
-        ``发图片`` / ``发图片N`` → 固定出第 1 / N 张图，
-        ``发语音`` / ``发语音N`` → 固定出第 1 / N 段语音，
-        ``发表情包`` / ``发表情包N`` → 真实表情包池（EMOJI_POOL）第 1 / N 张
-        （两句/三句都有就都出）。
-        无触发词 = 纯文本模板，不挂任何真媒体。
-        图片/表情包走 ``emoji_data``（与真数据同款字段——collector 里表情包
-        消息就是 kind reply + emoji_data）、语音走 ``voice_data``
-        （内联音频，前端不查账本）。群聊 / 私聊共用本方法。
-        ⚠️ ``emoji_kind``（2026-11-29）：``"image"``=图片 / ``"emoji"``=表情包，
-        前端按它区分样式——表情包 100px 压缩且不点开放大，图片 160px + 查看器。
-        老数据没这字段时前端按 content 含「表情包」兜底识别。
-        ⚠️ 大媒体（2026-11-29，超 ``MEDIA_INLINE_MAX_CHARS``）不塞整串
-        base64（会顶爆宿主 512 KiB 单条 JSON 上限）⇒ 改带 ``emoji_ref`` /
-        ``voice_ref`` + 分片数，前端按片取（shell_media_chunk）拼回。
-        """
-        img_index, voice_index, emoji_index = parse_media_triggers(trigger_text or echo)
-        if img_index is not None or voice_index is not None or emoji_index is not None:
-            lines: List[Dict[str, str]] = []
-            if img_index is not None and IMAGE_POOL:
-                pick = max(1, min(len(IMAGE_POOL), img_index)) - 1
-                uri = IMAGE_POOL[pick]
-                line: Dict[str, Any] = {
-                    "kind": "reply",
-                    "content": "（发来一张图片）",
-                    "emoji_kind": "image",
-                }
-                if is_inline(uri):
-                    line["emoji_data"] = uri
-                else:
-                    line.update(pack_media(uri, f"mock-img-{pick + 1}", prefix="emoji_"))
-                lines.append(line)
-            if emoji_index is not None and EMOJI_POOL:
-                pick = max(1, min(len(EMOJI_POOL), emoji_index)) - 1
-                uri = EMOJI_POOL[pick]
-                line = {
-                    "kind": "reply",
-                    "content": "（发来一个表情包）",
-                    "emoji_kind": "emoji",
-                }
-                if is_inline(uri):
-                    line["emoji_data"] = uri
-                else:
-                    line.update(pack_media(uri, f"mock-emoji-{pick + 1}", prefix="emoji_"))
-                lines.append(line)
-            if voice_index is not None and VOICE_POOL:
-                pick = max(1, min(len(VOICE_POOL), voice_index)) - 1
-                uri = VOICE_POOL[pick]
-                line = {
-                    "kind": "reply",
-                    "content": "（发来一条语音）",
-                }
-                if is_inline(uri):
-                    line["voice_data"] = uri
-                else:
-                    line.update(pack_media(uri, f"mock-voice-{pick + 1}", prefix="voice_"))
-                lines.append(line)
-            return lines
-        member_id = member["member_id"]
-        templates = REPLY_TEMPLATES.get(member_id, ["……{echo}"])
-        text = rng.choice(templates).replace("{echo}", echo or "……")
-        # 2026-11-29 清理：不再随机附赠「【表情包·XX】」文本占位（kind:"sticker"
-        # 灰字框）——那是真表情包管道之前的旧方案，被「发表情包N」（emoji_kind=emoji
-        # 真图）取代后只剩打扰。表情包一律走显式触发；存量账本老数据前端仍可显示。
-        return [{"kind": "reply", "content": text}]
 
     async def shell_bootstrap(self) -> Dict[str, Any]:
         """一次性拉取页面需要的全部初始数据。"""
@@ -2688,7 +2629,6 @@ class ChatroomService:
         _lg.getLogger("plugin.maiknock.webui_companion").info(
             "[聊天室] bootstrap 开始"
         )
-        source = await self._data_source()
         # ⚠️ **顺序要紧**（real 模式）：
         #    ① 先从账本恢复（重载不丢房间与群员）
         #    ② 再按真实名单同步 Bot 成员（清掉壳阶段的假 Bot、建真 Bot）
@@ -2717,8 +2657,8 @@ class ChatroomService:
             pool.append(await self._resolve_member(member))
         payload = {
             "version": CHATROOM_VERSION,
-            "stage": "shell" if source == "mock" else "real",
-            "notice": self._notice(source),
+            "stage": "real",
+            "notice": "正式模式：受管 Bot 名单与接入状态是真的；台词会真的递进各 Bot 的虚拟群，回复是麦麦真说的。",
             "member_pool": pool,
             "my_roles": self._my_role_list(),
             "peers": self._peer_list(),
@@ -2740,7 +2680,7 @@ class ChatroomService:
             # ⚠️ **只带第一个房间的时间线** —— 全部房间的完整正文会撑爆宿主
             #    API 的 512 KiB 上限（实测报「JSON 超过 512 KiB」）。
             #    其余房间**切过去时再拉**（shell_timeline）。
-            "timeline": await self._timeline_for_page(source, first_only=True),
+            "timeline": await self._timeline_for_page(first_only=True),
             # ⚠️ **不带 private_threads**（私聊窗口的数据量大，改懒加载）
             "private_threads": [],
             "timing": {
@@ -2784,25 +2724,6 @@ class ChatroomService:
             return {}
         cfg = raw.get("chatroom")
         return cfg if isinstance(cfg, dict) else {}
-
-    async def _data_source(self) -> str:
-        """当前数据来源：mock（演示）或 real（真递话真收话）。"""
-        cfg = await self._chatroom_cfg()
-        source = str(cfg.get("data_source") or "mock").strip().lower()
-        return source if source in ("mock", "real") else "mock"
-
-    @staticmethod
-    def _notice(source: str) -> str:
-        """页面顶部那句提示 —— **必须跟当前实际状态一致，不能说假话**。"""
-        if source != "real":
-            return (
-                "演示模式（临时沙箱）：进入时从真实账本克隆一份，房间/角色/时间线"
-                "与正式模式一致；你的改动只存于这份临时数据，切回正式模式即清空。"
-            )
-        return (
-            "正式模式：受管 Bot 名单与接入状态是真的；"
-            "台词会真的递进各 Bot 的虚拟群，回复是麦麦真说的。"
-        )
 
     async def shell_rooms(self) -> Dict[str, Any]:
         """单独刷新房间列表用。"""
@@ -3000,7 +2921,7 @@ class ChatroomService:
 
         可选范围只有受管 Bot —— 不能凭空造一个没有的 Bot。
         已经加过的会明确告诉你。两种模式统一走真实名单（2026-12-01）；
-        mock 下账本只读 ⇒ 内存态照常变化、刷新后恢复。
+        账本同步写回 ⇒ 刷新后仍能恢复。
         """
         return await self._real_add_peer(bot_id)
 
@@ -3217,82 +3138,80 @@ class ChatroomService:
         #       (b) 历史孤儿 —— member 行早被删、但发言/投递还留在 message 表里的 Bot。
         #           （前端查不到成员 + 账本无 speaker_kind 列 ⇒ 把这些发言误判成「我方」，
         #             绿色靠右、看起来像用户自己发的，2026-12-02 实测。）
-        #     只在 real 模式动真实数据；mock 演示跳过。失败只记日志，不影响同步主流程。
-        if await self._data_source() == "real":
-            ledger = self._ledger()
-            workspace = self._workspace()
-            if ledger is not None and workspace is not None:
-                ledger_path = Path(default_ledger_path(workspace))
-                # 当前仍在宿主名单里的 Bot 的 member_id —— 这些绝不能误删。
-                live_bot_mids = {
-                    str(m.get("member_id") or "")
-                    for m in pool.values()
-                    if m.get("kind") == "bot"
-                    and str(m.get("bot_id") or "") in real_by_bot_id
-                }
+        ledger = self._ledger()
+        workspace = self._workspace()
+        if ledger is not None and workspace is not None:
+            ledger_path = Path(default_ledger_path(workspace))
+            # 当前仍在宿主名单里的 Bot 的 member_id —— 这些绝不能误删。
+            live_bot_mids = {
+                str(m.get("member_id") or "")
+                for m in pool.values()
+                if m.get("kind") == "bot"
+                and str(m.get("bot_id") or "") in real_by_bot_id
+            }
 
-                def _find_orphan_bots() -> List[Tuple[str, str]]:
-                    """扫账本：发言还在、但 Bot 已不在真实名单的孤儿 (member_id, bot_id)。"""
-                    import sqlite3 as _sq
-                    found: List[Tuple[str, str]] = []
-                    if not ledger_path.is_file():
-                        return found
-                    conn = _sq.connect(str(ledger_path))
-                    try:
-                        rows = conn.execute(
-                            "SELECT DISTINCT speaker_member_id FROM message "
-                            "WHERE speaker_member_id LIKE 'bot_%'"
-                        ).fetchall()
-                        for (raw,) in rows:
-                            mid = str(raw or "")
-                            if not mid or mid in live_bot_mids:
-                                continue
-                            # bot_id 优先取账本 member 表；member 行没了就从 member_id 推
-                            row = conn.execute(
-                                "SELECT bot_id FROM member WHERE member_id=? AND kind='bot'",
-                                (mid,),
-                            ).fetchone()
-                            bid = str(row[0] or "") if row else mid[len("bot_"):]
-                            found.append((mid, bid))
-                    finally:
-                        conn.close()
+            def _find_orphan_bots() -> List[Tuple[str, str]]:
+                """扫账本：发言还在、但 Bot 已不在真实名单的孤儿 (member_id, bot_id)。"""
+                import sqlite3 as _sq
+                found: List[Tuple[str, str]] = []
+                if not ledger_path.is_file():
                     return found
+                conn = _sq.connect(str(ledger_path))
+                try:
+                    rows = conn.execute(
+                        "SELECT DISTINCT speaker_member_id FROM message "
+                        "WHERE speaker_member_id LIKE 'bot_%'"
+                    ).fetchall()
+                    for (raw,) in rows:
+                        mid = str(raw or "")
+                        if not mid or mid in live_bot_mids:
+                            continue
+                        # bot_id 优先取账本 member 表；member 行没了就从 member_id 推
+                        row = conn.execute(
+                            "SELECT bot_id FROM member WHERE member_id=? AND kind='bot'",
+                            (mid,),
+                        ).fetchone()
+                        bid = str(row[0] or "") if row else mid[len("bot_"):]
+                        found.append((mid, bid))
+                finally:
+                    conn.close()
+                return found
 
-                orphans = await self._alread(_find_orphan_bots)
-                # 合并「本轮 stale」+「历史孤儿」，按 member_id 去重，排除仍在名单里的 Bot
-                purge_map: Dict[str, str] = {}
-                for mid, bid in list(stale_pairs) + list(orphans or []):
-                    if mid and mid not in live_bot_mids:
-                        purge_map[mid] = bid
+            orphans = await self._alread(_find_orphan_bots)
+            # 合并「本轮 stale」+「历史孤儿」，按 member_id 去重，排除仍在名单里的 Bot
+            purge_map: Dict[str, str] = {}
+            for mid, bid in list(stale_pairs) + list(orphans or []):
+                if mid and mid not in live_bot_mids:
+                    purge_map[mid] = bid
 
-                def _purge_gone_bot(mid: str, bid: str) -> Dict[str, Any]:
-                    try:
-                        target = cleanup_mod.resolve_target(ledger_path, bid, mid)
-                        if not target.get("ok"):
-                            return {"ok": False, "errors": target.get("errors") or []}
-                        # 复用账本层的完整清理：发言/投递/私聊线程/房间归属/
-                        # 错误报告/空段一并清（主库/记忆库归宿主删 Bot 管，不重复动）。
-                        res = cleanup_mod._purge_ledger(ledger_path, target)
-                        return {
-                            "ok": bool(res.get("ok")),
-                            "counts": res.get("counts") or {},
-                            "errors": res.get("errors") or [],
-                        }
-                    except Exception as exc:  # noqa: BLE001
-                        return {"ok": False, "errors": [f"{type(exc).__name__}: {exc}"]}
+            def _purge_gone_bot(mid: str, bid: str) -> Dict[str, Any]:
+                try:
+                    target = cleanup_mod.resolve_target(ledger_path, bid, mid)
+                    if not target.get("ok"):
+                        return {"ok": False, "errors": target.get("errors") or []}
+                    # 复用账本层的完整清理：发言/投递/私聊线程/房间归属/
+                    # 错误报告/空段一并清（主库/记忆库归宿主删 Bot 管，不重复动）。
+                    res = cleanup_mod._purge_ledger(ledger_path, target)
+                    return {
+                        "ok": bool(res.get("ok")),
+                        "counts": res.get("counts") or {},
+                        "errors": res.get("errors") or [],
+                    }
+                except Exception as exc:  # noqa: BLE001
+                    return {"ok": False, "errors": [f"{type(exc).__name__}: {exc}"]}
 
-                for mid, bid in purge_map.items():
-                    result = await self._alread(_purge_gone_bot, mid, bid)
-                    if result and result.get("ok"):
-                        _log.info(
-                            "[聊天室] 已斩草除根：宿主名单里没有的 Bot「%s」残留数据 %s",
-                            mid, result.get("counts") or {},
-                        )
-                    else:
-                        _log.warning(
-                            "[聊天室] 清理已删 Bot「%s」残留失败：%s",
-                            mid, (result or {}).get("errors") or "未知错误",
-                        )
+            for mid, bid in purge_map.items():
+                result = await self._alread(_purge_gone_bot, mid, bid)
+                if result and result.get("ok"):
+                    _log.info(
+                        "[聊天室] 已斩草除根：宿主名单里没有的 Bot「%s」残留数据 %s",
+                        mid, result.get("counts") or {},
+                    )
+                else:
+                    _log.warning(
+                        "[聊天室] 清理已删 Bot「%s」残留失败：%s",
+                        mid, (result or {}).get("errors") or "未知错误",
+                    )
 
         # ② 名单里的 Bot：能对上就更新，对不上就新建
         for entry in roster:
@@ -3395,8 +3314,6 @@ class ChatroomService:
 
     async def shell_cleanup_preview(self, member_id: str) -> Dict[str, Any]:
         """只读预检：展示「将要删什么」，不写任何数据。"""
-        if await self._data_source() != "real":
-            return {"ok": False, "error": "演示模式不碰真实数据"}
         target_check = self._cleanup_member(member_id)
         if not target_check.get("ok"):
             return target_check
@@ -3438,8 +3355,6 @@ class ChatroomService:
         """
         if not confirm:
             return {"ok": False, "error": "需要二次确认（confirm=true）才能清理"}
-        if await self._data_source() != "real":
-            return {"ok": False, "error": "演示模式不碰真实数据"}
         target_check = self._cleanup_member(member_id)
         if not target_check.get("ok"):
             return target_check
@@ -3541,7 +3456,6 @@ class ChatroomService:
             #   —— 数据已删成功，失败的是收尾；与 api.py 写操作收尾同款策略。
             #   execute_cleanup 跑在线程池里（同步，不能 await），所以重建放这层 async。
             #   ensure_host_chat_streams 幂等：已存在的跳过、被删的重建+预热+关阀；
-            #   mock 模式它自己会 skip。预热只进内存上下文、不进消息库、不烧 token
             #   ⇒ 刚清空的数据不会被污染。
             try:
                 stream_report = await self.ensure_host_chat_streams()
@@ -3722,10 +3636,8 @@ class ChatroomService:
         # ①-b 私聊数据：物理删该角色名下所有私聊线程（群聊数据不碰）。
         #     ⚠️ 失败不静默：报错到前端提示栏，但名单已经删了 ⇒ 必须让用户知道数据没清干净。
         private_purge: Dict[str, Any] = {"ok": True, "skipped": True}
-        # 纯离线 mock（2026-12-01）：角色只是舞台上的假人，
         # 账本私聊线程与宿主记忆库都不许碰。
-        source = await self._data_source()
-        if source == "real" and ledger is not None:
+        if ledger is not None:
             try:
                 private_purge = {
                     "ok": True, "skipped": False,
@@ -3750,7 +3662,7 @@ class ChatroomService:
 
         # ② 宿主层：彻底遗忘（遍历所有 Bot 实例的两张库）
         forget_report: Dict[str, Any] = {"ok": True, "skipped": True}
-        if source == "real" and account:
+        if account:
             forget_report = await self._forget_account(account, platform, display_name)
 
         return {
@@ -4058,7 +3970,7 @@ class ChatroomService:
 
         ⚠️ 必须读账本，不能只读进程内存：禁言是「房间 × Bot」的共享状态，
         别的 Bot 进程也要知道（它可能负责排候选 / 投台词单）。
-        内存态那一份是**补充**（mock 模式账本只读时靠它生效）。
+        内存态那一份是**补充**（账本暂时不可用时靠它生效）。
         """
         room_id = str(room_id or "")
         if not room_id:
@@ -4091,7 +4003,7 @@ class ChatroomService:
                 ids |= puppet_member_ids(rows)
             except Exception as exc:  # noqa: BLE001
                 _log.warning("[聊天室][傀儡] 读成员表失败：%r", exc)
-        # 内存态兜底（mock 模式账本只读时靠它生效）
+        # 内存态兜底（账本暂时不可用时靠它生效）
         ids |= puppet_member_ids((self._member_map() or {}).values())
         return ids
 
@@ -4313,8 +4225,7 @@ class ChatroomService:
             await ledger.run(ledger.set_room_mute, room_id, member_id, bool(muted))
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": f"记录禁言失败：{exc}"}
-        # 内存态同步：mock 模式下共享账本是**只读**的（写事务回滚），
-        # 靠它保证当次会话内禁言照样生效（跟退群等操作在 mock 下的做法一致）。
+        # 内存态同步：共享账本暂时不可写时，
         mutes = self._room_mutes.setdefault(room_id, set())
         if muted:
             mutes.add(member_id)
@@ -4388,109 +4299,106 @@ class ChatroomService:
 
         narration_sent = 0
         purged: Dict[str, int] = {}
-        # 报告必须在 real 分支**之外**初始化（2026-12-01 修复：mock 分支
-        # 下 return 时读未定义变量 ⇒ 删房间直接 UnboundLocalError）。
         host_report: Dict[str, Any] = {"ok": True, "skipped": True}
         memory_report: Dict[str, Any] = {"ok": True, "skipped": True}
         timeline_report: Dict[str, Any] = {"ok": True, "skipped": True}
         schedule_report: Dict[str, Any] = {"ok": True, "skipped": True}
-        if await self._data_source() == "real":
-            workspace = self._workspace()
-            if workspace is not None:
-                # ── ① 清宿主聊天流（所有在册 Bot 都删这条群流）──
-                # bot_ids 改成所有在册 Bot（跟删「我的角色」同款）：房间流可能散落在
-                # 别的 Bot 库里，只删在场 Bot 会漏（含中途退群、已不在房里的 Bot）。
-                # 顺序依旧「API 先删+清内存 → 直连补删」，反了会被宿主 300 秒写回覆盖。
-                from .hostinfo import bot_working_dir, read_bots
-                all_bots = read_bots(Path(workspace))
-                bot_dirs = [
-                    bot_working_dir(Path(workspace), str(b.get("directory") or "."))
-                    for b in all_bots
-                ] or [Path(workspace)]
+        workspace = self._workspace()
+        if workspace is not None:
+            # ── ① 清宿主聊天流（所有在册 Bot 都删这条群流）──
+            # bot_ids 改成所有在册 Bot（跟删「我的角色」同款）：房间流可能散落在
+            # 别的 Bot 库里，只删在场 Bot 会漏（含中途退群、已不在房里的 Bot）。
+            # 顺序依旧「API 先删+清内存 → 直连补删」，反了会被宿主 300 秒写回覆盖。
+            from .hostinfo import bot_working_dir, read_bots
+            all_bots = read_bots(Path(workspace))
+            bot_dirs = [
+                bot_working_dir(Path(workspace), str(b.get("directory") or "."))
+                for b in all_bots
+            ] or [Path(workspace)]
 
-                def _forget_rooms() -> Dict[str, Any]:
-                    """解散房间组：清宿主群流 + 死账本 + 日程（**不碰记忆**）。"""
-                    return {
-                        # ② 宿主群流：所有在册 Bot 都删（含中途退群的 Bot）。
-                        "host": self._delete_host_sessions_with_fallback(
-                            workspace=Path(workspace), sessions=list(sids),
-                            bot_ids=[str(b.get("bot_id") or "") for b in all_bots],
-                            bot_dirs=bot_dirs,
-                        ),
-                        # ⚠️ **不删记忆**：房间删除 = 解散群聊，"不必遗忘房间里的故事"。
-                        #    （原实现在这里调 purge_session_memory 真删了会话摘要，已去掉。）
-                        # ③ 按流隔离的时间线死账本随房间一起清（tl_<会话>.json）；
-                        #    **不动她那份整条时间**（tl_self.json）。
-                        "timeline": cleanup_mod.forget_timelines(
-                            bot_dirs=bot_dirs, sessions=list(sids)
-                        ),
-                        # ④ 桌宠日程 JSON 随房间会话一起删（含孤儿）
-                        #    ⚠️ backup_dir 传 None：删房间**不备份**（铁律 5）。
-                        "schedules": cleanup_mod.forget_schedules(
-                            bot_dirs=bot_dirs, sessions=list(sids),
-                            live_sessions=sorted(cleanup_mod.live_sessions_from_sources(
-                                default_ledger_path(Path(workspace)), bot_dirs
-                            )),
-                            backup_dir=None,
-                        ),
-                    }
+            def _forget_rooms() -> Dict[str, Any]:
+                """解散房间组：清宿主群流 + 死账本 + 日程（**不碰记忆**）。"""
+                return {
+                    # ② 宿主群流：所有在册 Bot 都删（含中途退群的 Bot）。
+                    "host": self._delete_host_sessions_with_fallback(
+                        workspace=Path(workspace), sessions=list(sids),
+                        bot_ids=[str(b.get("bot_id") or "") for b in all_bots],
+                        bot_dirs=bot_dirs,
+                    ),
+                    # ⚠️ **不删记忆**：房间删除 = 解散群聊，"不必遗忘房间里的故事"。
+                    #    （原实现在这里调 purge_session_memory 真删了会话摘要，已去掉。）
+                    # ③ 按流隔离的时间线死账本随房间一起清（tl_<会话>.json）；
+                    #    **不动她那份整条时间**（tl_self.json）。
+                    "timeline": cleanup_mod.forget_timelines(
+                        bot_dirs=bot_dirs, sessions=list(sids)
+                    ),
+                    # ④ 桌宠日程 JSON 随房间会话一起删（含孤儿）
+                    #    ⚠️ backup_dir 传 None：删房间**不备份**（铁律 5）。
+                    "schedules": cleanup_mod.forget_schedules(
+                        bot_dirs=bot_dirs, sessions=list(sids),
+                        live_sessions=sorted(cleanup_mod.live_sessions_from_sources(
+                            default_ledger_path(Path(workspace)), bot_dirs
+                        )),
+                        backup_dir=None,
+                    ),
+                }
 
-                try:
-                    reports = await ledger.run(_forget_rooms) if ledger is not None else _forget_rooms()
-                    host_report = reports["host"]
-                    timeline_report = reports.get("timeline") or {"ok": True, "skipped": True}
-                    schedule_report = reports.get("schedules") or {"ok": True, "skipped": True}
-                    host_report["skipped"] = False
-                    if (not host_report.get("ok") or not timeline_report.get("ok")
-                            or not schedule_report.get("ok")):
-                        errors = ((host_report.get("errors") or []) + (timeline_report.get("errors") or [])
-                                  + (schedule_report.get("errors") or []))
-                        _log.error("[聊天室] 解散房间组「%s」的清理失败：%s",
-                                   room_id, "；".join(str(e) for e in errors)[:500])
-                        # 失败不静默：写进前端提示栏；但不阻断房间删除
-                        try:
-                            import uuid
-                            ledger.report_error({
-                                "report_id": f"room_forget_{uuid.uuid4().hex[:16]}",
-                                "bot_id": str(getattr(self._plugin, "_chatroom_bot_id", "") or ""),
-                                "kind": "room_forget_failed",
-                                "task": "解散房间组时清理宿主聊天流",
-                                "message": "；".join(str(e) for e in errors)[:500],
-                                "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-                            })
-                        except Exception:  # noqa: BLE001
-                            pass
-                except Exception as exc:  # noqa: BLE001
-                    host_report = {"ok": False, "skipped": False, "errors": [str(exc)]}
-                    timeline_report = {"ok": False, "skipped": False, "errors": [str(exc)]}
-                    schedule_report = {"ok": False, "skipped": False, "errors": [str(exc)]}
-                    _log.exception("[聊天室] 解散房间组时清理宿主聊天流异常")
-
-                # ⑤ runtime_state 里按会话记的「上次主动开口」冷却键随房间一起清
-                #    （防孤儿；失败只告警，不挡房间删除）
-                try:
-                    self._plugin.prune_runtime_sessions(list(sids))
-                except Exception as exc:  # noqa: BLE001
-                    _log.warning("[聊天室] 清理 runtime_state 会话键失败（rooms=%s）：%r",
-                                 ",".join(group_ids), exc)
-
-            # ── ② 后物理删房间数据（组内每个房间都删）──
-            #    ⚠️ **不发遮蔽旁白**（铁律 4）：删房间就是解散群聊，不需要"告别"。
             try:
-                for rid in group_ids:
-                    one = await ledger.run(ledger.delete_room_data, rid) if ledger is not None else {}
-                    for key, val in (one or {}).items():
-                        purged[key] = int(purged.get(key) or 0) + int(val or 0)
+                reports = await ledger.run(_forget_rooms) if ledger is not None else _forget_rooms()
+                host_report = reports["host"]
+                timeline_report = reports.get("timeline") or {"ok": True, "skipped": True}
+                schedule_report = reports.get("schedules") or {"ok": True, "skipped": True}
+                host_report["skipped"] = False
+                if (not host_report.get("ok") or not timeline_report.get("ok")
+                        or not schedule_report.get("ok")):
+                    errors = ((host_report.get("errors") or []) + (timeline_report.get("errors") or [])
+                              + (schedule_report.get("errors") or []))
+                    _log.error("[聊天室] 解散房间组「%s」的清理失败：%s",
+                               room_id, "；".join(str(e) for e in errors)[:500])
+                    # 失败不静默：写进前端提示栏；但不阻断房间删除
+                    try:
+                        import uuid
+                        ledger.report_error({
+                            "report_id": f"room_forget_{uuid.uuid4().hex[:16]}",
+                            "bot_id": str(getattr(self._plugin, "_chatroom_bot_id", "") or ""),
+                            "kind": "room_forget_failed",
+                            "task": "解散房间组时清理宿主聊天流",
+                            "message": "；".join(str(e) for e in errors)[:500],
+                            "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                        })
+                    except Exception:  # noqa: BLE001
+                        pass
             except Exception as exc:  # noqa: BLE001
-                return {"ok": False, "error": f"删除房间数据失败：{exc}"}
-            # ③ 记墓碑：挡住别的进程用**陈旧内存态**把已解散的房间写回来
-            #    （save_state 是覆盖式写，不记墓碑就会出现"页面还在、聊天流没了"的幽灵房间）。
+                host_report = {"ok": False, "skipped": False, "errors": [str(exc)]}
+                timeline_report = {"ok": False, "skipped": False, "errors": [str(exc)]}
+                schedule_report = {"ok": False, "skipped": False, "errors": [str(exc)]}
+                _log.exception("[聊天室] 解散房间组时清理宿主聊天流异常")
+
+            # ⑤ runtime_state 里按会话记的「上次主动开口」冷却键随房间一起清
+            #    （防孤儿；失败只告警，不挡房间删除）
             try:
-                if ledger is not None:
-                    await ledger.run(ledger.mark_rooms_deleted, group_ids)
+                self._plugin.prune_runtime_sessions(list(sids))
             except Exception as exc:  # noqa: BLE001
-                _log.warning("[聊天室] 写解散房间墓碑失败（rooms=%s）：%r",
+                _log.warning("[聊天室] 清理 runtime_state 会话键失败（rooms=%s）：%r",
                              ",".join(group_ids), exc)
+
+        # ── ② 后物理删房间数据（组内每个房间都删）──
+        #    ⚠️ **不发遮蔽旁白**（铁律 4）：删房间就是解散群聊，不需要"告别"。
+        try:
+            for rid in group_ids:
+                one = await ledger.run(ledger.delete_room_data, rid) if ledger is not None else {}
+                for key, val in (one or {}).items():
+                    purged[key] = int(purged.get(key) or 0) + int(val or 0)
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": f"删除房间数据失败：{exc}"}
+        # ③ 记墓碑：挡住别的进程用**陈旧内存态**把已解散的房间写回来
+        #    （save_state 是覆盖式写，不记墓碑就会出现"页面还在、聊天流没了"的幽灵房间）。
+        try:
+            if ledger is not None:
+                await ledger.run(ledger.mark_rooms_deleted, group_ids)
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[聊天室] 写解散房间墓碑失败（rooms=%s）：%r",
+                         ",".join(group_ids), exc)
         # 本进程内存态：被解散的房间（含相交房间）全部移除
         group_set = set(group_ids)
         for rid in group_ids:
@@ -4846,7 +4754,7 @@ class ChatroomService:
         return float(target) - time.time()
 
     def _current_timeline_offset(self) -> float:
-        """兼容 mock / 旧同步调用的本地 offset。"""
+        """兼容旧同步调用的本地 offset。"""
         getter = getattr(self._plugin, "_current_timeline_offset", None)
         try:
             return float(getter() or 0.0) if getter is not None else 0.0
@@ -4882,8 +4790,14 @@ class ChatroomService:
                     _log.warning("[聊天室][时间锁] 读远端 Bot 时间失败（Bot=%s）：%r", bid[:12], exc)
         return self._current_timeline_offset()
 
-    def _timeline_persisted_offset(self, bot_id: str = "") -> float:
-        """读取旧时间线落盘偏移，供缺少幕偏移快照的历史幕回退使用。"""
+    def _timeline_persisted_offset(
+        self, bot_id: str = "", strict: bool = False
+    ) -> Optional[float]:
+        """读取旧时间线落盘偏移，供缺少幕偏移快照的历史幕回退使用。
+
+        ``strict=True``（F-03 写路径）区分「确实没偏移」与「读失败」：
+        失败返回 None，调用方必须中止对齐；旧调用点仍拿到 0.0。
+        """
         plugin = self._plugin
         bid = str(bot_id or getattr(plugin, "_chatroom_bot_id", "") or "")
         host_bid = str(getattr(plugin, "_chatroom_bot_id", "") or "")
@@ -4896,7 +4810,7 @@ class ChatroomService:
             return float(getattr(state, "offset_sec", 0.0) or 0.0)
         except Exception as exc:  # noqa: BLE001
             _log.warning("[聊天室][时间锁] 读取旧时间线偏移失败（Bot=%s）：%r", bid[:12], exc)
-            return 0.0
+            return None if strict else 0.0
 
     @staticmethod
     def _timeline_boundary(plugin: Any, stream_id: str, fallback: float = 0.0) -> float:
@@ -5321,7 +5235,7 @@ class ChatroomService:
                     ledger.merge_hidden_window, bid, float(min_boundary), float(time.time())
                 )
             except Exception as exc:  # noqa: BLE001
-                logger.warning(
+                _log.warning(
                     "[MaiKnock][聊天室] 失忆窗口写入失败（Bot=%s）：%r", bid[:12], exc
                 )
         return {
@@ -5503,7 +5417,7 @@ class ChatroomService:
            现在**接通时光机 back**——按截断点那一幕的发言时间把剧情时间拨回去，
            Bot 从此把那之后的事当空白；全程不发种子/不触发主动开口，
            用户只看到「回到此处」的灰显，Bot 不会"说"出自己被回退了。
-        ⚠️ mock 模式：账本里没有真实数据 ⇒ 返回 ok 但不做事，由前端本地作废。
+        ⚠️ 账本不可用时返回失败，不再有前端本地作废的演示路径。
 
         ★ 2026-12-05 P0-3：从「单发」升级为**群发**，与群聊时光机等效 ——
            作用对象 = **源房间 Bot ∪ 连坐房间 Bot**，**不看宿主 Bot**（铁律 3）。
@@ -5513,9 +5427,6 @@ class ChatroomService:
             cutoff = int(cutoff_seq)
         except (TypeError, ValueError):
             return {"ok": False, "error": "cutoff_seq 必须是整数"}
-        source = await self._data_source()
-        if source != "real":
-            return {"ok": True, "voided": 0, "mode": "mock"}
         ledger = self._ledger()
         if ledger is None:
             return {"ok": False, "error": "共享账本没开，无法作废"}
@@ -5739,8 +5650,6 @@ class ChatroomService:
             cutoff = int(cutoff_seq)
         except (TypeError, ValueError):
             return {"ok": False, "error": "cutoff_seq 必须是整数"}
-        if await self._data_source() != "real":
-            return {"ok": True, "voided": 0, "mode": "mock"}
         ledger = self._ledger()
         if ledger is None:
             return {"ok": False, "error": "共享账本没开，无法作废"}
@@ -5949,8 +5858,6 @@ class ChatroomService:
             cutoff = int(cutoff_seq)
         except (TypeError, ValueError):
             raise ValueError("cutoff_seq 必须是整数")
-        if await self._data_source() != "real":
-            return {"ok": True, "only_bot_spoke": False, "mode": "mock"}
         ledger = self._ledger()
         if ledger is None:
             raise RuntimeError("共享账本没开，无法校验这一幕")
@@ -6008,8 +5915,6 @@ class ChatroomService:
             cutoff = int(cutoff_seq)
         except (TypeError, ValueError):
             raise ValueError("cutoff_seq 必须是整数")
-        if await self._data_source() != "real":
-            return {"ok": True, "only_bot_spoke": False, "mode": "mock"}
         ledger = self._ledger()
         if ledger is None:
             raise RuntimeError("共享账本没开，无法校验这一幕")
@@ -6155,7 +6060,7 @@ class ChatroomService:
             "avatar": (avatar or "").strip() or ("🧑" if kind == "user_role" else "🤖"),
             "editable": kind == "user_role",
             "custom": True,
-            # ⚠️ 平台身份（2026-11-27 修复）：预置角色在 mock_data._IDENTITY 里写死了
+            # ⚠️ 平台身份（2026-11-27 修复）：预置角色在数据表里写死了
             #    platform/account，自建角色原来没这两项 ⇒ 发言时报「平台身份缺失」。
             #    用 account_of(member_id) 推导（= user.custom_001），与预置口径一致；
             #    member_id 一旦生成就不变 ⇒ 账号稳定，麦麦认成同一个人（不裂名片）。
@@ -6812,19 +6717,15 @@ class ChatroomService:
         ⚠️ **按房间懒加载**：一次把全部房间的完整正文塞进 bootstrap 会超过
         宿主的 API 上限（512 KiB，实测踩过）。
         """
-        # 2026-12-01：mock 也读真实账本的时间线（继承 real 数据），不再拿出厂假数据补空。
+        # 时间线一律读真实账本，不再拿出厂假数据补空。
         ledger = self._ledger()
         segments: List[Dict[str, Any]] = []
         if ledger is not None:
             segments = await self._alread(ledger.list_timeline, room_id) or []
         return {"room_id": room_id, "segments": segments}
 
-    async def _timeline_for_page(self, source: str, first_only: bool = False) -> Dict[str, Any]:
-        """页面要的时间线。
-
-        - **两种模式**（2026-12-01 起）：统一从**共享账本**读，包含回读收进来的
-          Bot 回复；只返回账本里真实存在的段，不再拿出厂演示时间线补空。
-        """
+    async def _timeline_for_page(self, first_only: bool = False) -> Dict[str, Any]:
+        """页面要的时间线：统一从共享账本读，只返回真实存在的段。"""
         ledger = self._ledger()
         if ledger is None:
             return {}
@@ -6875,8 +6776,8 @@ class ChatroomService:
         群员行加禁用样式，并把所属聊天/剧本窗口灰掉。
 
         - **real 模式**：从 _managed_bot_list（含四态）取，按 peer_member_id 对应；
-        - **mock 模式**：managed_bots 没带状态 ⇒ 从成员池里按 member_id 兜底取
-          （mock 数据里 Bot 成员自带 status）。取不到就当可用，不误伤。
+        - managed_bots 没带状态 ⇒ 从成员池里按 member_id 兜底取
+          （Bot 成员自带 status）。取不到就当可用，不误伤。
         """
         managed = await self._managed_bot_list()
         pool = self._member_map()
@@ -6905,9 +6806,8 @@ class ChatroomService:
         return {
             "ok": True,
             "bots": items,
-            # 2026-12-01：模式指纹 —— 前端轮询据此识别「用户切了 mock/real」，
+            # 旧版模式指纹已移除（聊天室恒 real）。
             # 立即重拉 bootstrap 刷新全部状态，而不是等 8s 轮询逐字段纠偏。
-            "data_source": await self._data_source(),
         }
 
     # ---- real 模式：排阵 + 建轮 + 投递（台词与旁白共用）-------------------
@@ -7332,7 +7232,7 @@ class ChatroomService:
         self._last_used_role = str(resolved[0]["member_id"])
         ledger.set_meta("last_used_role", self._last_used_role)
         result["bots"] = [str(bot.get("display_name") or "") for bot in bots]
-        # ⚠️ 同 mock：回显剥掉 data URI，只带 upload_id（响应 512 KiB 上限）
+        # ⚠️ 回显剥掉 data URI，只带 upload_id（响应 512 KiB 上限）
         result["lines"] = [self._echo_line(item) for item in resolved]
         return result
 
@@ -7368,8 +7268,6 @@ class ChatroomService:
         （我方角色账号/昵称、私聊无 group_id、turn_id 空），只内容不同；
         collector 按精确文本跳过它，不会当假台词/提前收尾。
         """
-        if await self._data_source() != "real":
-            return {"ok": True, "mode": "mock"}
         ledger = self._ledger()
         if ledger is None:
             return {"ok": False, "error": "共享账本没开，聊天室暂时不能生成剧情"}
@@ -7754,15 +7652,13 @@ class ChatroomService:
         ⚠️ ``images``（2026-12-05）：**旁白带图通道仅预留参数，先不开发**
         ——「时光机的发送图片功能」尚未实现，收下但**不接线**（不会真投图）。
 
-        mock 模式：返回 ok，由前端本地插剧情段（壳阶段一直这么演）。
+        无账本时返回失败，不再由前端本地插演示剧情段。
         real 模式：**时光机 = 时间线在聊天室里的图形入口**（2026-11-27 用户拍板）——
         段里展示的仍是用户写的剧情，但**投递给 Bot 的正文是拼好的时间线命令**：
         选时间 ⇒ set <锚点+相对时长算出时刻> <剧情>；不选 ⇒ hi <剧情>。
         命令会被宿主真实执行（改剧情时间），回执由插件侧按旁白身份静默；
         Bot 照常接话。接话机制与「发送消息」完全同一套。
         """
-        if await self._data_source() != "real":
-            return {"ok": True, "mode": "mock"}
         return await self._real_submit_narrator(
             room_id, lines, number, unit, anchor_ts, direction, images
         )
@@ -8646,13 +8542,13 @@ class ChatroomService:
 
         返回的内容包括：解析后的台词、本轮的调度策略（显式点名 / 默认随机）、
         seed、每个 Bot 的等待秒数与它要产出的消息行。
-        **mock 模式**下这里只是把「未来会发生什么」提前算好交给页面按节奏演出来；
+        这里把「未来会发生什么」提前算好交给页面按节奏演出来；
         **real 模式**下会**真的**把台词写进共享账本、排成投递任务，
         由各 Bot 自己的插件实例领单递进虚拟群（S5）。
 
         ⚠️ ``lines[].images``（2026-11-29 剧本行带图）：每行是该行的 upload_id
         列表（分片上传 shell_push_media 认领），顺序 = 该行的图1..图N。真模式
-        按行合成 seglist 投递（图前「[图N]」标号**跨行全局续号**）；mock 只回显
+        按行合成 seglist 投递（图前「[图N]」标号**跨行全局续号**）
         upload_id（前端拿本地数据画时间线，data URI 不回传——响应 512 KiB 上限）。
         """
         # 认领各行动图（消费式；认领不到 = 业务错误，两种模式同一门槛）
@@ -8667,148 +8563,8 @@ class ChatroomService:
         except ValueError as exc:
             return {"ok": False, "error": str(exc)}
         lines = prepared
-        if await self._data_source() == "real":
-            return await self._real_submit_beat(room_id, lines, script, speakers)
-        room = self._room_by_id(room_id)
-        if room is None:
-            return {"ok": False, "error": f"房间不存在：{room_id}"}
+        return await self._real_submit_beat(room_id, lines, script, speakers)
 
-        resolved = await self._resolve_lines(room, lines, script)
-        if isinstance(resolved, str):
-            return {"ok": False, "error": resolved}
-        if not resolved:
-            return {"ok": False, "error": "这一幕还没有台词"}
-
-        seed = await self._next_turn_seed()   # counter 持久化，见 _next_turn_seed
-        rng = random.Random(seed)
-
-        # 接话候选 = **这个房间里的**麦麦 Bot（不是全局所有 Bot）
-        # ⚠️ **实时名单**（退群后零投递）：别的进程把她移出房间后，本进程内存
-        #    名单还是旧的 ⇒ 照旧投递 ⇒ 她的群聊记忆继续增长。
-        bots = await self._room_bot_members_live(room)
-        bot_ids = {member["member_id"] for member in bots}
-        member_map = self._member_map()
-        picked = [
-            member_id
-            for member_id in (speakers or [])
-            if member_id in member_map and member_id in bot_ids
-        ]
-
-        if picked:
-            strategy = "explicit"
-            ordered = [member_map[member_id] for member_id in picked]
-        else:
-            strategy = "random"
-            ordered = list(bots)
-            rng.shuffle(ordered)
-
-        # echo 给 mock 回复合成用：纯图行没有文本 ⇒ 退回最后一个非空台词
-        echo = ""
-        for item in reversed(resolved):
-            if item.get("text"):
-                echo = item["text"]
-                break
-        trigger_src = " ".join(item.get("text") or "" for item in resolved)
-        plan: List[Dict[str, Any]] = []
-        silenced: List[str] = []
-        for member in ordered:
-            named = strategy == "explicit"
-            base = DELAY_NAMED_SECONDS if named else DELAY_SPONTANEOUS_SECONDS
-            spread = 0.1 if named else 0.2
-            delay = round(base + rng.uniform(-spread, 0), 2)
-            delay = max(DELAY_MIN_SECONDS, min(DELAY_MAX_SECONDS, delay))
-            # 显式点名的必须开口（ADR-2 导演制）；随机轮次允许拟真沉默，
-            # 沉默只记后台状态，不在时间线上留下任何发言（FR-09）。
-            is_silent = (not named) and rng.random() < 0.12
-            reply_lines: List[Dict[str, str]] = []
-            if not is_silent:
-                reply_lines = self._compose_reply(member, echo, rng, trigger_src)
-            else:
-                silenced.append(member["display_name"])
-            plan.append(
-                {
-                    "member_id": member["member_id"],
-                    "display_name": member["display_name"],
-                    "kind": member["kind"],
-                    "delay_seconds": delay,
-                    "lines": reply_lines,
-                    "silenced": is_silent,
-                    "named": named,
-                }
-            )
-
-        # mock 演示库（2026-12-01）：把这一幕（用户台词 + 假回复）落进 mock 库的
-        # 时间线 ⇒ 切窗口/刷新后消息还在。只 append_segment，**不投递、不触发 LLM**。
-        # 真库全程不碰（mock 打开的是 chatroom_mock.db）。
-        self._persist_mock_beat(room_id, resolved, plan, seed)
-        return {
-            "ok": True,
-            "room_id": room_id,
-            "beat_seq": self._turn_counter,
-            "seed": seed,
-            "strategy": strategy,
-            "strategy_label": "显式点名（按勾选顺序固定）" if strategy == "explicit" else "默认随机",
-            "speakers": picked,
-            "auto_reply": bool(auto_reply),
-            # ⚠️ 回显剥掉 data URI（响应 512 KiB 上限）：只带 upload_id，
-            #    前端 playBeat 拿本地 localUploads 画「（图N）」图行。
-            "lines": [self._echo_line(item) for item in resolved],
-            "plan": plan,
-            "silenced": silenced,
-            "echo": echo,
-        }
-
-    def _persist_mock_beat(
-        self,
-        room_id: str,
-        resolved: List[Dict[str, Any]],
-        plan: List[Dict[str, Any]],
-        seed: int,
-    ) -> None:
-        """mock 演示：把一幕写进时间线（仅 append，不投递）。写失败只记 debug。"""
-        ledger = self._ledger()
-        if ledger is None:
-            return
-        messages: List[Dict[str, Any]] = []
-        seen: set = set()
-        for item in resolved or []:
-            for image in (item.get("image_pairs") or []):
-                if isinstance(image, dict):
-                    uri = str(image.get("data_uri") or image.get("uri") or "")
-                    if uri and uri not in seen:
-                        seen.add(uri)
-            messages.append(
-                {
-                    "message_id": f"mock_u_{seed}_{len(messages)}",
-                    "speaker_member_id": str(item.get("member_id") or ""),
-                    "speaker_name": str(item.get("speaker") or item.get("display_name") or ""),
-                    "kind": "line",
-                    "content": str(item.get("text") or ""),
-                    "emoji_data": str(item.get("emoji_data") or ""),
-                }
-            )
-        for entry in plan or []:
-            if entry.get("silenced"):
-                continue
-            for line in (entry.get("lines") or []):
-                if not isinstance(line, dict):
-                    continue
-                messages.append(
-                    {
-                        "message_id": f"mock_b_{seed}_{len(messages)}",
-                        "speaker_member_id": str(entry.get("member_id") or ""),
-                        "speaker_name": str(entry.get("display_name") or ""),
-                        "kind": str(line.get("kind") or "line"),
-                        "content": str(line.get("content") or ""),
-                        "emoji_data": str(line.get("emoji_data") or ""),
-                    }
-                )
-        if not messages:
-            return
-        try:
-            ledger.append_segment(room_id, f"mock_seg_{seed}", "normal", messages, self._current_timeline_offset())
-        except Exception as exc:  # noqa: BLE001
-            _log.debug("[聊天室] mock 时间线落库跳过：%r", exc)
 
     @staticmethod
     def _echo_line(item: Dict[str, Any]) -> Dict[str, Any]:
@@ -8821,257 +8577,6 @@ class ChatroomService:
             "text": item.get("text"),
             "images": [{"upload_id": uid} for uid, _uri in item.get("image_pairs") or []],
         }
-
-    @staticmethod
-    def _seeded_timeline() -> Dict[str, List[Dict[str, Any]]]:
-        """预置时间线假数据，**按段组织**。
-
-        一段 = 我方一次提交的多条台词 + 紧随其后的一轮 Bot 回复
-        （一轮可以含多个 Bot，每人又可以有多条消息行）。
-
-        段有两类：
-          * ``normal`` —— 普通对话段（我方台词 + Bot 回复）
-          * ``plot``   —— 剧情段，由「时光机」生成，发言人是固定身份「剧情旁白」
-
-        场景取自设计文档第 5 章：第 1 幕鸣人自言自语、雏田接话；
-        第 2 幕佐助挑衅、小樱回击——**本轮没轮到雏田，
-        所以时间线上不出现任何关于雏田的记录**（沉默不进时间线）。
-        """
-        # 用**模块级的原始候选池**，不用本实例的登记表：
-        # 预置时间线是「出厂剧情」，用户后来改了名字也不该影响它；
-        # 而且这里查不到人时直接跳过，绝不能抛异常把整个 bootstrap 带崩。
-        build_segment = _build_segment
-
-        # ── 拉面店门口：10 段（有来有回），其中 2 段是剧情旁白段 ──
-        ramen = [
-            build_segment(1, "normal", [
-                ("鸣人", "line", "任务报告交了没？今天练得累死了。", -5400),
-                ("鸣人", "line", "那就好！我要去拉面店了，雏田要不要一起？", -5390),
-                ("雏田", "reply", "交了……队长已经看过了，写得很详细呢。", -5370),
-                ("雏田", "reply", "嗯……我在图书馆这边。你别又跑那么快啦。", -5320),
-            ]),
-            build_segment(2, "normal", [
-                ("佐助", "line", "……训练场怎么一个人都没有。", -5100),
-                ("佐助", "line", "算了，我去任务大厅。", -5095),
-                ("小樱", "reply", "喂！难得来一次训练场，别又板着脸啊。", -5070),
-                ("小樱", "reply", "……喂，别总绷着脸啊。同伴是要互相照应的。", -5040),
-            ]),
-            build_segment(3, "plot", [
-                ("剧情旁白", "narrator", "三天后，第七班收到了来自上忍的紧急召集。", -4980),
-                ("剧情旁白", "narrator", "办公室的窗户开着，风把桌上的任务简报吹到了地上，没有人去捡。", -4975),
-            ]),
-            build_segment(4, "normal", [
-                ("鸣人", "line", "紧急召集？出什么事了。", -4800),
-                ("鸣人", "line", "不管了，先把拉面吃完再说！", -4795),
-                ("小樱", "reply", "简报上写着「立即到指挥室集合」。你打算端着半碗面去？", -4770),
-                ("雏田", "reply", "鸣人君……我陪你一起去吧，路上可以边走边说。", -4740),
-            ]),
-            build_segment(5, "normal", [
-                ("佐助", "line", "……", -4500),
-                ("小樱", "reply", "喂，你到底去不去啊。", -4470),
-                ("雏田", "reply", "别催他。佐助在想事情，催了反而更慢。", -4440),
-            ]),
-            build_segment(6, "normal", [
-                ("鸣人", "line", "好了好了！吃完出发！", -4200),
-                ("鸣人", "line", "小樱你也快点，别迟到啊。", -4195),
-                ("小樱", "reply", "我什么时候迟到过！", -4170),
-                ("雏田", "reply", "那……我们在指挥室门口等大家吧。", -4140),
-            ]),
-            build_segment(7, "plot", [
-                ("剧情旁白", "narrator", "指挥室的门开着。里面的灯没有全亮，只有长桌尽头那一盏还亮着。", -4080),
-                ("剧情旁白", "narrator", "有人比他们先到了。", -4075),
-            ]),
-            build_segment(8, "normal", [
-                ("佐助", "line", "……是你。", -3900),
-                ("雏田", "reply", "卡卡西老师……很少见你比学生还早到。", -3870),
-                ("小樱", "reply", "等等，那个人是不是——", -3840),
-            ]),
-            build_segment(9, "normal", [
-                ("鸣人", "line", "卡卡西老师！你也在这儿啊！", -3600),
-                ("佐助", "line", "……说说这次的任务吧。", -3595),
-                ("雏田", "reply", "大家先坐好，听老师说完。", -3570),
-                ("小樱", "reply", "别急。听完再讨论，比乱猜省时间。", -3540),
-            ]),
-            build_segment(10, "normal", [
-                ("鸣人", "line", "明白了！交给我吧！", -3300),
-                ("佐助", "line", "……我和你一组。别拖后腿。", -3295),
-                ("小樱", "reply", "又来了又来了，每次都这样。", -3270),
-                ("雏田", "reply", "那……大家要平安回来哦。", -3240),
-            ]),
-        ]
-
-        mission = [
-            build_segment(1, "normal", [
-                ("鸣人", "line", "今天的任务是什么来着？", -2400),
-                ("小樱", "reply", "翻墙。十分钟。就你话多。", -2380),
-            ]),
-            build_segment(2, "plot", [
-                ("剧情旁白", "narrator", "十分钟后，他们站在墙根下，看着足有二十米的高度。", -2300),
-            ]),
-            build_segment(3, "normal", [
-                ("佐助", "line", "……我说什么来着。", -2200),
-                ("小樱", "reply", "叫你别接这个任务啊笨蛋！", -2180),
-            ]),
-        ]
-
-        school = [
-            build_segment(1, "normal", [
-                ("鸣人", "line", "伊鲁卡老师！今天的考试是分身术吗！", -1800),
-                ("雏田", "reply", "……鸣人君，那是上忍的测试。", -1780),
-            ]),
-            build_segment(2, "normal", [
-                ("佐助", "line", "分身术不难。", -1500),
-                ("雏田", "reply", "你当然觉得不难……你的查克拉是别人的三倍。", -1480),
-            ]),
-        ]
-
-        return {
-            "room_ramen": ramen,
-            "room_mission": mission,
-            "room_school": school,
-        }
-
-    @staticmethod
-    def _seeded_private_threads() -> List[Dict[str, Any]]:
-        """私聊入口的假数据（FR-02）。
-
-        私聊是**与群聊并列的独立入口**：没有「房间」概念，只有「和谁私聊」。
-
-        每个线程 = 一个 Bot 对方 × 一个我方角色。
-        页面切「消息发送」里的角色下拉时，聊天窗口就切到对应组合的那份记录
-        （所以同一个 Bot 配不同角色，看到的私聊内容是不一样的）。
-        """
-        return [
-            {
-                "thread_id": "private_hinata_naruto",
-                "peer_member_id": "bot_hinata",
-                "peer_name": "雏田",
-                "peer_kind": "bot",
-                "peer_status": STATUS_READY,
-                "peer_status_label": STATUS_LABELS[STATUS_READY],
-                "my_member_id": "role_naruto",
-                "my_name": "鸣人",
-                "segments": [
-                    _build_segment(1, "normal", [
-                        ("鸣人", "line", "今天任务结束得早，一起走？", -240),
-                        ("雏田", "reply", "嗯……我、我在图书馆这边。你别又跑那么快啦。", -212),
-                    ]),
-                    _build_segment(2, "normal", [
-                        ("鸣人", "line", "那你快点出来，我去占位子。", -200),
-                        ("雏田", "reply", "好、好的……我马上就来。", -180),
-                    ]),
-                ],
-            },
-            {
-                "thread_id": "private_hinata_sasuke",
-                "peer_member_id": "bot_hinata",
-                "peer_name": "雏田",
-                "peer_kind": "bot",
-                "peer_status": STATUS_READY,
-                "peer_status_label": STATUS_LABELS[STATUS_READY],
-                "my_member_id": "role_sasuke",
-                "my_name": "佐助",
-                "segments": [
-                    _build_segment(1, "normal", [
-                        ("佐助", "line", "……图书馆那边，有多余的椅子吗。", -190),
-                        ("雏田", "reply", "有、有的……但是鸣人君刚才好像占掉了两个。", -160),
-                    ]),
-                ],
-            },
-            {
-                "thread_id": "private_sakura_sasuke",
-                "peer_member_id": "bot_sakura",
-                "peer_name": "小樱",
-                "peer_kind": "bot",
-                "peer_status": STATUS_STOPPED,
-                "peer_status_label": STATUS_LABELS[STATUS_STOPPED],
-                "my_member_id": "role_sasuke",
-                "my_name": "佐助",
-                "segments": [
-                    _build_segment(1, "normal", [
-                        ("佐助", "line", "喂。刚才在群里那事，别放在心上。", -120),
-                        ("小樱", "reply", "哼，谁放心不下了。我只是不想在拉面店门口被队长看到而已。", -95),
-                    ]),
-                    _build_segment(2, "normal", [
-                        ("佐助", "line", "……那就好。", -80),
-                        ("小樱", "reply", "什么那就好！你今天到底怎么了啦。", -60),
-                    ]),
-                ],
-            },
-            {
-                "thread_id": "private_sakura_naruto",
-                "peer_member_id": "bot_sakura",
-                "peer_name": "小樱",
-                "peer_kind": "bot",
-                "peer_status": STATUS_STOPPED,
-                "peer_status_label": STATUS_LABELS[STATUS_STOPPED],
-                "my_member_id": "role_naruto",
-                "my_name": "鸣人",
-                "segments": [
-                    _build_segment(1, "normal", [
-                        ("鸣人", "line", "小樱！今天的拉面我请客！", -110),
-                        ("小樱", "reply", "……你上次也是这么说的，然后钱包空了三天。", -88),
-                    ]),
-                ],
-            },
-            # ── 私聊演示数据：让「最近聊过排序」有明显效果 ──
-            # offset 是相对现在的秒数，决定消息上的 HH:MM；越接近 0 越靠前。
-            # 鸣人视角：卡卡西最近 → 雏田 → 小樱；井野/鹿丸没聊过（兜底按首字母）。
-            {
-                "thread_id": "private_kakashi_naruto",
-                "peer_member_id": "bot_kakashi",
-                "peer_name": "卡卡西",
-                "peer_kind": "bot",
-                "peer_status": STATUS_READY,
-                "peer_status_label": STATUS_LABELS[STATUS_READY],
-                "my_member_id": "role_naruto",
-                "my_name": "鸣人",
-                "segments": [
-                    _build_segment(1, "normal", [
-                        ("鸣人", "line", "卡卡西老师，今天的训练能早点结束吗？", -540),
-                        ("卡卡西", "reply", "「早点结束训练」……嗯，今天破例一次吧。", -530),
-                    ]),
-                    _build_segment(2, "normal", [
-                        ("鸣人", "line", "太好了！我请你吃拉面！", -120),
-                        ("卡卡西", "reply", "哈哈，那我就不客气了。", -110),
-                    ]),
-                ],
-            },
-            # 佐助视角：井野最近聊过（23:05 感觉），小樱次之；其余没聊过。
-            {
-                "thread_id": "private_ino_sasuke",
-                "peer_member_id": "bot_ino",
-                "peer_name": "井野",
-                "peer_kind": "bot",
-                "peer_status": STATUS_GATEWAY_OFF,
-                "peer_status_label": STATUS_LABELS[STATUS_GATEWAY_OFF],
-                "my_member_id": "role_sasuke",
-                "my_name": "佐助",
-                "segments": [
-                    _build_segment(1, "normal", [
-                        ("井野", "line", "佐助，你今天看起来心情不错嘛。", -300),
-                        ("佐助", "reply", "……没有的事。", -290),
-                    ]),
-                ],
-            },
-            # 鹿丸：只跟鸣人有一句很早的对话（演示「聊过但很久以前」）。
-            {
-                "thread_id": "private_shikamaru_naruto",
-                "peer_member_id": "bot_shikamaru",
-                "peer_name": "鹿丸",
-                "peer_kind": "bot",
-                "peer_status": STATUS_STOPPED,
-                "peer_status_label": STATUS_LABELS[STATUS_STOPPED],
-                "my_member_id": "role_naruto",
-                "my_name": "鸣人",
-                "segments": [
-                    _build_segment(1, "normal", [
-                        ("鸣人", "line", "鹿丸，陪我下棋吧！", -3600),
-                        ("鹿丸", "reply", "「陪我下棋」……真麻烦。", -3580),
-                    ]),
-                ],
-            },
-        ]
 
     async def _real_submit_private(
         self,
@@ -9238,7 +8743,7 @@ class ChatroomService:
             "segment_id": segment_id,
             "lines": [{k: v for k, v in item.items() if k != "account" and k != "platform"} for item in resolved],
             # 用户发图回显（2026-11-29）：顺序 = 图N。真模式时间线从账本来，
-            # 这个字段只是让响应形状与 mock 一致（前端一般用不到）。
+            # 这个字段仅为保持响应形状一致（前端一般用不到）。
             "images": [{"upload_id": uid} for uid, _uri in (image_pairs or [])],
         }
 
@@ -9263,7 +8768,7 @@ class ChatroomService:
 
         ⚠️ ``images``（2026-11-29 用户发图）：分片上传（shell_push_media）认领
         出来的 upload_id 列表，顺序 = 图1..图N。真模式合成 seglist 投递给麦麦
-        （图前带「[图N]」标号定序）；mock 只回显（前端拿本地数据画时间线）。
+        （图前带「[图N]」标号定序）。
         """
         # 认领上传（消费式；认领不到 = 业务错误，两种模式同一门槛）
         try:
@@ -9271,125 +8776,4 @@ class ChatroomService:
         except ValueError as exc:
             return {"ok": False, "error": str(exc)}
         # ⚠️ **真模式**：私聊要真的递给对方那一个 Bot（专属私聊流），不是本地演。
-        if await self._data_source() == "real":
-            return await self._real_submit_private(peer_member_id, lines, image_pairs)
-        pool = self._member_map()
-        peer = pool.get(peer_member_id)
-        if peer is None or peer.get("kind") != "bot":
-            return {"ok": False, "error": f"私聊对象不存在：{peer_member_id}"}
-
-        # 私聊里说话的是「我」——发言人从所有我方角色里认
-        # ★ 2026-12-12 傀儡 Bot：她也在「我的角色」里 ⇒ 也能当发言人。
-        my_speakers = [m for m in pool.values() if can_speak_as(m)]
-        by_id = {m["member_id"]: m for m in my_speakers}
-        by_name: Dict[str, List[Dict[str, Any]]] = {}
-        for member in my_speakers:
-            by_name.setdefault(member["display_name"], []).append(member)
-
-        raw: List[Dict[str, str]] = []
-        if lines:
-            for item in lines:
-                if isinstance(item, dict):
-                    raw.append(
-                        {
-                            "member_id": str(item.get("speaker_member_id") or "").strip(),
-                            "speaker": str(item.get("speaker") or "").strip(),
-                            "text": str(item.get("text") or "").strip(),
-                        }
-                    )
-        elif script:
-            for item in self._parse_script(script):
-                if not item.get("invalid"):
-                    raw.append({"member_id": "", "speaker": item["speaker"], "text": item["line"]})
-
-        resolved: List[Dict[str, Any]] = []
-        for index, item in enumerate(raw, start=1):
-            # 空文本只在**带图**时放行（纯图消息：只发图不打字）
-            if not item["text"] and not image_pairs:
-                continue
-            member = by_id.get(item["member_id"]) if item["member_id"] else None
-            if member is None and item["speaker"]:
-                matches = by_name.get(item["speaker"], [])
-                if len(matches) == 1:
-                    member = matches[0]
-            if member is None:
-                who = item["speaker"] or item["member_id"] or "（空）"
-                return {"ok": False, "error": f"第 {index} 行的角色「{who}」不是你的角色"}
-            resolved.append(
-                {
-                    "member_id": member["member_id"],
-                    "display_name": member["display_name"],
-                    "kind": member["kind"],
-                    "text": item["text"],
-                }
-            )
-        if not resolved and not image_pairs:
-            return {"ok": False, "error": "还没有台词"}
-        if not resolved and image_pairs:
-            return {"ok": False, "error": "纯图消息也要先选一个发言角色"}
-
-        # 线程 = (对方, 发言人)；找不到就用同对方的预置线程当模板
-        speaker_id = resolved[0]["member_id"]
-        threads = self._seeded_private_threads()
-        thread = next(
-            (
-                item
-                for item in threads
-                if item["peer_member_id"] == peer_member_id
-                and item["my_member_id"] == speaker_id
-            ),
-            None,
-        )
-        if thread is None:
-            template = next(
-                (item for item in threads if item["peer_member_id"] == peer_member_id),
-                None,
-            )
-            thread = {
-                "thread_id": f"private_{peer_member_id}_{speaker_id}",
-                "peer_member_id": peer_member_id,
-                "peer_name": peer["display_name"],
-                "my_member_id": speaker_id,
-                "my_name": resolved[0]["display_name"],
-                "segments": [],
-            }
-            if template is not None:
-                thread["peer_status"] = template["peer_status"]
-                thread["peer_status_label"] = template["peer_status_label"]
-
-        self._turn_counter += 1
-        seed = self._turn_counter * 7919 + 17
-        rng = random.Random(seed)
-        delay = max(
-            DELAY_MIN_SECONDS,
-            min(DELAY_MAX_SECONDS, round(DELAY_NAMED_SECONDS + rng.uniform(-0.1, 0), 2)),
-        )
-        # 回显的文本行：空文本不回（纯图消息只有 images 行，前端画图行）
-        echoed = [item for item in resolved if item.get("text")]
-        last_text = (resolved[-1]["text"] if resolved else "") or ""
-        return {
-            "ok": True,
-            "thread_id": thread["thread_id"],
-            "peer_member_id": peer["member_id"],
-            "peer_name": peer["display_name"],
-            "seed": seed,
-            "lines": echoed,
-            # 用户发图回显（2026-11-29）：顺序 = 图N；前端用本地数据画时间线
-            "images": [{"upload_id": uid} for uid, _uri in image_pairs],
-            "plan": [
-                {
-                    "member_id": peer["member_id"],
-                    "display_name": peer["display_name"],
-                    "kind": peer["kind"],
-                    "delay_seconds": delay,
-                    "lines": self._compose_reply(
-                        peer,
-                        last_text,
-                        rng,
-                        " ".join(item.get("text") or "" for item in resolved),
-                    ),
-                    "silenced": False,
-                    "named": True,
-                }
-            ],
-        }
+        return await self._real_submit_private(peer_member_id, lines, image_pairs)

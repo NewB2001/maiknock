@@ -1110,7 +1110,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 logger.warning("[聊天室][相通组] 轮询异常：%r", exc)
 
     async def _chatroom_stop_runtime(self) -> None:
-        """停掉聊天室的全部运行时组件（切到 mock 时用，复用卸载清理口径）。
+        """停掉聊天室的全部运行时组件（重连账本/卸载时复用清理口径）。
 
         ⚠️ 不停「主动扫描循环」（那是插件本体功能，跟聊天室数据源无关）。
         """
@@ -1123,7 +1123,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             self._chatroom_error_task = None
         # ⚠️⚠️ 对象引用必须一起清（2026-12-02 事故根因）：
         #    只 cancel task、不清 _chatroom_error_watcher / _chatroom_collector
-        #    ⇒ 热切换（mock↔real）重启时 _chatroom_start_error_watcher 的
+        #    ⇒ 重连账本重启时 _chatroom_start_error_watcher 的
         #       `if self._chatroom_error_watcher is not None: return` 提前返回，
         #       连带跳过它末尾的 _chatroom_start_collector()
         #    ⇒ 投递 worker 在跑、回读循环却永久没了 ⇒ Bot 思考/生图了但回复
@@ -1158,18 +1158,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         logger.info("[MaiKnock][聊天室] 运行时已停（网关/worker/回读/错误扫描）")
 
     async def _chatroom_switch_ledger(self, cfg: Dict[str, Any], runtime: bool = True) -> None:
-        """按 data_source 切换账本（2026-12-01）。
-
-        - 切到 mock：**从真库克隆**一份到 chatroom_mock.db（覆盖旧 mock 库）⇒
-          mock 继承 real 的房间/角色/时间线，但写只落 mock 库；
-        - 切到 real：**删掉 mock 库**（含 WAL 伴生文件）⇒ 临时测试数据清空，
-          真库全程不碰。
-
-        切换后把 service 实例置空 ⇒ 下次组件调用重建并从新账本恢复内存态。
-        """
-        # 2026-12-15：mock 模式删除，恒 real；旧配置残留的 data_source 值忽略。
-        source = "real"
-
+        """重连共享账本并重置内存态（聊天室恒 real，无演示模式）。"""
         # ⚠️⚠️ **整段串行化**（2026-12-01 事故根因）：宿主每次配置变更会连发
         #    两次 on_config_update（实测间隔 4ms）。原来「先查 _chatroom_data_source
         #    再 later 赋值」是两段式，两次协程都通过幂等检查 ⇒ 各自 close 旧账本
@@ -1179,21 +1168,18 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         if self._chatroom_switch_lock is None:
             self._chatroom_switch_lock = asyncio.Lock()
         async with self._chatroom_switch_lock:
-            if getattr(self, "_chatroom_data_source", None) == source:
-                return                  # 锁内二次校验：模式没变 ⇒ 幂等跳过
-            await self._chatroom_switch_ledger_locked(cfg, source, runtime)
+            if getattr(self, "_chatroom_ledger_ready", False):
+                return                  # 锁内二次校验：已连真账本 ⇒ 幂等跳过
+            await self._chatroom_switch_ledger_locked(cfg, runtime)
 
     async def _chatroom_switch_ledger_locked(
-        self, cfg: Dict[str, Any], source: str, runtime: bool
+        self, cfg: Dict[str, Any], runtime: bool
     ) -> None:
         """切换的实际动作（调用方必须已持有 _chatroom_switch_lock）。"""
         workspace = getattr(self, "_chatroom_workspace", None)
         if workspace is None:
             return
         real_path = mk_chatroom.hostinfo.default_ledger_path(workspace)
-        mock_path = mk_chatroom.hostinfo.mock_ledger_path(
-            workspace, getattr(self, "_chatroom_bot_id", "")
-        )
 
         # ⚠️ **顺序铁律（2026-12-01 事故）**：必须先停掉所有持有旧账本引用的
         #    运行时组件（worker / collector / error watcher / 网关），再关旧账本。
@@ -1210,33 +1196,21 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 pass
             self._chatroom_ledger = None
 
-        if source == "mock":
-            cloned = mk_chatroom.ledger.clone_ledger(real_path, mock_path)
-            logger.info(
-                "[MaiKnock][聊天室] 切到 mock：%s真库快照 → %s",
-                "已克隆 " if cloned else "真库不存在，建空库：", mock_path,
-            )
-            ledger_path = mock_path
-            readonly = False            # mock 库可写 —— 写落临时库，不碰真库
-        else:
-            mk_chatroom.ledger.remove_ledger_files(mock_path)
-            logger.info("[MaiKnock][聊天室] 切到 real：已清空 mock 库 %s", mock_path)
-            ledger_path = real_path
-            readonly = False
+        ledger_path = real_path
 
         try:
             ledger = mk_chatroom.ChatroomLedger(
-                ledger_path, bot_id=self._chatroom_bot_id, readonly=readonly
+                ledger_path, bot_id=self._chatroom_bot_id
             )
             ledger.open()
         except Exception as exc:  # noqa: BLE001
             logger.error("[MaiKnock][聊天室] 打开账本失败（%s）：%r", ledger_path, exc)
             return
         self._chatroom_ledger = ledger
-        self._chatroom_data_source = source
+        self._chatroom_ledger_ready = True
         # 内存态作废：下次组件调用重建 service ⇒ 从新账本读
         self._chatroom = None
-        logger.info("[MaiKnock][聊天室] 账本已切换：data_source=%s 账本=%s", source, ledger_path)
+        logger.info("[MaiKnock][聊天室] 账本已重连：账本=%s", ledger_path)
 
         # ⚠️ 运行时必须跟着模式走（2026-12-01 缺陷修复）：
         #   real 靠网关 keepalive 的打卡回调刷新 bot_status.updated_at，
@@ -1245,28 +1219,27 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         #   心跳永远不刷、全部 Bot 禁用（用户实测）。
         if not runtime:
             return                      # 首次 bootstrap：调用方会自己走 gateway bootstrap
-        if source == "real":
-            await self._chatroom_gateway_bootstrap(cfg)
-            # ★ 2026-12-15：热切到 real 时补回 service 内存态与相通组轮询。
-            #   上面刚把 self._chatroom 置 None；原路径只起网关/投递/回读 ⇒
-            #   self._chatroom 一直是 None ⇒ 媒体开关缓存（_chatroom_refresh_media_cache）
-            #   每次都直接 return ⇒ Hook 查开关永远「缓存未命中」（群聊语音/图片不生效），
-            #   其它依赖 svc 内存态（我的角色私聊 session 集合等）也一起丢。
-            try:
-                svc = self._svc()
-                if svc is not None:
-                    await svc.restore_state()
-                    await svc.sync_sharing_group()
-                    self._chatroom_sg_sig = await self._chatroom_sg_members_signature()
-                    if self._chatroom_sg_poll_task is None:
-                        self._chatroom_sg_poll_task = asyncio.create_task(
-                            self._chatroom_sg_poll_loop()
-                        )
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("[MaiKnock][聊天室] 切 real 后恢复服务/相通组失败：%r", exc)
-            logger.info("[MaiKnock][聊天室] 切 real：运行时已启动，等待网关心跳恢复")
+        await self._chatroom_gateway_bootstrap(cfg)
+        # ★ 2026-12-15：热切后补回 service 内存态与相通组轮询。
+        #   上面刚把 self._chatroom 置 None；原路径只起网关/投递/回读 ⇒
+        #   self._chatroom 一直是 None ⇒ 媒体开关缓存（_chatroom_refresh_media_cache）
+        #   每次都直接 return ⇒ Hook 查开关永远「缓存未命中」（群聊语音/图片不生效），
+        #   其它依赖 svc 内存态（我的角色私聊 session 集合等）也一起丢。
+        try:
+            svc = self._svc()
+            if svc is not None:
+                await svc.restore_state()
+                await svc.sync_sharing_group()
+                self._chatroom_sg_sig = await self._chatroom_sg_members_signature()
+                if self._chatroom_sg_poll_task is None:
+                    self._chatroom_sg_poll_task = asyncio.create_task(
+                        self._chatroom_sg_poll_loop()
+                    )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MaiKnock][聊天室] 重连后恢复服务/相通组失败：%r", exc)
+        logger.info("[MaiKnock][聊天室] 运行时已启动，等待网关心跳恢复")
 
     async def _chatroom_bootstrap(self) -> None:
         """定位工作区 → 认出我是哪个 Bot → 打开共享账本。"""
@@ -1303,16 +1276,13 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             "[MaiKnock][聊天室] 配置：账本=%s（聊天室恒开、恒 real）",
             ledger_path,
         )
-        # 2026-12-01：按 data_source 选库 —— mock 克隆真库到临时库（可写），
-        # real 用真库；切换会重置 service 内存态。
-        # 2026-12-15：mock 已删除，这里恒 real，调用仅为建立/复位账本连接。
+        # 工作区就绪时无条件连真账本（聊天室恒 real）。
         await self._chatroom_switch_ledger(cfg, runtime=False)  # 后面 gateway_bootstrap 会启运行时
         if getattr(self, "_chatroom_ledger", None) is None:
             return
         logger.info(
-            "[MaiKnock][聊天室] 已就绪：我是 %s（bot_id=%s），data_source=%s，账本=%s，工作区=%s",
+            "[MaiKnock][聊天室] 已就绪：我是 %s（bot_id=%s），账本=%s，工作区=%s",
             self._chatroom_bot_name or "（未命名）", self._chatroom_bot_id[:12] or "（空）",
-            getattr(self, "_chatroom_data_source", "?"),
             getattr(getattr(self, "_chatroom_ledger", None), "path", ledger_path), workspace,
         )
         await self._chatroom_gateway_bootstrap(cfg)
@@ -2329,21 +2299,22 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
     def _chatroom_instance_root(self) -> Optional[Path]:
         """从 ``ctx.paths.data_dir`` 反推**实例根**（它其实是插件数据目录）。
 
-        ⚠️ 2026-11-30 新 Bot 头像不显示的根因：把插件数据目录当实例根传给
-        ``load_bot_avatar`` ⇒ 去找 ``<data>/plugins/<id>/data/avatar/internal``
-        （不存在）。语音回读/错误扫描早就在用 ``instance_root_from_data_dir``，
-        这里统一走同一个 helper，推导不出来才退回旧值。
+        ⚠️ 2026-12-16 F-24：推导失败**不再**退回 ``Path(data_dir)``——
+        那是插件自己的数据目录，不是实例根（2026-11-30 真机坑：头像/语音永远找不到）。
+        返回 None 让调用方显式降级并记日志。
         """
         data_dir = getattr(getattr(self.ctx, "paths", None), "data_dir", None)
         if data_dir is None:
             return None
         if mk_chatroom is None:
-            return Path(data_dir)
+            logger.warning("[MaiKnock][聊天室] 子包未就绪，无法推导实例根")
+            return None
         try:
             root = mk_chatroom.errorscan.instance_root_from_data_dir(Path(data_dir))
-        except Exception:  # noqa: BLE001
-            root = None
-        return root or Path(data_dir)
+        except Exception as exc:  # noqa: BLE001
+            logger.error("[MaiKnock][聊天室] 推导实例根失败，不退回插件数据目录：%r", exc)
+            return None
+        return root
 
     def _chatroom_profile_signature(self) -> Optional[tuple]:
         """本实例「头像文件 + bot_config.toml」的签名（路径, mtime_ns, size）。
@@ -2974,9 +2945,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         self._ensure_host_shortcut_watch()
         # F-10：config.toml 可能被改过（WebUI 保存 / 手编），重新检测旧格式接管
         self._detect_legacy_style_guard()
-        # 2026-12-01：配置窗口切 data_source ⇒ 立刻克隆/清空账本并重置内存态。
-        # 2026-12-15：data_source 已删除（恒 real），但仍需在工作区就绪时重连账本，
-        # 让保存配置后的 emoji/闸门等内部键变化即时生效。
+        # 工作区就绪时重连账本，让保存配置后的 emoji/闸门等内部键变化即时生效。
         try:
             await self._chatroom_refresh_cfg_cache()
             cfg = await self._chatroom_config()

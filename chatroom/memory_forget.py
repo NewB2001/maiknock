@@ -40,6 +40,9 @@ class MemoryForgetManager:
         self.bot_id = str(bot_id)
         self.timeout = timeout
         self.port = self._read_port()
+        # ★ F-21：区分「确实没有匹配」与「连记忆库都没定位到」，
+        #   后者不能报「删成功 / 没有可精确删除的记忆」。
+        self._locator_error: Optional[str] = None
 
     def _read_port(self, default: int = 8001) -> int:
         path = self.workspace / "host" / "config.toml"
@@ -137,9 +140,13 @@ class MemoryForgetManager:
         （写记忆读错库 ⇒ 查 person_id 查错人），**删除侧漏改了**。这里照抄同一份
         解析口径：按 registry 的 ``directory`` 定位本 Bot 真正的库。
         """
+        self._locator_error = None
         try:
             from .hostinfo import bot_working_dir, read_bots
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            # ★ F-21：以前裸 return None 会让 run() 报「删成功」，这里留痕。
+            self._locator_error = f"记忆库定位模块不可用：{exc}"
+            _log.warning("[聊天室][真删记忆] 记忆库定位模块不可用：%r", exc)
             return None
         root = self.workspace
         try:
@@ -148,6 +155,8 @@ class MemoryForgetManager:
                     root = bot_working_dir(root, str(row.get("directory") or "."))
                     break
         except Exception as exc:  # noqa: BLE001
+            # 名单读失败 ⇒ 退回工作区根是已知错误库口径，必须让 run() 知道
+            self._locator_error = f"读 Bot 名单失败：{exc}"
             _log.warning("[聊天室][真删记忆] 读 Bot 名单失败，退回工作区根：%r", exc)
         path = root / "data" / "a-memorix" / "metadata" / "metadata.db"
         return path if path.is_file() else None
@@ -335,6 +344,10 @@ class MemoryForgetManager:
             rows = self.collect(chat_id, target_ts)
         except Exception as exc:  # noqa: BLE001
             report["reason"] = f"读记忆库失败：{exc}"
+            return report
+        # ★ F-21：定位失败时 collect() 也返回 []，不能走「没匹配 ⇒ 成功」。
+        if self._locator_error:
+            report["reason"] = "记忆库定位失败：" + self._locator_error
             return report
         report["matched"] = len(rows)
         report["person_fact_matched"] = sum(
