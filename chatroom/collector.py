@@ -1042,6 +1042,16 @@ class ReplyCollector:
         collected = 0
         for session_id, room_id in list(sessions.items()):
             fetched = await self._fetch(session_id)
+            # ★ 2026-12-15：该房间的「回读收集下限」（重置插件数据删私聊线程时写入）。
+            #   对方 Bot 的宿主流里仍留着旧历史 ⇒ 不设下限的话，下一轮回读会把
+            #   旧回复当新消息重新灌回账本（用户实机：重置后旧记录跑到第 2 幕）。
+            _collect_floor = ""
+            try:
+                _collect_floor = await self._ledger.run(
+                    self._ledger.get_collect_floor, room_id
+                )
+            except Exception as exc:  # noqa: BLE001
+                self._log.warning("[聊天室] 读回读下限失败（按无下限）：%r", exc)
             # ⚠️ 回读每 2 秒一轮、门槛开着时会对**所有房间**都打这条日志
             #    （实测 2 条/2 秒、几千条/小时，把控制台刷爆）。真正的新回复
             #    下面另有「收到回复」INFO；这里降为 DEBUG，只留给排障用。
@@ -1089,6 +1099,10 @@ class ReplyCollector:
                 message_id = str(message.get("message_id") or "")
                 if not message_id:
                     continue
+                if _collect_floor:
+                    _mtime = message_time(message)
+                    if _mtime and _mtime <= _collect_floor:
+                        continue        # 重置前的旧历史：不重新灌回账本
                 # ⚠️ **持久双胞胎去重**（2026-12-01）：这条消息此前某轮已被判定为
                 #    「图片/语音双胞胎的分身」并入了别的行（merged_message 表）
                 #    ⇒ 永久跳过。没有这一步，开下一幕恢复扫描重读历史时，分身

@@ -5675,8 +5675,28 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         timeout_ms=3000,
     )
     async def _hook_puppet_mute(self, **kwargs):
-        """傀儡 Bot：自然回复一律拦掉（她永远只读不回）。"""
+        """傀儡 Bot：自然回复一律拦掉（她永远只读不回）——**仅限插件内聊天流**。
+
+        ★ 2026-12-15 修（用户实测）：原先只判「我是不是傀儡」+ request_type，
+        没有判「这条消息是不是聊天室插件的流」⇒ 傀儡标记（全局）把影响力
+        传播到插件外：用户在**宿主私聊**里发消息，Bot1 也被静音不回。
+        现按「覆盖所有**插件内**聊天流」口径：只有会话属于插件内流
+        （虚拟群 + 私聊流，判据复用分段守卫同款缓存）才应用静音；
+        **插件外的宿主私聊一律放行**，不归聊天室插件管。
+        """
         if not getattr(self, "_chatroom_am_puppet", False):
+            return {"action": "continue"}
+        # ★ 先判流归属：非插件内聊天流 ⇒ 本插件无权干预，直接放行。
+        session_id = str(kwargs.get("session_id") or "")
+        if not session_id:
+            return {"action": "continue"}
+        try:
+            room_sessions = self._chatroom_room_sessions() or {}
+            private_sids = list(getattr(self, "_chatroom_private_session_ids", []) or [])
+            in_plugin = session_id in set(room_sessions) or session_id in set(private_sids)
+        except Exception:  # noqa: BLE001
+            in_plugin = False
+        if not in_plugin:
             return {"action": "continue"}
         request_type = str(kwargs.get("request_type") or "")
         try:

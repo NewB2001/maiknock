@@ -363,6 +363,28 @@ def forget_schedules(
 # 目标解析（账本反查，不依赖 service 的内存状态）
 # ---------------------------------------------------------------------------
 
+def _private_other_member(room_id: str, member_ids: Sequence[str]) -> str:
+    """私聊线程 id ``private_<对方member_id>_<我方member_id>`` 里，取「目标之外」那一侧。"""
+    rid = str(room_id or "")
+    if not rid.startswith("private_"):
+        return ""
+    for mid in member_ids or ():
+        mid = str(mid or "")
+        if not mid:
+            continue
+        prefix = f"private_{mid}_"
+        if rid.startswith(prefix) and len(rid) > len(prefix):
+            return rid[len(prefix):]
+    for mid in member_ids or ():
+        mid = str(mid or "")
+        if not mid:
+            continue
+        suffix = f"_{mid}"
+        if rid.endswith(suffix) and len(rid) > len("private_") + len(suffix):
+            return rid[len("private_"):-len(suffix)]
+    return ""
+
+
 def resolve_target(
     ledger_path: Path, bot_id: str, member_id: str = ""
 ) -> Dict[str, Any]:
@@ -421,6 +443,32 @@ def resolve_target(
             ):
                 room_ids.add(str(r[0]))
 
+        # ②b 私聊线程按 room_id 命名兜底：
+        #    room_id = private_<对方member_id>_<我方member_id>。
+        #    目标 Bot 可能是「对方」（前缀）或「我的角色」（后缀）。
+        #    ⚠️ 2026-12-15 实机（重置伊伊后旧记录变成「第1幕」）：
+        #      旧线程里若只剩对方 Bot 的回复（目标 Bot 在那条线程里没有发言、
+        #      投递又都投给对方），上面的 join 一条都命中不了 ⇒ 该线程被漏掉，
+        #      重置后第一条新消息接在旧 seq 后面变成「第2幕」。
+        if member_ids:
+            candidate_rooms: Set[str] = set()
+            for table in ("segment", "message", "delivery"):
+                if _table_exists(conn, table):
+                    for r in conn.execute(
+                        f"SELECT DISTINCT room_id FROM {table}"
+                        " WHERE room_id LIKE 'private_%'"
+                    ):
+                        candidate_rooms.add(str(r[0] or ""))
+            for rid in candidate_rooms:
+                if not rid.startswith("private_"):
+                    continue
+                for mid in member_ids:
+                    if not mid:
+                        continue
+                    if rid.startswith(f"private_{mid}_") or rid.endswith(f"_{mid}"):
+                        room_ids.add(rid)
+                        break
+
         group_rooms = sorted(r for r in room_ids if not r.startswith("private_"))
         private_rooms = sorted(r for r in room_ids if r.startswith("private_"))
         out["room_ids"] = group_rooms
@@ -437,9 +485,32 @@ def resolve_target(
                     accounts.append(value)
         out["my_accounts"] = accounts
 
+        # ③b 目标 Bot 自己宿主里的私聊流：session 按**对端账号**算。
+        #     · 目标是正常 Bot（对方）⇒ 对端是「我的角色」（含傀儡 Bot 账号）；
+        #     · 目标是傀儡 Bot（我的角色）⇒ 对端是那只正常 Bot 的账号。
+        #     旧口径只列 user_role 账号 ⇒ 傀儡 Bot 的 bot.<id> 账号会被漏掉。
+        extra_private_accounts: List[str] = []
+        if private_rooms:
+            member_accounts: Dict[str, List[str]] = {}
+            if _table_exists(conn, "member"):
+                for r in conn.execute(
+                    "SELECT member_id, account FROM member WHERE account != ''"
+                ):
+                    a = str(r[1] or "").strip()
+                    if a:
+                        bucket = member_accounts.setdefault(str(r[0] or ""), [])
+                        if a not in bucket:
+                            bucket.append(a)
+            for rid in private_rooms:
+                other = _private_other_member(rid, member_ids)
+                for acct in member_accounts.get(other, []):
+                    if acct not in extra_private_accounts:
+                        extra_private_accounts.append(acct)
+
         # ④ 这个 Bot 主库里要清的 session 集合
         sessions = [_session_of_group(r) for r in group_rooms]
         sessions += [_session_of_private(a) for a in accounts]
+        sessions += [_session_of_private(a) for a in extra_private_accounts]
         out["sessions"] = sorted(set(sessions))
     except sqlite3.Error as exc:
         out["errors"].append(f"查询账本失败：{exc}")
@@ -678,6 +749,17 @@ def _purge_ledger(
                         f"DELETE FROM {table} WHERE room_id IN ({ph_p})", private_rooms
                     )
                     counts[f"private.{table}"] = int(cur.rowcount or 0)
+            # 2026-12-15：写「回读收集下限」——对方 Bot 的宿主流里仍有旧历史，
+            #   它的回读器下次扫到会把旧回复当新消息重新灌回账本（用户实机：
+            #   重置后再发一条，旧记录全跑到第 2 幕去了）。下限之前的消息一律跳过。
+            if _table_exists(conn, "meta"):
+                floor = time.strftime("%Y-%m-%d %H:%M:%S")
+                for rid in private_rooms:
+                    conn.execute(
+                        "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
+                        (f"collect_floor::{rid}", floor),
+                    )
+                counts["private.collect_floors"] = len(private_rooms)
 
         # ③ 群聊里该 Bot 自己的发言（我方 / 旁白 / 别的 Bot 一律不动）
         if member_ids:

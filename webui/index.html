@@ -1332,6 +1332,13 @@
      只禁内部控件（同私聊发送窗的写法）。 */
   #composer.is-unavailable { pointer-events: auto; cursor: not-allowed; opacity: .45; }
   #composer.is-unavailable > * { pointer-events: none; }
+  /* 2026-12-15：私聊「双方剧情时间不一致」禁用时，聊天窗 + 消息窗保留容器 hover
+     —— 光标变禁止符、title 显示「XX与YY的剧情时间不一致，所以无法展开私聊。」
+     （照搬 #stage-view / #composer 的写法：只禁内部控件，容器必须能接收 hover） */
+  #private-view.is-unavailable,
+  #composer-private.is-unavailable { pointer-events: auto; cursor: not-allowed; }
+  #private-view.is-unavailable > *,
+  #composer-private.is-unavailable > * { pointer-events: none; }
   /* 无房间时整块禁用「群员」窗口（2026-12-01）：
      容器保留 pointer-events 以便悬浮显示 title 提示「请先创建房间」，只禁内部控件。 */
   #panel-members.is-disabled { cursor: not-allowed; opacity: .5; }
@@ -1510,18 +1517,12 @@
     font-size: 12px;
   }
   /* 搬进来的旧弹窗卡片在详情内容区里不再套一层框 */
-  /* 2026-12-08：锁定 Bot 的「同步剧情时间」内容区整块禁用 */
-  /* 2026-12-11：禁用态只压暗表单和按钮，保留顶部「退出群聊-房间才可操作」提示清晰可见 */
-  #role-detail-overlay .role-detail-pane.is-locked { pointer-events: none; }
-  #role-detail-overlay .role-detail-pane.is-locked > .confirm-card > :not(.bot-edit-lock-hint) { opacity: .45; }
-  /* 2026-12-12：入群只读态用「时间锁状态」替换掉同步表单 —— 它要清晰可读，不跟着压暗 */
-  #role-detail-overlay .role-detail-pane.is-locked .bot-clock-row,
-  #role-detail-overlay .role-detail-pane.is-locked #bot-clock-toggle,
-  #role-detail-overlay .role-detail-pane.is-locked .bot-edit-current { opacity: 1 !important; }
-  /* 2026-12-12：这两行在锁定态用普通白字，不要灰 */
-  #role-detail-overlay .role-detail-sync-pane .bot-edit-current,
-  #role-detail-overlay .role-detail-sync-pane .bot-clock-label-btn,
-  #role-detail-overlay .role-detail-pane.is-locked .bot-clock-label-btn { color: #fff !important; }
+  /* 2026-12-15：锁定态（入群/回复中）不再用遮幕压暗内容 —— 灰字看不清。
+     操作入口由 JS 收起：同步页的目标Bot/开始同步已隐藏、时间锁退化为只读状态；
+     重置页的「开始重置」改为隐藏。这里只保留文字本身的正常白色。 */
+  /* 2026-12-15：注意 role-detail-sync-pane 是 id 不是 class，旧选择器写错了，白字一直没生效 */
+  #role-detail-overlay .bot-edit-current,
+  #role-detail-overlay .bot-clock-label-btn { color: #fff !important; }
   .bot-edit-lock-hint { color: #e8b84b !important; }
   /* 2026-12-09：「麦麦找你」弹窗搬进第三个标签页后，去掉浮层定位/阴影/圆角，当普通内容显示 */
   #role-detail-overlay .role-detail-pane > .proactive-pop {
@@ -2333,6 +2334,10 @@
   #private-peers .icon-btn.is-muted-on { color: #e8b84b !important; }
   /* 2026-12-12：傀儡Bot 在「我的角色」面板的「图片」开关，打开也要变黄 */
   #my-roles .icon-btn.is-muted-on { color: #e8b84b !important; }
+  /* 2026-12-15：群聊群员窗口的「我的角色」组（#members-user）里也有傀儡 Bot 的「图片」开关；
+     原来黄字规则只写了 #members-bot ⇒ 点下去后端已开、按钮颜色却不变（像没生效）。 */
+  #members-user .icon-btn.is-muted-on { color: #e8b84b !important; }
+  #members-user .icon-btn.media-pref-btn:hover { color: #e8b84b !important; }
   /* 2026-12-08：选中行绿底上黄字不够显眼 ⇒ 只在选中态加粗，取消选中即恢复 */
   #private-peers > li.is-current .icon-btn.is-muted-on { font-weight: 700 !important; }
   #members-bot .icon-btn[data-mute-btn]:hover { color: #e8b84b; }
@@ -3016,6 +3021,9 @@
   /* 2026-12-11：关联组左边粗彩条（inset 阴影不占布局宽度） */
   #roomlist > li.room-group-marked { box-shadow: inset 4px 0 0 var(--room-group-color, transparent); }
   #roomlist > li.room-group-marked .room-name { padding-left: 4px; }
+  /* 2026-12-15：空房（没人、没聊天记录）没有关联组彩条 ⇒ 补同样的 4px 占位。
+     真正把名字往右顶的是这 4px padding（inset 阴影不占布局宽度），同色占位即可对齐。 */
+  #roomlist > li.room-group-placeholder .room-name { padding-left: 4px; }
   #composer .composer-toggle, #composer-private .composer-toggle { border-radius: 0 !important; }
   /* 2026-12-09：文本栏与底部操作栏无缝贴合（原来 .composer 的 10px gap 把两截分开） */
   #composer.is-single-role, #composer-private { gap: 0; }
@@ -3117,7 +3125,7 @@
           <span>群员</span>
           <span class="muted" id="member-count"></span>
           <!-- 2026-12-05：剧情时间线不一致的提示放标题行（代替原来的 toast） -->
-          <span class="member-timeline-warn" id="member-timeline-warn" hidden>添加失败，此Bot的剧情时间线未同步！</span>
+          <span class="member-timeline-warn" id="member-timeline-warn" hidden></span>
         </div>
         <div class="member-add-row" id="member-add-row"></div>
         <div class="group-title">我的角色</div>
@@ -3866,6 +3874,31 @@
   // 当前私聊对 = 对方 Bot X（currentPeerId）× 我方角色 Y（privateSpeaker）。
   // Y 是傀儡 Bot 时才比对 X/Y 的剧情时间（秒级 round，后端口径）；
   // 不一致 ⇒ 禁用当前聊天流的右侧窗口，强制先去对齐剧情时间。
+  // 2026-12-15：禁用提示里的两个名字，跟聊天窗标题「伊伊 ⇄ 尔尔」同源（人设昵称，不是实例名）。
+  function privatePairNames() {
+    var mine = "";
+    (state.myRoles || []).forEach(function (item) {
+      if (item.member_id === state.privateSpeaker) { mine = item.display_name || ""; }
+    });
+    var peer = null;
+    (state.managedBots || []).some(function (item) {
+      if (item.peer_member_id === state.currentPeerId) {
+        peer = item.peer_name || item.bot_name || "";
+        return true;
+      }
+      return false;
+    });
+    if (!peer) {
+      var fromPool = memberById(state.currentPeerId);
+      peer = fromPool ? (fromPool.display_name || "") : "";
+    }
+    return { mine: mine, peer: peer };
+  }
+  function privateMismatchTitle() {
+    var names = privatePairNames();
+    return (names.mine || "我方角色") + "与" + (names.peer || "对方 Bot")
+      + "的剧情时间不一致，所以无法展开私聊。";
+  }
   function privatePairKey() {
     return String(state.currentPeerId || "") + "::" + String(state.privateSpeaker || "");
   }
@@ -3934,19 +3967,21 @@
     var noPrivatePair = !hasUsablePrivatePair();
     var noRole = !(state.myRoles || []).some(function (m) { return m.member_id === state.privateSpeaker; });
     var noPeer = !(state.managedBots || []).length;
+    // 2026-12-15：只算一次；时间不一致时聊天窗 + 消息窗共用同一句带昵称的提示。
+    var timeConsistent = privateTimeConsistent();
+    var mismatchTip = timeConsistent ? "" : privateMismatchTitle();
     return {
       hasRoom: hasRoom,
       groupBlocked: !hasRoom || noStageRole || noGroupBot,
       noStageRole: noStageRole,
       noGroupBot: noGroupBot,
       // 2026-12-12：俩Bot剧情时间不一致 ⇒ 禁用当前私聊流右侧窗口
-      privateUnavailable: noPrivatePair || isPeerUnavailable(state.currentPeerId)
-        || !privateTimeConsistent(),
+      privateUnavailable: noPrivatePair || isPeerUnavailable(state.currentPeerId) || !timeConsistent,
       noPrivatePair: noPrivatePair,
+      privateTimeMismatch: !!mismatchTip,
+      privateMismatchTitle: mismatchTip,
       privateComposerDisabled: noPeer || noRole,
-      privateComposerTitle: !privateTimeConsistent()
-        ? "私聊双方 Bot 的剧情时间不一致，请先在「同步剧情时间」对齐后再聊。"
-        : (noRole ? "先在左边「我的角色」里选择一个角色。" : ""),
+      privateComposerTitle: mismatchTip || (noRole ? "先在左边「我的角色」里选择一个角色。" : ""),
       composerSingleRole: composerSimpleStyle()
     };
   }
@@ -3965,7 +4000,11 @@
     }
     ["private-view", "composer-private"].forEach(function (id) {
       var el = $(id);
-      if (el) { el.classList.toggle("is-unavailable", s.privateUnavailable); }
+      if (!el) { return; }
+      el.classList.toggle("is-unavailable", s.privateUnavailable);
+      // 2026-12-15：聊天窗也挂同一句昵称提示；别的原因禁用（无可用对象等）不挂，
+      //   免得把「无可用私聊」误说成时间不一致。消息窗 title 在下面统一写。
+      if (id === "private-view") { el.title = s.privateMismatchTitle || ""; }
     });
     var privateTitle = $("private-title");
     if (privateTitle && s.noPrivatePair) { privateTitle.textContent = "无可用私聊"; }
@@ -4211,6 +4250,9 @@
     for (var i = 0; i < keys.length; i += 1) {
       var ps = state.privateTurns[keys[i]];
       if (!ps || !ps.turn) { continue; }
+      // 2026-12-15：「替我想」的等待轮虽然记着 peer_member_id，但干活的是我方傀儡 Bot，
+      // 不能再给对方行挂「回复中」（badge 移到「我的角色」行，见 syncPrivateWaitingMarks）。
+      if (ps.turn.suggest) { continue; }
       if (String(ps.turn.peer_member_id || "") === id) { return true; }
     }
     return false;
@@ -4407,6 +4449,15 @@
     return out;
   }
 
+  // 2026-12-15：空房 = 没有成员且没有聊天记录。只用来给房间名补 4px 占位对齐关联组行，
+  // 不改任何业务状态；有成员或已有幕的房间不碰。
+  function roomIsEmptyForMark(room) {
+    if (!room) { return false; }
+    if ((room.member_ids || []).length) { return false; }
+    var segs = (state.timeline || {})[room.room_id] || [];
+    return segs.length === 0;
+  }
+
   function renderRooms() {
     var list = $("roomlist");
     list.innerHTML = "";
@@ -4428,6 +4479,8 @@
       if (groupKey && roomGroups[groupKey].color) {
         li.classList.add("room-group-marked");
         li.style.setProperty("--room-group-color", roomGroups[groupKey].color);
+      } else if (roomIsEmptyForMark(room)) {
+        li.classList.add("room-group-placeholder");
       }
       li.setAttribute("data-room-id", room.room_id);
       // 2026-12-11：房间行改按关联组自动排序，取消行内拖拽（含 grab 光标/落点指示）
@@ -5254,6 +5307,17 @@
     if (kind === "voice") return "voice_on";
     return kind;
   }
+  // 2026-12-15 傀儡 Bot 图片开关作用域（需求文档 3.1 / 3.6 / 6.4 / 6.5）：
+  //   · 私聊：按「这只傀儡 Bot × 当前对话的正常 Bot」有向配对隔离 —— 对尔尔开的图，
+  //     切到爸爸时按钮必须显示关（绝不把对 A 的值串给 B）；
+  //   · 群聊：群员级（房间 × 傀儡群员）—— 只影响这一个群员，不是房间级；
+  //   · 前缀统一 selfimg_：shell_media_prefs 会把 selfimg_ 开头的记录并进返回。
+  function puppetImageScopePrivate(peerId, memberId) {
+    return "selfimg_pair_" + String(peerId || "") + "_" + String(memberId || "");
+  }
+  function puppetImageScopeRoom(roomId, memberId) {
+    return "selfimg_room_" + String(roomId || "") + "_" + String(memberId || "");
+  }
   function applyMediaPrefs(list) {
     var map = {};
     (list || []).forEach(function (item) {
@@ -5271,6 +5335,8 @@
         applyMediaPrefs(data.prefs);
         renderMembers();
         renderPrivatePeers();
+        // 2026-12-15：傀儡 Bot 的「图片」开关在「我的角色」面板 / 群员我的角色组 ⇒ 首次拉回也要重绘它
+        renderMyRoles();
       }
     } catch (error) { /* 读不到就保持现状（开关不会误显示成已开） */ }
   }
@@ -5462,16 +5528,16 @@
         (actionsTop || actions).appendChild(mediaPrefButton(mediaRoom.room_id, member.bot_id, "语音", "voice"));
       }
     }
-    // 2026-12-14：群员「我的角色」组里的傀儡 Bot —— 补「图片」开关（前端壳子）。
-    //   现状：puppet 走 isBot=false 分支，上面 isBot 那段的媒体开关整个跳过，
-    //   导致这行只有「替换/删除」，缺图片按钮（漏做）。
-    //   需求：与私聊「我的角色」面板的傀儡行一致 —— 只给「图片」，不给「语音」。
-    //   ⚠️ 仅前端壳子：scope/bot_id 口径暂用与私聊傀儡行同款（selfimg_<member>），
-    //   后端群聊生效逻辑留待后续；这里只保证按钮存在、显示、可点不报错。
+    // 2026-12-14：群员「我的角色」组里的傀儡 Bot —— 补「图片」开关。
+    //   2026-12-15：按需求文档 6.5「群员级」补齐：scope 用 房间 × 傀儡成员，
+    //   与私聊「我的角色」面板（按 傀儡×对话对象）分开；后端替我想读同一键。
     if (member.puppet && member.bot_id && !unavailable) {
-      var gPuppetImgScope = "selfimg_" + member.member_id;
-      actions.appendChild(mediaPrefButton(gPuppetImgScope, member.bot_id, "图片", "image",
-        (member.display_name || "这只傀儡Bot") + "：群聊替我想时带出图片"));
+      var gPuppetRoom = currentRoom();
+      if (gPuppetRoom) {
+        var gPuppetImgScope = puppetImageScopeRoom(gPuppetRoom.room_id, member.member_id);
+        actions.appendChild(mediaPrefButton(gPuppetImgScope, member.bot_id, "图片", "image",
+          (member.display_name || "这只傀儡Bot") + "：群聊替我想时带出图片"));
+      }
     }
     var remove = document.createElement("button");
     remove.type = "button";
@@ -5869,6 +5935,9 @@
     memberAction("update_member", { member_id: memberId, display_name: clean });
   }
 
+  // 2026-12-15：剧情时间不一致提示 5 秒自动收起；重复触发时重置计时。
+  var memberWarnTimer = null;
+
   function memberAction(action, args, onOk) {
     var room = currentRoom();
     if (!room) { showError("先选一个房间"); return; }
@@ -5878,9 +5947,17 @@
       var failure = businessError(result);
       if (failure) {
         // 2026-12-05：剧情时间线不一致 → 提示放群员标题行，不弹 toast
+        // 2026-12-15：文案改成「<被添加的角色>与房间内Bot剧情时间不一致」，5 秒自动消失
         var warn = $("member-timeline-warn");
         if (result && result.timeline_mismatch && warn) {
+          var added = memberById(args.member_id);
+          warn.textContent = (added ? added.display_name : "我的角色")
+            + "与房间内Bot剧情时间不一致";
           warn.hidden = false;
+          if (memberWarnTimer) { clearTimeout(memberWarnTimer); }
+          memberWarnTimer = setTimeout(function () {
+            warn.hidden = true; memberWarnTimer = null;
+          }, 5000);
         } else {
           showError(failure);
         }
@@ -5889,6 +5966,7 @@
       }
       var warn = $("member-timeline-warn");
       if (warn) { warn.hidden = true; }
+      if (memberWarnTimer) { clearTimeout(memberWarnTimer); memberWarnTimer = null; }
       // P1：收尾失败（补建聊天流 / 相通组同步）要写进提示栏，不许只落日志。
       var hadWarnings = showBackendWarnings(result);
       state.rooms = result.rooms || state.rooms;
@@ -6097,7 +6175,11 @@
   function syncComposerAttachExtra() {
     var main = document.querySelector(".main");
     if (!main) { return; }
-    var isPrivate = state.currentView === "private";
+    // 2026-12-15：跟 focusPrivateText 同口径 —— 用 DOM 可见性判视图。
+    // 首屏 HTML 默认私聊 tab 就是 active，但 state.currentView 初值是 "stage"；
+    // 只看状态会把「替我想」生成图算到群聊窗上 ⇒ 私聊消息窗不自动长高。
+    var pv = $("private-view");
+    var isPrivate = !!(pv && !pv.hidden);
     var composer = $(isPrivate ? "composer-private" : "composer");
     var strip = $(isPrivate ? "attach-strip" : "group-attach-strip");
     var extra = 0;
@@ -6413,11 +6495,14 @@
     input.oninput = function () { row.text = input.value; updateSubmitButtons(); };
     input.ondblclick = function () { showLineEditor(input, row); };
     input.title = "双击查看详情";
-    // 回车快速新建一行（addRowTo 会自动聚焦新行）；输入法选词的回车不触发
+    // 2026-12-15 用户改口径：回车=发送消息，Shift+回车=添加消息（原来反过来）。
+    // 走按钮 .click() 而非直接调函数：自动沿用按钮的禁用/冻结态与 6 条封顶口径。
+    // 输入法选词的回车（isComposing / keyCode 229）一律忽略。
     input.onkeydown = function (event) {
-      if (event.key !== "Enter" || event.shiftKey || event.isComposing || event.keyCode === 229) { return; }
+      if (event.isComposing || event.keyCode === 229 || event.key !== "Enter") { return; }
       event.preventDefault();
-      addRowTo(state.scriptRows);
+      var btn = $(event.shiftKey ? "add-line" : "submit-beat");
+      if (btn && !btn.disabled) { btn.click(); }
     };
     // 2026-12-07：台词框高度 30px（对齐 DevTools 里调出的 element.style）
     input.style.height = "30px";
@@ -6809,6 +6894,7 @@
       };
       // 私聊（输入框式）：复用发送消息那套顶部 private-turnstate。
       renderPrivateTurnState();
+      syncPrivateWaitingMarks();   // 2026-12-15：「回复中」立刻挂到我方傀儡 Bot 行
       startPrivateElapsedTimer();
       syncStopPrivateTurnButton();
     } else if (suggestIsTagStyle()) {
@@ -6849,6 +6935,7 @@
       }
       renderSuggestWaitBadge();
       renderPrivateTurnState();
+      syncPrivateWaitingMarks();   // 2026-12-15：替我想收尾立刻摘掉「回复中」
       syncStopPrivateTurnButton();
     } else if (suggestIsTagStyle()) {
       delete state.suggestGroupTurns[suggestKey()];
@@ -6934,6 +7021,36 @@
     return out;
   }
 
+  // 2026-12-15 需求文档 4.6：点「替我想 / 重新想」时清空**目标区域**已贴的图片，
+  //   避免「旧图 + 新生成图」混进同一次回复：
+  //   · 输入框式（私聊 / 群聊单角色）→ 该输入框对应的待发附件；
+  //   · 标签式（群聊多角色）→ 只清当前这条消息标签的图片，绝不误删别的标签。
+  function clearSuggestTargetImages(privateMode, tagStyle, targetRow) {
+    function dropRefs(arr) {
+      (arr || []).forEach(function (it) {
+        if (it && it.upload_id) { state.localUploads[it.upload_id] = ""; }
+      });
+    }
+    if (privateMode) {
+      if ((state.privateAttach || []).length) {
+        dropRefs(state.privateAttach);
+        state.privateAttach = [];
+        renderAttachStrip();
+      }
+    } else if (tagStyle) {
+      if (targetRow && (targetRow.images || []).length) {
+        dropRefs(targetRow.images);
+        targetRow.images = [];
+        renderScriptRows();
+      }
+    } else if ((state.groupSimpleAttach || []).length) {
+      dropRefs(state.groupSimpleAttach);
+      state.groupSimpleAttach = [];
+      renderAttachStrip("group");
+    }
+    updateSubmitButtons();
+  }
+
   // ── 点击「替我想」/「再想想」的入口 ──────────────────────────────
   async function suggestThink(ctx) {
     ctx = ctx || {};
@@ -6947,6 +7064,34 @@
       };
     }
     var slot = suggestSlot();
+    var startKey = suggestKey();
+    // 2026-12-15：群聊傀儡图片开关落地 —— 先把「当前形态 / 我的角色 / 目标行」定死，
+    //   后续（含图片回来后挂附件）只认这几个快照，切视图不串台。
+    var tagStyle = !privateMode && suggestIsTagStyle();
+    var currentRoomObj = privateMode ? null : currentRoom();
+    var singleGroupRole = (!privateMode && !tagStyle && currentRoomObj)
+      ? (myRoleMembers(currentRoomObj)[0] || null) : null;
+    var myRoleId = privateMode
+      ? String(state.privateSpeaker || "")
+      : (tagStyle
+          ? String((state.activeSuggestRow || {}).memberId || "")
+          : String((singleGroupRole || {}).member_id || ""));
+    var myRoleMember = memberById(myRoleId) || {};
+    var myRoleBotId = String(myRoleMember.bot_id || "");
+    // 2026-12-15 需求文档 3.1/3.6/6.4/6.5：
+    //   · 私聊按「傀儡 × 当前对话的正常 Bot」；
+    //   · 群聊按「房间 × 傀儡群员」（群员级）。
+    var wantScope = privateMode
+      ? puppetImageScopePrivate(state.currentPeerId, myRoleId)
+      : puppetImageScopeRoom(state.currentRoomId, myRoleId);
+    var wantImage = !!myRoleId && !!myRoleBotId
+      && !!(mediaPref(wantScope, myRoleBotId).image_on);
+    var targetRow = (tagStyle && state.activeSuggestRow
+      && String(state.activeSuggestRow.roomId) === String(state.currentRoomId || ""))
+      ? state.scriptRows[state.activeSuggestRow.index] : null;
+    // 2026-12-15 需求文档 4.6：点「替我想 / 重新想」先清空目标区域已贴的图片
+    //   （输入框式清输入框附件；标签式只清当前这一行，不动别的消息标签）。
+    clearSuggestTargetImages(privateMode, tagStyle, targetRow);
     // ready 态再点 = 「再想想」⇒ 重新生成一次（同一条流、覆盖旧结果）
     var token = ++slot.token;
     slot.phase = "thinking";
@@ -6956,28 +7101,24 @@
     try {
       var box0 = suggestInput();
       var reply = await callPuppetThink({
-        key: suggestKey(),
+        key: startKey,
         scope: privateMode ? "private" : "room",
         roomId: privateMode ? "" : String(state.currentRoomId || ""),
         peerId: privateMode ? String(state.currentPeerId || "") : "",
-        myRoleId: (!privateMode && state.activeSuggestRow)
-          ? String(state.activeSuggestRow.memberId || "")
-          : String(state.privateSpeaker || ""),
+        myRoleId: myRoleId,
         intent: box0 ? String(box0.value || "") : "",
         segmentId: "",
         slot: slot,
-        // 2026-12-14：私聊「替我想」读傀儡自己的图片开关（selfimg_<member>），
-        //   与麦麦Bot面板开关隔离；只有私聊形态、且这只傀儡开着图片才带图。
-        //   （群聊标签式暂无对应的我方配图开关 ⇒ 恒 false。）
-        wantImage: (privateMode && !!state.privateSpeaker)
-          ? !!(mediaPref("selfimg_" + state.privateSpeaker,
-                         String((memberById(state.privateSpeaker) || {}).bot_id || ""))
-               .image_on)
-          : false,
-        // 图生成回来后上传成附件挂到私聊待发框，随「发送消息」一起发。
+        wantImage: wantImage,
+        // 图生成回来后挂到当前形态的待发位置：
+        //   私聊 → 私聊输入框附件；群聊标签式 → 发起那一行（targetRow）；
+        //   群聊单角色 → 群聊输入框附件（state.groupSimpleAttach）。
+        //   附件按聊天流隔离：等待期间切了会话/角色/行 ⇒ 不挂到别的流上。
         onImage: function (b64) {
-          if (!privateMode) { return Promise.resolve(); }
-          return attachGeneratedImage(b64);
+          if (token !== slot.token || suggestKey() !== startKey) { return Promise.resolve(); }
+          if (privateMode) { return attachGeneratedImage(b64); }
+          if (tagStyle) { return attachGeneratedImageToRow(b64, targetRow); }
+          return attachGeneratedImage(b64, "group");
         },
         cancelled: function () { return token !== slot.token; }
       });
@@ -6993,8 +7134,7 @@
         else if (box.oninput) { box.oninput(); }
       }
       // 若用户已经开着「双击大文本框」，同一个业务语义的输入框也同步回填。
-      var arRow = (!privateMode && state.activeSuggestRow)
-        ? state.scriptRows[state.activeSuggestRow.index] : null;
+      var arRow = tagStyle ? targetRow : null;
       if (state.lineEditorArea && arRow && state.lineEditorArea.__suggestRow === arRow) {
         state.lineEditorArea.value = text;
       }
@@ -7212,8 +7352,14 @@
       sel.__botSig = sig;
       sel.innerHTML = "";
       if (!bots.length) {
-        // 2026-12-12 用户拍板：没可用 Bot 就直接把整个组件禁用，
-        // 别塞一个「无可用…」的假选项浪费用户一次点击。
+        // 2026-12-15 用户改口径：没可用 Bot 时下拉里要显示「无可用Bot」，别再空着。
+        // 选项本身禁用（点不中）+ 组件照旧整体禁用，不浪费用户一次点击。
+        var none = document.createElement("option");
+        none.value = "";
+        none.textContent = "无可用Bot";
+        none.disabled = true;
+        sel.appendChild(none);
+        sel.value = "";
         sel.disabled = true;
         btn.disabled = true;
       } else {
@@ -7356,13 +7502,12 @@
       // 2026-12-14 傀儡Bot「图片」开关（重做）——语义与「麦麦Bot」面板彻底分开：
       //   · 这里 = 这只傀儡Bot「替我想」生成的台词是否总是带出一张图（我方发言配图）；
       //   · 麦麦Bot面板 = 对方Bot回复我时带不带图（对方回复配图）。
-      //   ★ 用**独立 scope**（selfimg_<傀儡member> + 傀儡自己的bot_id），绝不复用
-      //     private_<对方>_<我的角色>：否则伊伊⇄伊伊时两边算出同一个键⇒开关联动（2026-12-14 bug）。
-      //   ★ 语音不做：近期没有给「我的角色」开发发送语音功能（傀儡行的台词只是待发文本，
-      //     没有宿主侧的语音回复钩子可挂），故这一行只给「图片」开关。
-      var selfImgScope = "selfimg_" + member.member_id;
+      //   ★ 2026-12-15 按需求文档 3.1/3.6：作用域 = 这只傀儡 Bot × 当前对话的正常 Bot
+      //     （有向配对）⇒ scope 必须带当前 peer；只带 member 会让「对尔尔开的图」
+      //     串到「对爸爸」的窗口（文档明令禁止）。
+      var selfImgScope = puppetImageScopePrivate(state.currentPeerId, member.member_id);
       var selfImgBotId = String(member.bot_id || "");
-      if (selfImgBotId) {
+      if (selfImgBotId && state.currentPeerId) {
         var selfImgTip = (member.display_name || "这只傀儡Bot") + "：替我想时带出图片";
         var selfImgBtn = mediaPrefButton(selfImgScope, selfImgBotId, "图片", "image", "");
         selfImgBtn.title = selfImgTip;
@@ -7553,6 +7698,11 @@
       updateTurnHint();
       renderScriptRows();
       renderTimeline();
+      // 2026-12-15 需求文档 3.3：切换正常/傀儡身份后，该 Bot 旧开关已被后端清掉
+      //   ⇒ 立刻重拉开关清单，避免页面还留着旧身份的亮灯状态。
+      if (action === "convert_bot_to_puppet" || action === "restore_puppet_to_bot") {
+        loadMediaPrefs();
+      }
       if (onOk) { onOk(); }
     }).catch(function (error) {
       showError("操作失败：" + error.message);
@@ -10757,6 +10907,16 @@
     syncPrivateWaitingMarks();  // 2026-12-06：刷「回复中」标记
   }
 
+  // 2026-12-15：我方傀儡 Bot 是否在「替我想」等待中 —— badge 要挂在「我的角色」行
+  function myRoleIsSuggesting(roleId) {
+    var keys = Object.keys(state.privateTurns || {});
+    for (var i = 0; i < keys.length; i += 1) {
+      var turn = state.privateTurns[keys[i]] && state.privateTurns[keys[i]].turn;
+      if (turn && turn.suggest && String(turn.my_member_id || "") === String(roleId || "")) { return true; }
+    }
+    return false;
+  }
+
   // 私聊对象行上的「回复中」标记（2026-12-06）：
   //   用户切到别的对象时，靠这个一眼看得出「谁还在回」。
   //   只看 DOM，不动状态（状态在 state.privateTurns 里）。
@@ -10798,6 +10958,35 @@
         var row2 = stack2 && stack2.querySelector(".peer-status-badges");
         var ph2 = row2 && row2.querySelector(".peer-lock-placeholder");
         if (ph2) { ph2.hidden = false; }
+      }
+    }
+    // 2026-12-15：「替我想」干活的是我方傀儡 Bot ⇒「回复中」挂到「我的角色」那一行。
+    var myRows = document.querySelectorAll("#my-roles > li[data-member-id]");
+    for (var j = 0; j < myRows.length; j += 1) {
+      var myLi = myRows[j];
+      var myOld = myLi.querySelector(".peer-waiting");
+      if (myRoleIsSuggesting(myLi.getAttribute("data-member-id") || "")) {
+        if (!myOld) {
+          var myBadge = document.createElement("span");
+          myBadge.className = "peer-waiting";
+          myBadge.textContent = "回复中";
+          myBadge.title = "这个角色正在替我想台词，完成后自动填到消息窗";
+          var myStack = myLi.querySelector(":scope > .member-actions-stack");
+          var myBadgeRow = myStack && myStack.querySelector(".role-status-badges");
+          if (myBadgeRow) {
+            var myPh = myBadgeRow.querySelector(".role-status-placeholder");
+            if (myPh) { myPh.hidden = true; }   // 让位给「回复中」，不叠两层空白
+            myBadgeRow.appendChild(myBadge);
+          } else {
+            myLi.appendChild(myBadge);
+          }
+        }
+      } else if (myOld) {
+        myOld.remove();
+        var myStack2 = myLi.querySelector(":scope > .member-actions-stack");
+        var myBadgeRow2 = myStack2 && myStack2.querySelector(".role-status-badges");
+        var myPh2 = myBadgeRow2 && myBadgeRow2.querySelector(".role-status-placeholder");
+        if (myPh2) { myPh2.hidden = false; }
       }
     }
   }
@@ -11436,21 +11625,44 @@
     }
   }
 
-  // 2026-12-14：替我想生成的图片 → 上传成附件挂在私聊输入框，随「发送消息」发出。
+  // 2026-12-14：替我想生成的图片 → 上传成附件挂在输入框，随「发送消息」发出。
+  //   2026-12-15：which="group" 时挂群聊单角色输入框的附件；默认挂私聊附件。
   // ⚠️ 取消后的图后端根本不回（status 守卫丢弃），所以这里不会挂上已作废的图。
-  async function attachGeneratedImage(imageBase64) {
+  async function attachGeneratedImage(imageBase64, which) {
     var raw = String(imageBase64 || "");
     if (!raw) { return; }
     var dataUri = raw.indexOf("data:") === 0 ? raw : ("data:image/png;base64," + raw);
-    if (state.privateAttach.length >= MAX_ATTACH) {
-      showPrivateError("一条消息最多带 " + MAX_ATTACH + " 张图，生成的图没能挂上。");
+    var isGroup = which === "group";
+    var arr = isGroup ? state.groupSimpleAttach : state.privateAttach;
+    if (arr.length >= MAX_ATTACH) {
+      var err = isGroup ? showError : showPrivateError;
+      err("一条消息最多带 " + MAX_ATTACH + " 张图，生成的图没能挂上。");
       return;
     }
     var uid = "up_" + Date.now() + "_" + Math.random().toString(36).slice(2, 8);
     await pushUpload(uid, dataUri);
     state.localUploads[uid] = dataUri;
-    state.privateAttach.push({ upload_id: uid, dataUri: dataUri, name: "替我想-生成图.png" });
-    renderAttachStrip();
+    arr.push({ upload_id: uid, dataUri: dataUri, name: "替我想-生成图.png" });
+    renderAttachStrip(isGroup ? "group" : undefined);
+    updateSubmitButtons();
+  }
+
+  // 2026-12-15：群聊标签式（多角色台词行）的替我想配图 → 挂到发起的那一行；
+  //   与行内「选择图片」走同一个行图片数组（row.images），提交时随该行发出。
+  async function attachGeneratedImageToRow(imageBase64, row) {
+    var raw = String(imageBase64 || "");
+    if (!raw || !row) { return; }
+    var dataUri = raw.indexOf("data:") === 0 ? raw : ("data:image/png;base64," + raw);
+    if (!row.images) { row.images = []; }
+    if (row.images.length >= MAX_ATTACH) {
+      showError("一行最多带 " + MAX_ATTACH + " 张图，生成的图没能挂上。");
+      return;
+    }
+    var uid = "up_" + Date.now() + "_" + Math.random().toString(36).slice(2, 8);
+    await pushUpload(uid, dataUri);
+    state.localUploads[uid] = dataUri;
+    row.images.push({ upload_id: uid, dataUri: dataUri, name: "替我想-生成图.png" });
+    renderScriptRows();
     updateSubmitButtons();
   }
 
@@ -13129,14 +13341,19 @@
       window.maibot.action("bot_timeline_align", {
         source_member_id: target,
         target_member_id: botEditMemberId
-      }).then(function (result) {
+      }).then(async function (result) {
         if (result && result.ok) {
           closeBotEdit();
           closeRoleDetail();
           showInfo("已对齐剧情时间线");
+          // ★ 2026-12-15：对齐后立刻重算「俩Bot剧情时间一致性」缓存 ——
+          //   漏掉这一步时同步成功右侧窗口仍锁着，要 F5 或切走聊天窗再切回来才解开（用户实测）。
+          //   顺序与时间锁切换保持一致：先一致性，再重拉时间线。
+          await refreshPrivateTimeConsistency();
           // ★ 2026-12-05：必须等重拉完成再返回 —— 对齐会扫掉一批幕，
           //   不重拉的话聊天窗口里本应置灰的幕还是原样（用户实测要手动刷新）。
-          return refreshPrivatePeersForTimeline();
+          await refreshPrivatePeersForTimeline();
+          return;
         }
         $("bot-edit-detail").textContent = (result && result.error) || "同步失败";
         $("bot-edit-detail").hidden = false;
@@ -13169,9 +13386,10 @@
     var ok = $("cleanup-ok");
     if (ok) {
       ok.dataset.resetLocked = inGroup ? "1" : "0";
-      // 只在预检已给出可执行按钮（未 hidden）时才压禁用，避免影响加载态
-      if (inGroup) { ok.disabled = true; }
-      else if (ok.hidden === false) { ok.disabled = false; }
+      // 2026-12-15：入群不再留一个灰掉的「开始重置」——直接隐藏；
+      // 退群且预检已给出可执行动作时才恢复显示（沿用 showCleanup 的 onOk 口径）。
+      ok.hidden = inGroup || !cleanupAction;
+      ok.disabled = inGroup;
     }
   }
 

@@ -17,8 +17,9 @@ args 统一 ``{"prompt": ...}``，返回体从 ``data``/直接业务字段里取
 """
 from __future__ import annotations
 
+import asyncio
 import logging
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 _log = logging.getLogger(__name__)
 
@@ -41,6 +42,79 @@ def _looks_like_image_api(entry: Dict[str, Any]) -> bool:
     return any(h.lower() in blob for h in _IMAGE_TEXT_HINTS)
 
 
+async def _probe_api_list(ctx: Any, timeout_s: float = 8.0) -> Optional[List[Any]]:
+    """拉一次 ``api.list``，带**硬超时**。返回 API 列表；失败/超时返回 None。
+
+    ⚠️ 2026-12-14 实机（plugin._media_probe_api_list 的注释）：
+       这条 RPC 路径上 ``timeout_ms`` 不生效（内层吞掉取消时 wait_for 会一直等）
+       ⇒ 用「独立子任务 + asyncio.wait(timeout=)」只放弃等待，保证调用方必然往下走。
+
+    ⚠️ SDK 已把 api.list 的返回拆过一层（``_CAPABILITY_RESULT_KEYS``）：
+       正常拿到的是 **列表本身**，不是 ``{"apis": [...]}``。旧代码只认 dict
+       ⇒ 永远取空 ⇒ 傀儡「替我想」开着图片也一律「没发现可用的生图 API」。
+    """
+    probe = asyncio.create_task(
+        ctx.call_capability("api.list", timeout_ms=int(timeout_s * 1000))
+    )
+    try:
+        done, _pending = await asyncio.wait({probe}, timeout=timeout_s)
+    except asyncio.CancelledError:
+        probe.cancel()
+        raise
+    if not done:
+        probe.cancel()
+        _log.warning("[聊天室][生图解耦] api.list 超过 %.0f 秒未返回，放弃本次发现", timeout_s)
+        return None
+    try:
+        res = probe.result()
+    except Exception as exc:  # noqa: BLE001
+        _log.warning("[聊天室][生图解耦] api.list 失败：%r", exc)
+        return None
+    if isinstance(res, list):
+        return res
+    if isinstance(res, dict):
+        apis = res.get("apis")
+        if isinstance(apis, list):
+            return apis
+        inner = res.get("result") if "success" in res else None
+        if isinstance(inner, list):
+            return inner
+        if isinstance(inner, dict) and isinstance(inner.get("apis"), list):
+            return inner["apis"]
+        return []
+    _log.warning(
+        "[聊天室][生图解耦] api.list 返回了意外类型：%r", type(res).__name__
+    )
+    return None
+
+
+def _unwrap_api_payload(value: Any) -> Dict[str, Any]:
+    """把 ``api.call`` 的返回拆到业务字段那一层。
+
+    宿主要包一层 ``{"success": …, "result": {…}}``（plugin._unwrap_api_result 同款），
+    部分插件自己再包一层 ``{"ok": …, "data": {…}}``；绘卷直接回业务字段。
+    """
+    cur = value
+    for _ in range(3):
+        if (
+            isinstance(cur, dict)
+            and "success" in cur
+            and isinstance(cur.get("result"), dict)
+        ):
+            cur = cur["result"]
+            continue
+        break
+    if (
+        isinstance(cur, dict)
+        and isinstance(cur.get("data"), dict)
+        and (
+            "ok" in cur or "success" in cur or "image_base64" not in cur
+        )
+    ):
+        cur = cur["data"]
+    return cur if isinstance(cur, dict) else {}
+
+
 async def discover_image_api(
     ctx: Any, preferred: str = "",
 ) -> Optional[Dict[str, str]]:
@@ -50,12 +124,7 @@ async def discover_image_api(
       ``generate_image``）。指定后仍要在 api.list 里核实它确实存在，避免调空。
     * 找不到返回 ``None`` —— 调用方据此降级，绝不影响主流程（台词/回复照常）。
     """
-    try:
-        res = await ctx.call_capability("api.list")
-    except Exception as exc:  # noqa: BLE001
-        _log.warning("[聊天室][生图解耦] api.list 失败：%r", exc)
-        return None
-    apis = res.get("apis") if isinstance(res, dict) else None
+    apis = await _probe_api_list(ctx)
     if not isinstance(apis, list) or not apis:
         return None
 
@@ -106,10 +175,8 @@ async def call_image_api(
         _log.warning("[聊天室][生图解耦] 调生图 API %s 失败：%r", api["api_name"], exc)
         return None
 
-    # 兼容两种包装：api.call 的 ok/data 两层；或绘图插件直接回业务字段。
-    payload = result if isinstance(result, dict) else {}
-    if isinstance(payload.get("data"), dict):
-        payload = payload["data"]
+    # 兼容两种包装：api.call 的 success/result（及 ok/data）两层；或绘图插件直接回业务字段。
+    payload = _unwrap_api_payload(result)
     b64 = str(payload.get("image_base64") or "")
     if not b64:
         return None

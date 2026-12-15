@@ -3091,6 +3091,9 @@ class ChatroomService:
             return {"ok": False, "error": "只能把麦麦 Bot 转成傀儡 Bot"}
         if member.get("puppet"):
             return {"ok": False, "error": "这只 Bot 已经是傀儡 Bot 了"}
+        if await self._bot_reply_inflight(member.get("bot_id")):
+            return {"ok": False, "error": "这只 Bot 正在回复中，等这次回复结束再切换身份"}
+        await self._clear_bot_stream_prefs(member.get("bot_id"))
         member["puppet"] = True
         # 2026-12-12：打上常驻标记 —— 一旦当过傀儡，宿主聊天流 + 相通组成员
         # 永久保留（还原成普通 Bot 时也不清除，见 shell_restore_puppet_to_bot）。
@@ -3127,6 +3130,9 @@ class ChatroomService:
         ]
         if still_in:
             return {"ok": False, "error": "她还在房间里，先把她移出房间再来"}
+        if await self._bot_reply_inflight(member.get("bot_id")):
+            return {"ok": False, "error": "这只 Bot 正在回复中，等这次回复结束再切换身份"}
+        await self._clear_bot_stream_prefs(member.get("bot_id"))
         member["puppet"] = False
         # puppet_pin 保持 True，不动 —— 保证建流/相通组清单仍认它。
         # ★ 2026-12-12：还原 = 变回正常 Bot ⇒ 清掉它私聊流的「按流禁言」规则，
@@ -3146,6 +3152,37 @@ class ChatroomService:
             "member_pool": [await self._resolve_member(m) for m in self._member_pool()],
             "rooms": self._rooms,
         }
+
+    async def _bot_reply_inflight(self, bot_id: Any) -> bool:
+        """2026-12-15 需求文档 3.5：这只 Bot 是否在任一条流里正处于回复在途。"""
+        bid = str(bot_id or "").strip()
+        ledger = self._ledger()
+        if not bid or ledger is None or not hasattr(ledger, "bot_has_inflight_reply"):
+            return False
+        try:
+            return bool(await self._alread(ledger.bot_has_inflight_reply, bid))
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[聊天室][傀儡] 查在途回复失败（按未在途放行）：%r", exc)
+            return False
+
+    async def _clear_bot_stream_prefs(self, bot_id: Any) -> int:
+        """2026-12-15 需求文档 3.3：Bot 切换正常/傀儡身份 ⇒ 原身份下的开关值作废。
+
+        开关方向随身份翻转（正常 Bot = 对方回复配图；傀儡 Bot = 替我想我方配图），
+        旧值不能带到新身份里；这里把该 Bot 名下所有媒体开关记录清掉。
+        """
+        bid = str(bot_id or "").strip()
+        ledger = self._ledger()
+        if not bid or ledger is None or not hasattr(ledger, "clear_stream_prefs_for_bot"):
+            return 0
+        try:
+            n = await self._alread(ledger.clear_stream_prefs_for_bot, bid)
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[聊天室][媒体开关] 切换身份时清除旧开关失败（%s）：%r", bid[:12], exc)
+            return 0
+        if n:
+            _log.info("[聊天室][媒体开关] 身份切换 ⇒ 已清除该 Bot 旧开关 %d 条（%s）", int(n), bid[:12])
+        return int(n or 0)
 
     async def _refresh_peer_status(self) -> None:
         """按真实名单刷新各 Bot 群员的状态（页面拿的是群员上的 status）。"""
@@ -8516,9 +8553,25 @@ class ChatroomService:
         except Exception as exc:  # noqa: BLE001
             _log.warning("[替我想] 记忆检索失败（不影响生成）：%r", exc)
 
-        reference = "\n".join(parts)
+        # 2026-12-15 用户纠偏「参考视角」：输入框里用户先写的字是**傀儡自己
+        #   的大概想法**（第一人称「我」= 傀儡本人），不是「用户替对方讲的话」。
+        #   旧措辞「用户想表达的方向：我有点晕」会被模型当成对方说的话 ⇒
+        #   写成「你还好吗？是不是低血糖…」（把「我」理解成对面在晕）。
+        #   ⇒ 明确标注：这是她自己脑子里的想法草稿，保持第一人称展开成她的台词。
+        my_member = (self._member_map() or {}).get(str(mine or "")) or {}
+        my_name = str(my_member.get("display_name") or "").strip() or "她"
+        body = "\n".join(parts)
+        ref_parts: List[str] = []
+        if body.strip():
+            ref_parts.append("当前这一幕的对话：\n" + body)
         if intent:
-            reference = "用户想表达的方向：" + intent + "\n" + reference
+            ref_parts.append(
+                "她的想法草稿（第一人称「我」就是%s本人，不是对方/别人说的话，"
+                "也不是要她回答的提问；请以%s自己的口吻、保持第一人称，"
+                "把下面的意思自然展开成%s要说的一句台词）：%s"
+                % (my_name, my_name, my_name, intent)
+            )
+        reference = "\n\n".join(ref_parts)
         if not reference.strip():
             reference = "（这段对话还没有台词，按她的人设即兴想一句）"
 
@@ -8526,6 +8579,12 @@ class ChatroomService:
         format_instruction = (
             "只输出一句台词正文：不要引号、不要旁白、不要动作描写括号、不要前缀。"
         )
+        if intent:
+            format_instruction += (
+                "注意：上面的「她的想法草稿」是%s自己心里的想法（草稿里的「我」= %s本人），"
+                "要写成%s自己说出口的台词，绝不能理解成对方说的话或对别人那句话的回应。"
+                % (my_name, my_name, my_name)
+            )
         # ⚠️ 2026-12-15 实机：组件调用**默认超时只有 30 秒** ⇒ 宿主直接抛
         #    「[E_TIMEOUT] 请求 cap.call 超时（30000ms）」，LLM 还没想完就被掐掉。
         #    这里显式拉长（150 秒 > 正常生成耗时，又小于前端 180 秒兜底，超时

@@ -1595,6 +1595,19 @@ class ChatroomLedger:
             row = conn.execute("SELECT value FROM meta WHERE key = ?", (str(key),)).fetchone()
         return str(row["value"]) if row else ""
 
+    def get_collect_floor(self, room_id: str) -> str:
+        """该房间的回读收集下限（本地时刻字符串；空串=无下限）。
+
+        ★ 2026-12-15：重置插件数据删掉私聊线程后，对方 Bot 宿主流里仍留着
+          旧历史；它的回读器下次扫到会把旧回复当新消息重新灌回账本
+          （变成下一幕全是对面旧记录）。cleanup 在删线程时写这条下限 ⇒
+          回读器只收下限之后的消息。
+        """
+        rid = str(room_id or "").strip()
+        if not rid:
+            return ""
+        return self.get_meta(f"collect_floor::{rid}")
+
     def list_rooms_with_members(self) -> List[Dict[str, Any]]:
         """**实时**房间快照：房间 + 它的 Bot 成员（跨进程真相源）。
 
@@ -1740,6 +1753,21 @@ class ChatroomLedger:
             }
             for r in rows
         ]
+
+    def clear_stream_prefs_for_bot(self, bot_id: str) -> int:
+        """清掉某只 Bot 的全部媒体开关记录（返回删除行数）。
+
+        ★ 2026-12-15 需求文档 3.3：开关持续生效，只有「用户手动关闭」或
+          「这只 Bot 切换正常 / 傀儡身份」两种自动关闭情形。身份一变，方向就变了
+          （正常 Bot 开关 = 对方回复配图；傀儡 Bot 开关 = 替我想我方配图），
+          原身份下的开关值作废 ⇒ 转换 / 还原时把这只 Bot 的旧记录整批删掉。
+        """
+        bid = str(bot_id or "").strip()
+        if not bid:
+            return 0
+        with self.write() as conn:
+            cur = conn.execute("DELETE FROM stream_pref WHERE bot_id = ?", (bid,))
+            return int(cur.rowcount or 0)
 
     def list_muted_member_ids(self, room_id: str) -> List[str]:
         """某个房间里被禁言的 member_id 列表（只读）。"""
@@ -2390,6 +2418,29 @@ class ChatroomLedger:
             row = conn.execute(
                 "SELECT 1 FROM delivery WHERE turn_id = ? AND state IN (?, ?) LIMIT 1",
                 (turn_id, DELIVERY_PENDING, DELIVERY_DELIVERED),
+            ).fetchone()
+        return row is not None
+
+    def bot_has_inflight_reply(self, bot_id: str) -> bool:
+        """这只 Bot 在**任一条聊天流**里是否正处于回复在途。
+
+        ★ 2026-12-15 需求文档 3.5：回复中的 Bot 不得切换「正常 / 傀儡」身份。
+        判定 = 有派给她的未终态投递（群聊/私聊回复）或她有待生成/生成中的「替我想」任务。
+        """
+        bid = str(bot_id or "").strip()
+        if not bid:
+            return False
+        with self.read() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM delivery WHERE target_bot_id = ? AND state IN (?, ?) LIMIT 1",
+                (bid, DELIVERY_PENDING, DELIVERY_DELIVERED),
+            ).fetchone()
+            if row is not None:
+                return True
+            row = conn.execute(
+                "SELECT 1 FROM puppet_think_task WHERE bot_id = ?"
+                " AND status IN ('pending', 'running') LIMIT 1",
+                (bid,),
             ).fetchone()
         return row is not None
 
