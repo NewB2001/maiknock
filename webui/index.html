@@ -3295,6 +3295,8 @@
 <!-- 按 Bot 清理数据：预检报告 / 执行报告（2026-11-30） -->
 <div class="confirm-overlay" id="cleanup-overlay" hidden>
   <div class="confirm-card cleanup-card" role="alertdialog" aria-modal="true">
+    <!-- 2026-12-15：入群禁用黄字提示（口径同同步面板，只看「当前是否在群」） -->
+    <div class="cf-title bot-edit-lock-hint" id="cleanup-lock-hint" hidden>退出群聊-房间才可重置数据</div>
     <div class="cf-title" id="cleanup-title">清理数据</div>
     <div class="cf-detail" id="cleanup-detail"></div>
     <pre class="cleanup-body" id="cleanup-body"></pre>
@@ -6972,7 +6974,7 @@
                          String((memberById(state.privateSpeaker) || {}).bot_id || ""))
                .image_on)
           : false,
-        // 生成完成后上传成附件挂到私聊待发框，随「发送消息」一起发。
+        // 图生成回来后上传成附件挂到私聊待发框，随「发送消息」一起发。
         onImage: function (b64) {
           if (!privateMode) { return Promise.resolve(); }
           return attachGeneratedImage(b64);
@@ -7647,6 +7649,7 @@
 
   function cloneSegment(segment) {
     return {
+      segment_id: segment.segment_id || "",
       seq: segment.seq,
       kind: segment.kind || "normal",
       voided: !!segment.voided,
@@ -10058,6 +10061,18 @@
     return false;
   }
 
+  // 等待收尾专用：语音气泡含文字，不能误当成「文字回复还没来」；
+  // 只有纯图片气泡才计作 image reply，而不是任意媒体气泡。
+  function isImageOnlyMessage(m) {
+    if (!m || (!m.emoji_data && !m.emoji_ref && !m.emoji_chunks)) { return false; }
+    var body = stripImageCaption(m.content);
+    return !body || /^（图\d+）$/.test(body);
+  }
+
+  function isMediaFailureMessage(m) {
+    return !!(m && /(?:图片|语音)生成失败，已终止本次回复/.test(String(m.content || "")));
+  }
+
   // ★ 2026-12-09：开启「图片」时 Bot 的回复是**异步两条**——先发「文字气泡」，
   //   再发「图片气泡」。收尾判据只认文字气泡的话，「等待中」会在图片还在
   //   路上时就解除禁用（用户实机反馈）⇒ 这里把「要不要等图片」算清楚。
@@ -11184,12 +11199,14 @@
         return s.voided ? false : (plan.segment_id ? s.segment_id === plan.segment_id : true);
       });
       var replied = {};
+      var repliedText = {};
       var repliedMedia = {};
       mine.forEach(function (s) {
         (s.messages || []).forEach(function (m) {
           if (m.kind === "reply") {
-            replied[m.speaker_member_id] = true;
-            if (isMediaOnlyMessage(m)) { repliedMedia[m.speaker_member_id] = true; }
+            var _mediaFailed = isMediaFailureMessage(m);
+            if (!isImageOnlyMessage(m)) { replied[m.speaker_member_id] = true; }
+            if (isImageOnlyMessage(m) || _mediaFailed) { repliedMedia[m.speaker_member_id] = true; }
           }
         });
       });
@@ -11204,6 +11221,10 @@
       if (allReplied) { break; }
       // 都已开口、只差图片 ⇒ 继续等（但有上限：生图失败不能死等）
       if (expected.length && expected.every(function (id) { return replied[id]; })) {
+        var _allImages = expected.every(function (id) {
+          return !groupWantImageSnapshot(state.turn, targetRoom, id) || repliedMedia[id];
+        });
+        if (_allImages) { break; }
         if (!_imgWaitSince) { _imgWaitSince = Date.now(); }
         if (Date.now() - _imgWaitSince >= IMAGE_REPLY_GRACE_MS) { break; }
       }
@@ -11275,8 +11296,8 @@
       mine.forEach(function (s) {
         (s.messages || []).forEach(function (m) {
           if (m.kind === "reply") {
-            replied[m.speaker_member_id] = true;
-            if (isMediaOnlyMessage(m)) { repliedMedia[m.speaker_member_id] = true; }
+            if (!isImageOnlyMessage(m)) { replied[m.speaker_member_id] = true; }
+            if (isImageOnlyMessage(m)) { repliedMedia[m.speaker_member_id] = true; }
           }
         });
       });
@@ -11291,6 +11312,10 @@
       if (allReplied) { break; }
       // 都已开口、只差图片 ⇒ 继续等（但有上限：生图失败不能死等）
       if (expected.length && expected.every(function (id) { return replied[id]; })) {
+        var _allImages = expected.every(function (id) {
+          return !groupWantImageSnapshot(state.turn, targetRoom, id) || repliedMedia[id];
+        });
+        if (_allImages) { break; }
         if (!_imgWaitSince) { _imgWaitSince = Date.now(); }
         if (Date.now() - _imgWaitSince >= IMAGE_REPLY_GRACE_MS) { break; }
       }
@@ -12196,6 +12221,7 @@
       started_at: Date.now(),
       index: 0,
       real: true,
+      segment_id: String(plan.segment_id || ""),
       // ★ 2026-12-10：起轮快照「这轮要不要等图片」⇒ 切窗口/偏好刷新不改判
       want_image: privateWantImage(peerId, myRoleId)
     };
@@ -12207,33 +12233,41 @@
     //    宿主回复链路（planner+回复器）实测 60~120 秒很常见，160s 封顶会让
     //    迟到的回复不再自动出现。回显延迟 = 采集器(≤2s) + 本轮询(≤2s) ≈ 4 秒内。
     var deadline = Date.now() + 300000 / Math.max(state.speed || 1, 0.1);
-    var _imgWaitSince = 0;   // 2026-12-09：等「图片气泡」的起算时刻
+    var _imgWaitSince = 0;
     while (token === ps.token && Date.now() < deadline) {
       state.privateTimeline = {};          // 清缓存 ⇒ 下次 segmentsOf 重建
       await loadPrivateThreads();
       // 2026-12-06：读**发起时那一对**的线程（不是「当前选择」的那一对）⇒
       //   用户切走期间也不会把别人的旧回复当成这一轮的回复。
       var segs = privateSegmentsOf(peerId, myRoleId);
-      var last = segs.length ? segs[segs.length - 1] : null;
+      // 只验本次提交打开的幕；旧幕已经有文字/图片，不能被当成本次回复。
+      var targetSegmentId = String((ps.turn || {}).segment_id || "");
+      var last = targetSegmentId
+        ? (segs.find(function (s) { return s.segment_id === targetSegmentId; }) || null)
+        : (segs.length ? segs[segs.length - 1] : null);
       // ⚠️ 只把「真正的角色台词」当回复：排除 F2 种子消息（插件投的中性占位，
       //    collector 通常已跳过它，这里再兜一道，避免它提前收尾）。
       // ⚠️ 裸图也算「说完」（2026-12-01 用户拍板）：收尾判定只认「有没有 reply」，
       //    不再藏任何「多等一会儿」的被动机制；迟到的文字说明由 8 秒兜底刷新补上。
       var hasRealReply = !!(last && (last.messages || []).some(function (m) {
-        return m.kind === "reply" && m.content !== "（剧情时间已更新）";
+        return m.kind === "reply" && !isImageOnlyMessage(m)
+          && m.content !== "（剧情时间已更新）";
       }));
-      // ★ 2026-12-09：图片开着 ⇒ Bot 的回复是**异步两条**（文字气泡 + 图片气泡）
-      //   ⇒ 只认文字气泡会在图片还在路上时就收尾、过早解除「等待中」的禁用。
+      var hasImageReply = !!(last && (last.messages || []).some(function (m) {
+        if (m.kind !== "reply") { return false; }
+        if (isImageOnlyMessage(m)) { return true; }
+        if (!m.emoji_data && !m.emoji_ref && !m.emoji_chunks) { return false; }
+        return stripImageCaption(m.content) !== String(m.content || "").trim();
+      }));
+      var hasMediaFailure = !!(last && (last.messages || []).some(function (m) {
+        return m.kind === "reply" && isMediaFailureMessage(m);
+      }));
       if (hasRealReply) {
-        // ★ 2026-12-10：读起轮快照，不再每轮现场翻全局开关（切窗口不失真）。
-        //   恢复出来的旧轮没有快照 ⇒ 保守当「要等图片」，绝不提前解锁。
         var wantImage = ps.turn && ps.turn.want_image !== undefined
           ? !!ps.turn.want_image : true;
-        var hasImageReply = !!(last && (last.messages || []).some(function (m) {
-          return m.kind === "reply" && isMediaOnlyMessage(m);
-        }));
-        if (!wantImage || hasImageReply) { break; }
-        // 图片还没来 ⇒ 继续等（但有上限：生图失败不能死等）
+        // 回复链收口的必要条件：文字/语音回复已出现；若本轮起轮时开图，
+        // 还需纯图片气泡已入账。图片先到只记录，不结束等待。
+        if (!wantImage || hasImageReply || hasMediaFailure) { break; }
         if (!_imgWaitSince) { _imgWaitSince = Date.now(); }
         if (Date.now() - _imgWaitSince >= IMAGE_REPLY_GRACE_MS) { break; }
       }
@@ -12843,14 +12877,21 @@
     if (st) { st.hidden = true; st.textContent = ""; }
     // 2026-12-08：内容已搬进详情弹窗的「重置插件数据」页；取消按钮已删
     showRoleDetailTab("reset");
+    // 2026-12-15：预检返回后按钮才出现 ⇒ 这里再刷一次入群禁用态
+    updateCleanupLock();
     var detail = $("role-detail-overlay");
     if (detail) { detail.hidden = false; }
-    var focusTarget = onOk ? $("cleanup-ok") : null;
+    var focusTarget = onOk && !isCleanupLocked() ? $("cleanup-ok") : null;
     if (focusTarget && !focusTarget.hidden) { focusTarget.focus(); }
   }
 
   function initCleanup() {
     $("cleanup-ok").onclick = function () {
+      // 2026-12-15：入群态硬拦截（即使按钮被别处误启用也不放行）
+      if (isCleanupLocked()) {
+        showError("该 Bot 已加入群聊，退出群聊-房间后才可重置插件数据");
+        return;
+      }
       var action = cleanupAction;
       cleanupAction = null;
       if (action) { action(); }
@@ -13114,6 +13155,26 @@
   var roleDetailMemberId = "";
   var roleDetailDisplayName = "";
 
+  // 2026-12-15：重置面板入群禁用（口径只按「当前是否在群」peerInGroup，
+  //   不含「回复中」—— 用户拍板与同步面板区分）。
+  function isCleanupLocked() {
+    return !!roleDetailMemberId && peerInGroup(roleDetailMemberId);
+  }
+  function updateCleanupLock() {
+    var inGroup = isCleanupLocked();
+    var pane = $("role-detail-reset-pane");
+    if (pane) { pane.classList.toggle("is-locked", inGroup); }
+    var hint = $("cleanup-lock-hint");
+    if (hint) { hint.hidden = !inGroup; }
+    var ok = $("cleanup-ok");
+    if (ok) {
+      ok.dataset.resetLocked = inGroup ? "1" : "0";
+      // 只在预检已给出可执行按钮（未 hidden）时才压禁用，避免影响加载态
+      if (inGroup) { ok.disabled = true; }
+      else if (ok.hidden === false) { ok.disabled = false; }
+    }
+  }
+
   function showRoleDetailTab(which) {
     which = which || "sync";
     var sync = which === "sync";
@@ -13125,6 +13186,7 @@
     Array.prototype.forEach.call($("role-detail-tabs").querySelectorAll(".viewtab"), function (t) {
       t.classList.toggle("is-active", t.getAttribute("data-tab") === which);
     });
+    if (reset) { updateCleanupLock(); }
   }
 
   function loadRoleDetailTab(which) {

@@ -150,6 +150,52 @@ def is_self_message(message: Dict[str, Any]) -> bool:
     return _user_id(message) == "self" or _account_id(message) == "self"
 
 
+def message_list_has_self_reply(messages: Any) -> bool:
+    """最近消息中的最新消息是 Bot 已发送的消息吗？用于完成待发送阶段。"""
+    if not isinstance(messages, list):
+        return False
+    rows = [
+        row for row in messages
+        if isinstance(row, dict) and not row.get("is_notify") and _timestamp(row) > 0.0
+    ]
+    if not rows:
+        return False
+    return is_self_message(max(rows, key=_timestamp))
+
+
+def planner_output_is_active(output_items: Any) -> bool:
+    """Planner 已给出待执行工具或发言正文了吗？直到回复实际入账前都算在途。"""
+    if not isinstance(output_items, list):
+        return False
+    for item in output_items:
+        if not isinstance(item, dict):
+            continue
+        item_type = str(item.get("item_type") or "")
+        if item_type == "AssistantMessageItem":
+            parts = item.get("parts")
+            return isinstance(parts, list) and any(
+                isinstance(part, dict) and str(part.get("text") or "").strip()
+                for part in parts
+            )
+        if item_type != "FunctionCallItem":
+            continue
+        call = item.get("tool_call")
+        name = str(call.get("func_name") or "").strip().lower() if isinstance(call, dict) else ""
+        if name and name not in {"wait", "schedule"}:
+            return True
+    return False
+
+
+def tool_call_is_active(since: float, now: float, timeout: float = PLANNING_TIMEOUT_SECONDS) -> bool:
+    """工具调用在既有 planning timeout 窗口内仍未收到后续 planner 响应。"""
+    try:
+        started = float(since or 0.0)
+        current = float(now or 0.0)
+        return started > 0.0 and current >= started and (current - started) < float(timeout)
+    except (TypeError, ValueError):
+        return False
+
+
 def is_thinking(
     planning_started: float,
     planning_returned: float,
@@ -158,6 +204,7 @@ def is_thinking(
     *,
     grace: float = PLANNING_GRACE_SECONDS,
     timeout: float = PLANNING_TIMEOUT_SECONDS,
+    active_tool: bool = False,
 ) -> bool:
     """她是不是**正在处理**这条消息（含「还没进入规划」那段）。
 
@@ -184,6 +231,8 @@ def is_thinking(
       上限 ``timeout``（240 秒）：超了就当这轮挂了，兜底照旧能救。
     - **她已经处理完**（``returned >= msg_ts``）⇒ 刚回来 30 秒内算收尾中
       （``grace``），超过就不再算在处理 ⇒ 兜底照旧该催（模型选 ``wait{}`` 的老缺口）。
+    - **Bot 可见回复入库**（``active_tool`` 阶段且最近消息尾部变成 self）
+      ⇒ 本轮已产生一次可见输出；兜底不再对同一条用户消息重复触发。
     - **完全没有信息**（``started`` 与 ``returned`` 都是 0：消息进来时插件还没起来）
       ⇒ 老行为：不在处理中（照催）。
 
@@ -199,11 +248,17 @@ def is_thinking(
     if msg_ts <= 0.0:
         return False
 
-    # ① 规划在飞（必须是**这条消息之后**开始的那次规划）
+    # ① 工具调用已从 planner 输出，但下一次 planner 响应尚未到达。
+    #    工具可能长耗时（如 draw_picture）；planner.after_response 只表示模型交出
+    #    了工具调用，并不表示整次处理结束。不能因此发 proactive 造成第二次回复。
+    if active_tool:
+        return tool_call_is_active(started or msg_ts, now_f, timeout)
+
+    # ② 规划在飞（必须是**这条消息之后**开始的那次规划）
     if started >= msg_ts and returned < started:
         return (now_f - started) < float(timeout)
 
-    # ② 这条消息进来之后，规划还没回来（returned 是**上一轮**的返回值）
+    # ③ 这条消息进来之后，规划还没回来（returned 是**上一轮**的返回值）
     #    ⇒ 她还在处理这条消息（含宿主的上下文准备期）
     if 0.0 < returned < msg_ts:
         base = max(started, msg_ts)
@@ -226,6 +281,7 @@ def pick_unanswered_ex(
     planning_started: float = 0.0,
     planning_returned: float = 0.0,
     chase_bot_sender: bool = False,
+    active_tool: bool = False,
 ) -> Tuple[Optional[Dict[str, Any]], str]:
     """同 :func:`pick_unanswered`，但额外返回**没挑中的原因**。
 
@@ -277,7 +333,7 @@ def pick_unanswered_ex(
         return None, REASON_TOO_OLD
     if age < min_age:
         return None, REASON_TOO_NEW
-    if is_thinking(planning_started, planning_returned, stamp, now):
+    if is_thinking(planning_started, planning_returned, stamp, now, active_tool=active_tool):
         _log.debug(
             "[聊天室][未应答] 她正在处理这条消息 ⇒ 先不催（msg=%s）",
             str(last.get("message_id") or "")[:16],
@@ -295,6 +351,7 @@ def pick_unanswered(
     planning_started: float = 0.0,
     planning_returned: float = 0.0,
     chase_bot_sender: bool = False,
+    active_tool: bool = False,
 ) -> Optional[Dict[str, Any]]:
     """从最近消息里挑出「对方最后一条、且还没被回应」的那条。
 
@@ -317,7 +374,7 @@ def pick_unanswered(
         messages, now,
         min_age=min_age, max_age=max_age,
         planning_started=planning_started, planning_returned=planning_returned,
-        chase_bot_sender=chase_bot_sender,
+        chase_bot_sender=chase_bot_sender, active_tool=active_tool,
     )
     return pending
 
@@ -372,6 +429,7 @@ async def guard_once(
     planning_started: float = 0.0,
     planning_returned: float = 0.0,
     chase_bot_sender: bool = False,
+    active_tool: bool = False,
 ) -> Optional[Dict[str, Any]]:
     """巡一条私聊流。返回**新的**触发记录；没触发就原样把 ``record`` 带回来。
 
@@ -407,11 +465,16 @@ async def guard_once(
     else:
         messages = None
 
+    if active_tool and message_list_has_self_reply(messages):
+        # Planner 已输出正文/工具后，Bot 的实际消息已进最近消息；原回复轮次已产生
+        # 可见输出。若下一步仍需要 proactive（例如只发了图片），由上层业务判据决定，
+        # 兜底不应再把同一条用户消息当作完全未回应而重复派发。
+        active_tool = False
     pending, reason = pick_unanswered_ex(
         messages, now,
         min_age=min_age, max_age=max_age,
         planning_started=planning_started, planning_returned=planning_returned,
-        chase_bot_sender=chase_bot_sender,
+        chase_bot_sender=chase_bot_sender, active_tool=active_tool,
     )
     if pending is None:
         # ★ 2026-12-09 23:31 回归修复：只有「她已经回应 / 没得追 / 旧账」才作废

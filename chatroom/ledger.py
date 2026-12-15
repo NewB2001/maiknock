@@ -499,6 +499,38 @@ SCHEMA: Tuple[str, ...] = (
         updated_at      REAL NOT NULL DEFAULT 0
     )
     """,
+    # ── 跨 Bot 媒体生成闸门（2026-12-15）：多个 Bot 共用一个 API Key 时排队 ──
+    # 背景：RunningHub / TTS 等按「账号」限并发（不充会员只有 1 个并发），
+    #   群聊并行接话时几只 Bot 会同时生图/合成语音 ⇒ 只有一个成功、其余报错。
+    # 设计：共享账本里放「闸门」= 有限个 holder 槽 + FIFO 等待队列 + 租约。
+    #   - holder 行 = 当前占着槽位的任务（lease_until 到期自动回收，防进程崩溃卡死）；
+    #   - wait 行   = 排队中的任务（wait_id 自增 = 先来先得）；
+    #   - 槽位数 limit 由调用方传（默认 image/voice 各 1，可配置）。
+    #   - 只在 acquire/renew/release 的短事务里碰表，不包任何网络 IO。
+    """
+    CREATE TABLE IF NOT EXISTS media_gate_holder (
+        gate        TEXT NOT NULL,               -- image | voice
+        holder_id   TEXT NOT NULL,               -- 每次获取唯一（bot+随机）
+        bot_id      TEXT NOT NULL DEFAULT '',
+        label       TEXT NOT NULL DEFAULT '',
+        acquired_at REAL NOT NULL DEFAULT 0,
+        lease_until REAL NOT NULL DEFAULT 0,
+        PRIMARY KEY (gate, holder_id)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS media_gate_wait (
+        wait_id     INTEGER PRIMARY KEY AUTOINCREMENT,
+        gate        TEXT NOT NULL,
+        holder_id   TEXT NOT NULL UNIQUE,
+        bot_id      TEXT NOT NULL DEFAULT '',
+        label       TEXT NOT NULL DEFAULT '',
+        enqueued_at REAL NOT NULL DEFAULT 0,
+        lease_until REAL NOT NULL DEFAULT 0
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_media_gate_holder_gate ON media_gate_holder(gate, lease_until)",
+    "CREATE INDEX IF NOT EXISTS idx_media_gate_wait_gate ON media_gate_wait(gate, wait_id)",
 )
 
 #: 需要在**已存在的表**上补的列（`CREATE TABLE IF NOT EXISTS` 不会加列）。
@@ -4047,6 +4079,183 @@ class ChatroomLedger:
         with self.read() as conn:
             rows = conn.execute("SELECT * FROM bot_status ORDER BY bot_id").fetchall()
         return [_status_row_to_dict(row) for row in rows]
+
+    # ── 跨 Bot 媒体生成闸门（2026-12-15）────────────────────────────────
+    # 语义 = 有限并发槽（默认 image/voice 各 1） + FIFO 排队 + 租约续期。
+    # 所有操作都在账本的专属单线程里跑（ledger.run），事务只有几条 SQL，很短。
+
+    def media_gate_try_acquire(
+        self,
+        gate: str,
+        holder_id: str,
+        bot_id: str = "",
+        label: str = "",
+        limit: int = 1,
+        lease_seconds: float = 90.0,
+        now: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """尝试取得闸门槽位（**原子**）：排队 → 有空槽且轮到我 ⇒ 升级为持有者。
+
+        返回::
+
+            {"acquired": True, "holders": n}
+            {"acquired": False, "holders": n, "ahead": m, "limit": k}
+
+        - 已是持有者 ⇒ 续租并返回 acquired（幂等）；
+        - 每次都续一下自己在队列里的租约（等待期间不太可能被当过期清掉）；
+        - 过期的 holder / wait 行先清掉（进程崩溃、被杀后最多等一个租约周期）；
+        - ``readonly``（mock 演示）⇒ 直接放行，不写库。
+        """
+        gate_s = str(gate or "").strip()
+        hid = str(holder_id or "").strip()
+        if not gate_s or not hid:
+            return {"acquired": False, "error": "缺 gate 或 holder_id"}
+        if self._readonly:
+            return {"acquired": True, "holders": 0, "readonly": True}
+        limit_i = _clamp_int(limit, 1, 64, 1)
+        lease = max(5.0, float(lease_seconds or 90.0))
+        now_t = float(now if now is not None else time.time())
+        label_s = str(label or "")[:120]
+        bot_s = str(bot_id or "")
+        with self.write() as conn:
+            conn.execute(
+                "DELETE FROM media_gate_holder WHERE gate = ? AND lease_until < ?",
+                (gate_s, now_t),
+            )
+            conn.execute(
+                "DELETE FROM media_gate_wait WHERE gate = ? AND lease_until < ?",
+                (gate_s, now_t),
+            )
+            held = conn.execute(
+                "SELECT 1 FROM media_gate_holder WHERE gate = ? AND holder_id = ?",
+                (gate_s, hid),
+            ).fetchone()
+            if held:
+                conn.execute(
+                    "UPDATE media_gate_holder SET lease_until = ?"
+                    " WHERE gate = ? AND holder_id = ?",
+                    (now_t + lease, gate_s, hid),
+                )
+                holders = int(conn.execute(
+                    "SELECT COUNT(*) FROM media_gate_holder WHERE gate = ? AND lease_until >= ?",
+                    (gate_s, now_t),
+                ).fetchone()[0])
+                return {"acquired": True, "holders": holders}
+            wrow = conn.execute(
+                "SELECT wait_id FROM media_gate_wait WHERE gate = ? AND holder_id = ?",
+                (gate_s, hid),
+            ).fetchone()
+            if wrow:
+                wait_id = int(wrow["wait_id"])
+                conn.execute(
+                    "UPDATE media_gate_wait SET lease_until = ? WHERE wait_id = ?",
+                    (now_t + lease, wait_id),
+                )
+            else:
+                cur = conn.execute(
+                    "INSERT INTO media_gate_wait"
+                    "(gate, holder_id, bot_id, label, enqueued_at, lease_until)"
+                    " VALUES(?,?,?,?,?,?)",
+                    (gate_s, hid, bot_s, label_s, now_t, now_t + lease),
+                )
+                wait_id = int(cur.lastrowid)
+            holders = int(conn.execute(
+                "SELECT COUNT(*) FROM media_gate_holder WHERE gate = ? AND lease_until >= ?",
+                (gate_s, now_t),
+            ).fetchone()[0])
+            head = conn.execute(
+                "SELECT wait_id FROM media_gate_wait WHERE gate = ? ORDER BY wait_id ASC LIMIT 1",
+                (gate_s,),
+            ).fetchone()
+            ahead = int(conn.execute(
+                "SELECT COUNT(*) FROM media_gate_wait WHERE gate = ? AND wait_id < ?",
+                (gate_s, wait_id),
+            ).fetchone()[0])
+            if holders < limit_i and head is not None and int(head["wait_id"]) == wait_id:
+                conn.execute("DELETE FROM media_gate_wait WHERE wait_id = ?", (wait_id,))
+                conn.execute(
+                    "INSERT INTO media_gate_holder"
+                    "(gate, holder_id, bot_id, label, acquired_at, lease_until)"
+                    " VALUES(?,?,?,?,?,?)",
+                    (gate_s, hid, bot_s, label_s, now_t, now_t + lease),
+                )
+                return {"acquired": True, "holders": holders + 1}
+            return {"acquired": False, "holders": holders, "ahead": ahead, "limit": limit_i}
+
+    def media_gate_renew(
+        self,
+        gate: str,
+        holder_id: str,
+        lease_seconds: float = 90.0,
+        now: Optional[float] = None,
+    ) -> bool:
+        """持有者续租。返回 False = 槽位已不在（租约过期被回收/被释放）。"""
+        gate_s = str(gate or "").strip()
+        hid = str(holder_id or "").strip()
+        if not gate_s or not hid:
+            return False
+        if self._readonly:
+            return True
+        lease = max(5.0, float(lease_seconds or 90.0))
+        now_t = float(now if now is not None else time.time())
+        with self.write() as conn:
+            cur = conn.execute(
+                "UPDATE media_gate_holder SET lease_until = ?"
+                " WHERE gate = ? AND holder_id = ?",
+                (now_t + lease, gate_s, hid),
+            )
+            return bool(cur.rowcount)
+
+    def media_gate_release(self, gate: str, holder_id: str) -> bool:
+        """释放槽位（持有者离开）并清掉自己的排队行（等待者放弃时也可调）。"""
+        gate_s = str(gate or "").strip()
+        hid = str(holder_id or "").strip()
+        if not gate_s or not hid:
+            return False
+        if self._readonly:
+            return True
+        with self.write() as conn:
+            c1 = conn.execute(
+                "DELETE FROM media_gate_holder WHERE gate = ? AND holder_id = ?",
+                (gate_s, hid),
+            )
+            conn.execute(
+                "DELETE FROM media_gate_wait WHERE gate = ? AND holder_id = ?",
+                (gate_s, hid),
+            )
+            return bool(c1.rowcount)
+
+    def media_gate_abandon_wait(self, gate: str, holder_id: str) -> bool:
+        """等待者退出队列（超时/被取消）—— 不碰 holder 表（还没拿到槽）。"""
+        gate_s = str(gate or "").strip()
+        hid = str(holder_id or "").strip()
+        if not gate_s or not hid or self._readonly:
+            return False
+        with self.write() as conn:
+            cur = conn.execute(
+                "DELETE FROM media_gate_wait WHERE gate = ? AND holder_id = ?",
+                (gate_s, hid),
+            )
+            return bool(cur.rowcount)
+
+    def media_gate_state(self, gate: str, now: Optional[float] = None) -> Dict[str, Any]:
+        """调试/单测用：看一眼当前持有者与等待队列。"""
+        gate_s = str(gate or "").strip()
+        now_t = float(now if now is not None else time.time())
+        with self.read() as conn:
+            holders = conn.execute(
+                "SELECT * FROM media_gate_holder WHERE gate = ? AND lease_until >= ? ORDER BY acquired_at",
+                (gate_s, now_t),
+            ).fetchall()
+            waiters = conn.execute(
+                "SELECT * FROM media_gate_wait WHERE gate = ? AND lease_until >= ? ORDER BY wait_id",
+                (gate_s, now_t),
+            ).fetchall()
+        return {
+            "gate": gate_s,
+            "holders": [dict(r) for r in holders],
+            "waiters": [dict(r) for r in waiters],
+        }
 
 
 def _status_row_to_dict(row: Any) -> Dict[str, Any]:

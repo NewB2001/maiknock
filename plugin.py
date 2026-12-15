@@ -1235,6 +1235,25 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             return                      # 首次 bootstrap：调用方会自己走 gateway bootstrap
         if source == "real":
             await self._chatroom_gateway_bootstrap(cfg)
+            # ★ 2026-12-15：热切到 real 时补回 service 内存态与相通组轮询。
+            #   上面刚把 self._chatroom 置 None；原路径只起网关/投递/回读 ⇒
+            #   self._chatroom 一直是 None ⇒ 媒体开关缓存（_chatroom_refresh_media_cache）
+            #   每次都直接 return ⇒ Hook 查开关永远「缓存未命中」（群聊语音/图片不生效），
+            #   其它依赖 svc 内存态（我的角色私聊 session 集合等）也一起丢。
+            try:
+                svc = self._svc()
+                if svc is not None:
+                    await svc.restore_state()
+                    await svc.sync_sharing_group()
+                    self._chatroom_sg_sig = await self._chatroom_sg_members_signature()
+                    if self._chatroom_sg_poll_task is None:
+                        self._chatroom_sg_poll_task = asyncio.create_task(
+                            self._chatroom_sg_poll_loop()
+                        )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[MaiKnock][聊天室] 切 real 后恢复服务/相通组失败：%r", exc)
             logger.info("[MaiKnock][聊天室] 切 real：运行时已启动，等待网关心跳恢复")
 
     async def _chatroom_bootstrap(self) -> None:
@@ -1725,20 +1744,43 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             self._chatroom_planning = table
         rec = table.get(sid)
         if not isinstance(rec, dict):
-            rec = {"started": 0.0, "returned": 0.0, "planner_seen": False}
+            rec = {
+                "started": 0.0, "returned": 0.0, "planner_seen": False,
+                "active_tool": False, "active_tool_at": 0.0,
+            }
             table[sid] = rec
         now = time.time()
         if returned:
             rec["returned"] = now
+            rec["active_tool"] = False
+            rec["active_tool_at"] = 0.0
         else:
-            # 新一轮规划开始 ⇒ 上一次「已返回」作废（否则会以为规划还挂着）
+            # 新一轮规划开始 ⇒ 上一次「已返回」作废（否则会以为规划还挂着）。
+            # 新消息入站和工具回包后的 planner 都开启新处理阶段，因此一并清旧输出标记。
             rec["started"] = now
             rec["returned"] = 0.0
+            rec["active_tool"] = False
+            rec["active_tool_at"] = 0.0
         # ★ 2026-12-13：区分「入站记的假在途」和「planner 真启动过」。抹除/时光机
         #   命令会吞掉宿主调度 ⇒ planner 从不为那条消息启动 ⇒ 入站的 started 是
         #   假的，兜底却被 240 秒 thinking 窗口拖住（连续抹除+重放表现为没反应）。
         if from_planner:
             rec["planner_seen"] = True
+
+    def _chatroom_active_tool(self, session_id: str, now: Optional[float] = None) -> bool:
+        """本轮是否已有 planner 输出、且尚未入账可见回复。"""
+        table = getattr(self, "_chatroom_planning", None)
+        if not isinstance(table, dict):
+            return False
+        rec = table.get(str(session_id or ""))
+        if not isinstance(rec, dict) or not rec.get("active_tool"):
+            return False
+        try:
+            since = float(rec.get("active_tool_at") or 0.0)
+            current = float(now if now is not None else time.time())
+            return mk_chatroom.privateguard.tool_call_is_active(since, current)
+        except (TypeError, ValueError, AttributeError):
+            return False
 
     def _chatroom_planner_seen(self, session_id: str) -> bool:
         """这条流本次「在途」期间 planner 是否真的启动过（见 _chatroom_note_planning）。"""
@@ -1823,11 +1865,13 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                     # ★ 2026-12-12 傀儡 Bot：傀儡那条流里，对方是**用户替她开口**的
                     #   傀儡 ⇒ 对方该回话 ⇒ 兜底要追（别被「Bot↔Bot 不催」那条规则挡掉）。
                     _chase_bot = sid in (getattr(self, "_chatroom_puppet_private_session_ids", None) or set())
+                    _active_tool = self._chatroom_active_tool(sid, now)
                     new_record = await guard.guard_once(
                         _fetch, _trigger, sid, records.get(sid), now,
                         planning_started=planning_started,
                         planning_returned=planning_returned,
                         chase_bot_sender=_chase_bot,
+                        active_tool=_active_tool,
                     )
                 except asyncio.CancelledError:
                     return
@@ -5048,8 +5092,25 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         （见 ``chatroom/privateguard.py`` 的 ``is_thinking``）。
         """
         session_id = str(kwargs.get("session_id") or "")
+        output_items = kwargs.get("output_items")
+        has_active_output = mk_chatroom is not None and mk_chatroom.privateguard.planner_output_is_active(output_items)
         if session_id:
-            self._chatroom_note_planning(session_id, returned=True)
+            if has_active_output:
+                table = getattr(self, "_chatroom_planning", None)
+                rec = table.get(session_id) if isinstance(table, dict) else None
+                if not isinstance(rec, dict):
+                    self._chatroom_note_planning(session_id)
+                    table = getattr(self, "_chatroom_planning", None)
+                    rec = table.get(session_id) if isinstance(table, dict) else None
+                if isinstance(rec, dict):
+                    rec["active_tool"] = True
+                    rec["active_tool_at"] = float(rec.get("started") or time.time())
+                logger.debug(
+                    "[MaiKnock][未应答] planner 已输出工具调用或正文，等待工具结束/回复入账（session=%s）",
+                    session_id[:12],
+                )
+            else:
+                self._chatroom_note_planning(session_id, returned=True)
         return {"action": "continue"}
 
     @HookHandler(
@@ -5861,6 +5922,60 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         item = cache.get(f"{session_id}::{bot_id}")
         return dict(item) if isinstance(item, dict) else {}
 
+    # ── 跨 Bot 媒体生成闸门（2026-12-15）────────────────────────────────
+    #    多 Bot 共用一个下游 API Key（RunningHub / TTS）⇒ 同时生图/语音会撞
+    #    账号级并发上限（如 RunningHub 421/1520）。用共享账本做跨进程排队闸门。
+
+    def _chatroom_media_gate_mgr(self):
+        """拿本进程的 MediaGate 管理器（惰性建；账本/子包没就绪返回 None）。"""
+        if mk_chatroom is None:
+            return None
+        ledger = getattr(self, "_chatroom_ledger", None)
+        if ledger is None:
+            return None
+        mgr = getattr(self, "_chatroom_media_gate_manager", None)
+        if mgr is None or getattr(mgr, "ledger", None) is not ledger:
+            gate_mod = getattr(mk_chatroom, "media_gate", None)
+            if gate_mod is None:
+                return None
+            mgr = gate_mod.MediaGate(
+                ledger,
+                bot_id=str(getattr(self, "_chatroom_bot_id", "") or ""),
+                log=logger,
+            )
+            self._chatroom_media_gate_manager = mgr
+        return mgr
+
+    def _chatroom_media_gate_settings(self, gate: str) -> Tuple[int, float]:
+        """(并发槽数, 最长等待秒数)。配置键（[chatroom]，都可省略）：
+
+        - ``media_gate_image_limit`` / ``media_gate_voice_limit``（默认 1）
+        - ``media_gate_image_wait_seconds``（默认 300）/ ``media_gate_voice_wait_seconds``（默认 90）
+        """
+        cfg = getattr(self, "_chatroom_cfg_cache", None) or {}
+        gate_mod = getattr(mk_chatroom, "media_gate", None) if mk_chatroom is not None else None
+        if str(gate or "") == "voice":
+            default_wait = float(getattr(gate_mod, "DEFAULT_WAIT_VOICE", 90.0))
+            limit_key, wait_key = "media_gate_voice_limit", "media_gate_voice_wait_seconds"
+        else:
+            default_wait = float(getattr(gate_mod, "DEFAULT_WAIT_IMAGE", 300.0))
+            limit_key, wait_key = "media_gate_image_limit", "media_gate_image_wait_seconds"
+        raw_limit = cfg.get(limit_key, 1)
+        try:
+            limit = int(raw_limit)
+        except (TypeError, ValueError):
+            limit = 1
+        limit = max(1, min(8, limit))
+        raw_wait = cfg.get(wait_key, default_wait)
+        try:
+            wait = float(raw_wait)
+        except (TypeError, ValueError):
+            wait = default_wait
+        if wait != wait or wait <= 0:
+            wait = default_wait
+        wait = max(1.0, min(600.0, wait))
+        return limit, wait
+
     def _chatroom_scene_id(self, session_id: str) -> str:
         """这条聊天流**当前这一幕**的 id（读不到 ⇒ 空串）。
 
@@ -5971,13 +6086,41 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         return False
 
     async def _chatroom_refresh_media_cache(self) -> None:
-        """刷新「session × Bot → 媒体开关」缓存（Hook 里不能读账本）。"""
-        svc = getattr(self, "_chatroom", None)
+        """刷新「session × Bot → 媒体开关」缓存（Hook 里不能读账本）。
+
+        ⚠️ 2026-12-15 实机（群聊「语音」开了却不发语音）：Bot 进程里 Hook 查到
+        「缓存=未命中」。两处会让这张缓存**漏掉群聊目标**：
+          ① ``self._chatroom`` 还是 None（走配置热切账本的运行时分支持支路时
+             service 不会被重建）⇒ 原来直接 return，缓存永远是空 {};
+          ② service 内存态 ``_rooms`` 滞后于账本（别的进程刚建的房间）⇒
+             目标清单里没有该群。
+        ⇒ 现在：service 没建就按需建（``_svc()``），没恢复过内存态就恢复一次；
+          房间清单用**账本实时读的**传给 ``shell_media_pref_targets(rooms=…)``。
+        """
         ledger = getattr(self, "_chatroom_ledger", None)
-        if svc is None or ledger is None:
+        if ledger is None:
             return
+        svc = getattr(self, "_chatroom", None)
+        if svc is None:
+            try:
+                svc = self._svc()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[MaiKnock][媒体开关] 创建聊天室服务失败：%r", exc)
+                svc = None
+        if svc is not None and not getattr(svc, "_state_restored", False):
+            try:
+                await svc.restore_state()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[MaiKnock][媒体开关] 恢复服务内存态失败：%r", exc)
+        if svc is None:
+            return
+        rooms = None
         try:
-            targets = await svc.shell_media_pref_targets()
+            rooms = await ledger.run(ledger.list_rooms)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MaiKnock][媒体开关] 读实时房间清单失败（退回内存态）：%r", exc)
+        try:
+            targets = await svc.shell_media_pref_targets(rooms=rooms)
         except Exception as exc:  # noqa: BLE001
             logger.warning("[MaiKnock][媒体开关] 读目标清单失败：%r", exc)
             return
@@ -6053,6 +6196,70 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         return {"action": "continue", "modified_kwargs": modified}
 
     @HookHandler(
+        "send_service.after_send",
+        name="maiknock_private_reply_output_settled",
+        mode=HookMode.BLOCKING,
+        order=HookOrder.NORMAL,
+        timeout_ms=3000,
+    )
+    async def _hook_private_reply_output_settled(self, **kwargs: Any) -> Dict[str, Any]:
+        """有图片工具先发图时，不要把图片误当整次回复已出；等可见文字/语音真正发出再收口。"""
+        if not bool(kwargs.get("sent")):
+            return {"action": "continue"}
+        self_sent = kwargs.get("message")
+        sent_sid = str((self_sent or {}).get("session_id") or kwargs.get("stream_id") or "") if isinstance(self_sent, dict) else ""
+        if sent_sid and sent_sid in (getattr(self, "_chatroom_private_session_ids", []) or []):
+            planning = getattr(self, "_chatroom_planning", None)
+            rec = planning.get(sent_sid) if isinstance(planning, dict) else None
+            if isinstance(rec, dict) and rec.get("active_tool"):
+                raw = self_sent.get("raw_message")
+                if isinstance(raw, list):
+                    only_image = all(
+                        isinstance(seg, dict) and str(seg.get("type") or "") in {"image", "emoji"}
+                        for seg in raw
+                    )
+                    has_visible = any(
+                        isinstance(seg, dict) and str(seg.get("type") or "") in {"text", "voice"}
+                        and str(seg.get("data") or "").strip()
+                        for seg in raw
+                    )
+                    settled = has_visible or not only_image
+                else:
+                    plain = str(self_sent.get("processed_plain_text") or "").strip()
+                    settled = bool(plain and plain not in {"[图片]", "（图1）"})
+                if settled:
+                    rec["active_tool"] = False
+                    rec["active_tool_at"] = 0.0
+        message = kwargs.get("message")
+        if not isinstance(message, dict):
+            return {"action": "continue"}
+        sid = str(message.get("session_id") or kwargs.get("stream_id") or "")
+        if not sid or sid not in (getattr(self, "_chatroom_private_session_ids", []) or []):
+            return {"action": "continue"}
+        raw = message.get("raw_message")
+        if isinstance(raw, list) and raw:
+            # 工具裸图/生图图片的 send_service.after_send 不能结束等待阶段。
+            only_image = all(
+                isinstance(seg, dict) and str(seg.get("type") or "") in {"image", "emoji"}
+                for seg in raw
+            )
+            if only_image:
+                return {"action": "continue"}
+            has_visible = any(
+                isinstance(seg, dict) and str(seg.get("type") or "") in {"text", "voice"}
+                and str(seg.get("data") or "").strip()
+                for seg in raw
+            )
+            if not has_visible:
+                return {"action": "continue"}
+        else:
+            plain = str(message.get("processed_plain_text") or "").strip()
+            if not plain or plain in {"[图片]", "（图1）"}:
+                return {"action": "continue"}
+        self._chatroom_note_planning(sid, returned=True)
+        return {"action": "continue"}
+
+    @HookHandler(
         "send_service.before_send",
         name="maiknock_media_voice_send",
         mode=HookMode.BLOCKING,
@@ -6119,6 +6326,30 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         return {"action": "continue", "modified_kwargs": dict(kwargs, message=updated, set_reply=False)}
 
     async def _chatroom_fetch_voice_audio(self, text: str) -> str:
+        """向 TTS 插件要一段语音（Base64）—— 过跨 Bot 语音闸门后再合成。
+
+        ★ 2026-12-15：语音闸门与生图闸门同理（共享账本 FIFO 队列 + 限并发），
+          多 Bot 共用一个 TTS 账号/Key 时不至于同时合成撞限流。
+          在发送前钩子里（超时 180s）等待，所以排队上限默认 90s；
+          排不到就返回空串 ⇒ 调用方回退为普通文字消息（不卡死、不发失败气泡）。
+        """
+        gate_mgr = self._chatroom_media_gate_mgr()
+        if gate_mgr is None:
+            return await self._chatroom_fetch_voice_audio_unlocked(text)
+        g_limit, g_wait = self._chatroom_media_gate_settings("voice")
+        gate_label = "语音 文本=%s" % str(text or "")[:40]
+        async with gate_mgr.slot(
+            "voice", limit=g_limit, label=gate_label, wait_timeout=g_wait
+        ) as gate_ok:
+            if not gate_ok:
+                logger.warning(
+                    "[MaiKnock][媒体开关] 语音合成排队超时（等了 %.0fs 仍未轮到，本轮回退文字）",
+                    g_wait,
+                )
+                return ""
+            return await self._chatroom_fetch_voice_audio_unlocked(text)
+
+    async def _chatroom_fetch_voice_audio_unlocked(self, text: str) -> str:
         """向 TTS 插件要一段语音（Base64）—— 合成与音频格式都由它负责。"""
         try:
             result = await self.ctx.call_capability(
@@ -6476,17 +6707,47 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 session_id[:12],
             )
             return
-        try:
-            # ⚠️ 组件调用的默认超时只有 30s，ComfyUI 实测要 ~65s ⇒ 必须显式拉长。
-            result = await self.ctx.call_capability(
-                "api.call",
-                timeout_ms=300000,
-                api_name=str(_api.get("full_name") or ""),
-                version=str(_api.get("version") or "1"),
-                args={"prompt": prompt},
+        # ★ 2026-12-15 跨 Bot 生图闸门：多只 Bot 往往共用同一个下游账号
+        #   （RunningHub 等按账号限并发，不充会员只有 1 个）⇒ 同一时刻只放行
+        #   limit 个生图请求，其余按 FIFO 排队（闸门在共享账本里，跨进程生效）。
+        #   ⚠️ 排队发生在「延迟 5 秒 + 闸门检查」之后、真调 api.call 之前；
+        #      拿到图/失败后立刻释放槽位（finally 由 slot 负责）。
+        async def _call_image_cap():
+            try:
+                res = await self.ctx.call_capability(
+                    "api.call",
+                    timeout_ms=300000,
+                    api_name=str(_api.get("full_name") or ""),
+                    version=str(_api.get("version") or "1"),
+                    args={"prompt": prompt},
+                )
+                return res, None
+            except Exception as exc:  # noqa: BLE001
+                return None, exc
+
+        gate_mgr = self._chatroom_media_gate_mgr()
+        result = None
+        call_exc = None
+        if gate_mgr is not None:
+            g_limit, g_wait = self._chatroom_media_gate_settings("image")
+            gate_label = "生图 session=%s 幕=%s 提示词=%s" % (
+                session_id[:12], scene or "?", (prompt or "")[:40]
             )
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("[MaiKnock][媒体开关] 调生图接口失败：%r", exc)
+            async with gate_mgr.slot(
+                "image", limit=g_limit, label=gate_label, wait_timeout=g_wait
+            ) as gate_ok:
+                if not gate_ok:
+                    logger.warning(
+                        "[MaiKnock][媒体开关] 生图排队超时（等了 %.0fs 仍未轮到，session=%s）",
+                        g_wait, session_id[:12],
+                    )
+                    await self._chatroom_send_media_failure(session_id, "图片")
+                    return
+                result, call_exc = await _call_image_cap()
+        else:
+            result, call_exc = await _call_image_cap()
+        if call_exc is not None:
+            logger.warning("[MaiKnock][媒体开关] 调生图接口失败：%r", call_exc)
             # 2026-12-14 文档4.5：生成失败 ⇒ 发 1 条文字气泡提示异常终止（不静默）。
             await self._chatroom_send_media_failure(session_id, "图片")
             return

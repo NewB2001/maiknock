@@ -31,6 +31,7 @@ from .mediaref import (
     parse_media_id,
 )
 from .imageapi import call_image_api  # 2026-12-14 生图解耦：运行时发现下游生图插件
+from .media_gate import MediaGate  # 2026-12-15 跨 Bot 媒体生成闸门（共享账本排队）
 from .mock_data import (
     DELAY_MAX_SECONDS,
     DELAY_MIN_SECONDS,
@@ -1424,6 +1425,14 @@ class ChatroomService:
 
         ★ 2026-12-13：正常 Bot 采集「我的角色流」；傀儡 Bot 反过来采集
         「正常 Bot 流」（她自己是「我的角色」一员，对自己那类不采集）。
+
+        ⚠️ 2026-12-15 实机（克隆出的新 Bot「叁叁」多出一条「用户bot.<尔尔>」私聊流）：
+        刚克隆出来的 Bot，它的成员行还没被写进共享账本时，这里找不到自己 ⇒
+        旧代码 return False 被当成**傀儡** ⇒ 走傀儡分支「逆向采集每个正常 Bot」
+        ⇒ 把池子里所有正常 Bot（尔尔）的私聊流全建了一遍（多出来的那条）。
+        口径改为：**找不到自己 ⇒ 按正常 Bot 处理**（傀儡是账本里显式的 puppet
+        标记；没标过就不是傀儡）。正常分支只会建「我的角色(user_role) + 当过傀儡的
+        Bot(puppet_pin) + 群聊」，正是新克隆 Bot 该有的三条流。
         """
         bid = str(getattr(self._plugin, "_chatroom_bot_id", "") or "")
         if not bid:
@@ -1431,7 +1440,7 @@ class ChatroomService:
         for member in (self._member_map() or {}).values():
             if str(member.get("bot_id") or "") == bid:
                 return str(member.get("kind") or "") == "bot" and not member.get("puppet")
-        return False
+        return True
 
     async def _stream_targets(self) -> List[Tuple[str, Dict[str, Any]]]:
         """本 Bot 要建/加组的宿主流清单（建流与相通组**共用**，保证口径一致）。
@@ -4106,7 +4115,7 @@ class ChatroomService:
     #    聊天室插件只当「上级」：这里只记「哪个聊天流 × 哪个 Bot 要不要」，
     #    真正的生图 / 生语音交给下游插件（绘卷 / TTS）执行。
 
-    def _media_pref_targets(self) -> List[Dict[str, Any]]:
+    def _media_pref_targets(self, rooms: Optional[List[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
         """列出所有「聊天流 × Bot」的开关目标（**纯计算，不读账本**）。
 
         - 群聊：scope_id = room_id，会话 = 群聊 session；
@@ -4116,10 +4125,15 @@ class ChatroomService:
         ⚠️ 私聊的 scope_id **必须带我的角色**（2026-12-08 用户拍板）：
         「井野对雏田开了图片」不该作用到「天天对雏田」那条流上
         ⇒ 一个 Bot 对**每个我的角色**各有一套开关，不再共用。
+
+        ``rooms``（2026-12-15）：可选。传了就用它当房间清单（调用方从账本实时读的），
+        不传仍用内存态 ``self._rooms``。Hook 用的媒体缓存走实时房间清单 ⇒
+        别的进程刚建/刚删房间时，本进程缓存不会因为内存态滞后而漏掉/残留群聊开关。
         """
         out: List[Dict[str, Any]] = []
         members = getattr(self, "_members", None) or {}
-        for room in getattr(self, "_rooms", None) or []:
+        room_list = list(rooms) if rooms is not None else list(getattr(self, "_rooms", None) or [])
+        for room in room_list:
             room_id = str(room.get("room_id") or "")
             if not room_id:
                 continue
@@ -4141,6 +4155,12 @@ class ChatroomService:
                     "session_id": session_id,
                 })
         my_roles = list(getattr(self, "_my_role_order", None) or [])
+        # 正常 Bot 回复给傀儡 Bot 时，傀儡 Bot 本身也是「我的角色」方向的一端。
+        # 角色顺序表只列 user_role，故需把当前标为 puppet 的 Bot 成员纳入私聊目标；
+        # 否则 UI 能写 private_<peer>_<puppet>，运行时缓存却没有对应 session×Bot 键。
+        for mid, member in members.items():
+            if is_puppet_member(member) and str(mid) not in my_roles:
+                my_roles.append(str(mid))
         for peer_id in list(getattr(self, "_peer_order", None) or []):
             peer = members.get(str(peer_id)) or {}
             bot_id = str(peer.get("bot_id") or "")
@@ -4166,9 +4186,12 @@ class ChatroomService:
                 })
         return out
 
-    async def shell_media_pref_targets(self) -> Dict[str, Any]:
-        """媒体开关目标清单（页面 + 运行时缓存共用）。"""
-        return {"ok": True, "targets": self._media_pref_targets()}
+    async def shell_media_pref_targets(self, rooms: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+        """媒体开关目标清单（页面 + 运行时缓存共用）。
+
+        ``rooms`` 可选：后台缓存用账本实时房间清单覆盖内存态（见 _media_pref_targets）。
+        """
+        return {"ok": True, "targets": self._media_pref_targets(rooms=rooms)}
 
     async def shell_media_prefs(self) -> Dict[str, Any]:
         """所有「聊天流 × Bot」的媒体开关状态（页面渲染用）。"""
@@ -8405,37 +8428,59 @@ class ChatroomService:
         intent = str(task.get("intent") or "")
         seg = str(task.get("segment_id") or "")
 
-        # 1) 宿主 stream_id（现成口径；群聊按虚拟群、私聊按我方角色账号）
-        # ⚠️ 2026-12-13 实机 bug：私聊时任务行的 room_id 存的是内部 flow_key
-        #    （private_<peer>_<my>），不能被 _stream_session_id 当群 id 解析 ——
-        #    那样会算出一个宿主从没建过的群 hash ⇒「未找到已存在的聊天流」。
-        #    私聊必须把 room_id 清空，让 _stream_session_id 走私聊分支按我方账号算。
-        stream_room = "" if str(scope or "").strip() == "private" else room_id
-        stream_id = self._stream_session_id(stream_room, peer, mine)
-        if not stream_id:
-            raise RuntimeError("认不出这条聊天流的宿主会话")
+        # 1) 宿主 stream_id —— **必须落在本 Bot 自己宿主里那条真会话上**
+        #    （2026-12-15 实机纠偏）：
+        #    - 群聊：虚拟群 → session_id_for_group（各 Bot 同一个群 hash，不变）；
+        #    - 私聊：宿主的私聊流是**按信封里的对端 user_id 算**的
+        #      md5("{platform}_{对方账号}_private")（gateway.build_envelope →
+        #      宿主 bot.py）。傀儡 Bot 自己的宿主里，她和对方 Bot 的对话落在
+        #      **对方账号**那条流（对端成员 account = bot.<对方 bot_id>，回投单
+        #      collector._queue_back_for_puppet 就是拿这个 account 投进来的）⇒
+        #      伊伊宿主里的「尔尔的私聊」。
+        #      ⚠️ 旧代码按**我方角色账号**算（_stream_session_id 的口径）——那是
+        #      **对方宿主**里同一对私聊流的 session_id（在对方那边 user_id 才是我方）。
+        #      在傀儡自己的宿主里它是一条不存在的流，旧代码还拿它去
+        #      chat.open_session 补建 ⇒ 多出一条「用户bot.<自己 bot_id>」空流；
+        #      首轮 reply.generate 落在这条刚建的新流上还会失败（第一次点「替我想」
+        #      没生效），第二次才把台词写进那条错流。⇒ 现在只认对端账号那条真流，
+        #      绝不再用我方账号建流。
+        scope_s = str(scope or "").strip()
+        if scope_s == "private":
+            pool = self._member_map() or {}
+            peer_member = pool.get(str(peer or "")) or {}
+            peer_account = str(peer_member.get("account") or "").strip()
+            if not peer_account and str(peer_member.get("bot_id") or ""):
+                # 账本老行可能没填 account：按成员同步口径 bot.<bot_id> 兜底
+                peer_account = "bot.%s" % str(peer_member.get("bot_id") or "")
+            if not peer_account:
+                raise RuntimeError("认不出这条私聊流对端 Bot 的账号")
+            peer_platform = str(peer_member.get("platform") or DEFAULT_PLATFORM)
+            stream_id = session_id_for_private(peer_account, peer_platform)
+            open_args: Dict[str, Any] = {
+                "platform": peer_platform,
+                "chat_type": "private",
+                "user_id": peer_account,
+            }
+        else:
+            stream_id = session_id_for_group(virtual_group_id(room_id))
+            open_args = {
+                "platform": DEFAULT_PLATFORM,
+                "chat_type": "group",
+                "group_id": virtual_group_id(room_id),
+            }
 
-        # 1b) 确保宿主会话存在（幂等）：maisaka.reply.generate 要求流已建。
-        # ⚠️ 2026-12-13 实机：私聊「我方角色 = 本 Bot 自己」（如伊伊=一号）时，
-        #    建流清单刻意排除了自己（注释「给自己建一条永远没用的流」）⇒ 宿主没这条流。
-        #    这里按同一口径补建：只建 ChatSession 会话对象（open_session 不写消息/记忆），
-        #    符合「想话阶段零污染」；已存在时宿主返回 created=false，无副作用。
+        # 1b) 确认宿主会话存在（幂等）：maisaka.reply.generate 要求流已建。
+        #    ⚠️ 只确认**上面那条真流**（私聊 = 对端账号流；群聊 = 虚拟群流）。
+        #    这条流在傀儡 Bot 转傀儡时已由 ensure_host_chat_streams 的
+        #    「傀儡逆向建正常 Bot 私聊流」清单提前建好并预热（_stream_targets）；
+        #    这里只是幂等兜底：已存在时宿主返回 created=false，无副作用；
+        #    绝不拿我方账号补建（那正是多余流「用户bot.<自己>」的来源）。
         try:
-            if str(scope or "").strip() == "private":
-                me = self._member_map().get(str(mine or "")) or {}
-                account = str(me.get("account") or "")
-                if account:
-                    await ctx.call_capability(
-                        "chat.open_session", platform=DEFAULT_PLATFORM,
-                        chat_type="private", user_id=account,
-                    )
-            else:
-                await ctx.call_capability(
-                    "chat.open_session", platform=DEFAULT_PLATFORM,
-                    chat_type="group", group_id=virtual_group_id(room_id),
-                )
+            await ctx.call_capability(
+                "chat.open_session", timeout_ms=15000, **open_args
+            )
         except Exception as exc:  # noqa: BLE001
-            _log.warning("[替我想] 补建宿主会话失败（继续尝试生成）：%r", exc)
+            _log.warning("[替我想] 确认宿主会话失败（继续尝试生成）：%r", exc)
 
         # 2) 当前幕对话拼 reference（只读账本）
         parts: List[str] = []
@@ -8464,7 +8509,7 @@ class ChatroomService:
         try:
             search_query = (intent or "".join(parts)[:200] or "最近的剧情与人物关系").strip()
             mem = await ctx.call_capability(
-                "knowledge.search", query=search_query, limit=5
+                "knowledge.search", timeout_ms=20000, query=search_query, limit=5
             )
             if isinstance(mem, dict) and mem.get("success") and mem.get("content"):
                 parts.append("[她的记忆] " + str(mem.get("content")))
@@ -8481,8 +8526,14 @@ class ChatroomService:
         format_instruction = (
             "只输出一句台词正文：不要引号、不要旁白、不要动作描写括号、不要前缀。"
         )
+        # ⚠️ 2026-12-15 实机：组件调用**默认超时只有 30 秒** ⇒ 宿主直接抛
+        #    「[E_TIMEOUT] 请求 cap.call 超时（30000ms）」，LLM 还没想完就被掐掉。
+        #    这里显式拉长（150 秒 > 正常生成耗时，又小于前端 180 秒兜底，超时
+        #    能把原因写回任务行给页面看到）。流号已经是真流后上下文更完整，
+        #    生成耗时也更长，必须给足。
         res = await ctx.call_capability(
             "maisaka.reply.generate",
+            timeout_ms=150000,
             stream_id=stream_id,
             reference=reference[:500000],
             format_instruction=format_instruction,
@@ -8506,9 +8557,47 @@ class ChatroomService:
             try:
                 img_prompt = text[:120] or "角色回应"
                 preferred = str(task.get("image_api_name") or "")
-                data_uri = await call_image_api(
-                    ctx, img_prompt, preferred=preferred, timeout_ms=300000
-                )
+                data_uri = None
+                # ★ 2026-12-15 跨 Bot 生图闸门：替我想配图与「回复配图」走同一个
+                #   共享账本队列（多 Bot 共用同一 RunningHub 账号/API Key 时排队）。
+                ledger = self._ledger()
+                gate_mgr = None
+                if ledger is not None:
+                    gate_mgr = getattr(self, "_media_gate_mgr", None)
+                    if gate_mgr is None or getattr(gate_mgr, "ledger", None) is not ledger:
+                        gate_mgr = MediaGate(
+                            ledger,
+                            bot_id=str(getattr(plugin, "_chatroom_bot_id", "") or ""),
+                            log=_log,
+                        )
+                        self._media_gate_mgr = gate_mgr
+                if gate_mgr is not None:
+                    g_limit, g_wait = 1, 60.0
+                    settings_fn = getattr(plugin, "_chatroom_media_gate_settings", None)
+                    if callable(settings_fn):
+                        try:
+                            g_limit, g_wait = settings_fn("image")
+                        except Exception:  # noqa: BLE001
+                            pass
+                    # 前端「替我想」轮询兜底 180s ⇒ 排队最多等 60s，排不到就不带图（台词照常）
+                    g_wait = min(float(g_wait), 60.0)
+                    gate_label = "替我想配图 台词=%s" % (str(text or "")[:40])
+                    async with gate_mgr.slot(
+                        "image", limit=g_limit, label=gate_label, wait_timeout=g_wait
+                    ) as gate_ok:
+                        if gate_ok:
+                            data_uri = await call_image_api(
+                                ctx, img_prompt, preferred=preferred, timeout_ms=300000
+                            )
+                        else:
+                            _log.info(
+                                "[替我想] 生图排队超时（等了 %.0fs），本次不带图（台词照常返回）",
+                                g_wait,
+                            )
+                else:
+                    data_uri = await call_image_api(
+                        ctx, img_prompt, preferred=preferred, timeout_ms=300000
+                    )
                 if data_uri:
                     task["__image_base64"] = data_uri
             except Exception as exc:  # noqa: BLE001
@@ -9121,6 +9210,7 @@ class ChatroomService:
             "my_member_id": speaker["member_id"],
             "my_name": speaker["display_name"],
             "queued": queued,
+            "segment_id": segment_id,
             "lines": [{k: v for k, v in item.items() if k != "account" and k != "platform"} for item in resolved],
             # 用户发图回显（2026-11-29）：顺序 = 图N。真模式时间线从账本来，
             # 这个字段只是让响应形状与 mock 一致（前端一般用不到）。

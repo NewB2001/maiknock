@@ -691,13 +691,27 @@ def _purge_ledger(
         cur = conn.execute("DELETE FROM delivery WHERE target_bot_id=?", (bot_id,))
         counts["deliveries"] = int(cur.rowcount or 0)
 
-        # ④b 剧情时间线共享时钟（2026-12-11 用户实测「重置数据清不掉剧情时间」）。
-        #    弹窗显示的时间走 service._timeline_clock_state → 优先读这张表；
-        #    旧版 reset_timeline 只删插件文件 tl_*.json，表里这行没动 ⇒ 时间不变。
-        #    这里按 bot_id 精确删（不碰别的 Bot），跟 delivery 同事务。
+        # ④b 剧情时间线共享时钟（2026-12-15 修：重置后时间必须回到现实时间）。
+        #    弹窗显示的时间走 service._timeline_clock_state → 优先读这张表。
+        #    ★ 旧版这里是 DELETE 删行，但 2026-12-13 新增的「克隆自愈」
+        #      _seed_clock_for_new_bot 发现没有时钟行就会从别的 Bot 把虚构偏移
+        #      播种回来 ⇒ 重置后时间又变回虚构（用户实测 Bot1 伊伊踩到）。
+        #    ★ 改成写「复位行」：offset=0 / story_cursor_ts=now / locked=0，
+        #      即剧情时间=现实时间、未锁定。行存在 ⇒ 克隆自愈不再触发，
+        #      _timeline_clock_state 读到的就是现实时间，稳定不回弹。
+        #    按 bot_id 精确写（不碰别的 Bot），跟 delivery 同事务。
         if _table_exists(conn, "timeline_clock"):
-            cur = conn.execute("DELETE FROM timeline_clock WHERE bot_id=?", (bot_id,))
-            counts["timeline_clock"] = int(cur.rowcount or 0)
+            now_ts = float(time.time())
+            stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+            conn.execute(
+                "INSERT INTO timeline_clock(bot_id, locked, offset_sec, story_cursor_ts, revision, updated_at)"
+                " VALUES(?,0,0.0,?,1,?)"
+                " ON CONFLICT(bot_id) DO UPDATE SET"
+                " locked=0, offset_sec=0.0, story_cursor_ts=excluded.story_cursor_ts,"
+                " revision=timeline_clock.revision+1, updated_at=excluded.updated_at",
+                (bot_id, now_ts, stamp),
+            )
+            counts["timeline_clock"] = 1
 
         # ⑤ 语音附件本体
         if voice_ids:
