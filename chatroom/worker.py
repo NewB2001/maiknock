@@ -655,8 +655,19 @@ class DeliveryWorker:
                 claimed = await self._ledger.run(
                     self._ledger.claim_puppet_think_task, rid, self._bot_id
                 )
-            except Exception:
-                claimed = False
+            except Exception as exc:  # noqa: BLE001
+                # F-19：CAS 异常不能当成「别人领走了」——那会让 pending 行一直
+                # 被 next_pending 选出来，却永远没人处理。先显式作废并留痕。
+                self._log.warning("[替我想] 原子领单失败（%s）：%r", rid[:40], exc)
+                try:
+                    await self._ledger.run(
+                        self._ledger.fail_puppet_think_task, rid, f"领单失败：{exc}"
+                    )
+                except Exception as fail_exc:  # noqa: BLE001
+                    self._log.warning(
+                        "[替我想] 领单失败后作废任务也失败（%s）：%r", rid[:40], fail_exc
+                    )
+                continue
             if not claimed:
                 continue
             try:
@@ -678,14 +689,18 @@ class DeliveryWorker:
                 # 热重载/停机：把行退回去重领，别留 running 僵死
                 try:
                     await self._ledger.run(self._ledger.fail_puppet_think_task, rid, "生成被中断")
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001
+                    self._log.warning(
+                        "[替我想] 中断后回退任务失败（%s）：%r", rid[:40], exc
+                    )
                 raise
             except Exception as exc:  # noqa: BLE001
                 try:
                     await self._ledger.run(self._ledger.fail_puppet_think_task, rid, str(exc))
-                except Exception:
-                    pass
+                except Exception as fail_exc:  # noqa: BLE001
+                    self._log.warning(
+                        "[替我想] 写任务失败状态也失败（%s）：%r", rid[:40], fail_exc
+                    )
                 self._log.warning("[替我想] 任务失败（%s）：%r", rid[:40], exc)
             return 1  # 一轮只处理一条，和 deliver_once 同节奏
         return 0

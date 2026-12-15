@@ -142,7 +142,7 @@ class MemoryForgetManager:
         """
         self._locator_error = None
         try:
-            from .hostinfo import bot_working_dir, read_bots
+            from .hostinfo import bot_working_dir, read_bots_ex
         except Exception as exc:  # noqa: BLE001
             # ★ F-21：以前裸 return None 会让 run() 报「删成功」，这里留痕。
             self._locator_error = f"记忆库定位模块不可用：{exc}"
@@ -150,7 +150,11 @@ class MemoryForgetManager:
             return None
         root = self.workspace
         try:
-            for row in read_bots(root):
+            listed = read_bots_ex(root)
+            if listed.get("error"):
+                self._locator_error = f"读 Bot 名单失败：{listed['error']}"
+                _log.warning("[聊天室][真删记忆] 读 Bot 名单失败：%s", listed["error"])
+            for row in listed.get("bots") or []:
                 if str(row.get("bot_id") or "") == self.bot_id:
                     root = bot_working_dir(root, str(row.get("directory") or "."))
                     break
@@ -159,7 +163,15 @@ class MemoryForgetManager:
             self._locator_error = f"读 Bot 名单失败：{exc}"
             _log.warning("[聊天室][真删记忆] 读 Bot 名单失败，退回工作区根：%r", exc)
         path = root / "data" / "a-memorix" / "metadata" / "metadata.db"
-        return path if path.is_file() else None
+        try:
+            exists = path.is_file()
+        except OSError as exc:
+            exists = False
+            self._locator_error = f"检查记忆库文件失败：{exc}"
+        # ★ F-21 补强：记忆库文件本身不存在也是「定位失败」，不能报「没匹配 ⇒ 成功」。
+        if not exists and not self._locator_error:
+            self._locator_error = f"记忆库文件不存在：{path}"
+        return path if exists else None
 
     def collect(self, chat_id: str, target_ts: float, limit: int = 500) -> List[Dict[str, Any]]:
         """找出该聊天流在 ``target_ts`` 之后产生的记忆段落（摘要 + 人物事实）。

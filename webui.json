@@ -182,7 +182,7 @@
             },
             "my_member_id": {
               "type": "string",
-              "required": false,
+              "required": true,
               "max_length": 64
             },
             "cutoff_seq": {

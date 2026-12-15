@@ -53,6 +53,40 @@ DEFAULT_RENEW_INTERVAL = 20.0
 DEFAULT_POLL_INTERVAL = 0.4
 
 
+class MediaGateLost(RuntimeError):
+    """槽位在持有期间失效（续租失败 / 被别人抢走）。调用方必须中止下游 API 调用。"""
+
+
+class MediaLease:
+    """``slot`` 让出的租约句柄。
+
+    保留 ``bool`` 语义（老调用方 ``if not ok`` 不用改），同时把「续租发现
+    槽位已丢」这件事暴露出来：调用方可在真正调下游 API 前 ``ensure_valid()``。
+    """
+
+    def __init__(self, gate: str, holder_id: str) -> None:
+        self.gate = str(gate)
+        self.holder_id = str(holder_id)
+        self.valid = True
+        self.reason = ""
+        self._lost = asyncio.Event()
+
+    def __bool__(self) -> bool:
+        return self.valid
+
+    def mark_lost(self, reason: str) -> None:
+        if self.valid:
+            self.valid = False
+            self.reason = str(reason)
+            self._lost.set()
+
+    async def ensure_valid(self) -> None:
+        if not self.valid:
+            raise MediaGateLost(
+                "媒体闸门租约已失效（%s / %s）：%s" % (self.gate, self.holder_id, self.reason)
+            )
+
+
 def _clamp_limit(value: Any) -> int:
     try:
         n = int(value)
@@ -103,7 +137,7 @@ class MediaGate:
     ) -> Optional[str]:
         """排队直到拿到槽位。返回 holder_id；超时/被取消返回 None。
 
-        账本为空（mock/未初始化）⇒ 返回空串 "" = 放行（不拦，保持旧行为）。
+        账本不可用（未初始化）⇒ 返回空串 "" = 放行（不拦，保持旧行为）。
         """
         if self.ledger is None:
             return ""
@@ -148,41 +182,96 @@ class MediaGate:
             )
         return None
 
-    async def release(self, gate: str, holder_id: str) -> None:
+    async def release(self, gate: str, holder_id: str) -> bool:
+        """归还槽位；返回是否真的从账本删掉了 holder。
+
+        F-12：释放失败不能只 warning 就走人。先有界重试，仍失败就把这条
+        holder 的租约压到 5 秒，避免后面的 Bot 白等一个 90 秒 lease 周期。
+        """
         if self.ledger is None or not holder_id:
-            return
+            return True
+        gate_s, hid = str(gate), str(holder_id)
+        last_exc: Any = None
+        for attempt in range(3):
+            try:
+                ok = await self.ledger.run(self.ledger.media_gate_release, gate_s, hid)
+                if ok is not False:
+                    return True
+            except Exception as exc:  # noqa: BLE001
+                last_exc = exc
+                if self._log is not None:
+                    self._log.warning(
+                        "[MaiKnock][媒体闸门] 释放槽位失败（%s，第 %d 次）：%r",
+                        gate_s, attempt + 1, exc,
+                    )
+            if attempt < 2:
+                await asyncio.sleep(0.1 * (attempt + 1))
         try:
-            await self.ledger.run(self.ledger.media_gate_release, str(gate), str(holder_id))
+            await self.ledger.run(self.ledger.media_gate_renew, gate_s, hid, 5.0)
+            if self._log is not None:
+                self._log.warning(
+                    "[MaiKnock][媒体闸门] 槽位释放失败，已把租约压到 5 秒（%s / %s）：%r",
+                    gate_s, hid, last_exc,
+                )
         except Exception as exc:  # noqa: BLE001
             if self._log is not None:
-                self._log.warning("[MaiKnock][媒体闸门] 释放槽位失败（%s）：%r", str(gate), exc)
+                self._log.warning(
+                    "[MaiKnock][媒体闸门] 缩短残留租约也失败（%s / %s）：%r",
+                    gate_s, hid, exc,
+                )
+        return False
 
     async def _safe_abandon(self, gate: str, holder_id: str) -> None:
         if self.ledger is None or not holder_id:
             return
+        gate_s, hid = str(gate), str(holder_id)
+        for attempt in range(2):
+            try:
+                await self.ledger.run(self.ledger.media_gate_abandon_wait, gate_s, hid)
+                return
+            except Exception as exc:  # noqa: BLE001
+                if self._log is not None:
+                    self._log.warning(
+                        "[MaiKnock][媒体闸门] 放弃排队失败（%s，第 %d 次）：%r",
+                        gate_s, attempt + 1, exc,
+                    )
+                if attempt == 0:
+                    await asyncio.sleep(0.1)
+        # 排队行删不掉也别让它堵 FIFO 到租约到期：直接把 lease_until 压到此刻。
         try:
-            await self.ledger.run(self.ledger.media_gate_abandon_wait, str(gate), str(holder_id))
-        except Exception:  # noqa: BLE001
-            pass
+            await self.ledger.run(self.ledger.media_gate_expire_wait, gate_s, hid)
+        except Exception as exc:  # noqa: BLE001
+            if self._log is not None:
+                self._log.warning(
+                    "[MaiKnock][媒体闸门] 作废排队行失败（%s / %s）：%r", gate_s, hid, exc
+                )
 
-    async def _renew_loop(self, gate: str, holder_id: str) -> None:
-        while True:
+    async def _renew_loop(self, gate: str, lease: MediaLease) -> None:
+        consecutive = 0
+        fail_limit = max(2, int(self._lease_seconds / self._renew_interval) - 1)
+        while lease.valid:
             await asyncio.sleep(self._renew_interval)
             try:
                 ok = await self.ledger.run(
-                    self.ledger.media_gate_renew, gate, holder_id, self._lease_seconds
+                    self.ledger.media_gate_renew, gate, lease.holder_id, self._lease_seconds
                 )
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001
+                consecutive += 1
                 if self._log is not None:
                     self._log.warning("[MaiKnock][媒体闸门] 续租失败（%s）：%r", gate, exc)
+                if consecutive >= fail_limit:
+                    lease.mark_lost(f"连续 {consecutive} 次续租异常：{exc}")
+                    return
                 continue
-            if ok is False and self._log is not None:
-                self._log.warning(
-                    "[MaiKnock][媒体闸门] 续租时发现槽位已不在（gate=%s holder=%s）",
-                    gate, holder_id,
-                )
+            consecutive = 0
+            if ok is False:
+                reason = "续租时发现槽位已不在（gate=%s holder=%s）" % (gate, lease.holder_id)
+                if self._log is not None:
+                    self._log.warning("[MaiKnock][媒体闸门] %s", reason)
+                lease.mark_lost(reason)
+                return
 
     @asynccontextmanager
     async def slot(
@@ -194,7 +283,12 @@ class MediaGate:
         wait_timeout: float = DEFAULT_WAIT_IMAGE,
     ) -> AsyncIterator[bool]:
         """``async with gate.slot(...) as ok:`` —— 拿到槽位（ok=True）才干活，
-        退出时自动释放；没拿到（超时）ok=False。"""
+        退出时自动释放；没拿到（超时）ok=False。
+
+        拿到的 ``ok`` 是 :class:`MediaLease`（保留 bool 语义）。若后台续租
+        发现槽位已丢，``ok.valid`` 会变 False，调用方在真正调下游 API 前应
+        ``await ok.ensure_valid()``；失效会抛 :class:`MediaGateLost`。
+        """
         holder = await self.acquire(
             gate, limit=limit, label=label, wait_timeout=wait_timeout
         )
@@ -204,10 +298,11 @@ class MediaGate:
         if not holder:  # 账本为空 ⇒ 放行（不持有、不释放）
             yield True
             return
+        lease = MediaLease(str(gate), holder)
         renew_task: Optional[asyncio.Task] = None
         try:
-            renew_task = asyncio.create_task(self._renew_loop(str(gate), holder))
-            yield True
+            renew_task = asyncio.create_task(self._renew_loop(str(gate), lease))
+            yield lease
         finally:
             if renew_task is not None:
                 renew_task.cancel()

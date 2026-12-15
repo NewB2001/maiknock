@@ -4304,6 +4304,24 @@ class ChatroomLedger:
             )
             return bool(cur.rowcount)
 
+    def media_gate_expire_wait(self, gate: str, holder_id: str, now: Optional[float] = None) -> bool:
+        """删不掉排队行时的兜底：把它的租约压到此刻，下一次 acquire 会清掉。
+
+        F-12：``media_gate_abandon_wait`` 撞锁失败时，旧排队行会堵 FIFO
+        一个 lease 周期（默认 90s）。这里只改 lease_until，不新增行。
+        """
+        gate_s = str(gate or "").strip()
+        hid = str(holder_id or "").strip()
+        if not gate_s or not hid or self._readonly:
+            return False
+        now_t = float(now) if now is not None else time.time()
+        with self.write() as conn:
+            cur = conn.execute(
+                "UPDATE media_gate_wait SET lease_until = ? WHERE gate = ? AND holder_id = ?",
+                (now_t, gate_s, hid),
+            )
+            return bool(cur.rowcount)
+
     def media_gate_state(self, gate: str, now: Optional[float] = None) -> Dict[str, Any]:
         """调试/单测用：看一眼当前持有者与等待队列。"""
         gate_s = str(gate or "").strip()

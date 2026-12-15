@@ -704,6 +704,11 @@ _MEDIA_PUBLISH_DELAY = 5.0
 #: 超过这个时间还没发出去就作废，避免陈旧待办误伤后续消息。
 _VOICE_PENDING_TTL = 300.0
 
+#: F-13：发送钩子整体 timeout_ms=180000 ⇒ 排队 + TTS 合成 + 分块取音频
+#: 必须共用一份预算，不能各自 90s/180s/180s 地加。留 8s 给钩子调度与消息组装。
+_VOICE_HOOK_BUDGET_S = 172.0
+_VOICE_FETCH_RESERVE_S = 3.0
+
 
 def _voice_text_from_reply(text: str) -> str:
     """从回复正文里取出**要念出来的那句台词**。
@@ -6100,6 +6105,18 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         wait = max(1.0, min(600.0, wait))
         return limit, wait
 
+    async def _chatroom_media_lease_guard(self, lease: Any, media: str) -> bool:
+        """F-11：调下游 API 前确认闸门租约还在；失效就回退，别撞 421。"""
+        ensure = getattr(lease, "ensure_valid", None)
+        if ensure is None:
+            return True
+        try:
+            await ensure()
+            return True
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MaiKnock][媒体开关] %s闸门租约失效，放弃生成：%r", media, exc)
+            return False
+
     def _chatroom_scene_id(self, session_id: str) -> str:
         """这条聊天流**当前这一幕**的 id（读不到 ⇒ 空串）。
 
@@ -6219,7 +6236,9 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
           ② service 内存态 ``_rooms`` 滞后于账本（别的进程刚建的房间）⇒
              目标清单里没有该群。
         ⇒ 现在：service 没建就按需建（``_svc()``），没恢复过内存态就恢复一次；
-          房间清单用**账本实时读的**传给 ``shell_media_pref_targets(rooms=…)``。
+          房间清单用**账本实时读的、带 Bot 成员**的快照传给
+          ``shell_media_pref_targets(rooms=…)``（F-10：``list_rooms()`` 不带
+          member_ids，会让群聊目标全空）。
         """
         ledger = getattr(self, "_chatroom_ledger", None)
         if ledger is None:
@@ -6240,9 +6259,20 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             return
         rooms = None
         try:
-            rooms = await ledger.run(ledger.list_rooms)
+            live_rooms = await ledger.run(ledger.list_rooms_with_members) or []
+            rooms = [
+                {
+                    **room,
+                    "member_ids": [
+                        str(b.get("member_id") or "")
+                        for b in (room.get("bots") or [])
+                        if str(b.get("member_id") or "")
+                    ],
+                }
+                for room in live_rooms
+            ]
         except Exception as exc:  # noqa: BLE001
-            logger.warning("[MaiKnock][媒体开关] 读实时房间清单失败（退回内存态）：%r", exc)
+            logger.warning("[MaiKnock][媒体开关] 读实时房间快照失败（退回内存态）：%r", exc)
         try:
             targets = await svc.shell_media_pref_targets(rooms=rooms)
         except Exception as exc:  # noqa: BLE001
@@ -6454,13 +6484,19 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
 
         ★ 2026-12-15：语音闸门与生图闸门同理（共享账本 FIFO 队列 + 限并发），
           多 Bot 共用一个 TTS 账号/Key 时不至于同时合成撞限流。
-          在发送前钩子里（超时 180s）等待，所以排队上限默认 90s；
+          在发送前钩子里（超时 180s）等待，排队上限默认 90s；
           排不到就返回空串 ⇒ 调用方回退为普通文字消息（不卡死、不发失败气泡）。
+        ★ F-13：等待、合成、取音频共用一份 172s 预算，避免排队 90s 后
+          再各花 180s 导致整条钩子超时。
         """
+        started = time.monotonic()
         gate_mgr = self._chatroom_media_gate_mgr()
         if gate_mgr is None:
-            return await self._chatroom_fetch_voice_audio_unlocked(text)
+            return await self._chatroom_fetch_voice_audio_unlocked(
+                text, timeout_ms=int(_VOICE_HOOK_BUDGET_S * 1000)
+            )
         g_limit, g_wait = self._chatroom_media_gate_settings("voice")
+        g_wait = min(g_wait, max(5.0, _VOICE_HOOK_BUDGET_S - _VOICE_FETCH_RESERVE_S - 5.0))
         gate_label = "语音 文本=%s" % str(text or "")[:40]
         async with gate_mgr.slot(
             "voice", limit=g_limit, label=gate_label, wait_timeout=g_wait
@@ -6471,14 +6507,34 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                     g_wait,
                 )
                 return ""
-            return await self._chatroom_fetch_voice_audio_unlocked(text)
+            if not await self._chatroom_media_lease_guard(gate_ok, "语音"):
+                return ""
+            remaining = _VOICE_HOOK_BUDGET_S - (time.monotonic() - started) - _VOICE_FETCH_RESERVE_S
+            if remaining <= 1.0:
+                logger.warning("[MaiKnock][媒体开关] 语音预算已耗尽，本轮回退文字")
+                return ""
+            return await self._chatroom_fetch_voice_audio_unlocked(
+                text, timeout_ms=int(remaining * 1000)
+            )
 
-    async def _chatroom_fetch_voice_audio_unlocked(self, text: str) -> str:
-        """向 TTS 插件要一段语音（Base64）—— 合成与音频格式都由它负责。"""
+    async def _chatroom_fetch_voice_audio_unlocked(
+        self, text: str, timeout_ms: Optional[int] = None
+    ) -> str:
+        """向 TTS 插件要一段语音（Base64）—— 合成与音频格式都由它负责。
+
+        ``timeout_ms`` 不给时按旧口径 180s；给了则合成与**所有**取块调用
+        共用这一份预算，不再每块重置（F-13）。
+        """
+        budget_s = max(1.0, float(timeout_ms or 180000) / 1000.0)
+        deadline = time.monotonic() + budget_s
+
+        def remain_ms() -> int:
+            return max(1, int((deadline - time.monotonic()) * 1000))
+
         try:
             result = await self.ctx.call_capability(
                 "api.call",
-                timeout_ms=180000,
+                timeout_ms=remain_ms(),
                 api_name=f"{_TTS_PLUGIN_ID}.tts_simple",
                 version="1",
                 args={"text": text, "output": "audio"},
@@ -6501,7 +6557,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             while True:
                 res = await self.ctx.call_capability(
                     "api.call",
-                    timeout_ms=180000,
+                    timeout_ms=remain_ms(),
                     api_name=f"{_TTS_PLUGIN_ID}.tts_get_audio",
                     version="1",
                     args={"audio_id": audio_id, "offset": offset, "limit": 262144},
@@ -6865,6 +6921,9 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                         "[MaiKnock][媒体开关] 生图排队超时（等了 %.0fs 仍未轮到，session=%s）",
                         g_wait, session_id[:12],
                     )
+                    await self._chatroom_send_media_failure(session_id, "图片")
+                    return
+                if not await self._chatroom_media_lease_guard(gate_ok, "生图"):
                     await self._chatroom_send_media_failure(session_id, "图片")
                     return
                 result, call_exc = await _call_image_cap()

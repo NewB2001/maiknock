@@ -6894,14 +6894,18 @@
   // 「已等待」提示、计时器、停止本轮、底栏 exclusive、冻结全部走发送消息
   // 现成那一套，不再另造状态条/计时器。suggest:true 让 stopTurn/stopPrivateTurn
   // 分流到 stopSuggest（绝不惊动后端接话）。
-  function suggestBeginTurn() {
+  function suggestBeginTurn(expectedKey) {
+    // ★ F-14 补强：把「这一轮属于哪个 suggest key」写进虚拟轮，
+    //   收尾时按 key 认领，不能靠遍历找到「第一条」suggest 轮。
+    var key = String(expectedKey || suggestKey());
     if (suggestIsPrivate()) {
       var ps = currentPrivatePair();
       ps.turn = {
         peer_member_id: state.currentPeerId,
         my_member_id: state.privateSpeaker,
         started_at: Date.now(),
-        suggest: true
+        suggest: true,
+        suggestKey: key
       };
       // 私聊（输入框式）：复用发送消息那套顶部 private-turnstate。
       renderPrivateTurnState();
@@ -6910,12 +6914,13 @@
       syncStopPrivateTurnButton();
     } else if (suggestIsTagStyle()) {
       // 标签式：按行存虚拟轮，等待中画在每条消息自己的按钮行里。
-      var _key = suggestKey();
+      var _key = key;
       state.suggestGroupTurns[_key] = {
         room_id: state.currentRoomId,
         turn_id: "__suggest__",
         started_at: Date.now(),
-        suggest: true
+        suggest: true,
+        suggestKey: key
       };
       renderSuggestWaitBadge();
       if (state.elapsedTimer) { clearInterval(state.elapsedTimer); }
@@ -6928,7 +6933,8 @@
         room_id: state.currentRoomId,
         turn_id: "__suggest__",
         started_at: Date.now(),
-        suggest: true
+        suggest: true,
+        suggestKey: key
       };
       renderTurnState();
       if (state.elapsedTimer) { clearInterval(state.elapsedTimer); }
@@ -6937,18 +6943,20 @@
     }
     updateSubmitButtons();
   }
-  function suggestEndTurn() {
+  function suggestEndTurn(expectedKey) {
+    var key = String(expectedKey || suggestKey());
     if (suggestIsPrivate()) {
-      // ★ F-14：收尾必须找「当时起轮的那一对」，不能用当前选择——
-      //   切到别的 Bot 后当前这对根本没有 suggest 轮，原实现会把徽章留在发起方。
+      // ★ F-14 补强：按 startKey 精确认领，不能「找到第一条 suggest 就清」——
+      //   两对私聊同时「替我想」时，旧补法会把先发起那对清掉、留下刚收尾的。
       var ps = null;
       var _keys = Object.keys(state.privateTurns);
       for (var _ki = 0; _ki < _keys.length; _ki += 1) {
         var _cand = state.privateTurns[_keys[_ki]];
-        if (_cand && _cand.turn && _cand.turn.suggest) { ps = _cand; break; }
+        if (!_cand || !_cand.turn || !_cand.turn.suggest) { continue; }
+        if (String(_cand.turn.suggestKey || "") === key) { ps = _cand; break; }
       }
-      if (!ps) { ps = currentPrivatePair(); }   // 兼容：状态还没写进去时的旧路径
-      if (ps.turn && ps.turn.suggest) {
+      if (!ps && !expectedKey) { ps = currentPrivatePair(); }   // 旧状态兼容
+      if (ps && ps.turn && ps.turn.suggest) {
         ps.turn = null;
         if (!anyPrivateTurnRunning()) { stopPrivateElapsedTimer(); }
       }
@@ -6957,7 +6965,7 @@
       syncPrivateWaitingMarks();   // 2026-12-15：替我想收尾立刻摘掉「回复中」
       syncStopPrivateTurnButton();
     } else if (suggestIsTagStyle()) {
-      delete state.suggestGroupTurns[suggestKey()];
+      delete state.suggestGroupTurns[key];
       // 仅当没有任何房间的 suggest 轮、也没有真实接话轮时才停计时器
       //（别的房间还在想 ⇒ 计时器要继续给它跳秒）。
       var _anySuggest = Object.keys(state.suggestGroupTurns).length > 0;
@@ -6968,8 +6976,9 @@
       renderTurnState();
       syncStopTurnButton();
     } else {
-      // 群聊输入框式：清掉写进 state.turn 的那份 suggest 虚拟轮。
-      if (state.turn && state.turn.suggest) {
+      // 群聊输入框式：只清「这一 key」的虚拟轮，别把另一轮 suggest 顺手干掉。
+      if (state.turn && state.turn.suggest
+          && (!expectedKey || String(state.turn.suggestKey || "") === key)) {
         state.turn = null;
         if (state.elapsedTimer) { clearInterval(state.elapsedTimer); state.elapsedTimer = null; }
       }
@@ -7084,6 +7093,7 @@
     }
     var slot = suggestSlot();
     var startKey = suggestKey();
+    slot.suggestKey = startKey;   // F-14：停止按钮按发起 key 认领，不随当前会话漂移
     // 2026-12-15：群聊傀儡图片开关落地 —— 先把「当前形态 / 我的角色 / 目标行」定死，
     //   后续（含图片回来后挂附件）只认这几个快照，切视图不串台。
     var tagStyle = !privateMode && suggestIsTagStyle();
@@ -7114,7 +7124,7 @@
     // ready 态再点 = 「再想想」⇒ 重新生成一次（同一条流、覆盖旧结果）
     var token = ++slot.token;
     slot.phase = "thinking";
-    suggestBeginTurn();  // 复用「发送消息」的等待机制（含已等待/计时/停止本轮/冻结）
+    suggestBeginTurn(startKey);  // 复用「发送消息」的等待机制（含已等待/计时/停止本轮/冻结）
     syncSuggestUi();      // 带出「停止本轮」+ 冻操作区（含替我想自己）
     updateSubmitButtons();
     try {
@@ -7172,6 +7182,36 @@
             attach: (_d.attach || []).slice()
           };
         }
+      } else {
+        // ★ F-15 补强：群聊切房间也不能把台词丢掉。按 startKey 定位**发起那间房**
+        //   的草稿桶（输入框式改 simpleText；标签式改对应行的 text）。
+        var _gk = String(startKey || "");
+        var _rid = "";
+        var _idx = -1;
+        if (_gk.indexOf("room:") === 0) {
+          _rid = _gk.slice("room:".length);
+        } else if (_gk.indexOf("row:") === 0) {
+          var _rest = _gk.slice("row:".length);
+          var _sep = _rest.lastIndexOf("::");
+          if (_sep > 0) {
+            _rid = _rest.slice(0, _sep);
+            _idx = parseInt(_rest.slice(_sep + 2), 10);
+          }
+        }
+        if (_rid) {
+          var _gd = state.scriptDraftsByRoom[_rid] || {
+            rows: [], simpleText: "", simpleAttach: []
+          };
+          if (_idx >= 0) {
+            while (_gd.rows.length <= _idx) {
+              _gd.rows.push({ member_id: "", speaker: "", text: "", images: [] });
+            }
+            _gd.rows[_idx].text = text;
+          } else {
+            _gd.simpleText = text;
+          }
+          state.scriptDraftsByRoom[_rid] = _gd;
+        }
       }
       clearSuggestError();
     } catch (err) {
@@ -7180,7 +7220,7 @@
       showSuggestError("替我想失败：" + (err && err.message ? err.message : err));
     } finally {
       // 只有本次没被取消才收尾 UI（取消路径里已自己收尾）
-      if (token === slot.token) { suggestEndTurn(); syncSuggestUi(); updateSubmitButtons(); }
+      if (token === slot.token) { suggestEndTurn(startKey); syncSuggestUi(); updateSubmitButtons(); }
     }
   }
 
@@ -7208,7 +7248,7 @@
       }
     }
     if (slot.timer) { clearTimeout(slot.timer); slot.timer = null; }
-    suggestEndTurn();
+    suggestEndTurn(slot.suggestKey || suggestKey());
     slot.phase = "idle";
     syncSuggestUi();
     updateSubmitButtons();

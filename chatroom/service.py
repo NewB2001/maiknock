@@ -1380,12 +1380,12 @@ class ChatroomService:
         """
         ledger = self._ledger()
         if ledger is None:
-            return []
+            return self._rooms_snapshot_fallback()
         try:
             rows = await ledger.run(ledger.list_rooms_with_members)
         except Exception as exc:  # noqa: BLE001
             _log.warning("[聊天室][房间快照] 读账本失败，回退本进程内存态：%r", exc)
-            return []
+            return self._rooms_snapshot_fallback()
         return list(rows or [])
 
     def _rooms_snapshot_fallback(self) -> List[Dict[str, Any]]:
@@ -2104,10 +2104,10 @@ class ChatroomService:
         if not target:
             return {"ok": True, "cancelled": 0}
         try:
-            cancelled = await self._alread(ledger.cancel_deliveries, target)
+            cancelled = await self._alwrite(ledger.cancel_deliveries, target)
         except Exception as exc:  # noqa: BLE001
             _log.warning("[聊天室] 叫停本轮失败（room=%s）：%r", target[:24], exc)
-            return {"ok": False, "cancelled": 0}
+            return {"ok": False, "cancelled": 0, "error": f"叫停本轮失败：{exc}"}
         _log.info(
             "[聊天室] 用户叫停本轮（room=%s）：取消在途投递 %s 条",
             target[:24], cancelled,
@@ -2125,15 +2125,17 @@ class ChatroomService:
             return {"ok": True}
         try:
             import json as _json
-            raw = str(await self._alread(ledger.get_meta, "active_turn") or "")
+            raw = str(await self._alwrite(ledger.get_meta, "active_turn") or "")
             if turn_id and raw:
                 snap = _json.loads(raw)
                 if str(snap.get("turn_id") or "") != str(turn_id):
                     return {"ok": True}     # 新一轮已顶上 ⇒ 不动
-            await self._alread(ledger.set_meta, "active_turn", "")
+            await self._alwrite(ledger.set_meta, "active_turn", "")
             return {"ok": True}
-        except Exception:  # noqa: BLE001
-            return {"ok": True}
+        except Exception as exc:  # noqa: BLE001
+            # ★ F-16：写失败必须如实回给前端，不能再吞成 ok=True。
+            _log.warning("[聊天室] 清进行中轮次快照失败：%r", exc)
+            return {"ok": False, "error": f"清进行中轮次失败：{exc}"}
 
     async def _next_turn_seed(self) -> int:
         """取下一轮的 seed —— **counter 存账本 meta，跨插件重载不重置**。
@@ -2165,9 +2167,10 @@ class ChatroomService:
         self._turn_counter = counter        # 内存也同步（账本暂时不可用时接着用）
         if ledger is not None:
             try:
-                await self._alread(ledger.set_meta, "turn_counter", str(counter))
-            except Exception:  # noqa: BLE001
-                pass
+                await self._alwrite(ledger.set_meta, "turn_counter", str(counter))
+            except Exception as exc:  # noqa: BLE001
+                # ★ F-16/F-36：seed 写回失败必须留痕，否则又回到「随机被钉死」。
+                _log.warning("[聊天室] 写轮次 seed 计数失败：%r", exc)
         room_count = len(self._rooms)
         return formation.next_seed(counter, room_count)
 
@@ -2188,7 +2191,7 @@ class ChatroomService:
             return
         try:
             import json as _json
-            await self._alread(
+            await self._alwrite(
                 ledger.set_meta,
                 "active_turn",
                 _json.dumps({
@@ -2200,8 +2203,9 @@ class ChatroomService:
                     "segment_id": str(segment_id or ""),
                 }, ensure_ascii=False),
             )
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            # ★ F-16：写快照失败至少要有日志，不能静默丢掉恢复依据。
+            _log.warning("[聊天室] 写进行中轮次快照失败：%r", exc)
 
     async def _active_turn_snapshot(self) -> Dict[str, Any]:
         """读回进行中的轮次快照。**只在它真的还在途、且没过期时**返回。
@@ -2241,7 +2245,7 @@ class ChatroomService:
         except Exception:  # noqa: BLE001
             return {}
 
-    async def _inflight_turns_by_flow(self) -> List[Dict[str, Any]]:
+    async def _inflight_turns_by_flow(self, strict: bool = False) -> List[Dict[str, Any]]:
         """按**聊天流**返回还没收口的轮次（「停止本轮」跨刷新/重启恢复用）。
 
         ★ 2026-12-10 用户拍板：等待权永远在用户手里 ⇒ 只要账本里这轮还有
@@ -2255,18 +2259,31 @@ class ChatroomService:
 
         不新增 ledger 方法：复用 `pending_collect_targets`（delivered）与
         `pending_deliveries`（pending）。两者都只认本 Bot、排除 peer.* 单。
+
+        F-20：页面展示默认宽松（读失败按空）；发起「替我想」这类互斥判定
+        必须 ``strict=True``，账本读失败要抛异常，调用方 fail-closed。
         """
         ledger = self._ledger()
         if ledger is None:
+            if strict:
+                raise RuntimeError("账本未就绪，无法确认在途轮次")
             return []
         bot_id = str(getattr(self._plugin, "_chatroom_bot_id", "") or "")
         if not bot_id:
+            if strict:
+                raise RuntimeError("当前 Bot 未识别，无法确认在途轮次")
             return []
-        try:
-            delivered = await self._alread(ledger.pending_collect_targets, bot_id) or []
-            pending = await self._alread(ledger.pending_deliveries, bot_id, 200) or []
-        except Exception:  # noqa: BLE001
-            return []
+        if strict:
+            if not hasattr(ledger, "run"):
+                raise RuntimeError("账本读接口不可用")
+            delivered = await ledger.run(ledger.pending_collect_targets, bot_id) or []
+            pending = await ledger.run(ledger.pending_deliveries, bot_id, 200) or []
+        else:
+            try:
+                delivered = await self._alread(ledger.pending_collect_targets, bot_id) or []
+                pending = await self._alread(ledger.pending_deliveries, bot_id, 200) or []
+            except Exception:  # noqa: BLE001
+                return []
         grouped: Dict[str, Dict[str, Any]] = {}
         for row in list(delivered) + list(pending):
             room = str(row.get("room_id") or "")
@@ -2313,6 +2330,18 @@ class ChatroomService:
             return await _asyncio.to_thread(_functools.partial(func, *args, **kwargs))
         except Exception:  # noqa: BLE001
             return None
+
+    async def _alwrite(self, func: Any, *args: Any, **kwargs: Any) -> Any:
+        """**严格账本调用**：失败抛异常，不给写路径「假成功」的机会。
+
+        F-16：写操作（取消在途、清 active_turn 等）若继续走 :meth:`_alread`，
+        异常会被吞成 None ⇒ 外层 catch 是死代码 ⇒ 页面说「已取消 N 条」而
+        账本一个字节没改。读路径继续用宽松版，这里只给写路径收口。
+        """
+        ledger = self._ledger()
+        if ledger is None or not hasattr(ledger, "run"):
+            raise RuntimeError("账本未就绪")
+        return await ledger.run(func, *args, **kwargs)
 
     def _workspace(self):
         """工作区根（从插件实例拿；拿不到就返回 None）。"""
@@ -2980,7 +3009,10 @@ class ChatroomService:
             return {"ok": False, "error": "这只 Bot 已经是傀儡 Bot 了"}
         if await self._bot_reply_inflight(member.get("bot_id")):
             return {"ok": False, "error": "这只 Bot 正在回复中，等这次回复结束再切换身份"}
-        await self._clear_bot_stream_prefs(member.get("bot_id"))
+        try:
+            await self._clear_bot_stream_prefs(member.get("bot_id"))
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": f"转换身份失败：{exc}"}
         member["puppet"] = True
         # 2026-12-12：打上常驻标记 —— 一旦当过傀儡，宿主聊天流 + 相通组成员
         # 永久保留（还原成普通 Bot 时也不清除，见 shell_restore_puppet_to_bot）。
@@ -3019,7 +3051,10 @@ class ChatroomService:
             return {"ok": False, "error": "她还在房间里，先把她移出房间再来"}
         if await self._bot_reply_inflight(member.get("bot_id")):
             return {"ok": False, "error": "这只 Bot 正在回复中，等这次回复结束再切换身份"}
-        await self._clear_bot_stream_prefs(member.get("bot_id"))
+        try:
+            await self._clear_bot_stream_prefs(member.get("bot_id"))
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": f"还原身份失败：{exc}"}
         member["puppet"] = False
         # puppet_pin 保持 True，不动 —— 保证建流/相通组清单仍认它。
         # ★ 2026-12-12：还原 = 变回正常 Bot ⇒ 清掉它私聊流的「按流禁言」规则，
@@ -3063,10 +3098,10 @@ class ChatroomService:
         if not bid or ledger is None or not hasattr(ledger, "clear_stream_prefs_for_bot"):
             return 0
         try:
-            n = await self._alread(ledger.clear_stream_prefs_for_bot, bid)
+            n = await self._alwrite(ledger.clear_stream_prefs_for_bot, bid)
         except Exception as exc:  # noqa: BLE001
             _log.warning("[聊天室][媒体开关] 切换身份时清除旧开关失败（%s）：%r", bid[:12], exc)
-            return 0
+            raise RuntimeError(f"清除该 Bot 旧媒体开关失败：{exc}") from exc
         if n:
             _log.info("[聊天室][媒体开关] 身份切换 ⇒ 已清除该 Bot 旧开关 %d 条（%s）", int(n), bid[:12])
         return int(n or 0)
@@ -3201,7 +3236,13 @@ class ChatroomService:
                     return {"ok": False, "errors": [f"{type(exc).__name__}: {exc}"]}
 
             for mid, bid in purge_map.items():
-                result = await self._alread(_purge_gone_bot, mid, bid)
+                try:
+                    result = await self._alwrite(_purge_gone_bot, mid, bid)
+                except Exception as exc:  # noqa: BLE001
+                    _log.warning(
+                        "[聊天室] 清理已删 Bot「%s」残留失败（账本调用异常）：%r", mid, exc
+                    )
+                    continue
                 if result and result.get("ok"):
                     _log.info(
                         "[聊天室] 已斩草除根：宿主名单里没有的 Bot「%s」残留数据 %s",
@@ -4054,18 +4095,30 @@ class ChatroomService:
                 continue
             group_id = str(room.get("group_id") or "") or virtual_group_id(room_id)
             session_id = session_id_for_group(group_id)
-            for mid in list(room.get("member_ids") or []):
-                member = members.get(str(mid)) or {}
-                if str(member.get("kind") or "") != "bot":
+            # F-10：账本实时快照（list_rooms_with_members）给的是 bots，
+            # 内存态 _rooms 给的是 member_ids —— 两种形状都要认，且优先用
+            # 快照自带的 bot_id/display_name，别被本进程滞后的 _members 卡住。
+            room_bots = {
+                str(b.get("member_id") or ""): b
+                for b in (room.get("bots") or [])
+                if isinstance(b, dict) and str(b.get("member_id") or "")
+            }
+            member_ids = list(room.get("member_ids") or []) or list(room_bots)
+            for mid in member_ids:
+                key = str(mid)
+                bot_row = room_bots.get(key) or {}
+                member = members.get(key) or {}
+                kind = str(member.get("kind") or bot_row.get("kind") or "")
+                if kind != "bot":
                     continue
-                bot_id = str(member.get("bot_id") or "")
+                bot_id = str(member.get("bot_id") or bot_row.get("bot_id") or "")
                 if not bot_id:
                     continue
                 out.append({
                     "scope": "room",
                     "scope_id": room_id,
-                    "member_id": str(mid),
-                    "member_name": str(member.get("display_name") or ""),
+                    "member_id": key,
+                    "member_name": str(member.get("display_name") or bot_row.get("display_name") or ""),
                     "bot_id": bot_id,
                     "session_id": session_id,
                 })
@@ -4805,6 +4858,24 @@ class ChatroomService:
             if bid and bid == host_bid:
                 getter = getattr(plugin, "_current_timeline_offset", None)
                 return float(getter() or 0.0) if getter is not None else 0.0
+            # ★ F-03 补强：strict 路径必须走严格读，旧包装会把坏 JSON/权限错误
+            #   吞成 None ⇒ 0.0，导致「偏移读失败」仍按 0 偏移写共享时钟。
+            if strict:
+                strict_reader = getattr(plugin, "_load_peer_timeline_ex", None)
+                if strict_reader is not None and bid:
+                    probe = strict_reader(bid) or {}
+                    if probe.get("kind") == "error":
+                        raise RuntimeError(
+                            "读取对方 Bot 时间线失败：" + str(probe.get("error") or "")
+                        )
+                    state = probe.get("state")
+                    return float(getattr(state, "offset_sec", 0.0) or 0.0)
+                # 没有严格读接口时，旧包装返回 None 无法区分故障，按失败处理。
+                peer_reader = getattr(plugin, "_load_peer_timeline", None)
+                state = peer_reader(bid) if bid and peer_reader is not None else None
+                if state is None:
+                    raise RuntimeError("旧时间线偏移不可读（无严格读接口）")
+                return float(getattr(state, "offset_sec", 0.0) or 0.0)
             peer_reader = getattr(plugin, "_load_peer_timeline", None)
             state = peer_reader(bid) if bid and peer_reader is not None else None
             return float(getattr(state, "offset_sec", 0.0) or 0.0)
@@ -8250,17 +8321,18 @@ class ChatroomService:
 
         # 双向互斥之一：该流正在接话（在途轮）⇒ 拒绝发起
         try:
-            inflight = await self._inflight_turns_by_flow() or []
-        except Exception:
-            inflight = []
+            inflight = await self._inflight_turns_by_flow(strict=True) or []
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[聊天室][替我想] 在途轮次确认失败，已拒绝发起：%r", exc)
+            return {"ok": False, "error": f"暂时无法确认是否有在途回复，请稍后重试：{exc}"}
         if any(str(x.get("room_id") or "") == rid for x in inflight):
             return {"ok": False, "error": "这一轮还在等回复，等它结束再替我想"}
 
         # 超时清理（防僵死行卡住后续发送），再写任务
         try:
-            await self._alread(ledger.expire_stale_puppet_think, 300.0)
+            await self._alwrite(ledger.expire_stale_puppet_think, 300.0)
             request_id = "pthink_%s_%s" % (int(time.time() * 1000), format(random.getrandbits(32), "08x"))
-            await self._alread(
+            await self._alwrite(
                 ledger.create_puppet_think_task,
                 request_id, bid, sc, rid, str(peer_member_id or ""), mine,
                 str(segment_id or ""), str(intent or ""), bool(want_image),
@@ -8304,8 +8376,9 @@ class ChatroomService:
         if ledger is None or not request_id:
             return {"ok": False, "error": "取消参数不完整"}
         try:
-            changed = await self._alread(ledger.cancel_puppet_think_task, request_id)
+            changed = await self._alwrite(ledger.cancel_puppet_think_task, request_id)
         except Exception as exc:  # noqa: BLE001
+            _log.warning("[聊天室][想话] 取消任务写账本失败：%r", exc)
             return {"ok": False, "error": "取消想话失败：%s" % exc}
         return {"ok": True, "cancelled": bool(changed)}
 
