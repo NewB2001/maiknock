@@ -2426,16 +2426,31 @@ class ChatroomLedger:
 
         ★ 2026-12-15 需求文档 3.5：回复中的 Bot 不得切换「正常 / 傀儡」身份。
         判定 = 有派给她的未终态投递（群聊/私聊回复）或她有待生成/生成中的「替我想」任务。
+
+        ⚠️ 2026-12-15 实机修正：只读单 / 静默回退命令单（``see_`` / ``trunc_*_sback``
+           / ``_listen``）递出去之后**永远不会有回复** ⇒ 没人把它们标 collected，
+           会一直停在 delivered。旧实现把它们也当「回复中」⇒ 用户点「我的角色-添加」
+           被误拦（页面明明没有等回复）。与 ``room_inflight_deliveries`` 同一套豁免；
+           ``peer.`` 广播单 / 傀儡回投 ``_back`` 单同样不期待她回复，一并排除。
         """
         bid = str(bot_id or "").strip()
         if not bid:
             return False
         with self.read() as conn:
-            row = conn.execute(
-                "SELECT 1 FROM delivery WHERE target_bot_id = ? AND state IN (?, ?) LIMIT 1",
+            rows = conn.execute(
+                "SELECT delivery_id, sender_account FROM delivery"
+                " WHERE target_bot_id = ? AND state IN (?, ?)",
                 (bid, DELIVERY_PENDING, DELIVERY_DELIVERED),
-            ).fetchone()
-            if row is not None:
+            ).fetchall()
+            for r in rows:
+                did = str(r["delivery_id"] or "")
+                acct = str(r["sender_account"] or "")
+                if acct.startswith("peer.") or did.startswith("peer_"):
+                    continue
+                if did.endswith("_back"):
+                    continue
+                if any(rx.search(did) for rx in _INFLIGHT_EXEMPT_RES):
+                    continue
                 return True
             row = conn.execute(
                 "SELECT 1 FROM puppet_think_task WHERE bot_id = ?"

@@ -4668,6 +4668,10 @@
       await refreshRoomClockStatus(roomId, button, true);
       // 2026-12-14：同组关联房的时间锁按钮同步刷新（原先只有当前行变，B 房要手动切换才更新）
       await refreshRelatedRoomClocks(roomId);
+      // ★ 2026-12-15：房间时间锁会改变房内 Bot 的有效剧情时刻 —— 若她正好是当前私聊
+      //   对象（如 Bot2 ⇄ Bot1），不重算就会时间对不上却仍开着私聊窗，等于留了个
+      //   篡改房内 Bot 剧情的入口（会让 Bot3 与 Bot2 脱轨）。与 Bot 详情页时间锁同口径。
+      await refreshPrivateTimeConsistency();
       // 2026-12-11：提示收敛成一句「已锁定/解锁“房间名”及其相关房间的剧情时间」
       var room = (state.rooms || []).find(function (r) { return r.room_id === roomId; });
       var roomName = (room && room.name) || (cached.data.room_names || []).filter(Boolean)[0] || "该房间";
@@ -6587,16 +6591,22 @@
     actions.appendChild(del);
     // 2026-12-13：「替我想」执行中，删除位换成「放弃想」——
     // 防止后端还没跑完就把前端入口关掉（傀儡Bot 行才有这个按钮）
+    // ★ 2026-12-15：严格按消息标签隔离 —— 只有「发起这次替我想的那一行」才换成
+    //   「放弃想」；思考中新增的傀儡行照常显示「删除」，不共用全局 thinking 状态。
     if (speakerMember.puppet) {
+      var ar = state.activeSuggestRow;
+      var rowThinking = !!ar && suggestThinking()
+        && String(ar.roomId) === String(state.currentRoomId || "")
+        && String(ar.index) === String(index);
       var giveUp = document.createElement("button");
       giveUp.type = "button";
       giveUp.className = "icon-btn is-danger script-give-up";
       giveUp.textContent = "放弃想";
       giveUp.title = "停止这次替我想";
       giveUp.onclick = function () { stopSuggest(); };
-      giveUp.hidden = !suggestThinking();
+      giveUp.hidden = !rowThinking;
       actions.appendChild(giveUp);
-      del.hidden = suggestThinking();
+      del.hidden = rowThinking;
     }
 
     // 行下略缩图条：选了图才出现，图N 角标接着前面行的张数往下编。
@@ -7693,6 +7703,9 @@
       renderMyRoles();
       renderPrivatePeers();
       renderMyRoles();
+      renderPrivate();
+      renderPrivateTurnState();
+      updateSubmitButtons();
       renderMembers();
       renderSpeakerChecks();
       updateTurnHint();
@@ -8036,10 +8049,10 @@
         return;
       }
       var member = memberById(m.speaker_member_id);
-      // Bot 的旧回复 / peer 广播不复述，只留「我的角色」台词
-      // ★ 2026-12-12 傀儡Bot：她以自己身份说的话也是「你」说的（发言权归用户）
-      //   ⇒ 一样复述。判定按 puppet 标记（puppet 优先于 kind）。
-      if (!(member && (member.kind === "user_role" || member.puppet))) { return; }
+      // Bot 的旧回复 / peer 广播不复述，只留「我的角色」台词。
+      // 2026-12-15：按产生时的身份判（kind=line 才是我方/傀儡台词）；不能看
+      //   成员现在的 puppet 标记，否则正常 Bot 的历史回复被转成傀儡后会误当我的台词复述。
+      if (!(member && !messageOriginIsBot(m))) { return; }
       // 图片：纯图行（content 形如「（图N）」）也要重投 ⇒ 带上 emoji_data/ref
       var isImageLine = /^（图\d+）$/.test(text);
       var dataUri = String(m.emoji_data || "");
@@ -9641,21 +9654,30 @@
     setTimeout(function () { match.classList.remove("quote-target"); }, 1800);
   }
 
+  // 2026-12-15：消息气泡的左右归属 = **产生这条消息时的身份**，不随 Bot 现在
+  //   是正常 Bot / 傀儡 Bot 而变。
+  //   账本里消息的 kind 本身就是产生时的身份标记：
+  //     · kind === "reply" ⇒ 当时是正常 Bot 的回复（左侧 Bot 气泡）；
+  //     · kind === "line"  ⇒ 当时是我方角色 / 傀儡 Bot 替她说的台词（右侧我方气泡）。
+  //   旧实现先看成员当前的 member.puppet ⇒ 把正常 Bot 的历史回复错判成我方。
+  function messageOriginIsBot(message) {
+    if (!message) { return false; }
+    if (message.kind === "narrator" || message.speaker_kind === "narrator") { return false; }
+    if (message.kind === "peer"
+        || String(message.speaker_member_id || "").indexOf("peer.") === 0) { return true; }
+    if (message.kind === "reply") { return true; }
+    if (message.kind === "line") { return false; }
+    if (message.speaker_kind === "bot") { return true; }
+    if (message.speaker_kind === "user_role") { return false; }
+    var member = memberById(message.speaker_member_id);
+    return !!(member && member.kind === "bot" && !member.puppet);
+  }
+
   function messageRow(message, merged, frozenOffset, hideTime) {
     var member = memberById(message.speaker_member_id);
     var isNarrator = message.speaker_kind === "narrator" || message.kind === "narrator";
-    // ⚠️ peer. 前缀 = 别的 Bot 的台词（广播来的）——按 Bot 侧显示，不能当「我方」
-    var isPeer = message.kind === "peer"
-      || String(message.speaker_member_id || "").indexOf("peer.") === 0;
-    // 2026-12-06：兜底——后端 collector 写的 Bot 回复是 kind="reply" 且**没有 speaker_kind**，
-    // 当 memberById 找不到该 Bot（如绘图消息 speaker 特殊）时，原来会误判成「我方」画出绿色头像。
-    // kind==="reply" 就是后端对 Bot 回复的定义，必须算 Bot。
-    var isBot = isNarrator ? false
-      : (isPeer ? true : (member
-        ? (member.kind === "bot" && !member.puppet)
-        : (message.speaker_kind === "bot" || message.kind === "reply")));
-    // 2026-12-12 傀儡Bot：她已被剪切进「我的角色」窗口 ⇒ 气泡算我方、画在右侧
-    //   （本体 kind 仍是 bot，不能凭 kind 判成 Bot 侧；与群员窗口 5164 行同口径）
+    // 2026-12-15：按「产生时的身份」定气泡左右（见 messageOriginIsBot）。
+    var isBot = isNarrator ? false : messageOriginIsBot(message);
     var isMine = !isBot && !isNarrator;
 
     var row = document.createElement("div");
@@ -10757,11 +10779,32 @@
       return a.display_name.localeCompare(b.display_name, "zh-CN");
     });
 
-    // 2026-12-05：当前选中的 Bot 若被禁用 ⇒ 自动转移给名单里下一个可用 Bot，
-    // 不让「当前选中」停在点不动的禁用行上。按当前排序顺序找第一个可用的。
-    if (state.currentPeerId && isPeerUnavailable(state.currentPeerId)) {
+    // 2026-12-15：当前选中的「对方 Bot」已不在受管名单里（例如刚被转成傀儡 Bot）
+    //   ⇒ 自动转移到名单里第一个可用 Bot；一个正常 Bot 都没有 ⇒ 置空（显示无可用聊天）。
+    //   同时按聊天流隔离切换草稿（旧对象草稿先存，取新对象这一对的草稿）。
+    var botIds = bots.map(function (b) { return b.member_id; });
+    if (!state.currentPeerId || botIds.indexOf(state.currentPeerId) < 0) {
+      var autoNext = bots.find(function (b) { return !isPeerUnavailable(b.member_id); })
+        || bots[0] || null;
+      var autoId = autoNext ? autoNext.member_id : null;
+      if (autoId !== state.currentPeerId) {
+        if (state.currentPeerId) { savePrivateDraft(); }
+        state.currentPeerId = autoId;
+        loadPrivateDraft();
+        state.privateTimeline = {};
+        refreshPrivateTimeConsistency();
+      }
+    } else if (state.currentPeerId && isPeerUnavailable(state.currentPeerId)) {
+      // 2026-12-05：当前选中的 Bot 若被禁用 ⇒ 自动转移给名单里下一个可用 Bot，
+      // 不让「当前选中」停在点不动的禁用行上。按当前排序顺序找第一个可用的。
       var next = bots.find(function (b) { return !isPeerUnavailable(b.member_id); });
-      if (next) { state.currentPeerId = next.member_id; }
+      if (next && next.member_id !== state.currentPeerId) {
+        savePrivateDraft();
+        state.currentPeerId = next.member_id;
+        loadPrivateDraft();
+        state.privateTimeline = {};
+        refreshPrivateTimeConsistency();
+      }
     }
     $("private-peer-count").textContent = bots.length + " 个";
     var currentPeer = state.currentPeerId;
