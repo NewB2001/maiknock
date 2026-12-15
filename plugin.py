@@ -574,16 +574,6 @@ class ReplyFormatConfig(PluginConfigBase):
         description="宿主开关快捷入口（对应 [response_post_process] remove_bracket_content）。"
                     "⚠️ 开启会清掉（）里的动作/环境描写，残掉本插件的「小说体格式」，建议保持关闭。",
         json_schema_extra={"label": "宿主·清理括号内容（会残掉小说体）"})
-    # 2026-12-15：从「私人聊天室」分组搬来 —— 聊天室现在是插件本体、恒开，
-    # 这个宿主开关跟「回复格式」同属输出层，放在一起配。字段名保持不变，
-    # 兼容旧 config.toml（从 [chatroom] 迁到 [reply_format] 见 config.toml）。
-    enable_response_splitter: bool = Field(
-        default=True,
-        description="宿主开关快捷入口（对应 [response_splitter] enable）。"
-                    "开=长回复会拆成多条气泡；关=单气泡。"
-                    "⚠️ 聊天室内的台词流由插件强制单气泡（splitter_guard），这个开关主要影响普通群聊。",
-        json_schema_extra={"label": "宿主·启用回复分割（气泡数量）"})
-
     回复篇幅: Literal[
         "超短（50-170字）",
         "简短（60-200字）",
@@ -603,8 +593,7 @@ class ChatroomConfig(PluginConfigBase):
 
     __ui_label__ = "聊天室参数"
 
-    # 2026-12-15：总开关 enabled / mock 模式已删除（聊天室=插件本体，恒开恒 real）；
-    # 「宿主·启用回复分割」搬到 ReplyFormatConfig。
+    # 2026-12-15：总开关 enabled / mock 模式已删除（聊天室=插件本体，恒开恒 real）。
     # 本次把原本隐藏的内部键暴露到本分组（用户拍板）：中文标题、可配置。
     emoji_probability: float = Field(
         default=0.25, ge=0.0, le=1.0,
@@ -928,6 +917,10 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         # 各自一份 ⇒ Bot2 建角色后 Bot1 无从感知。低频比对成员签名，变了才同步。
         self._chatroom_sg_poll_task: Optional[asyncio.Task] = None
         self._chatroom_sg_sig: Optional[tuple] = None
+        # 2026-12-15：宿主快捷开关「镜像随动」——宿主 bot_config.toml 变了就把真值
+        # 刷进插件 config.toml（面板只是宿主配置的便捷入口，宿主才是唯一真值源）。
+        self._host_shortcut_watch_task: Optional[asyncio.Task] = None
+        self._host_shortcut_sig: Optional[tuple] = None
 
     # ---- 生命周期（B-2：宿主只调用 on_load/on_unload/on_config_update）----
 
@@ -944,6 +937,8 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             self._sync_host_shortcuts({})
         except Exception as exc:  # noqa: BLE001
             logger.warning("[MaiKnock][跨流记忆] 启动回显失败：%r", exc)
+        # 2026-12-15：宿主快捷开关镜像随动（5 秒 stat 宿主 bot_config.toml，变了才刷）
+        self._ensure_host_shortcut_watch()
         # C-2：加载即体检——用插件自己的模型校验一遍读到的配置，
         # 让「配置非法」这件事在插件侧也留一条带字段名的日志（宿主日志有，插件侧原本零日志）
         try:
@@ -2587,6 +2582,10 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         if self._scan_task is not None and not self._scan_task.done():
             self._scan_task.cancel()
             logger.info("[MaiKnock] 卸载时取消了扫描循环任务")
+        if self._host_shortcut_watch_task is not None and not self._host_shortcut_watch_task.done():
+            self._host_shortcut_watch_task.cancel()
+            logger.info("[MaiKnock] 卸载时取消了宿主快捷开关感应任务")
+        self._host_shortcut_watch_task = None
         if self._chatroom_ledger is not None:
             try:
                 self._chatroom_ledger.close()
@@ -2641,32 +2640,119 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
     }
 
     # 2026-12-11：宿主开关快捷入口 —— 插件配置窗口 ⇄ 宿主 bot_config.toml
-    # (插件分组, 字段名, 宿主表(空=根), 宿主键, 是否布尔, 宿主缺键时的缺省)
+    # 2026-12-15：宿主为唯一真值源（面板 = 便捷入口）：
+    #   - 配置窗口保存 ⇒ 面板值定向写回宿主 + 刷新插件镜像；
+    #   - 启动 / 后台感应 ⇒ 宿主真值无条件刷进插件镜像（旧实现只补缺键不覆盖 ⇒ 脱轨）；
+    #   - 写回按配置表定位（section-aware），避免 ``enable`` 这类同名键误伤其他表。
+    # (插件分组, 字段名, 宿主表(空=根，支持点分路径), 宿主键, 是否布尔, 宿主缺键时的缺省)
+    # ⚠️ sfx_enabled 是插件自有开关（宿主 bot_config.toml 无此键），不列入宿主映射。
     _HOST_SHORTCUTS = (
-        ("plugin", "sfx_enabled", "", "sfx_enabled", True, True),
         ("reply_format", "enable_response_post_process", "response_post_process", "enable_response_post_process", True, True),
         ("reply_format", "remove_bracket_content", "response_post_process", "remove_bracket_content", True, False),
-        # 2026-12-15：从 chatroom 分组搬到 reply_format，字段名不变
-        ("reply_format", "enable_response_splitter", "response_splitter", "enable", True, True),
-        ("memory_cross", "mentioned_bot_reply", "", "mentioned_bot_reply", True, False),
+        # 2026-12-15 修复：mentioned_bot_reply 在宿主 [chat.reply_timing] 下，不是根表
+        ("memory_cross", "mentioned_bot_reply", "chat.reply_timing", "mentioned_bot_reply", True, False),
     )
 
     @staticmethod
-    def _ensure_toml_key(text: str, section: str, key: str, token: str) -> str:
+    def _host_shortcut_value(host_data: Dict[str, Any], host_section: str, host_key: str, default: Any) -> bool:
+        """按点分表路径从宿主 bot_config.toml 解析结果里取快捷开关真值。"""
+        node: Any = host_data
+        for part in (host_section.split(".") if host_section else ()):
+            node = node.get(part) if isinstance(node, dict) else None
+        raw = node.get(host_key, default) if isinstance(node, dict) else default
+        return bool(raw)
+
+    @staticmethod
+    def _toml_section_bounds(lines: List[str], section: str) -> Optional[Tuple[int, int]]:
+        """返回 ``[section]`` 表体在行列表里的半开区间 ``(start, end)``（不含表头行）。
+
+        表头允许行尾注释（宿主 ``[chat.reply_timing] # ...``），数组表 ``[[x]]``
+        也算下一张表的边界。找不到返回 None。
+        """
+        header_re = re.compile(r"^[ \t]*(?:\[\[([^\[\]]+)\]\]|\[([^\[\]]+)\])[ \t]*(?:#.*)?$")
+        start = None
+        for i, line in enumerate(lines):
+            m = header_re.match(line.rstrip("\r\n"))
+            if m is None:
+                continue
+            if start is not None:
+                return start, i
+            name = (m.group(1) or m.group(2) or "").strip()
+            if name == section:
+                start = i + 1
+        if start is None:
+            return None
+        return start, len(lines)
+
+    @classmethod
+    def _ensure_toml_key(cls, text: str, section: str, key: str, token: str) -> str:
         """在指定 TOML 表里确保有 ``key = token``（有则替换，无则追加到表尾）。"""
-        pat = re.compile(rf"(?m)^([ \t]*{re.escape(key)}[ \t]*=[ \t]*)([^\s#]+)([ \t]*(?:#.*)?)$")
-        if pat.search(text):
-            return pat.sub(lambda m: m.group(1) + token + m.group(3), text)
-        sec = re.search(rf"(?m)^\[{re.escape(section)}\]\s*$", text)
-        if sec is None:
-            return text.rstrip() + f"\n\n[{section}]\n{key} = {token}\n"
-        nxt = re.search(r"(?m)^\[", text[sec.end():])
-        pos = sec.end() + (nxt.start() if nxt else len(text) - sec.end())
-        before, after = text[:pos], text[pos:]
-        return before.rstrip() + f"\n{key} = {token}\n" + after.lstrip("\n")
+        lines = text.splitlines(keepends=True)
+        key_re = re.compile(rf"^([ \t]*{re.escape(key)}[ \t]*=[ \t]*)([^\s#]+)([ \t]*(?:#.*)?)(\r?\n?)$")
+        bounds = cls._toml_section_bounds(lines, section)
+        if bounds is not None:
+            start, end = bounds
+            for i in range(start, end):
+                m = key_re.match(lines[i])
+                if m is not None:
+                    lines[i] = m.group(1) + token + m.group(3) + m.group(4)
+                    return "".join(lines)
+            if end > 0 and not lines[end - 1].endswith(("\n", "\r")):
+                lines[end - 1] += "\n"
+            lines.insert(end, f"{key} = {token}\n")
+            return "".join(lines)
+        body = text
+        if body and not body.endswith("\n"):
+            body += "\n"
+        if body:
+            body += "\n"
+        return body + f"[{section}]\n{key} = {token}\n"
+
+    @classmethod
+    def _replace_toml_value_in_section(
+        cls, text: str, section: str, key: str, value: Any, as_bool: bool
+    ) -> Tuple[str, bool]:
+        """只在 ``[section]`` 表体内替换 ``key = 旧值`` 的值部分（保留行尾注释与其余内容）。
+
+        ⚠️ 2026-12-15 修复：旧版全文正则在宿主 ``enable`` 上会命中 6 处（回复分割 /
+        匿名统计 / MCP 四项），关一次回复分割会把它们一起关掉。按表定位后只动目标键。
+        """
+        token = ("true" if bool(value) else "false") if as_bool else str(int(value))
+        lines = text.splitlines(keepends=True)
+        bounds = cls._toml_section_bounds(lines, section)
+        if bounds is None:
+            return text, False
+        start, end = bounds
+        key_re = re.compile(rf"^([ \t]*{re.escape(key)}[ \t]*=[ \t]*)([^\s#]+)([ \t]*(?:#.*)?)(\r?\n?)$")
+        hit = False
+        for i in range(start, end):
+            m = key_re.match(lines[i])
+            if m is None:
+                continue
+            hit = True
+            if m.group(2) != token:
+                lines[i] = m.group(1) + token + m.group(3) + m.group(4)
+        if not hit:
+            return text, False
+        return "".join(lines), True
+
+    @staticmethod
+    def _host_config_signature(host_cfg: Path) -> Optional[tuple]:
+        """宿主 bot_config.toml 的文件签名 (路径, mtime_ns, size)。"""
+        try:
+            st = host_cfg.stat()
+            return (str(host_cfg), st.st_mtime_ns, st.st_size)
+        except OSError:
+            return None
 
     def _sync_host_shortcuts(self, cfg: Dict[str, Any]) -> None:
-        """把插件配置里的宿主快捷开关写回 bot_config.toml；空 cfg=启动回显，只补缺键不覆盖。"""
+        """宿主开关快捷入口同步（2026-12-15 起以宿主为唯一真值源）。
+
+        - ``cfg`` 非空（配置窗口保存）：面板值定向写回宿主 + 刷新插件镜像；
+        - ``cfg`` 为空（启动回显 / 后台感应）：宿主真值无条件刷进插件镜像，
+          **覆盖**插件里的旧镜像（旧实现只补缺键不覆盖 ⇒ 宿主关了插件还显示开着）。
+        写前备份、值没变不写、tmp + os.replace 原子替换。
+        """
         echo_only = not isinstance(cfg, dict) or not cfg
         root = self._chatroom_instance_root()
         if root is None:
@@ -2685,22 +2771,22 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
 
         new_host, new_plugin = host_text, plugin_text
         for section, field, host_section, host_key, as_bool, default in self._HOST_SHORTCUTS:
-            table = host_data.get(host_section) if host_section else host_data
-            host_val = (table or {}).get(host_key, default)
-            raw = (cfg.get(section) or {}).get(field) if isinstance(cfg, dict) else None
-            if raw is None or echo_only:
-                # 启动回显：只补插件配置里缺的键，绝不覆盖用户已保存的值 / 反向冲掉宿主
-                token = "true" if bool(host_val) else "false"
-                pat = re.compile(rf"(?m)^([ \t]*{re.escape(field)}[ \t]*=[ \t]*)([^\s#]+)([ \t]*(?:#.*)?)$")
-                if not pat.search(new_plugin):
-                    new_plugin = self._ensure_toml_key(new_plugin, section, field, token)
-                continue
-            val = bool(raw)
+            host_val = self._host_shortcut_value(host_data, host_section, host_key, default)
+            if echo_only:
+                val = host_val
+            else:
+                raw = (cfg.get(section) or {}).get(field) if isinstance(cfg, dict) else None
+                if raw is None:
+                    val = host_val
+                else:
+                    val = bool(raw)
+                    new_host, _ = self._replace_toml_value_in_section(
+                        new_host, host_section, host_key, val, as_bool)
             token = "true" if val else "false"
-            new_host, _ = self._replace_toml_value(new_host, host_key, val, as_bool)
             new_plugin = self._ensure_toml_key(new_plugin, section, field, token)
 
         if new_host == host_text and new_plugin == plugin_text:
+            self._host_shortcut_sig = self._host_config_signature(host_cfg)
             return
         stamp = time.strftime("%Y%m%d_%H%M%S")
         for path, old, new in ((host_cfg, host_text, new_host), (plugin_cfg_path, plugin_text, new_plugin)):
@@ -2709,11 +2795,47 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             try:
                 backup = path.with_name(path.name + f".bak-host-shortcuts-{stamp}")
                 backup.write_bytes(path.read_bytes())
-                path.write_text(new, encoding="utf-8")
+                tmp = path.with_name(path.name + ".tmp")
+                tmp.write_text(new, encoding="utf-8")
+                os.replace(tmp, path)
                 logger.info("[MaiKnock][宿主快捷开关] 已写回 %s（备份 %s）", path.name, backup.name)
             except Exception as exc:  # noqa: BLE001
                 logger.warning("[MaiKnock][宿主快捷开关] 写回 %s 失败：%r", path.name, exc)
         self._config_cache = None
+        self._chatroom_cfg_cache = None
+        self._host_shortcut_sig = self._host_config_signature(host_cfg)
+
+    def _ensure_host_shortcut_watch(self) -> None:
+        """幂等启动宿主开关镜像感应循环（5 秒 stat 一次宿主 bot_config.toml）。"""
+        if self._host_shortcut_watch_task is not None and not self._host_shortcut_watch_task.done():
+            return
+        self._host_shortcut_watch_task = asyncio.create_task(self._host_shortcut_watch_loop())
+
+    async def _host_shortcut_watch_loop(self) -> None:
+        """宿主 bot_config.toml 变了 ⇒ 把宿主真值刷进插件 config.toml 镜像。"""
+        while True:
+            try:
+                await asyncio.sleep(5.0)
+            except asyncio.CancelledError:
+                logger.info("[MaiKnock][宿主快捷开关] 感应循环已停止")
+                raise
+            try:
+                self._refresh_host_shortcut_mirrors()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[MaiKnock][宿主快捷开关] 感应刷新异常：%s", exc)
+
+    def _refresh_host_shortcut_mirrors(self) -> None:
+        """文件签名变化才刷新（平时只有一次 stat 的开销）。"""
+        root = self._chatroom_instance_root()
+        if root is None:
+            return
+        host_cfg = root / "config" / "bot_config.toml"
+        sig = self._host_config_signature(host_cfg)
+        if sig is None or sig == self._host_shortcut_sig:
+            return
+        self._sync_host_shortcuts({})
 
     @staticmethod
     def _replace_toml_value(text: str, key: str, value: Any, as_bool: bool) -> Tuple[str, bool]:
@@ -2848,6 +2970,8 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             self._sync_host_shortcuts(raw_cfg)
         except Exception as exc:  # noqa: BLE001
             logger.warning("[MaiKnock][跨流记忆] 配置写回失败：%r", exc)
+        # 2026-12-15：热重载后兜底确保镜像感应循环在跑（幂等）
+        self._ensure_host_shortcut_watch()
         # F-10：config.toml 可能被改过（WebUI 保存 / 手编），重新检测旧格式接管
         self._detect_legacy_style_guard()
         # 2026-12-01：配置窗口切 data_source ⇒ 立刻克隆/清空账本并重置内存态。
