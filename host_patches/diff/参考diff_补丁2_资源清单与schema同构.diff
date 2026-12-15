@@ -2,7 +2,7 @@
 +++ target/reply_supplement.py	2026-12-01 00:58:06.655955557 +0800
 @@ -139,12 +139,24 @@
          return matches[0]
- 
+
      def inventory(self) -> Dict[str, Any]:
 +        # [MaiKnock 宿主补丁 2] 资源清单与输出 schema 同构。
 +        # 原实现给的是 {"source": ..., "indices": [0,1,2,...]}，但 PictureNode / EmojiNode
@@ -28,16 +28,3 @@
 +            ],
              "allow_at": self.allow_at,
          }
- 
-@@ -273,6 +285,11 @@
- 
-     def build_request() -> Union[ResponseRequest, ACPPlannerSnapshot]:
-         request = snapshot.request.detached_snapshot()
-+        # [MaiKnock 宿主补丁 1] 补充器只应输出 JSON，剥离 Planner 的工具声明。
-+        # 原逻辑：请求继承 Planner 的 tools，模型偶发误调 stop/wait，触发
-+        # 「回复补充器不得调用工具」ValueError，导致整条回复被丢弃。
-+        if isinstance(request, ResponseRequest):
-+            request = request.copy_with(tool_options=None, tool_choice="none")
-         schema = ReplySupplementPlan.model_json_schema()
-         schema["properties"]["plugin_options"] = extension_schema
-         if voice_schema is None:

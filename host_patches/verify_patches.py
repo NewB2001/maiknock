@@ -11,8 +11,6 @@
 输出每项检查 [OK]/[缺失]/[异常]，全部通过时退出码为 0，否则为 1。
 只读文件，不做任何修改。
 
-★ 2026-12-09 升级到 1.4.10：补丁 1 / 3 / 4 已退役（上游原生覆盖），
-  本脚本改为「退役状态检查」——确认本地没有残留、且上游确实带上了对应实现。
 """
 import argparse
 import os
@@ -28,8 +26,6 @@ except Exception:
     pass
 
 PATCH_FILES = ["reply_supplement.py", "runtime.py", "mode_policy.py", "reasoning_engine.py"]
-# 补丁 4 改的是 src/plugin_runtime/capabilities/data.py，不在 maisaka 目录下
-PATCH4_REL = Path("plugin_runtime") / "capabilities" / "data.py"
 # 补丁 5 改 5 个文件：3 个 prompt + 2 个 py，路径都相对 src\
 PATCH5_RELS = [
     Path("_resources") / "prompts" / "zh-CN" / "main" / "memory" / "a_memorix_chat_summary.prompt",
@@ -115,22 +111,6 @@ def main() -> int:
         ))
 
     rs = read(base / "reply_supplement.py")
-    rp = read(base / "builtin_tool" / "reply.py")
-    mp = read(base / "mode_policy.py")
-    re_ = read(base / "reasoning_engine.py")
-
-    # ---- 退役补丁 1：上游原生覆盖（补充器不继承工具 + 失败不吞正文）----
-    # 退役 = 不再本地打补丁，但必须确认上游确实带上了等价实现，且本地无残留。
-    n_up_tool_choice = rs.count('tool_choice = "none"')
-    n_up_strip = rs.count("strip_tools")
-    n_up_fallback = rp.count("跳过补充附件并保留已生成回复正文")
-    n_local_p1 = rs.count("copy_with(tool_options=None")
-    ok_r1 = (n_up_tool_choice >= 1) and (n_up_fallback >= 1) and (n_local_p1 == 0)
-    results.append((
-        "退役补丁1 上游已覆盖", ok_r1,
-        f"上游 tool_choice=none {n_up_tool_choice} 处 / 重试剥离工具 {n_up_strip} 处 / "
-        f"正文兜底 {n_up_fallback} 处；本地残留 {n_local_p1} 处",
-    ))
 
     # ---- 补丁 2：资源清单与 schema 同构（2026-12-09 起搁置观察）----
     # ★ 状态检查：「已打入」与「未打入（搁置）」都算通过，半打半留才算失败。
@@ -150,16 +130,6 @@ def main() -> int:
         f"{state2}：`indices` 列表写法 {n_old} 处，`index` 单值写法 {n_new} 处",
     ))
 
-    # ---- 退役补丁 3：上游原生熔断 ----
-    n_up_fuse = re_.count("_block_repeated_tool_call")
-    n_up_limit = re_.count("_force_reply_without_tools")
-    n_local_p3 = mp.count("REPEATED_TOOL_REMINDER_TEXT")
-    ok_r3 = (n_up_fuse >= 1) and (n_up_limit >= 1) and (n_local_p3 == 0)
-    results.append((
-        "退役补丁3 上游已覆盖", ok_r3,
-        f"上游熔断函数 {n_up_fuse} 处 / 强制回复裁剪 {n_up_limit} 处；本地残留 {n_local_p3} 处",
-    ))
-
     # ---- 补丁 6：表情清单去重（2026-12-09 起随补丁 2 一起搁置）----
     # ★ 补丁 2 搁置后 inventory() 不再调用 _unique_emoji_entries，方法本身保留待重打。
     #   状态检查：「完整打入」与「搁置（方法在、未调用）」都算通过，半打半留才算失败。
@@ -177,22 +147,9 @@ def main() -> int:
     results.append(("补丁6 表情清单去重", ok6,
                     f"{state6}：`_unique_emoji_entries` {n_dedup} 处，补丁标记 {n_p6} 处"))
 
-    # ---- 退役补丁 4：上游原生语义匹配 ----
     src_dir = base.parent  # .../src
-    data_py = src_dir / PATCH4_REL
-    if data_py.is_file():
-        dp = read(data_py)
-        n_sem = dp.count("match_emoji_description")
-        n_fb = dp.count("get_emoji_for_emotion")
-        ok_r4 = (n_sem >= 1) and (n_fb >= 1)
-        results.append(("退役补丁4 上游已覆盖", ok_r4,
-                        f"上游 `match_emoji_description` {n_sem} 处，编辑距离回退 {n_fb} 处"
-                        + ("" if ok_r4 else "（capabilities/data.py）")))
-    else:
-        results.append(("退役补丁4 上游已覆盖", False,
-                        f"未找到 {data_py}"))
 
-    # ---- 补丁 5：跨流记忆剧情事实写回（共用 src_dir）----
+    # ---- 补丁 5：跨流记忆剧情事实写回 ----
     for rel, marker in zip(PATCH5_RELS, PATCH5_MARKERS):
         p5 = src_dir / rel
         if not p5.is_file():

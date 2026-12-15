@@ -574,6 +574,15 @@ class ReplyFormatConfig(PluginConfigBase):
         description="宿主开关快捷入口（对应 [response_post_process] remove_bracket_content）。"
                     "⚠️ 开启会清掉（）里的动作/环境描写，残掉本插件的「小说体格式」，建议保持关闭。",
         json_schema_extra={"label": "宿主·清理括号内容（会残掉小说体）"})
+    # 2026-12-15：从「私人聊天室」分组搬来 —— 聊天室现在是插件本体、恒开，
+    # 这个宿主开关跟「回复格式」同属输出层，放在一起配。字段名保持不变，
+    # 兼容旧 config.toml（从 [chatroom] 迁到 [reply_format] 见 config.toml）。
+    enable_response_splitter: bool = Field(
+        default=True,
+        description="宿主开关快捷入口（对应 [response_splitter] enable）。"
+                    "开=长回复会拆成多条气泡；关=单气泡。"
+                    "⚠️ 聊天室内的台词流由插件强制单气泡（splitter_guard），这个开关主要影响普通群聊。",
+        json_schema_extra={"label": "宿主·启用回复分割（气泡数量）"})
 
     回复篇幅: Literal[
         "超短（50-170字）",
@@ -590,31 +599,40 @@ class ReplyFormatConfig(PluginConfigBase):
 
 
 class ChatroomConfig(PluginConfigBase):
-    """麦麦聊天室：多个 Bot 与你同台一个虚拟群，你写台词、她们接话。"""
+    """聊天室行为参数：表情包概率、媒体生成排队闸门。"""
 
-    __ui_label__ = "私人聊天室"
+    __ui_label__ = "聊天室参数"
 
-    enabled: bool = Field(
-        default=False,
-        description="打开后聊天室功能才启用。关掉 = 插件只剩「时间线/回复格式」那部分，行为跟没装聊天室一样。",
-        json_schema_extra={"label": "启用麦麦聊天室"})
-    data_source: Literal["mock", "real"] = Field(
-        default="mock",
-        description="mock = 演示模式，全部是假数据、不连接任何 Bot（出厂状态）；"
-        "real = 正式模式，真的递话、真的收回复。出问题时把它切回 mock 就是一个总后门。",
-        json_schema_extra={"label": "数据来源"})
-    # 宿主开关快捷入口：消息气泡数量（对应 [response_splitter] enable）
-    enable_response_splitter: bool = Field(
+    # 2026-12-15：总开关 enabled / mock 模式已删除（聊天室=插件本体，恒开恒 real）；
+    # 「宿主·启用回复分割」搬到 ReplyFormatConfig。
+    # 本次把原本隐藏的内部键暴露到本分组（用户拍板）：中文标题、可配置。
+    emoji_probability: float = Field(
+        default=0.25, ge=0.0, le=1.0,
+        description="Bot 回复携带表情包的概率（0~1）。聊天历史里每条回复都带表情图注 ⇒ 模型会照抄、几乎每轮都发；"
+        "这道闸门把实际发送频率压下来，不依赖模型自觉。",
+        json_schema_extra={"label": "表情包概率", "step": 0.05})
+    auto_purge_deleted_bot_streams: bool = Field(
         default=True,
-        description="宿主开关快捷入口（对应 [response_splitter] enable）。"
-                    "开=长回复会拆成多条气泡；关=单气泡。"
-                    "⚠️ 麦麦聊天室内的台词流由插件强制单气泡（splitter_guard），这个开关主要影响普通群聊。",
-        json_schema_extra={"label": "宿主·启用回复分割（气泡数量）"})
-
-    # 账本路径与消息服务 Key 都自动推导（见 _chatroom_init / _chatroom_gateway_bootstrap），
-    # 不暴露给用户：账本按工作区根算 ⇒ 各 Bot 天然一致；Key 读本 Bot 的 bot_config.toml ⇒ 凭据不散落。
-    # 递话 / 收话 / 单气泡是聊天室的 innate 行为，恒开：不暴露开关。
-    # 旧配置里残留的 [chatroom.collect|splitter|delivery|ledger_path|api_key] 由 extra="ignore" 静默丢弃。
+        description="每次启动清理已被宿主删除的 Bot 对应的私聊流与账本孤儿（幂等，不删记忆）。"
+        "⚠️ 高级项：不显示在配置窗口，直接改 config.toml。",
+        json_schema_extra={"hidden": True})
+    media_gate_image_limit: int = Field(
+        default=1, ge=1, le=8,
+        description="生图并发槽数（同一账号同时允许几个生图请求）。多 Bot 共用一个下游账号时，"
+        "超出并发上限会报 421/1520，排队可避开。",
+        json_schema_extra={"label": "生图并发数"})
+    media_gate_image_wait_seconds: int = Field(
+        default=300, ge=1,
+        description="生图排队最多等多少秒，超时则发失败提示。",
+        json_schema_extra={"label": "生图排队超时（秒）"})
+    media_gate_voice_limit: int = Field(
+        default=1, ge=1, le=8,
+        description="语音合成并发槽数（规则同生图）。排不到队时回退纯文字。",
+        json_schema_extra={"label": "语音并发数"})
+    media_gate_voice_wait_seconds: int = Field(
+        default=90, ge=1,
+        description="语音排队最多等多少秒，超时则回退纯文字。",
+        json_schema_extra={"label": "语音排队超时（秒）"})
 
 
 class MemoryCrossConfig(PluginConfigBase):
@@ -674,7 +692,7 @@ class MaiknockConfig(PluginConfigBase):
 
     reply_format: ReplyFormatConfig = Field(default_factory=ReplyFormatConfig, description="回复格式")
 
-    chatroom: ChatroomConfig = Field(default_factory=ChatroomConfig, description="私人聊天室")
+    chatroom: ChatroomConfig = Field(default_factory=ChatroomConfig, description="聊天室参数")
 
     memory_cross: MemoryCrossConfig = Field(default_factory=MemoryCrossConfig, description="跨流记忆")
 
@@ -996,11 +1014,11 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 if svc is not None:
                     await svc.restore_state()
                     await svc.ensure_host_chat_streams()
-                    # ★ 2026-12-14：僵尸流清理——每天首次启动时清一次（非累计计时）。
-                    #   账本 meta 记上次清理日期：今天≠上次⇒清并记今天；无记录⇒不清。
+                    # ★ 2026-12-15：僵尸流清理——每次启动都清一次（用户拍板，由「每天首次」改来）。
+                    #   开关 auto_purge_deleted_bot_streams 决定清不清（隐藏配置）。
                     #   失败只记日志，不影响启动。
                     try:
-                        purge_report = await svc.maybe_daily_purge_deleted_bot_streams()
+                        purge_report = await svc.maybe_purge_deleted_bot_streams()
                         if purge_report.get("purged"):
                             logger.info(
                                 "[MaiKnock][聊天室][僵尸流清理] 已清 %d 个已删 Bot 的私聊流：%s",
@@ -1154,9 +1172,8 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
 
         切换后把 service 实例置空 ⇒ 下次组件调用重建并从新账本恢复内存态。
         """
-        source = str(cfg.get("data_source") or "mock").strip().lower()
-        if source not in ("mock", "real"):
-            source = "mock"
+        # 2026-12-15：mock 模式删除，恒 real；旧配置残留的 data_source 值忽略。
+        source = "real"
 
         # ⚠️⚠️ **整段串行化**（2026-12-01 事故根因）：宿主每次配置变更会连发
         #    两次 on_config_update（实测间隔 4ms）。原来「先查 _chatroom_data_source
@@ -1288,11 +1305,12 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         # 账本路径由**工作区根**推导 ⇒ 一号二号拿到的是同一个路径，不用人工对齐。
         ledger_path = mk_chatroom.hostinfo.default_ledger_path(workspace)
         logger.info(
-            "[MaiKnock][聊天室] 配置：enabled=%s data_source=%s 账本=%s",
-            cfg.get("enabled"), cfg.get("data_source"), ledger_path,
+            "[MaiKnock][聊天室] 配置：账本=%s（聊天室恒开、恒 real）",
+            ledger_path,
         )
         # 2026-12-01：按 data_source 选库 —— mock 克隆真库到临时库（可写），
         # real 用真库；切换会重置 service 内存态。
+        # 2026-12-15：mock 已删除，这里恒 real，调用仅为建立/复位账本连接。
         await self._chatroom_switch_ledger(cfg, runtime=False)  # 后面 gateway_bootstrap 会启运行时
         if getattr(self, "_chatroom_ledger", None) is None:
             return
@@ -1311,18 +1329,9 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         知道自己那个 Bot 的 key —— 别的 Bot 的 key 根本不该出现在本进程里
         （凭据隔离）。别的 Bot 的状态由它们各自的实例写进共享账本。
 
-        ⚠️ 聊天室总开关关着时**不连**（保持出厂状态什么都不碰）。
-        ⚠️ 纯离线 mock（2026-12-01）：`data_source=mock` 时整体不连网关、不启
-           投递/回读/错误扫描 —— 账本里真模式遗留的任务不会再递给麦麦烧 LLM。
+        ⚠️ 2026-12-15：聊天室已是插件本体、恒开恒 real，不再有总开关与 mock 演示模式；
+           原两道门槛（data_source / enabled）随之删除。
         """
-        if str(cfg.get("data_source") or "mock").strip().lower() != "real":
-            logger.info(
-                "[MaiKnock][聊天室] 离线演示模式：不连消息网关、不启投递/回读/错误扫描"
-            )
-            return
-        if not bool(cfg.get("enabled")):
-            logger.info("[MaiKnock][聊天室] 总开关未开，不连消息网关（出厂状态）")
-            return
         # Key 自动读**本 Bot 自己**那份 bot_config.toml ⇒ 凭据只有一处、不在插件配置里散落。
         # 每个实例只读自己那份（路径由 resolve_self_bot 得到的 directory 推导），别的 Bot 的 key 不进本进程。
         api_key = ""
@@ -2637,7 +2646,8 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         ("plugin", "sfx_enabled", "", "sfx_enabled", True, True),
         ("reply_format", "enable_response_post_process", "response_post_process", "enable_response_post_process", True, True),
         ("reply_format", "remove_bracket_content", "response_post_process", "remove_bracket_content", True, False),
-        ("chatroom", "enable_response_splitter", "response_splitter", "enable", True, True),
+        # 2026-12-15：从 chatroom 分组搬到 reply_format，字段名不变
+        ("reply_format", "enable_response_splitter", "response_splitter", "enable", True, True),
         ("memory_cross", "mentioned_bot_reply", "", "mentioned_bot_reply", True, False),
     )
 
@@ -2841,11 +2851,12 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         # F-10：config.toml 可能被改过（WebUI 保存 / 手编），重新检测旧格式接管
         self._detect_legacy_style_guard()
         # 2026-12-01：配置窗口切 data_source ⇒ 立刻克隆/清空账本并重置内存态。
-        # 缓存刚清过，这里重读拿到最新值（不重读会拿旧模式，切换失效）。
+        # 2026-12-15：data_source 已删除（恒 real），但仍需在工作区就绪时重连账本，
+        # 让保存配置后的 emoji/闸门等内部键变化即时生效。
         try:
             await self._chatroom_refresh_cfg_cache()
             cfg = await self._chatroom_config()
-            if cfg.get("enabled") and getattr(self, "_chatroom_workspace", None) is not None:
+            if getattr(self, "_chatroom_workspace", None) is not None:
                 await self._chatroom_switch_ledger(cfg)
         except Exception as exc:  # noqa: BLE001
             logger.warning("[MaiKnock][聊天室] 配置切换账本失败：%r", exc)

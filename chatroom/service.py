@@ -376,8 +376,7 @@ class ChatroomService:
         self, room_id: str = "", peer_member_id: str = ""
     ) -> Dict[str, Any]:
         """读取私聊单 Bot 或房间连通组的时间锁状态及当前剧情时刻。"""
-        if await self._data_source() != "real":
-            return {"ok": True, "mode": "mock", "locked": False, "story_now": ""}
+        # 2026-12-15：mock 模式已删除（plugin.py 恒 real），时间锁恒走真实账本。
         ledger = self._ledger()
         if ledger is None:
             return {"ok": False, "error": "共享账本没开，无法读取时间锁状态"}
@@ -435,8 +434,9 @@ class ChatroomService:
         self, locked: bool, room_id: str = "", peer_member_id: str = ""
     ) -> Dict[str, Any]:
         """设置私聊单 Bot 或房间连通组的时间锁；成员范围在一个账本事务中更新。"""
-        if await self._data_source() != "real":
-            return {"ok": False, "error": "请在真实运行模式下操作时间锁"}
+        # 2026-12-15：mock 模式已删除（plugin.py 恒 real），时间锁恒走真实账本。
+        #   原 mock 拦截会在配置无 data_source 时误判为 mock，返回
+        #   「请在真实运行模式下操作时间锁」并拒绝置锁 —— 已移除。
         ledger = self._ledger()
         if ledger is None:
             return {"ok": False, "error": "共享账本没开，无法修改时间锁"}
@@ -457,14 +457,10 @@ class ChatroomService:
         now = time.time()
         states = [await self._timeline_clock_state(bid) for bid in ids]
         stories = [self._clock_story_now(state, now) for state in states]
-        lock_values = {bool(state.get("locked")) for state in states}
-        aligned = self._clocks_aligned(states, now)
-        if not aligned:
-            return {
-                "ok": False,
-                "timeline_mismatch": True,
-                "error": "关联 Bot 的锁定状态或剧情时间不一致；请先用「同步剧情时间」对齐，再操作。",
-            }
+        # ★ 2026-12-15 用户定案：能加入同一房间的 Bot，剧情时间必然相同；
+        #   房间时间锁只有「已锁」「未锁」，不存在「剧情时间不一致需先同步」这一态。
+        #   删掉原先 aligned 拦截（它对同房 Bot 是冗余校验，且会误挡置锁）。
+        #   置锁经 set_timeline_clock_group 一次事务把全组时间/lock 拉齐。
         current_locked = bool(states[0].get("locked"))
         story_now = max(stories)
         if current_locked == bool(locked):
@@ -1701,55 +1697,25 @@ class ChatroomService:
         )
         return result
 
-    async def maybe_daily_purge_deleted_bot_streams(self) -> Dict[str, Any]:
-        """每天首次启动清一次僵尸流：读账本 meta 的上次清理日期判断。
+    async def maybe_purge_deleted_bot_streams(self) -> Dict[str, Any]:
+        """每次启动清一次僵尸流（2026-12-15 用户拍板：由「每天首次」改为「每次启动」）。
 
-        规则（用户 2026-12-14 拍板）：
-          - 账本 meta 有上次日期且 == 今天 ⇒ 不清（今天清过了）；
-          - 有上次日期且 != 今天 ⇒ 清一次，然后把今天写回 meta；
-          - **没有上次日期（首次运行）⇒ 不清，但写入今天作为基线**
-            （否则明天仍是「无记录」，永远不清理）。
-        不依赖运行时长/累计计时 —— 重启不会重置或跳过，只看日历日期。
+        规则：
+          - 开关 auto_purge_deleted_bot_streams 决定清不清（隐藏配置，手改 config.toml）；
+          - 开关为 true（默认）⇒ 每次启动都实清一次，不再看账本日期；
+          - 清理本身幂等（只删宿主已删 Bot 的流/孤儿），重复跑不会误伤。
         """
         out: Dict[str, Any] = {"ok": True, "ran": False, "reason": ""}
-        ledger = self._ledger()
-        if ledger is None:
+        if self._ledger() is None:
             out["reason"] = "账本未就绪"
             return out
         cfg_cache = getattr(self._plugin, "_chatroom_cfg_cache", None) or {}
         if cfg_cache.get("auto_purge_deleted_bot_streams", True) is False:
             out["reason"] = "配置关闭"
             return out
-        try:
-            today = time.strftime("%Y-%m-%d")
-            last = str(ledger.get_meta("last_zombie_purge_date") or "").strip()
-        except Exception as exc:  # noqa: BLE001
-            out["ok"] = False
-            out["reason"] = f"读日期失败：{exc!r}"
-            return out
-        if not last:
-            # 首次运行：不清，但写入今天作为基线（明天才能比对出「不同日」）
-            try:
-                ledger.set_meta("last_zombie_purge_date", today)
-            except Exception as exc:  # noqa: BLE001
-                out["ok"] = False
-                out["reason"] = f"写基线日期失败：{exc!r}"
-                return out
-            out["reason"] = "首次运行，写入日期基线，不清"
-            return out
-        if last == today:
-            out["reason"] = "今天已清过"
-            return out
-        # 日期不同 ⇒ 清一次
         report = await self.purge_deleted_bot_streams()
         out.update(report)
         out["ran"] = True
-        if report.get("ok"):
-            try:
-                ledger.set_meta("last_zombie_purge_date", today)
-            except Exception as exc:  # noqa: BLE001
-                out["ok"] = False
-                out.setdefault("errors", []).append(f"写回日期失败：{exc!r}")
         return out
 
     async def purge_deleted_bot_streams(self) -> Dict[str, Any]:

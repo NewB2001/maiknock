@@ -53,12 +53,6 @@
     padding: 0;
   }
 
-  /* 2026-12-02 用户拍板：mock 模式给整个聊天室窗口加一圈红边，一眼区分真假数据。
-     用 inset box-shadow 而不是 border/outline —— 不占布局、不挤内容、不会被 iframe 裁掉。 */
-  body.is-mock #app {
-    box-shadow: inset 0 0 0 2px var(--danger);
-  }
-
   /* ── 顶栏 ─────────────────────────────────────────────── */
   .topbar {
     display: flex;
@@ -496,7 +490,8 @@
     white-space: nowrap;
   }
 
-  button.maibot-button:hover { border-color: var(--primary); }
+  /* 2026-12-15：按钮 hover 边框由绿色改白色（var(--fg)） */
+  button.maibot-button:hover { border-color: var(--fg); }
   /* 2026-12-06：全局禁用态样式 —— 原来没有，disabled 的按钮看着跟能点的一样 */
   button.maibot-button:disabled,
   button.maibot-button:disabled:hover {
@@ -540,9 +535,10 @@
     color: var(--muted);
   }
 
+  /* 2026-12-15：hover 边框白色 */
   button.maibot-button-secondary:hover {
     color: var(--fg);
-    border-color: var(--primary);
+    border-color: var(--fg);
   }
 
   /* ── 群员 ─────────────────────────────────────────────── */
@@ -627,7 +623,7 @@
     cursor: pointer;
   }
 
-  button.avatar:hover { border-color: var(--primary); }
+  button.avatar:hover { border-color: var(--fg); }
   button.avatar:disabled { cursor: default; opacity: .85; }
   button.avatar:disabled:hover { border-color: transparent; }
   /* ⚠️ 只读头像（2026-11-28）：群员窗口里我方角色不可点，但要保留 title 提示
@@ -836,7 +832,7 @@
     cursor: pointer;
   }
 
-  .emoji-cell:hover { border-color: var(--primary); }
+  .emoji-cell:hover { border-color: var(--fg); }
 
   .picker-new {
     display: flex;
@@ -906,24 +902,24 @@
 
   .beat-divider:first-child { margin-top: 0; }
 
-  /* 「回到此处」是个低频的小控件 —— 平时低调到近乎装饰，
-     鼠标移上去才显出边框和提示（↶ 图标 + title 说明它到底会干什么）。 */
+  /* 2026-12-15：「回到此处」「展开/收起此处」统一灰底（#3A3A3A）白字圆角按钮，
+     不再用绿/金彩色字（↶ / ▼ 图标 + title 仍说明它到底会干什么）。 */
   .beat-jump {
     font: inherit;
     font-size: 11px;
-    color: var(--muted);
-    background: transparent;
+    color: #fff;
+    background: #3A3A3A;
     border: 1px solid transparent;
-    border-radius: 999px;
-    padding: 1px 8px;
+    border-radius: 8px;   /* 跟全局 button 的 8px !important 口径一致 */
+    padding: 2px 8px;
     cursor: pointer;
     white-space: nowrap;
   }
 
   .beat-jump:hover {
-    color: var(--primary);
-    border-color: var(--border);
-    background: var(--soft);
+    color: #fff;
+    border-color: #555;
+    background: #4a4a4a;
   }
 
   /* ── 置灰幕段折叠（2026-12-04 用户要求）─────────────────────────
@@ -931,9 +927,9 @@
      段内其他幕：整幕隐藏（连分隔线也不露），不留悬空按钮。 */
   .segment.is-folded > .msg { display: none; }
   .segment.is-fold-hidden { display: none; }
-  /* 折叠开关跟置灰幕的金色强调同一色系，跟正常幕的「回到此处」区分开 */
-  .beat-jump.beat-fold { color: #ffd479; }
-  .beat-jump.beat-fold:hover { color: #ffe6a8; border-color: #6b5620; background: #2a2413; }
+  /* 2026-12-15：折叠开关跟「回到此处」统一灰底白字圆角按钮，不再用金色强调 */
+  .beat-jump.beat-fold { color: #fff; background: #3A3A3A; }
+  .beat-jump.beat-fold:hover { color: #fff; border-color: #555; background: #4a4a4a; }
 
   .msg { display: flex; gap: 10px; margin-bottom: 14px; }
 
@@ -1067,7 +1063,7 @@
     font-size: 13px;
     cursor: pointer;
   }
-  .img-viewer-save:hover { border-color: var(--primary); }
+  .img-viewer-save:hover { border-color: var(--fg); }
   /* 2026-12-07：保存结果提示条 —— 从「保存图片」按钮右侧滑出，常驻不自动消失 */
   .img-viewer-toast {
     position: absolute;
@@ -1295,10 +1291,13 @@
   }
 
   /* 2026-12-08：「停止本轮」移到底部操作栏（注入旁白左边），无圆角 */
+  /* 2026-12-15：改成无边框按钮（含 hover），只留文字+底色 */
   .stop-turn-btn {
     padding: 3px 10px; font-size: 12px;
     border-radius: 0 !important;
+    border: 0 !important;
   }
+  .stop-turn-btn:hover { border: 0 !important; border-color: transparent !important; }
   .turnstate b { color: var(--fg); font-weight: 600; }
   .turnstate .turn-note {
     color: var(--fg);
@@ -1879,7 +1878,8 @@
     user-select: none;
   }
 
-  .check:hover { border-color: var(--primary); }
+  /* 2026-12-15：hover 边框白色 */
+  .check:hover { border-color: var(--fg); }
 
   .check input { margin: 0; accent-color: var(--primary); }
   .check .order { color: var(--muted); font-size: 11px; }
@@ -2151,8 +2151,9 @@
     border-radius: 8px;
     box-shadow: none;
   }
+  /* 2026-12-15：hover 边框白色 */
   button.maibot-button:hover,
-  button.maibot-button-secondary:hover { border-color: var(--primary); color: var(--fg); }
+  button.maibot-button-secondary:hover { border-color: var(--fg); color: var(--fg); }
   button.maibot-button-primary {
     background: var(--primary);
     border-color: var(--primary);
@@ -2183,7 +2184,8 @@
   .memberlist li.is-current .icon-btn:hover { border-color: rgba(255, 255, 255, .65); color: #fff !important; }
   .memberlist li.is-clickable:not(.is-current):hover { background: var(--soft); border-radius: 8px; }
   .member-name.is-editable:hover, button.avatar:hover { color: var(--primary); }
-  .icon-btn:hover { border-color: var(--primary); color: var(--primary); }
+  /* 2026-12-15：图标按钮 hover 由绿边改白边 */
+  .icon-btn:hover { border-color: var(--fg); color: var(--fg); }
   /* 未读角标：实心绿圆 + 白色数字（若页面渲染出角标元素） */
   .badge, .unread-badge, .roomlist .count {
     background: var(--primary); color: #fff; border-radius: 999px; border: 0;
@@ -2202,7 +2204,8 @@
   }
   .script-text { font-family: var(--maibot-font-body, inherit); }
   .check, .picker-cand, .emoji-cell { background: #333; border-color: #444; border-radius: 8px; }
-  .check:hover, .picker-cand:hover:not(:disabled), .emoji-cell:hover { border-color: var(--primary); }
+  /* 2026-12-15：hover 边框白色 */
+  .check:hover, .picker-cand:hover:not(:disabled), .emoji-cell:hover { border-color: var(--fg); }
   .check input, .switch-row input { accent-color: var(--primary); }
 
   /* ── 6. 头像：柔和圆角方形 / 圆形，无尖锐棱角 ───────────────────── */
@@ -2260,11 +2263,12 @@
   .beat-divider, .beat-divider.is-plot { color: var(--muted); }
   .beat-divider::before, .beat-divider::after { background: var(--border); }
   .beat-divider.is-plot::before, .beat-divider.is-plot::after { background: var(--border); }
-  /* 2026-12-07：「回到此处」平时就是绿色（原来只有 hover 才绿）；折叠按钮保持黄色不跟着变 */
-  .beat-jump:not(.beat-fold) { color: var(--primary); }
-  .beat-jump:hover { color: var(--primary); background: var(--soft); }
-  .beat-jump.beat-fold { color: #c9a227; }
-  .beat-jump.beat-fold:hover { color: #d4ae35; background: #33301f; border-color: #4a4228; }
+  /* 2026-12-15：这里再统一写一遍灰底白字，压住旧版遗留的绿/金彩色字规则 */
+  .beat-jump,
+  .beat-jump:not(.beat-fold),
+  .beat-jump.beat-fold { color: #fff; background: #3A3A3A; }
+  .beat-jump:hover,
+  .beat-jump.beat-fold:hover { color: #fff; background: #4a4a4a; border-color: #555; }
   .beat-divider .beat-skip { color: #c9a227; border-color: #4a4228; }
 
   /* ── 8. 状态徽章：微信绿/黄/红（暗底低饱和，不刺眼） ───────────── */
@@ -2376,10 +2380,11 @@
     color: var(--fg) !important;
     box-shadow: none !important;
   }
+  /* 2026-12-15：按钮 hover 边框统一白色（原绿边 var(--primary)） */
   button.maibot-button-primary:hover,
   button.maibot-button.maibot-button-primary:hover {
     background: #454545 !important;
-    border-color: var(--primary) !important;
+    border-color: var(--fg) !important;
     color: var(--fg) !important;
   }
 
@@ -2397,11 +2402,18 @@
     box-shadow: none !important;
     border-radius: 8px !important;
   }
+  /* 2026-12-15：hover 边框白色；「停止本轮」另有 .stop-turn-btn 无边框规则覆盖 */
   button.maibot-button-plain:hover,
   button.maibot-button.maibot-button-plain:hover {
     background: #454545 !important;
-    border-color: var(--primary) !important;
+    border-color: var(--fg) !important;
     color: var(--fg) !important;
+  }
+  /* 2026-12-15：「停止本轮」无边框（含 hover）——必须放在 maibot-button-plain
+     的 border:1px !important 之后，且用同款双 class 选择器权重才压得住。 */
+  button.maibot-button.maibot-button-plain.stop-turn-btn,
+  button.maibot-button.maibot-button-plain.stop-turn-btn:hover {
+    border: 0 !important;
   }
 
   /* ── 18. 弹窗左侧强调线加粗一倍（2026-12-05 用户要求） ─────────── */
@@ -2534,9 +2546,6 @@
   }
   /* 旁白走 .msg:not(.is-mine) 分支画了左尖角（截图红框处），去掉 */
   .msg.kind-narrator .bubble::before { display: none !important; }
-
-  /* mock 模式红边保留（功能标识，不被换皮吃掉） */
-  body.is-mock #app { box-shadow: inset 0 0 0 2px var(--danger); }
 
   /* ── 17. 自定义下拉：微信语言选择风格（2026-12-05） ─────────────── */
   /* 原生 select 的弹出层由浏览器绘制、不吃页面 CSS，故用自定义菜单接管 */
@@ -3526,6 +3535,8 @@
     return total;
   }
   var unreadRoomCursor = 0;
+  // 2026-12-15：房间时间锁状态兜底刷新用的轮转游标（见 runBackgroundRefresh）。
+  var roomClockCursor = 0;
   // 2026-12-05：当前会话是否贴在底部（用户滚动意图）。新消息到达时据此判定
   // 「用户正看着最新 ⇒ 不算未读」还是「正在回看 ⇒ 计未读 + 弹浮泡」。
   // 由 scroll 事件维护，不实时算 scrollHeight —— 内容变高时实时算会把贴底误判成回看。
@@ -4606,12 +4617,8 @@
       button.disabled = true;
       return;
     }
-    if (!data.consistent) {
-      button.textContent = "需同步";
-      button.title = "关联 Bot 的剧情时间或锁状态不一致；先用「同步剧情时间」对齐。";
-      button.disabled = true;
-      return;
-    }
+    // 2026-12-15 用户定案：同一房间的 Bot 剧情时间必然一致 —— 房间时间锁
+    // 只有「已锁」「未锁」两个形态，不再有「需同步」。忽略 consistent 字段。
     button.textContent = data.locked ? "已锁" : "未锁";
     button.classList.toggle("is-locked", !!data.locked);   // 已锁=黄色
     button.title = (data.locked ? "已锁定" : "未锁定")
@@ -4646,11 +4653,12 @@
 
   async function toggleRoomClock(roomId, button) {
     var cached = roomClockStatusCache[roomId];
-    if (!cached || !cached.data || !cached.data.ok || !cached.data.consistent) {
+    // 2026-12-15：房间时间锁只有「已锁」「未锁」，不再用 consistent 当拦截条件。
+    if (!cached || !cached.data || !cached.data.ok) {
       await refreshRoomClockStatus(roomId, button, true);
       cached = roomClockStatusCache[roomId];
     }
-    if (!cached || !cached.data || !cached.data.ok || !cached.data.consistent) { return; }
+    if (!cached || !cached.data || !cached.data.ok) { return; }
     var desired = !cached.data.locked;
     button.disabled = true;
     try {
@@ -4873,13 +4881,11 @@
     area.focus();
   }
 
-  // 2026-12-02：mock 模式红边。模式信号有两路：bootstrap 的 stage（shell=mock）
-  // 和 bot_status 的 data_source（切模式后轮询会更新），统一在这里落到 body class。
+  // 2026-12-15：mock 模式已删除，红边标识一并移除。
+  // 保留函数体（调用点仍在，改成空操作最省事，避免动多处调用）：
+  // 旧逻辑里 source 兜底是 "mock" ⇒ real 模式下信号一空就误挂红边（截图三段红线的根因）。
   function applyMockFrame(mode) {
-    var source = String(mode || state.bootDataSource || state.stage || "mock");
-    document.body.classList.toggle("is-mock", source !== "real");
-    // 2026-12-08：布局改成微信式横卧（.main 单列两行、composer 固定 220px），
-    // 原来按 .main 高度 70% 动态设 composer 的逻辑已移除——那会把横卧输入区撑坏。
+    document.body.classList.remove("is-mock");
   }
 
   function copyTo(area, btn) {
@@ -6005,8 +6011,10 @@
       // 2026-12-11：成员变化会改变「集体锁定」的作用范围（几只 Bot、是否一致），
       //   房间行的锁状态必须重新拉，不能留旧缓存（实测：加了第二只 Bot 后
       //   悬浮提示还写着「1 只 Bot」）。
-      var _changedRoomId = (currentRoom() || {}).room_id;
-      if (_changedRoomId) { delete roomClockStatusCache[_changedRoomId]; }
+      // ★ 2026-12-15：成员变化还会通过「共有 Bot 连通房」波及**其它房间**的
+      //   时间锁一致性和作用范围 ⇒ 清全部房间缓存，不能只清当前房间。
+      //   否则在当前房删掉一只 Bot 后，连通房那行仍挂着旧的「需同步」。
+      roomClockStatusCache = {};
       renderRooms();
       if (onOk) { onOk(); }
     }).catch(function (error) {
@@ -13049,6 +13057,24 @@
           await refreshPrivateTimeConsistency();
         }
       } catch (error) { /* 一致性检查失败不影响其他轮询 */ }
+      // ★ 2026-12-15：房间时间锁状态兜底刷新 —— 删群员/删角色/清理 Bot 等路径
+      //   未必清 roomClockStatusCache ⇒ 房间行可能长期挂旧的「需同步」。
+      //   每轮强制重拉一个房间（8s 轮转，负载与既有 unread 轮转同级），
+      //   保证任何路径改了成员后，最多 8s×房间数 自动纠正，无需 F5。
+      try {
+        var roomsForClock = state.rooms || [];
+        if (roomsForClock.length) {
+          var clockRoom = roomsForClock[roomClockCursor % roomsForClock.length];
+          roomClockCursor = (roomClockCursor + 1) % roomsForClock.length;
+          if (clockRoom && clockRoom.room_id) {
+            var clockLi = document.querySelector('#roomlist li[data-room-id="' + clockRoom.room_id + '"]');
+            var clockBtn = clockLi && clockLi.querySelector(".room-clock-toggle");
+            if (clockBtn) {
+              await refreshRoomClockStatus(clockRoom.room_id, clockBtn, true);
+            }
+          }
+        }
+      } catch (error) { /* 房间时钟兜底失败不影响其他轮询 */ }
     } finally {
       backgroundRefreshBusy = false;
     }
