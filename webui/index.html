@@ -1484,14 +1484,23 @@
     z-index: 0;
     top: 3px;
     left: 3px;
-    /* 2026-12-12：改成二档（删掉「主动私聊」页；1 个 6px 间隙 + 左右 3px 内边距） */
-    width: calc((100% - 12px) / 2);
+    /* 正常 Bot 三档；傀儡 Bot 隐藏「主动私聊」后由 .is-puppet 覆盖成二档。 */
+    width: calc((100% - 18px) / 3);
     height: calc(100% - 6px);
     background: var(--primary);
     transition: transform 280ms cubic-bezier(.4, 0, .2, 1);
     pointer-events: none;
   }
+  #role-detail-overlay .role-detail-tabs.is-puppet::before {
+    width: calc((100% - 12px) / 2);
+  }
+  #role-detail-overlay .role-detail-tabs:has(.viewtab.is-active[data-tab="proactive"])::before {
+    transform: translateX(calc(100% + 6px));
+  }
   #role-detail-overlay .role-detail-tabs:has(.viewtab.is-active[data-tab="reset"])::before {
+    transform: translateX(calc(200% + 12px));
+  }
+  #role-detail-overlay .role-detail-tabs.is-puppet:has(.viewtab.is-active[data-tab="reset"])::before {
     transform: translateX(calc(100% + 6px));
   }
   #role-detail-overlay .role-detail-tabs .viewtab {
@@ -3363,15 +3372,15 @@
       </div>
       <div class="viewtabs role-detail-tabs" id="role-detail-tabs">
         <button class="viewtab is-active" type="button" data-tab="sync">同步剧情时间</button>
+        <button class="viewtab" type="button" data-tab="proactive">主动私聊</button>
         <button class="viewtab" type="button" data-tab="reset">重置插件数据</button>
-        <!-- 2026-12-12：删掉「主动私聊」页（用户要求），只留这两页 -->
       </div>
     </div>
     <div class="role-detail-body" id="role-detail-body">
       <!-- 标签页内容由旧弹窗节点搬入（2026-12-08 起），运行时只在 initRoleDetail 里 reparent 一次 -->
       <div class="role-detail-pane" id="role-detail-sync-pane"></div>
       <div class="role-detail-pane" id="role-detail-reset-pane" hidden></div>
-      <!-- 2026-12-12：主动私聊页已从标签栏移除；节点保留只为兼容旧 JS 引用（永不展示） -->
+      <!-- 2026-12-16：主动私聊页对正常 Bot 恢复显示；傀儡 Bot 由 openRoleDetail 隐藏标签与面板。 -->
       <div class="role-detail-pane" id="role-detail-proactive-pane" hidden></div>
     </div>
   </div>
@@ -13663,7 +13672,11 @@
   }
 
   function showRoleDetailTab(which) {
+    var tabs = $("role-detail-tabs");
+    var proactiveTab = tabs && tabs.querySelector('.viewtab[data-tab="proactive"]');
     which = which || "sync";
+    // 傀儡 Bot 没有这个页：即使旧入口仍传 proactive，也退回同步页。
+    if (which === "proactive" && (!proactiveTab || proactiveTab.hidden)) { which = "sync"; }
     var sync = which === "sync";
     var reset = which === "reset";
     var proactive = which === "proactive";
@@ -13697,8 +13710,17 @@
   function openRoleDetail(memberId, displayName, botName, which) {
     var overlay = $("role-detail-overlay");
     if (!overlay) { return; }
-    // 2026-12-12：「主动私聊」页已删除 ⇒ 任何以它为目标入口都退回第一个标签
-    if (which === "proactive") { which = "sync"; }
+    // ★ 2026-12-16：恢复「主动私聊」标签，但只给正常 Bot；傀儡 Bot 仍隐藏。
+    //   之前 12-12 的改动把整页删掉了，连带正常 Bot 也一起没了。
+    var member = memberById(memberId) || {};
+    var isPuppet = !!member.puppet;
+    var tabs = $("role-detail-tabs");
+    if (tabs) {
+      tabs.classList.toggle("is-puppet", isPuppet);
+      var proactiveTab = tabs.querySelector('.viewtab[data-tab="proactive"]');
+      if (proactiveTab) { proactiveTab.hidden = isPuppet; }
+    }
+    if (isPuppet && which === "proactive") { which = "sync"; }
     roleDetailMemberId = memberId || "";
     roleDetailDisplayName = displayName || "Bot";
     // 人设名（前端展示名）在上，Bot 本名（宿主侧 bot_name）在下
