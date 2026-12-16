@@ -1491,6 +1491,80 @@ class ChatroomService:
                 return str(member.get("kind") or "") == "bot" and not member.get("puppet")
         return True
 
+    async def _existing_private_session_ids(self) -> set:
+        """宿主侧**已经存在**的私聊 session_id（还原后「流常驻」的本地判据）。
+
+        ★ 2026-12-16（新 Bot 凭空多出「用户bot.<正常 Bot>」流）：
+        ``puppet_pin`` 是**全局账本**的「曾经当过傀儡」标记，所有 Bot 都读同一份；
+        但宿主聊天流是**每个 Bot 各一份**。老代码把 ``puppet_pin=1`` 当成建流
+        ⇒ 新克隆的 Bot 一上线就把别的 Bot 的私聊流全建出来（即使对方现在是
+        正常 Bot）。真正需要常驻的是「**这个宿主自己已经建过的那条流**」：
+        还原身份时不删流，新宿主却不会凭空补建。
+
+        读失败返回空集（宁可不建，也不误建）；调用方对**当前仍是傀儡**的
+        Bot 不依赖这个结果，转换身份那一下照样能建流。
+
+        ★ 实机口径（2026-12-16）：``chat.get_private_streams`` 经 SDK 归一化后
+        **直接返回 list**（不是 ``{"success": true, "streams": [...]}``），而且
+        启动头一拍 ``chat_manager.sessions`` 还没装载完，可能空/list 少。
+        所以优先只读本 Bot 自己的 ``data/MaiBot.db``（落盘的真值），能力调用只
+        当回退；两种来源都按 list / dict 两种形状解析。
+        """
+        workspace = self._workspace()
+        if workspace is not None:
+            # ⚠️ workspace 是**共享工作区根**（两只 Bot 都是 E:\Softw\MaiBot），
+            #   自己的库在 plugin.py 记的 `_chatroom_self_directory`（主 Bot 是 "."，
+            #   克隆 Bot 是 "bots/<bot_id>"）。用根去拼会读到主 Bot 的库，
+            #   实测导致还原后的常驻流被漏掉（日志自动建流只有 1 条）。
+            self_dir = str(getattr(self._plugin, "_chatroom_self_directory", "") or ".").strip()
+            db_root = Path(self_dir)
+            if not db_root.is_absolute():
+                db_root = Path(workspace) / db_root
+            db = db_root / "data" / "MaiBot.db"
+            if db.is_file():
+                try:
+                    conn = sqlite3.connect(cleanup_mod._ro_uri(db), uri=True, timeout=5.0)
+                    try:
+                        rows = conn.execute(
+                            "SELECT session_id FROM chat_sessions WHERE platform=?",
+                            (DEFAULT_PLATFORM,),
+                        ).fetchall()
+                    finally:
+                        conn.close()
+                    return {
+                        sid for (raw,) in rows
+                        if (sid := str(raw or "").strip())
+                    }
+                except Exception as exc:  # noqa: BLE001
+                    _log.warning("[聊天室][自动建流] 读本 Bot 主库私聊流失败，回退宿主能力：%r", exc)
+        ctx = getattr(self._plugin, "ctx", None)
+        if ctx is None:
+            _log.warning("[聊天室][自动建流] 读宿主私聊流失败：插件 ctx 未就绪")
+            return set()
+        try:
+            res = await ctx.call_capability(
+                "chat.get_private_streams", platform=DEFAULT_PLATFORM
+            )
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[聊天室][自动建流] 读宿主私聊流失败：%r", exc)
+            return set()
+        if isinstance(res, list):
+            items = res
+        elif isinstance(res, dict) and res.get("success") is not False:
+            items = res.get("streams") or []
+        else:
+            err = (res or {}).get("error") if isinstance(res, dict) else str(res)
+            _log.warning("[聊天室][自动建流] 读宿主私聊流失败：%s", err)
+            return set()
+        ids = set()
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            sid = str(item.get("session_id") or item.get("stream_id") or "").strip()
+            if sid:
+                ids.add(sid)
+        return ids
+
     async def _stream_targets(self) -> List[Tuple[str, Dict[str, Any]]]:
         """本 Bot 要建/加组的宿主流清单（建流与相通组**共用**，保证口径一致）。
 
@@ -1502,6 +1576,13 @@ class ChatroomService:
           记忆串在同一个相通组里。
         - **群聊流**：两种 Bot 都建，口径 = 「加过群」= 账本 rooms 里有；中途退群
           不删（流留在宿主库），房间真被删了才从清单消失（读实时快照）。
+
+        ★ 2026-12-16 收紧 ``puppet_pin`` 的建流口径：它只是「曾经当过傀儡」的
+        **全局账本**标记，不能当成「每个宿主都要建流」的指令。只有两种情形建
+        Bot 私聊流：① 该 Bot **当前**是傀儡（转换身份那一下建）；② 本宿主
+        **已经有这条流**（还原后常驻，见 ``_existing_private_session_ids``）。
+        新克隆的宿主没有这条流、对方又是正常 Bot ⇒ 不建，避免凭空冒出
+        「用户bot.<对方>」。
 
         返回 ``(label, args)``，args 直接可喂给宿主 ``chat.open_session``；
         session_id 由 ``_host_stream_ids`` 用同一套公式从 args 算。
@@ -1516,7 +1597,9 @@ class ChatroomService:
         pool = list(self._member_pool())
 
         if normal:
-            # 正常 Bot：采集「我的角色」= 自建角色 + 傀儡 Bot（puppet_pin 常驻）
+            # 正常 Bot：采集「我的角色」= 自建角色 + 当前傀儡 Bot + 本宿主已建过的
+            # 历史傀儡 Bot（后者的流是还原后常驻，不是每个新宿主都重建）
+            existing_private_sids: Optional[set] = None
             for member_id in list(getattr(self, "_my_role_order", []) or []):
                 member = self._member_map().get(str(member_id))
                 if not member or member.get("kind") != "user_role":
@@ -1530,20 +1613,30 @@ class ChatroomService:
             # ★ 2026-12-13：排除自己 —— 「回到麦麦Bot」还原后本 Bot puppet=0
             #   但 puppet_pin=1 常驻，若不排除就会把自己也当「我的角色」采集，
             #   给自己建一条永远没用的私聊流（实测还原后冒出的多余流）。
+            # ★ 2026-12-16：puppet_pin=1 但 puppet=0（已还原）的 Bot，只有**本宿主
+            #   已经建过那条流**才继续留着；新 Bot 不会因全局标记凭空补建。
             my_bid = str(getattr(self._plugin, "_chatroom_bot_id", "") or "")
             for member in pool:
-                if str(member.get("kind") or "") != "bot" or not member.get("puppet_pin"):
+                is_puppet = bool(member.get("puppet"))
+                if str(member.get("kind") or "") != "bot" or not (is_puppet or member.get("puppet_pin")):
                     continue
                 if my_bid and str(member.get("bot_id") or "") == my_bid:
                     continue
                 if live_bids and str(member.get("bot_id") or "") not in live_bids:
                     continue
                 account = str(member.get("account") or "").strip()
-                if account:
-                    targets.append((f"puppet:{member.get('member_id')}", {
-                        "platform": str(member.get("platform") or DEFAULT_PLATFORM),
-                        "chat_type": "private", "user_id": account,
-                    }))
+                if not account:
+                    continue
+                if not is_puppet:
+                    if existing_private_sids is None:
+                        existing_private_sids = await self._existing_private_session_ids()
+                    platform = str(member.get("platform") or DEFAULT_PLATFORM)
+                    if session_id_for_private(account, platform) not in existing_private_sids:
+                        continue
+                targets.append((f"puppet:{member.get('member_id')}", {
+                    "platform": str(member.get("platform") or DEFAULT_PLATFORM),
+                    "chat_type": "private", "user_id": account,
+                }))
         else:
             # 傀儡 Bot：逆向采集「每个正常 Bot」的私聊流（不含自己、不含失效 Bot）
             for member in pool:

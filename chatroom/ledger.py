@@ -38,6 +38,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from .mediaref import is_inline, pack_media
 from .mock_data import NARRATOR
+from .textfmt import ensure_inner_paragraph_breaks
 
 #: 投递任务的状态机
 DELIVERY_PENDING = "pending"
@@ -3889,12 +3890,18 @@ class ChatroomLedger:
         """
         mid = m.get("message_id")
         emoji = m.get("emoji_data") or ""
+        kind = str(m.get("kind") or "line")
+        content = str(m.get("content") or "")
+        # ★ F-58：老消息/别的进程写入的正文也可能被宿主吞掉段首换行。
+        #   页面形状这里再兜一次底（不改库里的原文，避免破坏语音同文去重）。
+        if kind == "reply" and "【" in content:
+            content = ensure_inner_paragraph_breaks(content)
         row: Dict[str, Any] = {
             "message_id": mid,
             "speaker_member_id": m.get("speaker_member_id") or "",
             "speaker_name": m.get("speaker_name") or "",
-            "kind": m.get("kind") or "line",
-            "content": m.get("content") or "",
+            "kind": kind,
+            "content": content,
             "quote": m.get("quote") or "",
             # ⚠️ 表情包图片（2026-11-28）：前端据此渲染图片而非情感标签
             "emoji_data": emoji if is_inline(emoji) else "",

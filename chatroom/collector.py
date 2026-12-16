@@ -41,6 +41,7 @@ from .identity import (
     DEFAULT_PLATFORM,
     session_id_for_group, session_id_for_private, virtual_group_id,
 )
+from .textfmt import ensure_inner_paragraph_breaks
 
 _log = logging.getLogger("plugin.maiknock.webui_companion")
 
@@ -1364,7 +1365,8 @@ class ReplyCollector:
                         )
                         if same_id and same_id != message_id:
                             await self._ledger.run(
-                                self._ledger.update_message_content, same_id, text
+                                self._ledger.update_message_content,
+                                same_id, ensure_inner_paragraph_breaks(text),
                             )
                             # ⚠️ 分身落库（同语音）：不记的话开下一幕扫描会把带描述
                             #    的这条再写一遍 ⇒ 图片原地复制（2026-12-01 实测）。
@@ -1445,7 +1447,9 @@ class ReplyCollector:
                         "speaker_member_id": member_id,
                         "speaker_name": nickname or member_id,
                         "kind": "reply",
-                        "content": text,
+                        # ★ 2026-12-16（F-58）：宿主后处理偶发吞掉段首换行 ⇒
+                        #   这里做最后一次「【 必须位于行首」兜底；正文一个字不改。
+                        "content": ensure_inner_paragraph_breaks(text),
                         "quote": quoted,
                         "created_at": message_time(message),
                         "emoji_data": sticker_data or "",
