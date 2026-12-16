@@ -537,6 +537,12 @@ class PluginSection(PluginConfigBase):
         default=True,
         description="页面操作音效总开关（默认打开）。关闭后聊天室页面不再播放任何提示音。",
         json_schema_extra={"label": "启用页面音效"})
+    private_reply_timeout_seconds: int = Field(
+        default=180, ge=30, le=600,
+        description="私聊发出后整轮等待上限（秒，默认 180 秒 = 3 分钟）。"
+        "期间失败会按 120 秒快输出口径重试，最多再派一次；到点仍未回复就终止在途、"
+        "写友好提示并恢复发送按钮，绝不越过这个总时限。",
+        json_schema_extra={"label": "私聊回复超时（秒）"})
 
 
 class ReplyFormatConfig(PluginConfigBase):
@@ -879,6 +885,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         self._chatroom_gateway = None
         # [chatroom] 配置段的缓存（★避免在 WebUI 查询里发嵌套 RPC，见 service._chatroom_cfg）
         self._chatroom_cfg_cache: Optional[Dict[str, Any]] = None
+        self._chatroom_private_reply_timeout_seconds: int = 180
         # 组件调用进行中的计数（回读循环看到它就跳过 ⇒ 避免 IPC 通道互等死锁）
         self._chatroom_api_busy: int = 0
         # 聊天室后台初始化任务（on_load 不等它 ⇒ Runner 立刻 ready）
@@ -1752,20 +1759,34 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         if from_planner:
             rec["planner_seen"] = True
 
-    def _chatroom_active_tool(self, session_id: str, now: Optional[float] = None) -> bool:
-        """本轮是否已有 planner 输出、且尚未入账可见回复。"""
+    def _chatroom_active_tool(
+        self, session_id: str, now: Optional[float] = None
+    ) -> Tuple[bool, float]:
+        """本轮是否已有 planner 输出、且尚未入账可见回复；（是否, 等待上限秒）。
+
+        ★ 2026-12-16：`reply` / 直接正文属于快输出，没有 draw_picture 那种真实
+        长工具耗时。宿主 15:05:20 报 `model_empty_response` 后，旧口径按 240 秒
+        算「还在执行工具」，兜底拖到 15:08:29 才救场；这里把快输出单独压到
+        120 秒，仍大于实测 98~101 秒正常整轮，不会把还在正常生成的回复误催。
+        """
         table = getattr(self, "_chatroom_planning", None)
         if not isinstance(table, dict):
-            return False
+            return False, mk_chatroom.privateguard.PLANNING_TIMEOUT_SECONDS
         rec = table.get(str(session_id or ""))
         if not isinstance(rec, dict) or not rec.get("active_tool"):
-            return False
+            return False, mk_chatroom.privateguard.PLANNING_TIMEOUT_SECONDS
+        kinds = [str(x).lower() for x in (rec.get("active_tool_kinds") or [])]
+        timeout = (
+            mk_chatroom.privateguard.QUICK_OUTPUT_TIMEOUT_SECONDS
+            if kinds and all(k in {"reply", "assistant"} for k in kinds)
+            else mk_chatroom.privateguard.PLANNING_TIMEOUT_SECONDS
+        )
         try:
             since = float(rec.get("active_tool_at") or 0.0)
             current = float(now if now is not None else time.time())
-            return mk_chatroom.privateguard.tool_call_is_active(since, current)
+            return mk_chatroom.privateguard.tool_call_is_active(since, current, timeout), timeout
         except (TypeError, ValueError, AttributeError):
-            return False
+            return False, timeout
 
     def _chatroom_planner_seen(self, session_id: str) -> bool:
         """这条流本次「在途」期间 planner 是否真的启动过（见 _chatroom_note_planning）。"""
@@ -1826,6 +1847,14 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             sids = list(getattr(self, "_chatroom_private_session_ids", []) or [])
             if not sids:
                 continue
+            # ★ 2026-12-16 用户拍板：聊天室私聊**仍要重试**，但整轮总时长
+            #   不得超过 [plugin].private_reply_timeout_seconds（默认 180 秒 = 3 分钟）。
+            #   旧代码把 sids 清空 = 失败一次就傻等到超时，不是用户要的效果。
+            #   planner 的「必须回应」注入不受影响（请求前提示，不是 proactive）。
+            timeout_sec = int(
+                getattr(self, "_chatroom_private_reply_timeout_seconds", 180) or 180
+            )
+            max_age, retry_gap, max_fires = guard.chatroom_bounded_guard_params(timeout_sec)
             now = time.time()
             for sid in sids:
                 # ⚠️⚠️ **本轮巡检自己也要置忙**（★ 2026-12-09 用户拍板）：
@@ -1850,13 +1879,17 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                     # ★ 2026-12-12 傀儡 Bot：傀儡那条流里，对方是**用户替她开口**的
                     #   傀儡 ⇒ 对方该回话 ⇒ 兜底要追（别被「Bot↔Bot 不催」那条规则挡掉）。
                     _chase_bot = sid in (getattr(self, "_chatroom_puppet_private_session_ids", None) or set())
-                    _active_tool = self._chatroom_active_tool(sid, now)
+                    _active_tool, _active_tool_timeout = self._chatroom_active_tool(sid, now)
                     new_record = await guard.guard_once(
                         _fetch, _trigger, sid, records.get(sid), now,
+                        max_age=max_age,
+                        max_fires=max_fires,
+                        gap=retry_gap,
                         planning_started=planning_started,
                         planning_returned=planning_returned,
                         chase_bot_sender=_chase_bot,
                         active_tool=_active_tool,
+                        active_tool_timeout=_active_tool_timeout,
                     )
                 except asyncio.CancelledError:
                     return
@@ -1957,6 +1990,30 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 sessions = await self._chatroom_room_sessions_async()
                 collector.set_sessions(sessions)
                 await collector.poll()
+                # ★ 2026-12-16：重试只在总时限内进行；到点直接收口在途、
+                #   写友好提示；迟到回复仍按 recent_collect_targets 宽限期补采，
+                #   但不再占住「等待中」和发送按钮。
+                ledger = getattr(self, "_chatroom_ledger", None)
+                if ledger is not None and hasattr(ledger, "timeout_stale_private_deliveries"):
+                    try:
+                        timeout_sec = int(
+                            getattr(self, "_chatroom_private_reply_timeout_seconds", 180) or 180
+                        )
+                        minutes = max(1, round(timeout_sec / 60.0))
+                        notice = (
+                            f"超过 {minutes} 分钟没收到 Bot 回复，本次发送已终止。"
+                            "若 Bot 稍后补回，仍会显示在时间线。"
+                        )
+                        stale = await self._alwrite(
+                            ledger.timeout_stale_private_deliveries, timeout_sec, notice
+                        ) or []
+                        if stale:
+                            logger.info(
+                                "[聊天室][私聊超时] 收口 %d 张在途单（%s）",
+                                len(stale), ",".join(str(r.get("delivery_id")) for r in stale[:3]),
+                            )
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning("[聊天室][私聊超时] 巡检失败：%r", exc)
                 valve = self._chatroom_valve
                 # ★ 2026-12-09（用户拍板 · 第二道）：**她一开口就立即关阀**。
                 #   回读刚把她的话写进账本 ⇒ 立刻把阀门拧到 0 并置闭锁，
@@ -2282,6 +2339,14 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             return
         cfg = raw.get("chatroom")
         self._chatroom_cfg_cache = cfg if isinstance(cfg, dict) else {}
+        # [plugin] 里的超时秒数要镜像给 service：bootstrap 不能发嵌套 RPC 读配置。
+        plugin_cfg = raw.get("plugin")
+        try:
+            self._chatroom_private_reply_timeout_seconds = int(
+                (plugin_cfg or {}).get("private_reply_timeout_seconds", 180)
+            )
+        except (TypeError, ValueError):
+            self._chatroom_private_reply_timeout_seconds = 180
 
     async def _chatroom_style_fixed(self) -> Optional[bool]:
         """本 Bot 的说话风格是否已按内核侧固化。
@@ -5210,7 +5275,11 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         """
         session_id = str(kwargs.get("session_id") or "")
         output_items = kwargs.get("output_items")
-        has_active_output = mk_chatroom is not None and mk_chatroom.privateguard.planner_output_is_active(output_items)
+        active_tools = (
+            mk_chatroom.privateguard.planner_output_active_tools(output_items)
+            if mk_chatroom is not None else []
+        )
+        has_active_output = bool(active_tools)
         if session_id:
             if has_active_output:
                 table = getattr(self, "_chatroom_planning", None)
@@ -5222,6 +5291,9 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 if isinstance(rec, dict):
                     rec["active_tool"] = True
                     rec["active_tool_at"] = float(rec.get("started") or time.time())
+                    # ★ 2026-12-16：记下工具类型 ⇒ reply / 直接正文走 120 秒快输出
+                    #   超时；draw_picture 这类真长工具仍走 240 秒，防止误催多嘴。
+                    rec["active_tool_kinds"] = active_tools
                 logger.debug(
                     "[MaiKnock][未应答] planner 已输出工具调用或正文，等待工具结束/回复入账（session=%s）",
                     session_id[:12],

@@ -2431,14 +2431,26 @@ class ChatroomService:
                 raise RuntimeError("账本读接口不可用")
             delivered = await ledger.run(ledger.pending_collect_targets, bot_id) or []
             pending = await ledger.run(ledger.pending_deliveries, bot_id, 200) or []
+            private_flows: list[dict[str, Any]] = []
         else:
             try:
                 delivered = await self._alread(ledger.pending_collect_targets, bot_id) or []
                 pending = await self._alread(ledger.pending_deliveries, bot_id, 200) or []
+                # ★ 2026-12-16：私聊投递的目标是**对方 Bot**，光看本 Bot
+                #   会漏掉中控页面自己发出的私聊在途 ⇒ 重建后等待态消失。
+                private_flows = await self._alread(
+                    ledger.private_inflight_flows, 200
+                ) or []
             except Exception:  # noqa: BLE001
                 return []
         grouped: Dict[str, Dict[str, Any]] = {}
-        for row in list(delivered) + list(pending):
+        seen: set[str] = set()
+        for row in list(delivered) + list(pending) + list(private_flows):
+            did = str(row.get("delivery_id") or "")
+            if did and did in seen:
+                continue
+            if did:
+                seen.add(did)
             room = str(row.get("room_id") or "")
             if not room:
                 continue
@@ -2865,6 +2877,10 @@ class ChatroomService:
             "timeline": await self._timeline_for_page(first_only=True),
             # ⚠️ **不带 private_threads**（私聊窗口的数据量大，改懒加载）
             "private_threads": [],
+            # ★ 2026-12-16：前端等待态按这个秒数收口，跟 [plugin].private_reply_timeout_seconds 同源。
+            "private_reply_timeout_seconds": int(
+                getattr(self._plugin, "_chatroom_private_reply_timeout_seconds", 180) or 180
+            ),
             "timing": {
                 "named_seconds": DELAY_NAMED_SECONDS,
                 "spontaneous_seconds": DELAY_SPONTANEOUS_SECONDS,

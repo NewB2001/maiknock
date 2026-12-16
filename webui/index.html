@@ -3488,6 +3488,12 @@
     //   key = "peer_member_id::my_member_id"；每对各有 turn / lastTurn / lock / token，
     //   不同对之间互不干扰（可以对 A 等待的同时对 B 递话）。
     privateTurns: {},
+    // ★ 2026-12-16：iframe 重建后从账本在途单恢复出来的那一对私聊。
+    //   loadPrivateThreads 懒加载到达时据此保住当前选择，不让「最近聊过的对象」
+    //   把还在等待的那一对顶掉（等待条/禁用发送按钮因此不会早退）。
+    restoredInflightPair: null,
+    // 私聊回复超时（秒）：由 bootstrap 从 [plugin].private_reply_timeout_seconds 下发。
+    privateReplyTimeoutSeconds: 180,
     // ★ 2026-12-10：群聊「停止本轮」按房间持久化 —— 等账本在途单回来后
     //   逐房间恢复按钮；切房间只显示属于那一间的那一个（不会串台）。
     roomTurns: {},
@@ -4262,6 +4268,22 @@
   function privatePairIsCurrent(peerId, myRoleId) {
     return privatePairKey(peerId, myRoleId)
       === privatePairKey(state.currentPeerId, state.privateSpeaker);
+  }
+  // 私聊超时上限：和后端 [plugin].private_reply_timeout_seconds 同一口径。
+  // 页面可能拿不到 bootstrap（旧缓存/异常），这里兜底 180 秒并夹在配置允许的范围内。
+  function privateReplyTimeoutMs() {
+    var sec = Number(state.privateReplyTimeoutSeconds || 0);
+    if (!isFinite(sec) || sec <= 0) { sec = 180; }
+    sec = Math.max(30, Math.min(600, sec));
+    return sec * 1000;
+  }
+  // 恢复出来的那一对是否真的还在等。用它而不是「有任何一对在等」来跳过
+  // loadPrivateThreads 的重绘早退，避免正常轮询每 2 秒重建语音 <audio>。
+  function restoredInflightStillRunning() {
+    var picked = state.restoredInflightPair;
+    if (!picked) { return false; }
+    var ps = privatePairState(picked.peer, picked.mine);
+    return !!ps.turn;
   }
   // 某个私聊对象（不论当前选的是哪一对）是不是还有一轮在等
   function privatePeerIsWaiting(peerId) {
@@ -7839,7 +7861,10 @@
       //    把私聊语音进度打断、归零。
       //    ★ 2026-12-05：force=true 时**必须重绘** —— 「编辑·剧情时间线对齐」
       //    刚扫掉一批幕，旧缓存必须作废，不能被 timelinesEqual 早退挡住。
-      if (!force && timelinesEqual(state.privateThreads, fresh)) { return; }
+      //    ★ 2026-12-16：iframe 重建后恢复出来的在途对，线程懒加载到达时
+      //    若被 timelinesEqual 早退挡住，等待条/禁用态就没人重算 ⇒ 早退。
+      if (!force && timelinesEqual(state.privateThreads, fresh)
+          && !restoredInflightStillRunning()) { return; }
       // ⚠️ 先清 segmentsOf 的缓存再写线程列表（2026-11-27）：
       //    页面切走再回来 iframe 重建时，renderPrivate() 可能在线程列表到达前
       //    就用空 threads 建过缓存 ⇒ 不清的话「还没有聊天记录」会一直显示，
@@ -7857,11 +7882,22 @@
       // ★ 2026-12-12：这里原本用 latestPeerFor，线程一到就把已变傀儡的伊伊抢回来
       //   （首屏明明选了雏田、一秒后又跳回自己跟自己的窗口）——改用 firstManagedPeer 排除。
       // 只在尚未自动选成功过时补，且用户手动切过 peer 就不再抢（state.peerPickedByUser）。
-      if (!state.peerPickedByUser) {
+      // ★ 2026-12-16：有从账本恢复出来的在途对时也不要抢 —— 它才是用户
+      //   离开页面前真正看着、而且还在等的那一对。
+      if (!state.peerPickedByUser && !restoredInflightStillRunning()) {
         var firstRecent = firstManagedPeer(state.privateSpeaker);
         if (firstRecent) { state.currentPeerId = firstRecent; }
       }
-      if (!noRender) { renderPrivatePeers(); renderPrivate(); }
+      if (!noRender) {
+        renderPrivatePeers(); renderPrivate();
+        // 恢复轮等待期间，线程列表每次到达都要把顶部等待条和发送按钮状态
+        // 重新算一次；否则 firstManagedPeer/重绘会把它冲掉，用户就看到「等待中」消失。
+        if (restoredInflightStillRunning()) {
+          syncStopPrivateTurnButton();
+          renderPrivateTurnState();
+          updateSubmitButtons();
+        }
+      }
     } catch (error) {
       /* 拉不到就先用已有的 */
     }
@@ -12626,7 +12662,20 @@
     var hasMediaFailure = messages.some(function (m) {
       return m.kind === "reply" && isMediaFailureMessage(m);
     });
-    return { hasRealReply: hasRealReply, hasImageReply: hasImageReply, hasMediaFailure: hasMediaFailure };
+    // ★ 2026-12-16：后端 3 分钟超时会写一条 timeout_<delivery_id> 的 narrator。
+    //   前端要把它当这一轮的终止信号，否则发送框会一直锁到前端自己的 300s 封顶。
+    var timeoutNotice = "";
+    messages.some(function (m) {
+      if (!m || m.kind !== "narrator") { return false; }
+      if (String(m.message_id || "").indexOf("timeout_") !== 0) { return false; }
+      timeoutNotice = String(m.content || "").trim()
+        || "超过等待时间，本次发送已终止；若 Bot 稍后补回，仍会显示在时间线。";
+      return true;
+    });
+    return {
+      hasRealReply: hasRealReply, hasImageReply: hasImageReply,
+      hasMediaFailure: hasMediaFailure, timeoutNotice: timeoutNotice
+    };
   }
 
   // ⚠️ 真模式私聊：台词已递进对方 Bot 的专属私聊流，回复由她异步产生
@@ -12653,11 +12702,12 @@
     renderPrivateTurnState();   // 等待中只显示「已等待 X.Xs」（用户拍板 2026-11-27）
     startPrivateElapsedTimer();
     updateSubmitButtons();   // 开始等 ⇒ 锁住这一对的发送框
-    // ⚠️ **封顶 300 秒**（原 160 秒）+ **2 秒一轮**（原 3 秒）：理由同群聊 pollRealBeat ——
-    //    宿主回复链路（planner+回复器）实测 60~120 秒很常见，160s 封顶会让
-    //    迟到的回复不再自动出现。回显延迟 = 采集器(≤2s) + 本轮询(≤2s) ≈ 4 秒内。
-    var deadline = Date.now() + 300000 / Math.max(state.speed || 1, 0.1);
+    // ★ 2026-12-16：封顶改用 [plugin].private_reply_timeout_seconds（默认 180 秒），
+    //   和后端「超时终止在途 + 友好提示」同一口径；2 秒一轮不变。
+    //   回显延迟 = 采集器(≤2s) + 本轮询(≤2s) ≈ 4 秒内。
+    var deadline = Date.now() + privateReplyTimeoutMs() / Math.max(state.speed || 1, 0.1);
     var _imgWaitSince = 0;
+    var timeoutNote = "";
     while (token === ps.token && Date.now() < deadline) {
       state.privateTimeline = {};          // 清缓存 ⇒ 下次 segmentsOf 重建
       await loadPrivateThreads();
@@ -12667,6 +12717,7 @@
       var targetSegmentId = String((ps.turn || {}).segment_id || "");
       var reply = privateTurnReplyOf(peerId, myRoleId, targetSegmentId);
       var hasRealReply = reply.hasRealReply;
+      if (reply.timeoutNotice) { timeoutNote = reply.timeoutNotice; break; }
       if (hasRealReply) {
         var wantImage = ps.turn && ps.turn.want_image !== undefined
           ? !!ps.turn.want_image : true;
@@ -12678,7 +12729,14 @@
       }
       await new Promise(function (resolve) { setTimeout(resolve, 2000); });
     }
-    // ⚠️ 300s 封顶：没收到真回复 ⇒ 中断/超时（用户拍板 2026-11-28）
+    // ★ 2026-12-16：后端已按配置秒数收口在途并写入友好提示 ⇒ 前端直接结束等待，
+    //    不再自己再挂一个「等待中」锁，也不把迟到回复算成正常收尾。
+    if (token === ps.token && timeoutNote) {
+      ps.lock = null;
+      finishPrivateTurn(token, timeoutNote, peerId, myRoleId);
+      return;
+    }
+    // ⚠️ 配置秒数封顶：没收到真回复 ⇒ 中断/超时（用户拍板 2026-11-28）
     //    不再无脑报「已结束」——那会让用户在 Bot 缺人时误以为聊完了。
     if (token === ps.token && !hasRealReply) {
       var _pAbort = hadUpstreamError();
@@ -12704,7 +12762,8 @@
   //    这里补上恢复轮的等待：沿用 privateTurnReplyOf 的判据，绑死恢复出来的
   //    「那一对 × 那一轮」；手动停止或重新发消息令 token/turn 变化 ⇒ 立刻退出，
   //    绝不把别人的回复误算到这一轮，也不覆盖用户手动停掉的状态。
-  //    封顶仍从后端 created_at 起算 300s（不因重载续命），与 pollPrivateReal 一致。
+  //    封顶从后端 created_at + [plugin].private_reply_timeout_seconds 起算
+  //    （不因重载续命），与 pollPrivateReal 一致。
   async function resumePrivateBeat(peerId, myRoleId, turnInfo) {
     var ps = privatePairState(peerId, myRoleId);
     if (!turnInfo || ps.turn !== turnInfo) { return; }
@@ -12712,10 +12771,11 @@
     var speed = Math.max(state.speed || 1, 0.1);
     var started = Number(turnInfo.started_at);
     if (!isFinite(started) || started <= 0) { started = Date.now(); }
-    var deadline = started + 300000 / speed;
+    var deadline = started + privateReplyTimeoutMs() / speed;
     var wantImage = turnInfo.want_image !== undefined ? !!turnInfo.want_image : true;
     var imgWaitSince = 0;
     var hasRealReply = false;
+    var timeoutNote = "";
     // 先查一次再睡：回复在重载前就已经入账的情况下，不必白等 2 秒才解锁。
     while (token === ps.token && ps.turn === turnInfo) {
       state.privateTimeline = {};   // 清缓存 ⇒ privateTurnReplyOf 读最新 thread.segments
@@ -12723,6 +12783,7 @@
       if (token !== ps.token || ps.turn !== turnInfo) { return; }
       var reply = privateTurnReplyOf(peerId, myRoleId, turnInfo.segment_id);
       hasRealReply = reply.hasRealReply;
+      if (reply.timeoutNotice) { timeoutNote = reply.timeoutNotice; break; }
       if (hasRealReply) {
         if (!wantImage || reply.hasImageReply || reply.hasMediaFailure) { break; }
         if (!imgWaitSince) { imgWaitSince = Date.now(); }
@@ -12732,6 +12793,11 @@
       await new Promise(function (resolve) { setTimeout(resolve, 2000); });
     }
     if (token !== ps.token || ps.turn !== turnInfo) { return; }
+    if (timeoutNote) {
+      ps.lock = null;
+      finishPrivateTurn(token, timeoutNote, peerId, myRoleId);
+      return;
+    }
     if (!hasRealReply) {
       var aborted = hadUpstreamError();
       ps.lock = {
@@ -15322,6 +15388,8 @@
       // 聊天室恒 real：台词会真的写进共享账本。
       state.stage = "real";
       state.timing = data.timing || {};
+      // ★ 2026-12-16：私聊等待上限跟后端配置走（[plugin].private_reply_timeout_seconds）。
+      state.privateReplyTimeoutSeconds = data.private_reply_timeout_seconds || 180;
       state.memberPool = data.member_pool || [];
       state.myRoles = data.my_roles || [];
       // ⚠️ **默认选中「最近使用的角色」**（用户拍板：最近操作过谁就默认谁，
@@ -15420,7 +15488,7 @@
       //   旧版没有轮询，回复进账本后发送框仍锁着；这里同时启动恢复轮收尾轮询。
       (function restoreInflightTurns() {
         var flows = data.inflight_turns || [];
-        var resumedPrivate = [];
+        var pendingPrivate = [];
         for (var i = 0; i < flows.length; i += 1) {
           var flow = flows[i] || {};
           var room = String(flow.room_id || "");
@@ -15444,23 +15512,8 @@
               peer = room.slice("private_".length, -(mine.length + 1));
             }
             if (!peer || !mine) { continue; }   // 认不出这一对 ⇒ 不瞎恢复，避免按钮串台
-            var ps = privatePairState(peer, mine);
-            if (ps.turn) { continue; }  // 本地已有（刚起的轮）⇒ 不覆盖
-            ps.turn = {
-              peer_member_id: peer,
-              my_member_id: mine,
-              turn_id: flow.turn_id || "",
-              segment_id: flow.segment_id || "",
-              strategy_label: flow.label || "等待接话",
-              started_at: nowMsFromClock(flow.created_at),
-              real: true,
-              restored: true,
-              // 后端在途单没有图片偏好快照；按当前偏好取一次，避免恢复轮
-              // 因为「没记住要不要等图」而永久卡住或提前收尾。
-              want_image: privateWantImage(peer, mine)
-            };
-            resumedPrivate.push({ peer: peer, mine: mine, turn: ps.turn });
-            startPrivateElapsedTimer();
+            if (privatePairState(peer, mine).turn) { continue; }  // 本地已有（刚起的轮）⇒ 不覆盖
+            pendingPrivate.push({ peer: peer, mine: mine, flow: flow });
           } else {
             // 群聊流：切到那个房间时由 syncStopTurnButton 按 room_id 认领。
             if (state.roomTurns[room]) { continue; }
@@ -15475,7 +15528,46 @@
             };
           }
         }
+        // ★ 2026-12-16：iframe 重建会丢掉当前选中的聊天对象。原来的懒加载
+        //   loadPrivateThreads() 会按「最近聊过」重选，把还在等回复的那一对顶掉
+        //   ⇒ 顶部等待条被隐藏、发送按钮重新冒出来。这里先把当前选择钉在恢复出来的
+        //   在途对上（优先当前角色），并让懒加载在收尾前不再抢。
+        if (pendingPrivate.length && !state.peerPickedByUser) {
+          var picked = null;
+          for (var j = 0; j < pendingPrivate.length; j += 1) {
+            if (pendingPrivate[j].mine === state.privateSpeaker) {
+              picked = pendingPrivate[j]; break;
+            }
+          }
+          if (!picked) { picked = pendingPrivate[0]; }
+          state.currentPeerId = picked.peer;
+          state.privateSpeaker = picked.mine;
+          state.restoredInflightPair = { peer: picked.peer, mine: picked.mine };
+        }
+        var resumedPrivate = [];
+        pendingPrivate.forEach(function (item) {
+          var ps = privatePairState(item.peer, item.mine);
+          if (ps.turn) { return; }
+          ps.turn = {
+            peer_member_id: item.peer,
+            my_member_id: item.mine,
+            turn_id: item.flow.turn_id || "",
+            segment_id: item.flow.segment_id || "",
+            strategy_label: item.flow.label || "等待接话",
+            started_at: nowMsFromClock(item.flow.created_at),
+            real: true,
+            restored: true,
+            // 后端在途单没有图片偏好快照；按当前偏好取一次，避免恢复轮
+            // 因为「没记住要不要等图」而永久卡住或提前收尾。
+            want_image: privateWantImage(item.peer, item.mine)
+          };
+          resumedPrivate.push({ peer: item.peer, mine: item.mine, turn: ps.turn });
+          startPrivateElapsedTimer();
+        });
         resumedPrivate.forEach(function (item) {
+          syncStopPrivateTurnButton();
+          renderPrivateTurnState();
+          updateSubmitButtons();
           resumePrivateBeat(item.peer, item.mine, item.turn).catch(function (error) {
             showError("私聊收尾轮询异常：" + (error && error.message ? error.message : error));
           });

@@ -82,6 +82,14 @@ PLANNING_GRACE_SECONDS = 30.0
 #:    「规划没回来」会永远成立 ⇒ 这条流的兜底**永久失效**（再也不催）。
 PLANNING_TIMEOUT_SECONDS = 240.0
 
+#: ★ 2026-12-16：`reply` / 直接正文这类**快输出**单独用更短的等待上限。
+#: 实测 15:04:23 的消息，宿主 15:05:20 报 `model_empty_response`（planner 已交出
+#: reply 工具但正文为空），兜底却因为 active_tool 走 240 秒窗口，到 15:08:29 才
+#: 强制再派 ⇒ 用户白等 4 分 46 秒。快输出没有 draw_picture 那种几十秒到两分钟的
+#: 真实工具耗时，120 秒足够盖住已实测 98~101 秒的正常整轮，又能把事故恢复提前约
+#: 2 分钟；真正的长工具仍走 PLANNING_TIMEOUT_SECONDS。
+QUICK_OUTPUT_TIMEOUT_SECONDS = 120.0
+
 #: 读最近消息的时间窗（小时）与条数。
 FETCH_HOURS = 0.5
 FETCH_LIMIT = 20
@@ -115,6 +123,30 @@ PRIVATE_MUST_REPLY_TEXT = (
     "对方在私聊里发来消息，正在等你的回应。"
     "本轮必须直接回应对方刚才说的内容并输出发言指导，不要用 wait 结束本轮。"
 )
+
+
+def chatroom_bounded_guard_params(total_seconds: float) -> Tuple[float, float, int]:
+    """聊天室私聊「总时限内重试」的兜底参数。
+
+    ★ 2026-12-16 用户拍板：不是「失败一次就傻等」，也不是无限重试 ——
+    失败要再派，但**整轮从发出到终止不得超过**
+    ``[plugin].private_reply_timeout_seconds``。
+
+    - ``max_age`` 留 5 秒安全边：180 秒上限时最晚 175 秒还能催，避免和
+      collector 在同一秒收口打架；
+    - ``gap`` 默认压到总时限的 1/3（180 秒 ⇒ 60 秒），让第 2 次重试
+      落在 180 秒以内；快输出那次仍由 120 秒窗口判「失败」后才催，
+      不会因为 planner 还在飞就乱催（``is_thinking`` 照旧生效）；
+    - 次数仍封顶 2 次，沿用 2026-12-09「连催三次说两遍」的实测教训。
+    """
+    try:
+        seconds = float(total_seconds)
+    except (TypeError, ValueError):
+        seconds = 180.0
+    seconds = max(30.0, min(600.0, seconds))
+    max_age = max(10.0, seconds - 5.0)
+    gap = min(REFIRE_GAP_SECONDS, max(60.0, seconds / 3.0))
+    return max_age, gap, MAX_FIRES_PER_MESSAGE
 
 
 # ---------------------------------------------------------------- 消息解析
@@ -163,27 +195,40 @@ def message_list_has_self_reply(messages: Any) -> bool:
     return is_self_message(max(rows, key=_timestamp))
 
 
-def planner_output_is_active(output_items: Any) -> bool:
-    """Planner 已给出待执行工具或发言正文了吗？直到回复实际入账前都算在途。"""
+def planner_output_active_tools(output_items: Any) -> List[str]:
+    """Planner 已交出的「活输出」类型列表（``reply`` / ``assistant`` / 工具名）。
+
+    空列表 = 本轮没有要等待的工具或正文（例如 ``wait`` / ``schedule``）。
+    返回类型而不是布尔值，是为了让调用方能区分「快输出」与 ``draw_picture``
+    这类真正长耗时工具，分别套不同的兜底等待上限。
+    """
+    out: List[str] = []
     if not isinstance(output_items, list):
-        return False
+        return out
     for item in output_items:
         if not isinstance(item, dict):
             continue
         item_type = str(item.get("item_type") or "")
         if item_type == "AssistantMessageItem":
             parts = item.get("parts")
-            return isinstance(parts, list) and any(
+            if isinstance(parts, list) and any(
                 isinstance(part, dict) and str(part.get("text") or "").strip()
                 for part in parts
-            )
+            ):
+                out.append("assistant")
+            continue
         if item_type != "FunctionCallItem":
             continue
         call = item.get("tool_call")
-        name = str(call.get("func_name") or "").strip().lower() if isinstance(call, dict) else ""
-        if name and name not in {"wait", "schedule"}:
-            return True
-    return False
+        name = str(call.get("func_name") or "").strip() if isinstance(call, dict) else ""
+        if name and name.lower() not in {"wait", "schedule"}:
+            out.append(name.lower())
+    return list(dict.fromkeys(out))
+
+
+def planner_output_is_active(output_items: Any) -> bool:
+    """Planner 已给出待执行工具或发言正文了吗？直到回复实际入账前都算在途。"""
+    return bool(planner_output_active_tools(output_items))
 
 
 def tool_call_is_active(since: float, now: float, timeout: float = PLANNING_TIMEOUT_SECONDS) -> bool:
@@ -205,6 +250,7 @@ def is_thinking(
     grace: float = PLANNING_GRACE_SECONDS,
     timeout: float = PLANNING_TIMEOUT_SECONDS,
     active_tool: bool = False,
+    active_tool_timeout: float = PLANNING_TIMEOUT_SECONDS,
 ) -> bool:
     """她是不是**正在处理**这条消息（含「还没进入规划」那段）。
 
@@ -252,7 +298,7 @@ def is_thinking(
     #    工具可能长耗时（如 draw_picture）；planner.after_response 只表示模型交出
     #    了工具调用，并不表示整次处理结束。不能因此发 proactive 造成第二次回复。
     if active_tool:
-        return tool_call_is_active(started or msg_ts, now_f, timeout)
+        return tool_call_is_active(started or msg_ts, now_f, active_tool_timeout)
 
     # ② 规划在飞（必须是**这条消息之后**开始的那次规划）
     if started >= msg_ts and returned < started:
@@ -282,6 +328,7 @@ def pick_unanswered_ex(
     planning_returned: float = 0.0,
     chase_bot_sender: bool = False,
     active_tool: bool = False,
+    active_tool_timeout: float = PLANNING_TIMEOUT_SECONDS,
 ) -> Tuple[Optional[Dict[str, Any]], str]:
     """同 :func:`pick_unanswered`，但额外返回**没挑中的原因**。
 
@@ -333,7 +380,8 @@ def pick_unanswered_ex(
         return None, REASON_TOO_OLD
     if age < min_age:
         return None, REASON_TOO_NEW
-    if is_thinking(planning_started, planning_returned, stamp, now, active_tool=active_tool):
+    if is_thinking(planning_started, planning_returned, stamp, now,
+                   active_tool=active_tool, active_tool_timeout=active_tool_timeout):
         _log.debug(
             "[聊天室][未应答] 她正在处理这条消息 ⇒ 先不催（msg=%s）",
             str(last.get("message_id") or "")[:16],
@@ -352,6 +400,7 @@ def pick_unanswered(
     planning_returned: float = 0.0,
     chase_bot_sender: bool = False,
     active_tool: bool = False,
+    active_tool_timeout: float = PLANNING_TIMEOUT_SECONDS,
 ) -> Optional[Dict[str, Any]]:
     """从最近消息里挑出「对方最后一条、且还没被回应」的那条。
 
@@ -375,6 +424,7 @@ def pick_unanswered(
         min_age=min_age, max_age=max_age,
         planning_started=planning_started, planning_returned=planning_returned,
         chase_bot_sender=chase_bot_sender, active_tool=active_tool,
+        active_tool_timeout=active_tool_timeout,
     )
     return pending
 
@@ -430,6 +480,7 @@ async def guard_once(
     planning_returned: float = 0.0,
     chase_bot_sender: bool = False,
     active_tool: bool = False,
+    active_tool_timeout: float = PLANNING_TIMEOUT_SECONDS,
 ) -> Optional[Dict[str, Any]]:
     """巡一条私聊流。返回**新的**触发记录；没触发就原样把 ``record`` 带回来。
 
@@ -475,6 +526,7 @@ async def guard_once(
         min_age=min_age, max_age=max_age,
         planning_started=planning_started, planning_returned=planning_returned,
         chase_bot_sender=chase_bot_sender, active_tool=active_tool,
+        active_tool_timeout=active_tool_timeout,
     )
     if pending is None:
         # ★ 2026-12-09 23:31 回归修复：只有「她已经回应 / 没得追 / 旧账」才作废

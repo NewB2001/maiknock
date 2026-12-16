@@ -2893,6 +2893,87 @@ class ChatroomLedger:
                 (DELIVERY_TIMEOUT, delivery_id, DELIVERY_PENDING, DELIVERY_DELIVERED),
             )
 
+    def timeout_stale_private_deliveries(
+        self, timeout_seconds: float, notice_text: str = ""
+    ) -> List[Dict[str, Any]]:
+        """私聊超过 ``timeout_seconds`` 仍无回复 ⇒ 收口在途并写一条友好提示。
+
+        ★ 2026-12-16：用户拍板“失败可以重试，但整轮不得超过配置的总上限”。
+        这里只认**私聊投递**（排除时光机命令和回投单），用 ``baseline_ts`` 精确计时；
+        老数据没有 baseline 时退回 ``created_at``。收口后 ``inflight_turns_by_flow``
+        不再看到这张单 ⇒ 前端“等待中”/发送按钮自动恢复。
+
+        迟到回复仍按 ``recent_collect_targets`` 的宽限期补采（不制造孤儿），
+        但**不再占用在途状态**。提示行按 message_id 去重，重复巡检不会刷屏。
+        """
+        try:
+            seconds = max(1.0, float(timeout_seconds))
+        except (TypeError, ValueError):
+            seconds = 180.0
+        cutoff = time.time() - seconds
+        cutoff_text = _now_minus(seconds)
+        with self.write() as conn:
+            rows = conn.execute(
+                "SELECT delivery_id, room_id, segment_id, sender_member_id,"
+                " baseline_ts, created_at FROM delivery"
+                " WHERE group_id = '' AND room_id LIKE 'private_%'"
+                " AND segment_id <> ''"   # 内部时钟命令没有 segment_id，不该被当成用户消息收口
+                " AND state IN (?, ?)"
+                " AND (baseline_ts > 0 AND baseline_ts <= ?"
+                "      OR baseline_ts <= 0 AND created_at <= ?)"
+                " AND delivery_id NOT LIKE 'tlbot_%'"
+                " AND delivery_id NOT LIKE '%\\_back' ESCAPE '\\'",
+                (DELIVERY_PENDING, DELIVERY_DELIVERED,
+                 float(cutoff), cutoff_text),
+            ).fetchall()
+            stale: List[Dict[str, Any]] = [dict(row) for row in rows]
+            for row in stale:
+                did = str(row["delivery_id"])
+                conn.execute(
+                    "UPDATE delivery SET state = ?, collected_at = ?"
+                    " WHERE delivery_id = ? AND state IN (?, ?)",
+                    (DELIVERY_TIMEOUT, _now(), did, DELIVERY_PENDING, DELIVERY_DELIVERED),
+                )
+                notice = str(notice_text or "").strip()
+                if notice:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO message(message_id, segment_id, room_id,"
+                        " speaker_member_id, speaker_name, kind, content, quote, emoji_data,"
+                        " created_at, voided) VALUES (?,?,?,?,?,?,?,?,?,?,0)",
+                        (
+                            f"timeout_{did}", str(row["segment_id"] or ""),
+                            str(row["room_id"] or ""), "system", "聊天室提示",
+                            "narrator", notice, "", "", _now(),
+                        ),
+                    )
+        return stale
+
+    def private_inflight_flows(self, limit: int = 200) -> List[Dict[str, Any]]:
+        """中控页面恢复用：**所有目标 Bot** 的真私聊在途单。
+
+        ★ 2026-12-16 实测补洞：私聊台词投给的是**对方 Bot**，而
+        ``pending_collect_targets / pending_deliveries`` 都按 ``target_bot_id``
+        只认本 Bot ⇒ 中控 bootstrap 的 ``inflight_turns`` 里根本没有这条单，
+        页面重建后「等待中」消失、发送按钮提前恢复。这里跨 Bot 只看真私聊
+        用户单（有 ``segment_id``），内部时钟命令、回投、peer 广播都不算。
+
+        只给页面展示（``_inflight_turns_by_flow(strict=False)``）用；strict
+        互斥判定仍按本 Bot 口径，避免把别的流的在途误当作本机「替我想」忙。
+        """
+        with self.read() as conn:
+            rows = conn.execute(
+                "SELECT * FROM delivery WHERE group_id = ''"
+                " AND room_id LIKE 'private_%' AND segment_id <> ''"
+                " AND state IN (?, ?)"
+                " AND sender_account NOT LIKE 'peer.%'"
+                " AND substr(delivery_id,1,5) != 'peer_'"
+                " AND delivery_id NOT LIKE 'tlbot_%'"
+                " AND delivery_id NOT LIKE '%\\_back' ESCAPE '\\'"
+                " ORDER BY seq DESC LIMIT ?",
+                (DELIVERY_PENDING, DELIVERY_DELIVERED, int(limit)),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     def requeue_delivery(self, delivery_id: str, max_attempts: int = 3) -> bool:
         """递话失败 ⇒ **放回待办**（网关抖一下不该把这句话丢了）。
 
