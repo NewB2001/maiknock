@@ -9,7 +9,7 @@ config_version = "0.5.0"       # 与 plugin.py 的 VERSION 保持一致，不要
 enabled = true        # 小说体格式：【】内心 →（动作/环境）→ 说话，对所有聊天生效
 "内心想法" = true      # 开=带【】内心；关=不写内心（⚠️ 关掉反而更耗 token）
 "动作环境" = true      # 开=带（）动作/环境描写；关=不写
-"回复篇幅" = "简短（60-200字）"   # 五选一：超短（50-170字）/ 简短（60-200字）/ 适中（100-400字）/ 详细（150-600字）/ 自由
+"回复篇幅" = "简短（70~170字）"   # 五选一：超短（50~150字）/ 简短（70~170字）/ 适中（90~190字）/ 详细（110~210字）/ 自由
 # 「自由」= 不限制字数、麦麦自己决定。档位下限最低 50（超短档），手改时也会规整到 >= 50
 # 大致范围不是硬截断；字数按**全文**算，【】里的内心与（）里的动作环境都计入（见 reply_length.py）
 enable_response_post_process = true   # 宿主错别字/分段后处理；关掉后由插件自己保证格式
@@ -20,9 +20,9 @@ remove_bracket_content = false        # ⚠️ 开=清掉（）动作描写，�
 [chatroom]
 emoji_probability = 0.25              # 表情包概率（0~1）：压住模型照抄图注导致的每张都带图
 media_gate_image_limit = 1            # 生图并发槽数（多 Bot 共用一个账号时排队，避开 421/1520）
-media_gate_image_wait_seconds = 300   # 生图排队最长等待秒数，超时发失败提示
+media_gate_image_wait_seconds = 150   # 生图排队最长等待秒数，超时发失败提示
 media_gate_voice_limit = 10           # 语音合成并发槽数（默认 10：腾讯云最低默认并发；硅基流动按 RPM/TPM）
-media_gate_voice_wait_seconds = 90    # 语音排队最长等待秒数，超时回退纯文字
+media_gate_voice_wait_seconds = 45    # 语音排队最长等待秒数，超时回退纯文字
 # 僵尸流清理：宿主删掉某 Bot 后，每次启动清掉本 Bot 与它的私聊流 + 账本孤儿
 # （幂等，页面清净、无孤儿数据；不删记忆）。false=关闭。高级项，不显示在配置窗口。
 auto_purge_deleted_bot_streams = true
@@ -33,9 +33,9 @@ auto_purge_deleted_bot_streams = true
 # 槽数 = 同时允许几个请求（生图默认 1、语音默认 10；2026-12-16 用户拍板）；等待秒数 = 排不到就放弃（生图：发失败提示；语音：回退文字）。
 # 所有 Bot 的配置应一致（闸门本身在共享账本 chatroom.db 里，跨进程生效）。
 # media_gate_image_limit = 1
-# media_gate_image_wait_seconds = 300
+# media_gate_image_wait_seconds = 150
 # media_gate_voice_limit = 10
-# media_gate_voice_wait_seconds = 90
+# media_gate_voice_wait_seconds = 45
 
 # 说明：账本路径与消息服务 Key 自动推导，不暴露配置——
 #   账本 = <工作区>/maichat/chatroom.db（所有 Bot 按工作区根算，天然一致）；

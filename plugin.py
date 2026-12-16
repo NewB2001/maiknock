@@ -573,18 +573,20 @@ class ReplyFormatConfig(PluginConfigBase):
         default=False,
         description="宿主开关快捷入口（对应 [response_post_process] remove_bracket_content）。"
                     "⚠️ 开启会清掉（）里的动作/环境描写，残掉本插件的「小说体格式」，建议保持关闭。",
-        json_schema_extra={"label": "宿主·清理括号内容（会残掉小说体）"})
+        json_schema_extra={"label": "宿主·清理括号内容（开启会破坏小说体）"})
+    # 2026-12-16 用户重定档位：超短 50~150 / 简短 70~170 / 适中 90~190 / 详细 110~210，
+    # 后一档比前一档上下限各 +20；「自由」不变。改档位名须同步 reply_length.py 的 PRESETS。
     回复篇幅: Literal[
-        "超短（50-170字）",
-        "简短（60-200字）",
-        "适中（100-400字）",
-        "详细（150-600字）",
+        "超短（50~150字）",
+        "简短（70~170字）",
+        "适中（90~190字）",
+        "详细（110~210字）",
         "自由",
     ] = Field(
-        default="简短（60-200字）",
+        default="简短（70~170字）",
         description="选一个档位决定麦麦一条回复的篇幅。字数按全文算（含【】内心和（）动作），"
-        "上限是硬性的。超短=50到170字，简短=60到200字，适中=100到400字，"
-        "详细=150到600字，自由=不限制、麦麦自己决定。",
+        "上限是硬性的。超短=50到150字，简短=70到170字，适中=90到190字，"
+        "详细=110到210字，自由=不限制、麦麦自己决定。",
         json_schema_extra={"label": "回复篇幅（一句话选档位）"})
 
 
@@ -611,7 +613,7 @@ class ChatroomConfig(PluginConfigBase):
         "超出并发上限会报 421/1520，排队可避开。",
         json_schema_extra={"label": "生图并发数"})
     media_gate_image_wait_seconds: int = Field(
-        default=300, ge=1,
+        default=150, ge=1,
         description="生图排队最多等多少秒，超时则发失败提示。",
         json_schema_extra={"label": "生图排队超时（秒）"})
     media_gate_voice_limit: int = Field(
@@ -620,7 +622,7 @@ class ChatroomConfig(PluginConfigBase):
         "排不到队时回退纯文字。",
         json_schema_extra={"label": "语音并发数"})
     media_gate_voice_wait_seconds: int = Field(
-        default=90, ge=1,
+        default=45, ge=1,
         description="语音排队最多等多少秒，超时则回退纯文字。",
         json_schema_extra={"label": "语音排队超时（秒）"})
 
@@ -6085,16 +6087,16 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         """(并发槽数, 最长等待秒数)。配置键（[chatroom]，都可省略）：
 
         - ``media_gate_image_limit``（默认 1）/ ``media_gate_voice_limit``（默认 10）
-        - ``media_gate_image_wait_seconds``（默认 300）/ ``media_gate_voice_wait_seconds``（默认 90）
+        - ``media_gate_image_wait_seconds``（默认 150）/ ``media_gate_voice_wait_seconds``（默认 45）
         """
         cfg = getattr(self, "_chatroom_cfg_cache", None) or {}
         gate_mod = getattr(mk_chatroom, "media_gate", None) if mk_chatroom is not None else None
         if str(gate or "") == "voice":
-            default_wait = float(getattr(gate_mod, "DEFAULT_WAIT_VOICE", 90.0))
+            default_wait = float(getattr(gate_mod, "DEFAULT_WAIT_VOICE", 45.0))
             default_limit = int(getattr(gate_mod, "DEFAULT_VOICE_LIMIT", 10))
             limit_key, wait_key = "media_gate_voice_limit", "media_gate_voice_wait_seconds"
         else:
-            default_wait = float(getattr(gate_mod, "DEFAULT_WAIT_IMAGE", 300.0))
+            default_wait = float(getattr(gate_mod, "DEFAULT_WAIT_IMAGE", 150.0))
             default_limit = int(getattr(gate_mod, "DEFAULT_LIMIT", 1))
             limit_key, wait_key = "media_gate_image_limit", "media_gate_image_wait_seconds"
         raw_limit = cfg.get(limit_key, default_limit)
@@ -6496,9 +6498,9 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
 
         ★ 2026-12-15：语音闸门与生图闸门同理（共享账本 FIFO 队列 + 限并发），
           多 Bot 共用一个 TTS 账号/Key 时不至于同时合成撞限流。
-          在发送前钩子里（超时 180s）等待，排队上限默认 90s；
+          在发送前钩子里（超时 180s）等待，排队上限默认 45s；
           排不到就返回空串 ⇒ 调用方回退为普通文字消息（不卡死、不发失败气泡）。
-        ★ F-13：等待、合成、取音频共用一份 172s 预算，避免排队 90s 后
+        ★ F-13：等待、合成、取音频共用一份 172s 预算，避免排队 45s 后
           再各花 180s 导致整条钩子超时。
         """
         started = time.monotonic()

@@ -18,7 +18,7 @@ TTS 语音）。这类服务按「账号」限并发 —— 例如 RunningHub �
 **用法**（``ledger`` 为 ``ChatroomLedger``；没开账本时降级为不拦）::
 
     gate = MediaGate(ledger, bot_id=bot_id, log=logger)
-    async with gate.slot("image", limit=1, label="...", wait_timeout=300.0) as ok:
+    async with gate.slot("image", limit=1, label="...", wait_timeout=150.0) as ok:
         if not ok:
             return            # 排队超时
         await call_image_api(...)
@@ -50,8 +50,9 @@ MAX_LIMIT = 64
 
 #: 默认等待上限（秒）：生图后台任务可以多等一会儿；语音在发送钩子里
 #: （钩子超时 180 秒）要留出合成时间，所以短得多。
-DEFAULT_WAIT_IMAGE = 300.0
-DEFAULT_WAIT_VOICE = 90.0
+#: 2026-12-16 用户拍板：生图 300 → 150，语音 90 → 45。
+DEFAULT_WAIT_IMAGE = 150.0
+DEFAULT_WAIT_VOICE = 45.0
 
 #: 租约：持有者每 renew_interval 续一次；进程崩溃/被强杀时最多等一个 lease 周期
 #: 自动回收槽位。必须 > renew_interval 且 > 轮询一次的最大卡顿。
