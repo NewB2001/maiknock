@@ -615,8 +615,9 @@ class ChatroomConfig(PluginConfigBase):
         description="生图排队最多等多少秒，超时则发失败提示。",
         json_schema_extra={"label": "生图排队超时（秒）"})
     media_gate_voice_limit: int = Field(
-        default=1, ge=1, le=8,
-        description="语音合成并发槽数（规则同生图）。排不到队时回退纯文字。",
+        default=10, ge=1, le=64,
+        description="语音合成并发槽数（默认 10：腾讯云最低默认并发 10，硅基流动按 RPM/TPM 限流）。"
+        "排不到队时回退纯文字。",
         json_schema_extra={"label": "语音并发数"})
     media_gate_voice_wait_seconds: int = Field(
         default=90, ge=1,
@@ -1226,6 +1227,9 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             return                      # 首次 bootstrap：调用方会自己走 gateway bootstrap
         await self._chatroom_gateway_bootstrap(cfg)
         # ★ 2026-12-15：热切后补回 service 内存态与相通组轮询。
+        #   复核 F-42：这段**不是死分支** —— on_config_update 在 :2960 仍会
+        #   以 runtime=True 调 _chatroom_switch_ledger，恒 real 只删了 mock/shell
+        #   切换，没删配置热重载路径；删掉这里会让媒体缓存重新永远未命中。
         #   上面刚把 self._chatroom 置 None；原路径只起网关/投递/回读 ⇒
         #   self._chatroom 一直是 None ⇒ 媒体开关缓存（_chatroom_refresh_media_cache）
         #   每次都直接 return ⇒ Hook 查开关永远「缓存未命中」（群聊语音/图片不生效），
@@ -1886,8 +1890,10 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         try:
             if sid not in set(self._chatroom_session_ids()):
                 return
-        except Exception:  # noqa: BLE001
-            return
+        except Exception as exc:  # noqa: BLE001
+            # F-37：读归属缓存失败不能让关阀整段消失 —— 宁可多关一次本流，
+            # 也不能在不确定时放任她连说两次（群聊多嘴是用户实测事故）。
+            logger.warning("[聊天室] 读群聊流归属失败，仍尝试关阀（session=%s）：%r", sid[:12], exc)
         # 已经关着且锁着 ⇒ 不必再发 RPC（一轮里 planner 可能回调多次）
         try:
             if valve.is_hold_closed(sid) and valve.known_sessions().get(sid) is False:
@@ -6078,23 +6084,25 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
     def _chatroom_media_gate_settings(self, gate: str) -> Tuple[int, float]:
         """(并发槽数, 最长等待秒数)。配置键（[chatroom]，都可省略）：
 
-        - ``media_gate_image_limit`` / ``media_gate_voice_limit``（默认 1）
+        - ``media_gate_image_limit``（默认 1）/ ``media_gate_voice_limit``（默认 10）
         - ``media_gate_image_wait_seconds``（默认 300）/ ``media_gate_voice_wait_seconds``（默认 90）
         """
         cfg = getattr(self, "_chatroom_cfg_cache", None) or {}
         gate_mod = getattr(mk_chatroom, "media_gate", None) if mk_chatroom is not None else None
         if str(gate or "") == "voice":
             default_wait = float(getattr(gate_mod, "DEFAULT_WAIT_VOICE", 90.0))
+            default_limit = int(getattr(gate_mod, "DEFAULT_VOICE_LIMIT", 10))
             limit_key, wait_key = "media_gate_voice_limit", "media_gate_voice_wait_seconds"
         else:
             default_wait = float(getattr(gate_mod, "DEFAULT_WAIT_IMAGE", 300.0))
+            default_limit = int(getattr(gate_mod, "DEFAULT_LIMIT", 1))
             limit_key, wait_key = "media_gate_image_limit", "media_gate_image_wait_seconds"
-        raw_limit = cfg.get(limit_key, 1)
+        raw_limit = cfg.get(limit_key, default_limit)
         try:
             limit = int(raw_limit)
         except (TypeError, ValueError):
-            limit = 1
-        limit = max(1, min(8, limit))
+            limit = default_limit
+        limit = max(1, min(int(getattr(gate_mod, "MAX_LIMIT", 64)), limit))
         raw_wait = cfg.get(wait_key, default_wait)
         try:
             wait = float(raw_wait)
@@ -6281,8 +6289,12 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         try:
             prefs = await ledger.run(ledger.list_stream_prefs)
         except Exception as exc:  # noqa: BLE001
-            logger.warning("[MaiKnock][媒体开关] 读开关表失败：%r", exc)
-            prefs = []
+            # F-31：读失败**不能**按「全关」重建缓存——那会把上一版正确开关
+            # 全抹成 off，Hook 侧立刻停止发图/语音，而且 UI 不显示 degraded。
+            logger.warning("[MaiKnock][媒体开关] 读开关表失败，保留上一版缓存：%r", exc)
+            self._chatroom_media_cache_degraded = True
+            return
+        self._chatroom_media_cache_degraded = False
         pmap = {
             f"{row.get('scope_id')}::{row.get('bot_id')}": row for row in (prefs or [])
         }

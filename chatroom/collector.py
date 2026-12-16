@@ -663,7 +663,12 @@ class ReplyCollector:
         try:
             raw = base64.b64decode(sticker_data.split(",", 1)[1])
             md5 = hashlib.md5(raw).hexdigest()
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            # F-51：「宁漏不误杀」可以，但至少 DEBUG 留个线索（以前连日志都没有）。
+            self._log.debug(
+                "[聊天室] 引用图片解码失败，跳过同图去重（room=%s member=%s at=%s）：%r",
+                str(room_id)[:16], str(member_id)[:16], msg_at, exc,
+            )
             return None
         if not md5:
             return None
@@ -1327,7 +1332,11 @@ class ReplyCollector:
                         import hashlib as _hl
                         _raw = base64.b64decode(sticker_data.split(",", 1)[1])
                         _md5 = _hl.md5(_raw).hexdigest()
-                    except Exception:  # noqa: BLE001
+                    except Exception as exc:  # noqa: BLE001
+                        self._log.debug(
+                            "[聊天室] 同图去重解码失败，按新图保留（message=%s）：%r",
+                            str(message_id)[:24], exc,
+                        )
                         _md5 = ""
                     if _md5:
                         # ⚠️ 2026-12-02 老 bug 复现：时间窗基准必须是**消息自身
@@ -1461,6 +1470,17 @@ class ReplyCollector:
                     #    直到下一条消息触发重读才补上，此时 300s 同文窗已过
                     #    ⇒ 语音原地复制一份、变重复气泡。
                     self._voice_pending[session_id] = (room_id, time.time() + 30.0)
+                # ★ 2026-12-16（群聊补图漏采）：图片开关的补图是**回复收口之后**
+                #   由插件再发一条（`_chatroom_send_image`，实测晚 36s）。群聊这边
+                #   文本/语音一收口就没有 pending/grace ⇒ poll 提前 return ⇒
+                #   那条图永远不进账本/时间线（私聊侧有独立在途恢复，故只有群聊踩）。
+                #   ⇒ 群流收下任何回复后再多盯 120s，靠 message_id 去重兜底，
+                #   不会把老消息重写进账本；120s 覆盖常见生图延迟，超过仍可能漏。
+                if written and room_id and not str(room_id).startswith("private_"):
+                    _until = time.time() + 120.0
+                    _prev = self._voice_pending.get(session_id)
+                    if not _prev or _until > float(_prev[1] or 0.0):
+                        self._voice_pending[session_id] = (room_id, _until)
                 if written:
                     collected += 1
                     self._collected += 1
@@ -1631,8 +1651,17 @@ class ReplyCollector:
         #   就提前 return」的门槛跳过，静默者就永远收不到看全单。
         # ⚠️ **孤儿投递收尾**：被删房间的遮蔽旁白递出并终态后，把行清掉
         #    （用户拍板：删除房间的数据永远消失，不残留）。
+        await self._cleanup_orphans_after_poll()
+        return collected
+
+    async def _cleanup_orphans_after_poll(self) -> None:
+        """F-34：孤儿投递清理失败要留 warning + 计数，不再裸 pass。"""
         try:
             await self._ledger.run(self._ledger.cleanup_orphan_deliveries)
-        except Exception:  # noqa: BLE001
-            pass
-        return collected
+        except Exception as exc:  # noqa: BLE001
+            self._orphan_cleanup_failures = int(getattr(self, "_orphan_cleanup_failures", 0)) + 1
+            if self._orphan_cleanup_failures <= 5 or self._orphan_cleanup_failures % 100 == 0:
+                self._log.warning(
+                    "[聊天室] 清理孤儿投递失败（累计 %d 次）：%r",
+                    self._orphan_cleanup_failures, exc,
+                )

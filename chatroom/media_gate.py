@@ -38,8 +38,15 @@ from typing import Any, AsyncIterator, Dict, Optional
 GATE_IMAGE = "image"
 GATE_VOICE = "voice"
 
-#: 默认并发槽数（1 = 全账号同一时刻只允许一个请求）
+#: 默认并发槽数（1 = 全账号同一时刻只允许一个请求；生图账号常见 1 并发）
 DEFAULT_LIMIT = 1
+
+#: 语音默认并发（2026-12-16 用户拍板）：腾讯云账号最低默认并发为 10，
+#: 硅基流动按 RPM/TPM 限流而非固定路数 ⇒ 10 同时覆盖两家，1/2 只会白等。
+DEFAULT_VOICE_LIMIT = 10
+
+#: 配置可设上限（放宽到 64，兼容可加购并发包的账号）
+MAX_LIMIT = 64
 
 #: 默认等待上限（秒）：生图后台任务可以多等一会儿；语音在发送钩子里
 #: （钩子超时 180 秒）要留出合成时间，所以短得多。
@@ -92,7 +99,7 @@ def _clamp_limit(value: Any) -> int:
         n = int(value)
     except (TypeError, ValueError):
         n = DEFAULT_LIMIT
-    return max(1, min(8, n))
+    return max(1, min(MAX_LIMIT, n))
 
 
 def _clamp_wait(value: Any, default: float) -> float:
@@ -124,8 +131,27 @@ class MediaGate:
         self._poll_interval = max(0.05, float(poll_interval or DEFAULT_POLL_INTERVAL))
         self._lease_seconds = max(5.0, float(lease_seconds or DEFAULT_LEASE_SECONDS))
         self._renew_interval = max(1.0, float(renew_interval or DEFAULT_RENEW_INTERVAL))
+        # F-28：lease 必须显著大于 renew_interval，否则「还没续上就过期」。
+        # 旧实现各自 clamp，构造 MediaGate(lease=5, renew=20) 会得到永远
+        # 抢不到槽的组合；这里直接规整，并在日志留痕。
+        if self._lease_seconds <= self._renew_interval * 2:
+            if log is not None:
+                log.warning(
+                    "[MaiKnock][媒体闸门] 续租间隔 %.1fs 对租约 %.1fs 过长，已收窄到 %.1fs",
+                    self._renew_interval, self._lease_seconds,
+                    max(1.0, self._lease_seconds / 3.0),
+                )
+            self._renew_interval = max(1.0, self._lease_seconds / 3.0)
+        self._noop_warn_at = 0.0
 
     # ── 取号 / 放号 ─────────────────────────────────────────────────────
+
+    def _warn_no_ledger(self, what: str) -> None:
+        """ledger=None 是合法降级，但要有节流日志，别静默放行。"""
+        now = time.monotonic()
+        if self._log is not None and now - self._noop_warn_at >= 60.0:
+            self._log.warning("[MaiKnock][媒体闸门] %s（60 秒内只提示一次）", what)
+            self._noop_warn_at = now
 
     async def acquire(
         self,
@@ -140,6 +166,7 @@ class MediaGate:
         账本不可用（未初始化）⇒ 返回空串 "" = 放行（不拦，保持旧行为）。
         """
         if self.ledger is None:
+            self._warn_no_ledger("闸门未就绪，本次不拦")
             return ""
         gate_s = str(gate or "").strip()
         if not gate_s:
@@ -189,6 +216,8 @@ class MediaGate:
         holder 的租约压到 5 秒，避免后面的 Bot 白等一个 90 秒 lease 周期。
         """
         if self.ledger is None or not holder_id:
+            if self.ledger is None:
+                self._warn_no_ledger("释放时账本未就绪，跳过")
             return True
         gate_s, hid = str(gate), str(holder_id)
         last_exc: Any = None
@@ -249,8 +278,19 @@ class MediaGate:
     async def _renew_loop(self, gate: str, lease: MediaLease) -> None:
         consecutive = 0
         fail_limit = max(2, int(self._lease_seconds / self._renew_interval) - 1)
+        # F-29：账本用 time.time() 记租约，本地排队用 monotonic()。墙上时钟
+        # 前跳/后跳超过半个租约时，两者关系已不可信 ⇒ 立即让租约失效，
+        # 不再让原持有者继续调下游 API。
+        clock_anchor = time.time() - time.monotonic()
         while lease.valid:
             await asyncio.sleep(self._renew_interval)
+            drift = abs((time.time() - time.monotonic()) - clock_anchor)
+            if drift >= self._lease_seconds / 2:
+                reason = f"检测到墙上时钟跳变 {drift:.0f}s（gate={gate}）"
+                if self._log is not None:
+                    self._log.warning("[MaiKnock][媒体闸门] %s，租约作废", reason)
+                lease.mark_lost(reason)
+                return
             try:
                 ok = await self.ledger.run(
                     self.ledger.media_gate_renew, gate, lease.holder_id, self._lease_seconds
@@ -313,10 +353,16 @@ class MediaGate:
             await self.release(str(gate), holder)
 
     async def state(self, gate: str) -> Dict[str, Any]:
-        """调试/单测：当前持有者与等待队列。"""
+        """调试/单测：当前持有者与等待队列。**读失败如实回 error**，不再谎报空态。"""
         if self.ledger is None:
-            return {"gate": str(gate), "holders": [], "waiters": []}
+            self._warn_no_ledger("读闸门状态时账本未就绪")
+            return {"ok": False, "error": "账本未就绪", "gate": str(gate),
+                    "holders": [], "waiters": []}
         try:
-            return await self.ledger.run(self.ledger.media_gate_state, str(gate))
-        except Exception:  # noqa: BLE001
-            return {"gate": str(gate), "holders": [], "waiters": []}
+            result = await self.ledger.run(self.ledger.media_gate_state, str(gate))
+            out = dict(result) if isinstance(result, dict) else {}
+            out.setdefault("ok", True)
+            return out
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": f"{type(exc).__name__}: {exc}",
+                    "gate": str(gate), "holders": [], "waiters": []}

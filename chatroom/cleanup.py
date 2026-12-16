@@ -1386,8 +1386,14 @@ def delete_host_sessions(
             if status == 200:
                 try:
                     out["deleted"][key] = int(json.loads(body).get("deleted_total") or 0)
-                except (ValueError, TypeError):
+                except (ValueError, TypeError) as exc:
+                    # F-38：HTTP 200 但 body 坏掉 ≠ 删成功。以前记 -1 且
+                    # report.ok 仍为 True，页面会误报「彻底遗忘成功」。
                     out["deleted"][key] = -1
+                    out["ok"] = False
+                    out["errors"].append(
+                        f"删会话 {sid[:12]} (Bot {bot_id[:8]}) 返回体不是有效 JSON：{exc!r}；body={body[:120]}"
+                    )
             elif status == 404:
                 out["skipped"].append(key)   # 宿主那边的会话本来就不存在 = 幂等
             elif status == 503 and "未运行" in body:

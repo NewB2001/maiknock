@@ -509,9 +509,13 @@ def _prune_with_host_storage_lock(
         lock_factory = None
     if not callable(lock_factory):
         _log.debug("[聊天室] 宿主未提供 Prompt 存储锁，按插件受限规则执行清理")
-        return prune_diagnostic_cache(root, reference_cache=reference_cache)
+        result = dict(prune_diagnostic_cache(root, reference_cache=reference_cache))
+        result["lock_used"] = 0
+        return result
     with lock_factory("maiknock.diagnostic_cache_cleanup", quiet=True):
-        return prune_diagnostic_cache(root, reference_cache=reference_cache)
+        result = dict(prune_diagnostic_cache(root, reference_cache=reference_cache))
+        result["lock_used"] = 1
+        return result
 
 
 def _classify(error: Dict[str, Any]) -> str:
@@ -739,6 +743,10 @@ class ErrorWatcher:
                 cleanup = _prune_with_host_storage_lock(
                     self._root, self._diagnostic_reference_cache
                 )
+                if not cleanup.get("lock_used"):
+                    _log.warning(
+                        "[聊天室] 诊断缓存清理未拿到宿主存储锁（lock_used=false），按受限规则执行；引用中的文件一律不删"
+                    )
                 if (cleanup["snapshots_deleted"] or cleanup["events_deleted"]
                         or cleanup["audio_deleted"] or cleanup["temp_files_deleted"]):
                     _log.info(

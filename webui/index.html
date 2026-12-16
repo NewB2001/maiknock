@@ -3437,7 +3437,7 @@
     privateTimeline: {},
     currentPeerId: null,
     truncateTarget: null,
-    stage: "shell",
+    stage: "real",   // 聊天室恒 real；bootstrap 后仍显式写一次，避免旧快照误判
     tmGroup: null,
     tmPrivate: null,
     tmOpen: null,
@@ -3467,7 +3467,7 @@
     currentView: "stage",
     speakerOrder: [],
     // 界面上不再有「等待节奏」和「写完自动接话」的开关：
-    // 等待一律走真实节奏（@点名 ≈0.3s / 自发 ≈0.6s，2026-11-29 起 mock 按测 UI 提速），
+    // 等待一律走真实节奏（@点名 ≈0.3s / 自发 ≈0.6s，历史上的演示提速已删除），
     // 接话一律自动。
     autoReply: true,
     speed: 1,
@@ -4598,8 +4598,10 @@
       roomClockStatusCache[roomId] = { at: Date.now(), data: data || {} };
       applyRoomClockStatus(button, data || {});
     } catch (error) {
+      // F-32：刷新失败必须作废旧缓存，否则 toggle 会拿几十秒前的状态去改锁。
+      delete roomClockStatusCache[roomId];
       button.textContent = "锁状态不可用";
-      button.title = "读取时间锁状态失败，点击重试";
+      button.title = "读取时间锁状态失败，点击重试：" + (error && error.message ? error.message : error);
       button.disabled = false;
     }
   }
@@ -5533,7 +5535,8 @@
     }
     // 2026-12-14：群员「我的角色」组里的傀儡 Bot —— 补「图片」开关。
     //   2026-12-15：按需求文档 6.5「群员级」补齐：scope 用 房间 × 傀儡成员，
-    //   与私聊「我的角色」面板（按 傀儡×对话对象）分开；后端替我想读同一键。
+    //   与私聊「我的角色」面板（按 傀儡×对话对象）分开；发起「替我想」时
+    //   前端只把这个开关的当前值作为 want_image 布尔快照随任务提交，后端不重读键。
     if (member.puppet && member.bot_id && !unavailable) {
       var gPuppetRoom = currentRoom();
       if (gPuppetRoom) {
@@ -6006,7 +6009,7 @@
       //   悬浮提示还写着「1 只 Bot」）。
       // ★ 2026-12-15：成员变化还会通过「共有 Bot 连通房」波及**其它房间**的
       //   时间锁一致性和作用范围 ⇒ 清全部房间缓存，不能只清当前房间。
-      //   否则在当前房删掉一只 Bot 后，连通房那行仍挂着旧的「需同步」。
+      //   否则在当前房删掉一只 Bot 后，连通房那行仍挂着刷新前的旧锁状态。
       roomClockStatusCache = {};
       renderRooms();
       if (onOk) { onOk(); }
@@ -6833,7 +6836,9 @@
   }
 
   // 2026-12-14 用户定案：等待中按「消息窗口形态」分两种——
-  //   ① 标签式（群聊多 .script-row，每条消息各有自己的「替我想」）⇒ 每个消息标签内部一个专属徽章；
+  //   ① 标签式（群聊多 .script-row，每条消息各有自己的「替我想」）⇒ 同一房间同时只显示
+  //      一个等待徽章，挂在 state.activeSuggestRow 指向的那一行（F-44：原注释承诺每行一个，
+  //      与实现不符；多对并发靠房间隔离与 suggestKey 认领，不靠多行徽章）；
   //   ② 输入框式（私聊 / 群聊单角色，全程只有一个傀儡 Bot）⇒ 不另造徽章，
   //      与「发送消息」共用顶部状态条（私聊 #private-turnstate / 群聊 #turnstate）。
   function suggestIsTagStyle() {
@@ -8208,7 +8213,7 @@
     //    ★ 2026-12-13：重放维持老口径 —— 回到**这一幕**的剧情时间（不跟抹除混）。
     await confirmTruncate(scope, index, { story_landing: "cutoff" });
     // confirmTruncate 失败时会自己报错并清 target；这里只在仍有作废段时继续
-    // （成功会把段标 voided；mock 模式也是本地作废）。
+    // （成功会把段标 voided；这里按作废段是否存在判断，不依赖模式）
     var after = segmentsOf(scope);
     if (!after[index] || !after[index].voided) { return; }
 
@@ -9858,8 +9863,8 @@
     //    这种给 LLM 看的情感标签；真图片在 message.emoji_data（data URI）。
     //    有图就画 <img>，加载失败回落文本。
     //    ⚠️ 表情包 vs 图片（2026-11-29）：emoji_kind 显式标记（"emoji"/"image"，
-    //    mock 出图带）；老数据没标记 ⇒ 按 content 兜底（真表情包「[表情包: …]」/
-    //    mock「（发来一个表情包）」都含「表情包」，图片文案不含）。
+    //    老数据没标记 ⇒ 按 content 兜底（真表情包「[表情包: …]」/ 旧文案
+    //    「（发来一个表情包）」都含「表情包」，图片文案不含）。
     //    表情包 = .emoji-img（100px、**不点开放大**）；图片 = .sticker-img
     //    （160px 压缩 + 点图打开查看器放大，2026-11-29 对齐宿主私聊）。
     //    ⚠️ 大图（2026-11-29）：emoji_data 整串塞 JSON 会顶爆宿主 512 KiB
@@ -9949,9 +9954,9 @@
     //    播放条对齐宿主官方自建款（MaiBot 1.4.8，issue #2481 落地）：播放键 +
     //    可拖滑条 + 时间 + ⋯菜单（下载/倍速），无音量键；<audio> 只负责出声。
     var voiceId = String(message.voice_id || "");
-    // mock 内联语音（2026-11-29）：假数据直接带音频 data URI，不查账本
+    // 旧数据内联语音：消息自带音频 data URI，不查账本（现网真数据走 voice_id/voice_ref）
     var voiceInline = String(message.voice_data || "");
-    // 大语音引用（2026-11-29）：mock 大语音 / shell_voice 超阈值都走分片拼回
+    // 大语音引用（2026-11-29）：超阈值的音频走分片拼回
     // （整段塞 JSON 会顶爆宿主 512 KiB 单条上限）
     var voiceRef = String(message.voice_ref || "");
     // 版式同宿主私聊（2026-11-29 对齐）：文字气泡在上、播放条在下
@@ -10306,7 +10311,7 @@
   //    不再内联 emoji_data，改成 emoji_ref + emoji_chunks（分片取用）。
   //    用户的所有大图（1.3~1.6MB）走的都是这条路 ⇒ 原来只认 emoji_data 的话，
   //    hasMedia 永远是 false ⇒ **重排和「每条带头像」两套机制全都没被触发过**。
-  //    语音同理：真语音给 voice_id，大语音给 voice_ref，mock 内联给 voice_data。
+  //    语音同理：真语音给 voice_id，大语音给 voice_ref，旧内联数据给 voice_data。
   function hasMediaPayload(m) {
     if (!m) { return false; }
     return !!(m.emoji_data || m.emoji_ref || m.emoji_chunks
@@ -11417,7 +11422,7 @@
     syncStopTurnButton();
     renderTurnState();
     state.elapsedTimer = setInterval(updateElapsed, 250);
-    updateSubmitButtons();   // mock 模式同样锁住这个房间
+    updateSubmitButtons();   // 起轮即锁住这个房间（无论是否等图）
 
     if (!state.autoReply || !plan.plan || !plan.plan.length) {
       finishTurn(token, "这个房间里没有能接话的 Bot。");
@@ -11448,7 +11453,7 @@
             speaker_kind: item.kind,
             kind: line.kind,
             content: line.content,
-            // mock 假媒体（2026-11-29）：图片/语音透传给气泡渲染
+            // 旧数据假媒体（图片/语音字段可能内联）：原样透传给气泡渲染
             emoji_data: line.emoji_data || "",
             emoji_kind: line.emoji_kind || "",   // "emoji"=表情包 / "image"=图片
             voice_data: line.voice_data || "",
@@ -11946,7 +11951,7 @@
     //      都发不出第一句，提示「还没有麦麦Bot」）。
     //    ⇒ 真正的门槛是「选没选对象」；无线程时造一个空壳——
     //      real 模式后端 submit_private 会按同款公式自己建线程（private_<peer>_<speaker>），
-    //      mock 模式用这个 id 演本地动画。
+    //      前端空壳只为让「选了对象」这道门槛成立，不参与落账。
     if (!state.currentPeerId) { showPrivateError("还没有麦麦Bot。"); return; }
     var thread = currentThread() || {
       thread_id: "private_" + state.currentPeerId + "_" + (state.privateSpeaker || ""),
@@ -13193,13 +13198,25 @@
   //    （实测：私聊迟到的文字说明 10 秒就进了账本，页面却要手动刷新才显示）。
   //    ⇒ 逐个 await：任一时刻最多 1 个在途；上一轮没跑完就跳过本轮。
   var backgroundRefreshBusy = false;
+  // F-33：六路各自计数，连续 3 次失败才提示一次，成功即清零（避免插件重载时刷屏）。
+  var bgRouteFailures = {};
+  function bgRouteOk(name) { bgRouteFailures[name] = 0; }
+  function bgRouteFail(name, error) {
+    var n = (bgRouteFailures[name] || 0) + 1;
+    bgRouteFailures[name] = n;
+    if (n === 3) {
+      showError("后台刷新「" + name + "」连续失败：" + (error && error.message ? error.message : error));
+    }
+  }
 
   async function runBackgroundRefresh() {
     if (backgroundRefreshBusy) { return; }
     backgroundRefreshBusy = true;
     try {
-      try { await pollErrors(); } catch (error) { /* 各自兜底，别拖累后面的 */ }
-      try { await pollBotStatus(); } catch (error) { /* Bot 可用性 */ }
+      try { await pollErrors(); bgRouteOk("错误列表"); }
+      catch (error) { bgRouteFail("错误列表", error); }
+      try { await pollBotStatus(); bgRouteOk("Bot 状态"); }
+      catch (error) { bgRouteFail("Bot 状态", error); }
       // 等待期由 pollRealBeat / pollPrivateReal 每 2s 拉，这里只兜底「收尾后」的空窗。
       // 2026-12-05 v2：仍是每轮 1 次查询，只在房间间轮转，不增加桥负载
       try {
@@ -13211,7 +13228,8 @@
             if (roomEntry && roomEntry.room_id) { await loadRoomTimeline(roomEntry.room_id); }
           }
         }
-      } catch (error) { /* 群聊时间线 */ }
+        bgRouteOk("群聊时间线");
+      } catch (error) { bgRouteFail("群聊时间线", error); }
       try {
         // 2026-12-06：逐对存 ⇒ 判据改成「有没有任何一对还在等」
         //（原口径：全局只有一个 privateTurn 槽，非空就不重复拉）
@@ -13222,20 +13240,24 @@
           //   loadPrivateThreads 的 timelinesEqual 早退 + 缓存没清会让界面停在旧内容；
           //   这里在拿到数据后无条件清缓存重绘一次，最多 8 秒必定把回复画出来。
           //   renderPrivate 幂等（重建 DOM），不改数据、不加请求、不影响在途轮。
-          if (isPrivateView() && !anyPrivateTurnRunning()) {
+          // ★ 2026-12-16 修：这里和下面的后台刷新都在 suggestIsPrivate() 所在 IIFE 内，
+          //   不能调另一个 IIFE 的 isPrivateView()（实测 ReferenceError，触发 F-33 连续失败提示）。
+          if (suggestIsPrivate() && !anyPrivateTurnRunning()) {
             state.privateTimeline = {};
             renderPrivate(true);
           }
         }
-      } catch (error) { /* 私聊线程 */ }
+        bgRouteOk("私聊线程");
+      } catch (error) { bgRouteFail("私聊线程", error); }
       // 2026-12-12：私聊视图下低频重算「俩Bot剧情时间一致性」（对方/我方可能异步改了时间）。
       try {
-        if (isPrivateView() && state.currentPeerId && state.privateSpeaker) {
+        if (suggestIsPrivate() && state.currentPeerId && state.privateSpeaker) {
           await refreshPrivateTimeConsistency();
         }
-      } catch (error) { /* 一致性检查失败不影响其他轮询 */ }
+        bgRouteOk("剧情时间一致性");
+      } catch (error) { bgRouteFail("剧情时间一致性", error); }
       // ★ 2026-12-15：房间时间锁状态兜底刷新 —— 删群员/删角色/清理 Bot 等路径
-      //   未必清 roomClockStatusCache ⇒ 房间行可能长期挂旧的「需同步」。
+      //   未必清 roomClockStatusCache ⇒ 房间行可能长期挂刷新前的旧锁状态。
       //   每轮强制重拉一个房间（8s 轮转，负载与既有 unread 轮转同级），
       //   保证任何路径改了成员后，最多 8s×房间数 自动纠正，无需 F5。
       try {
@@ -13251,7 +13273,8 @@
             }
           }
         }
-      } catch (error) { /* 房间时钟兜底失败不影响其他轮询 */ }
+        bgRouteOk("房间时间锁");
+      } catch (error) { bgRouteFail("房间时间锁", error); }
     } finally {
       backgroundRefreshBusy = false;
     }

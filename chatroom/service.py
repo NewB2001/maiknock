@@ -1024,7 +1024,7 @@ class ChatroomService:
         return [peer_bid, my_bid]
 
     async def shell_private_timeline_consistent(
-        self, peer_member_id: str, my_member_id: str
+        self, peer_member_id: str, my_member_id: str, strict: bool = False
     ) -> Dict[str, Any]:
         """私聊「俩 Bot 剧情时间是否一致」——前端据此禁用当前聊天流右侧窗口。
 
@@ -1036,11 +1036,17 @@ class ChatroomService:
 
         ⚠️ 用 ``_timeline_clock_state`` + ``_clock_story_now`` 实时算，
            **不读 bot_timelines.json 档案快照**（档案滞后、实测差过 7 小时）。
-        ⚠️ 任一方拿不到 bot_id / 账本没开 ⇒ 放行（宁可不禁，也不误伤正常聊天）。
+        ⚠️ 页面查询默认 ``strict=False``：读不到仍按「无依据不禁」返回可比较=False，
+          不让页面在重载瞬间闪断。
+        ★ 2026-12-16 用户拍板：后端**发消息必须 ``strict=True``** —— 两只 Bot
+          时间不一致还私聊是严重违规；读不到时钟也不能当成一致放行。
         """
         ok_pass = {"ok": True, "consistent": True, "compare": False}
         ledger = self._ledger()
         if ledger is None:
+            if strict:
+                return {"ok": False, "consistent": False, "compare": False,
+                        "error": "共享账本未就绪，无法确认两只 Bot 的剧情时间"}
             return ok_pass
         pool = self._member_map() or {}
         peer = pool.get(str(peer_member_id or "")) or {}
@@ -1051,12 +1057,18 @@ class ChatroomService:
         x_bid = str(peer.get("bot_id") or "")
         y_bid = str(mine.get("bot_id") or "")
         if not x_bid or not y_bid:
+            if strict:
+                return {"ok": False, "consistent": False, "compare": False,
+                        "error": "这两只 Bot 缺少可识别的身份，无法确认剧情时间"}
             return ok_pass
         now = time.time()
         try:
             x_state = await self._timeline_clock_state(x_bid)
             y_state = await self._timeline_clock_state(y_bid)
         except Exception as exc:  # noqa: BLE001
+            if strict:
+                return {"ok": False, "consistent": False, "compare": False,
+                        "error": f"读取剧情时间失败，无法确认两只 Bot 是否一致：{exc}"}
             _log.debug("[聊天室][私聊时间一致性] 读时钟失败，放行：%r", exc)
             return ok_pass
         x_ts = self._clock_story_now(x_state, now)
@@ -2152,7 +2164,9 @@ class ChatroomService:
         counter = self._turn_counter
         if ledger is not None:
             try:
-                raw = str(await self._alread(ledger.get_meta, "turn_counter") or "")
+                # F-36：这里必须用严格读；_alread 会把异常吞成 None，
+                # 让下面的 except 成为死代码（同 F-16 教训）。
+                raw = str(await ledger.run(ledger.get_meta, "turn_counter") or "")
                 if raw.strip().isdigit():
                     counter = int(raw)
                 else:
@@ -2161,8 +2175,11 @@ class ChatroomService:
                     #    （连续几轮 128486 就是这么来的）。epoch 单调增长，
                     #    跨重载/跨版本都不会撞车。
                     counter = max(self._turn_counter, int(time.time()))
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                # F-36：读失败不能只 pass —— 那会退回内存 counter 再次产出
+                # 同一个 seed（历史事故：连续 4 轮 128486）。混入毫秒时间兜底。
+                _log.warning("[聊天室] 读轮次 seed 计数失败，改用毫秒时间兜底：%r", exc)
+                counter = max(counter, int(time.time() * 1000))
         counter += 1
         self._turn_counter = counter        # 内存也同步（账本暂时不可用时接着用）
         if ledger is not None:
@@ -8713,6 +8730,27 @@ class ChatroomService:
         speaker_account = str(speaker.get("account") or "")
         if not speaker_account:
             return {"ok": False, "error": "发言角色没有账号（平台身份缺失）"}
+
+        # ★ 2026-12-16 用户拍板：后端也拦「俩 Bot 时间不一致还私聊」。
+        #   前端禁用只是 UI 层，绕过 UI 直接调 action 也必须拒绝（严禁，不是建议）。
+        clock_check = await self.shell_private_timeline_consistent(
+            peer_member_id, speaker["member_id"], strict=True
+        )
+        if not clock_check.get("ok") or not clock_check.get("consistent"):
+            if clock_check.get("compare"):
+                error = (
+                    "这两只 Bot 的剧情时间不一致，私聊已禁用；"
+                    "请先在「剧情时间 / 时间锁」里对齐后再发送。"
+                    "（对方：%s；我方：%s）" % (
+                        clock_check.get("peer_story_now") or "未知",
+                        clock_check.get("my_story_now") or "未知",
+                    )
+                )
+            else:
+                error = clock_check.get("error") or "无法确认两只 Bot 的剧情时间，本次发送已拒绝"
+            _log.warning("[聊天室][私聊时间一致性] 拒绝发送：%s", error)
+            return {"ok": False, "error": error}
+
         # ★ 2026-12-12 傀儡 Bot：发言人是傀儡时，**不再给她自己投一份** ——
         #   那一版（自留份）实测是纯浪费：宿主会把 `bot.<她自己的 id>` 登记成
         #   「他者」并建人物画像，插件的旁听记忆补写还会把这句话写成**她自己名下**

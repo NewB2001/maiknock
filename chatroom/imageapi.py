@@ -5,7 +5,8 @@
 当年把 ``_ART_PLUGIN_ID.generate_image`` 写死是设计缺陷：换/删绘图插件
 就得改聊天室代码。这里改成运行时用宿主 ``api.list`` 能力**发现**谁能生图。
 
-**发现规则**（不认插件 ID，认 API 契约）：
+**发现规则**（不认插件 ID，认 API 契约；发现动作只在插件加载后的后台循环里跑，
+Hook / 生图任务只读发现结果缓存，绝不现场调 api.list）：
 1. 插件配置里显式指定 ``image_api_name``（完整名或短名）⇒ 精确优先；
 2. 否则在 api.list 结果里挑 name 含 ``generate_image`` / 描述或 metadata
    标了生图的 API；
