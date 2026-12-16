@@ -351,6 +351,49 @@ class ChatroomService:
                     ids.append(bid)
         return ids
 
+    async def _private_clock_scope_bot_ids(
+        self, peer_bot_id: str, speaker_member_id: str
+    ) -> List[str]:
+        """私聊一次回复要一起推进的共享钟范围。
+
+        对方 Bot 必进；我方发言人若是傀儡 Bot，则把她所在房间（含共有 Bot
+        连通房间）里的所有 Bot 一起纳入。用「房间连通组」而不是只跟对方
+        对齐：傀儡进群后她的剧情时间已经是整个连通组的公共状态。
+        """
+        ids: List[str] = []
+
+        def add(bid: Any) -> None:
+            value = str(bid or "")
+            if value and value not in ids:
+                ids.append(value)
+
+        add(peer_bot_id)
+        speaker = (self._member_map() or {}).get(str(speaker_member_id or "")) or {}
+        if not is_puppet_member(speaker):
+            return ids
+        add(speaker.get("bot_id"))
+        speaker_mid = str(speaker.get("member_id") or speaker_member_id or "")
+        for room in (self._rooms or []):
+            if speaker_mid not in {str(x) for x in (room.get("member_ids") or [])}:
+                continue
+            for bid in await self._clock_scope_bot_ids(str(room.get("room_id") or "")):
+                add(bid)
+        return ids
+
+    def _puppet_guard_bot_ids(self, bot_ids: List[str]) -> List[str]:
+        """给定 Bot 范围里，哪些是「已进群、需要群聊/私聊互斥」的傀儡 Bot。"""
+        pool = self._member_map() or {}
+        puppet_bots = set()
+        for member in pool.values():
+            if not is_puppet_member(member):
+                continue
+            if not self._bot_in_any_group(str(member.get("member_id") or "")):
+                continue
+            bid = str(member.get("bot_id") or "")
+            if bid:
+                puppet_bots.add(bid)
+        return [str(bid) for bid in bot_ids if str(bid) in puppet_bots]
+
     @staticmethod
     def _clock_updated_at_epoch(value: Any) -> float:
         """账本时间戳兼容数字 epoch 与 `_now()` 写入的本地日期串。"""
@@ -7056,6 +7099,8 @@ class ChatroomService:
                 if _bid and _bid not in clock_scope_seen:
                     clock_scope_seen.add(_bid)
                     clock_scope_bot_ids.append(_bid)
+        # ★ 2026-12-16：只有「已进群的傀儡 Bot」需要群聊/私聊在途互斥。
+        private_guard_scope_ids = self._puppet_guard_bot_ids(clock_scope_bot_ids)
         # ⚠️ **禁言的 Bot 一律不许接话**（永久静默者）：把她从点名名单和候选池
         #    里剔掉 ⇒ 她本轮没有台词单在途 ⇒ 自动落进现成的静默者只读通道
         #    （旁听单 / 看全单 / 补投单）：看得见、记忆照常补写、绝不开口。
@@ -7116,23 +7161,21 @@ class ChatroomService:
                 )
         group_id = virtual_group_id(str(room["room_id"]))
 
-        def _do() -> int:
-            ledger.append_segment(room["room_id"], segment_id, segment_kind, messages, story_offset_sec)
-            ledger.save_turn(
-                {
-                    "turn_id": turn_id,
-                    "room_id": room["room_id"],
-                    "segment_id": segment_id,
-                    "seed": plan.seed,
-                    "strategy": plan.strategy,
-                    "formation": plan.formation,
-                    "plan": plan.to_dict(),
-                    "state": "open",
-                    "created_at": stamp,
-                    "clock_start_real": clock_start_real,
-                    "clock_scope_bot_ids": clock_scope_bot_ids,
-                }
-            )
+        def _do() -> Dict[str, Any]:
+            turn_payload = {
+                "turn_id": turn_id,
+                "room_id": room["room_id"],
+                "segment_id": segment_id,
+                "seed": plan.seed,
+                "strategy": plan.strategy,
+                "formation": plan.formation,
+                "plan": plan.to_dict(),
+                "state": "open",
+                "created_at": stamp,
+                "clock_start_real": clock_start_real,
+                "clock_scope_bot_ids": clock_scope_bot_ids,
+            }
+            specs: List[Dict[str, Any]] = []
             seq = ledger.next_delivery_seq()
             queued = 0
             # 各行图片的全局起始标号（跨行续号）——[图N] 在多条消息间唯一
@@ -7154,22 +7197,22 @@ class ChatroomService:
                         bot_member_id = str(bot.get("member_id") or "")
                         if bot_member_id not in member_wave:
                             continue
-                        ledger.enqueue_delivery(
-                            delivery_id=f"{segment_id}_seed{index}_{bot_member_id}",
-                            target_bot_id=str(bot.get("bot_id") or ""),
-                            content=seed_text,
-                            room_id=str(room["room_id"]),
-                            segment_id=segment_id,
-                            sender_member_id=str(line["member_id"]),
-                            sender_platform=str(line.get("platform") or DEFAULT_PLATFORM),
-                            sender_account=str(line.get("account") or ""),
-                            sender_nickname=str(line["display_name"]),
-                            group_id=group_id,
-                            group_name=str(room.get("name") or ""),
-                            seq=seq,
-                            turn_id="",
-                            wave=int(member_wave.get(bot_member_id, 0)),
-                        )
+                        specs.append({
+                            "delivery_id": f"{segment_id}_seed{index}_{bot_member_id}",
+                            "target_bot_id": str(bot.get("bot_id") or ""),
+                            "content": seed_text,
+                            "room_id": str(room["room_id"]),
+                            "segment_id": segment_id,
+                            "sender_member_id": str(line["member_id"]),
+                            "sender_platform": str(line.get("platform") or DEFAULT_PLATFORM),
+                            "sender_account": str(line.get("account") or ""),
+                            "sender_nickname": str(line["display_name"]),
+                            "group_id": group_id,
+                            "group_name": str(room.get("name") or ""),
+                            "seq": seq,
+                            "turn_id": "",
+                            "wave": int(member_wave.get(bot_member_id, 0)),
+                        })
                         seq += 1
                 # ★ 2026-12-05「只看不说」：在场但没被排进接话名单的 Bot，
                 #   也要收到这一幕的台词 —— 消息照常进它的宿主聊天流、记忆照常写，
@@ -7208,23 +7251,23 @@ class ChatroomService:
                                 ),
                                 ensure_ascii=False,
                             )
-                    ledger.enqueue_delivery(
-                        delivery_id=f"{segment_id}_listen{seq}_{bot_member_id}",
-                        target_bot_id=str(bot.get("bot_id") or ""),
-                        content=body,
-                        segments=listen_segments,
-                        room_id=str(room["room_id"]),
-                        segment_id=segment_id,
-                        sender_member_id=str(line["member_id"]),
-                        sender_platform=str(line.get("platform") or DEFAULT_PLATFORM),
-                        sender_account=str(line.get("account") or ""),
-                        sender_nickname=str(line["display_name"]),
-                        group_id=group_id,
-                        group_name=str(room.get("name") or ""),
-                        seq=seq,
-                        turn_id="",     # ← 不开阀不接话；消息仍照常进流写记忆
-                        wave=0,
-                    )
+                    specs.append({
+                        "delivery_id": f"{segment_id}_listen{seq}_{bot_member_id}",
+                        "target_bot_id": str(bot.get("bot_id") or ""),
+                        "content": body,
+                        "segments": listen_segments,
+                        "room_id": str(room["room_id"]),
+                        "segment_id": segment_id,
+                        "sender_member_id": str(line["member_id"]),
+                        "sender_platform": str(line.get("platform") or DEFAULT_PLATFORM),
+                        "sender_account": str(line.get("account") or ""),
+                        "sender_nickname": str(line["display_name"]),
+                        "group_id": group_id,
+                        "group_name": str(room.get("name") or ""),
+                        "seq": seq,
+                        "turn_id": "",     # ← 不开阀不接话；消息仍照常进流写记忆
+                        "wave": 0,
+                    })
                     seq += 1
             # ★ 2026-12-06「一幕只接一次」第二趟：只给**第一行**投台词单。
             #   ⚠️ 顺序要紧：上面第一趟已把所有旁听单投完（seq 小、先递）⇒
@@ -7256,45 +7299,55 @@ class ChatroomService:
                             [data_uri_to_b64(uri) or "" for _uid, uri in image_pairs],
                             start=img_starts[0],
                         )
-                        ledger.enqueue_delivery(
-                            delivery_id=f"{segment_id}_d{seq}",
-                            target_bot_id=str(bot.get("bot_id") or ""),
-                            content=content.strip() or f"[图片×{len(image_pairs)}]",
-                            segments=json.dumps(segs, ensure_ascii=False),
-                            room_id=str(room["room_id"]),
-                            segment_id=segment_id,
-                            sender_member_id=str(first_line["member_id"]),
-                            sender_platform=str(first_line.get("platform") or DEFAULT_PLATFORM),
-                            sender_account=str(first_line.get("account") or ""),
-                            sender_nickname=str(first_line["display_name"]),
-                            group_id=group_id,
-                            group_name=str(room.get("name") or ""),
-                            seq=seq,
-                            turn_id=turn_id,
-                            wave=int(member_wave.get(bot_member_id, 0)),
-                        )
+                        specs.append({
+                            "delivery_id": f"{segment_id}_d{seq}",
+                            "target_bot_id": str(bot.get("bot_id") or ""),
+                            "content": content.strip() or f"[图片×{len(image_pairs)}]",
+                            "segments": json.dumps(segs, ensure_ascii=False),
+                            "room_id": str(room["room_id"]),
+                            "segment_id": segment_id,
+                            "sender_member_id": str(first_line["member_id"]),
+                            "sender_platform": str(first_line.get("platform") or DEFAULT_PLATFORM),
+                            "sender_account": str(first_line.get("account") or ""),
+                            "sender_nickname": str(first_line["display_name"]),
+                            "group_id": group_id,
+                            "group_name": str(room.get("name") or ""),
+                            "seq": seq,
+                            "turn_id": turn_id,
+                            "wave": int(member_wave.get(bot_member_id, 0)),
+                        })
                     else:
-                        ledger.enqueue_delivery(
-                            delivery_id=f"{segment_id}_d{seq}",
-                            target_bot_id=str(bot.get("bot_id") or ""),
-                            content=content,
-                            room_id=str(room["room_id"]),
-                            segment_id=segment_id,
-                            sender_member_id=str(first_line["member_id"]),
-                            sender_platform=str(first_line.get("platform") or DEFAULT_PLATFORM),
-                            sender_account=str(first_line.get("account") or ""),
-                            sender_nickname=str(first_line["display_name"]),
-                            group_id=group_id,
-                            group_name=str(room.get("name") or ""),
-                            seq=seq,
-                            turn_id=turn_id,
-                            wave=int(member_wave.get(bot_member_id, 0)),
-                        )
+                        specs.append({
+                            "delivery_id": f"{segment_id}_d{seq}",
+                            "target_bot_id": str(bot.get("bot_id") or ""),
+                            "content": content,
+                            "room_id": str(room["room_id"]),
+                            "segment_id": segment_id,
+                            "sender_member_id": str(first_line["member_id"]),
+                            "sender_platform": str(first_line.get("platform") or DEFAULT_PLATFORM),
+                            "sender_account": str(first_line.get("account") or ""),
+                            "sender_nickname": str(first_line["display_name"]),
+                            "group_id": group_id,
+                            "group_name": str(room.get("name") or ""),
+                            "seq": seq,
+                            "turn_id": turn_id,
+                            "wave": int(member_wave.get(bot_member_id, 0)),
+                        })
                     seq += 1
                     queued += 1
-            return queued
+            # ★ 2026-12-16：建轮 + 建单 + 「私聊在途 ⇒ 拒绝」原子完成。
+            result = ledger.save_turn_and_enqueue_group(
+                turn_payload, specs, private_guard_scope_ids
+            )
+            if not result.get("ok"):
+                return result
+            ledger.append_segment(room["room_id"], segment_id, segment_kind, messages, story_offset_sec)
+            return {"ok": True, "queued": queued}
 
-        queued = await ledger.run(_do)
+        result = await ledger.run(_do)
+        if not result.get("ok"):
+            return result
+        queued = int(result.get("queued") or 0)
 
         # ④ 进行中轮次快照（状态条跨 iframe 重建恢复用）
         await self._set_active_turn(
@@ -8844,6 +8897,13 @@ class ChatroomService:
             _log.warning("[聊天室][私聊时间一致性] 拒绝发送：%s", error)
             return {"ok": False, "error": error}
 
+        # ★ 2026-12-16 业务返工：私聊推进范围 = 对方 Bot + 我方傀儡 Bot
+        #   + 傀儡所在房间及连通房间的所有 Bot；投递时快照，回复结算按快照一次推进。
+        clock_scope_ids = await self._private_clock_scope_bot_ids(
+            str(peer.get("bot_id") or ""), speaker["member_id"]
+        )
+        room_guard_scope_ids = self._puppet_guard_bot_ids(clock_scope_ids)
+
         # ★ 2026-12-12 傀儡 Bot：发言人是傀儡时，**不再给她自己投一份** ——
         #   那一版（自留份）实测是纯浪费：宿主会把 `bot.<她自己的 id>` 登记成
         #   「他者」并建人物画像，插件的旁听记忆补写还会把这句话写成**她自己名下**
@@ -8900,40 +8960,48 @@ class ChatroomService:
         # ★ 2026-12-04：普通聊天幕的冻结偏移，提前在事件循环上取（别在账本线程里读文件）。
         _normal_offset = await self._effective_timeline_offset(str(peer.get("bot_id") or ""))
 
-        def _do() -> int:
+        def _do() -> Dict[str, Any]:
+            specs: List[Dict[str, Any]] = []
+            seq = ledger.next_delivery_seq()
+            for row in delivery_rows:
+                specs.append({
+                    "delivery_id": f"{segment_id}_d{seq}",
+                    "target_bot_id": str(peer.get("bot_id") or ""),
+                    "content": row["content"],
+                    "segments": row["segments"],
+                    "room_id": thread_id,
+                    "segment_id": segment_id,
+                    "sender_member_id": speaker["member_id"],
+                    "sender_platform": speaker["platform"],
+                    "sender_account": speaker["account"],
+                    "sender_nickname": speaker["display_name"],
+                    # ⚠️ group_id 留空 ⇒ 私聊（worker 会传 None 让信封不带 group_info）
+                    "group_id": "",
+                    "group_name": "",
+                    "seq": seq,
+                    "turn_id": "",
+                    "wave": 0,
+                })
+                seq += 1
+            # 校验 + 建单在同一写事务里：群聊在途时不放私聊单进来。
+            result = ledger.enqueue_private_batch(
+                specs, clock_scope_ids, room_guard_scope_ids
+            )
+            if not result.get("ok"):
+                return result
             ledger.append_segment(thread_id, segment_id, "normal", messages, _normal_offset)
             # ⚠️ 记「最近使用的角色」（私聊窗口默认选中它；见 __init__ 注释）
             self._last_used_role = str(speaker["member_id"])
             ledger.set_meta("last_used_role", self._last_used_role)
-            seq = ledger.next_delivery_seq()
-            queued = 0
-            for row in delivery_rows:
-                ledger.enqueue_delivery(
-                    delivery_id=f"{segment_id}_d{seq}",
-                    target_bot_id=str(peer.get("bot_id") or ""),
-                    content=row["content"],
-                    segments=row["segments"],
-                    room_id=thread_id,
-                    segment_id=segment_id,
-                    sender_member_id=speaker["member_id"],
-                    sender_platform=speaker["platform"],
-                    sender_account=speaker["account"],
-                    sender_nickname=speaker["display_name"],
-                    # ⚠️ **group_id 留空 ⇒ 私聊**（worker 会传 None 让信封不带 group_info）
-                    group_id="",
-                    group_name="",
-                    seq=seq,
-                    turn_id="",
-                    wave=0,
-                )
-                seq += 1
-                queued += 1
-            return queued
+            return result
 
         try:
-            queued = await ledger.run(_do)
+            result = await ledger.run(_do)
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": f"写私聊投递失败：{exc}"}
+        if not result.get("ok"):
+            return result
+        queued = int(result.get("queued") or 0)
         return {
             "ok": True,
             "stage": "real",
