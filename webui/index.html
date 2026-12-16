@@ -4278,7 +4278,7 @@
     return sec * 1000;
   }
   // 恢复出来的那一对是否真的还在等。用它而不是「有任何一对在等」来跳过
-  // loadPrivateThreads 的重绘早退，避免正常轮询每 2 秒重建语音 <audio>。
+  // loadPrivateThreads 的重绘早退，避免正常轮询每 1 秒重建语音 <audio>。
   function restoredInflightStillRunning() {
     var picked = state.restoredInflightPair;
     if (!picked) { return false; }
@@ -5410,9 +5410,9 @@
     btn.type = "button";
     btn.className = "icon-btn media-pref-btn" + (on ? " is-muted-on" : "");
     btn.textContent = label;
-    // 2026-12-08：悬浮提示直接说清开关含义，不再写「已开启/未开启」
-    var prefTip = kind === "image" ? "每次回复总是带有图片"
-      : (kind === "voice" ? "每次回复总是带有语音" : (label + "：未开启"));
+    // 2026-12-16 用户拍板：行内按钮 = 「下一次回复的建议」，不是对正在回复的这一轮下命令。
+    var prefTip = kind === "image" ? "下一次回复建议带图片（若正在回复，则下一条消息起生效）"
+      : (kind === "voice" ? "下一次回复建议带语音（若正在回复，则下一条消息起生效）" : (label + "：未开启"));
     // ★ 私聊开关按「对方 Bot × 我的角色」分 ⇒ 提示里带上这一对，免得看串
     btn.title = pairLabel ? (pairLabel + "：" + prefTip) : prefTip;
     btn.onclick = function (event) {
@@ -7842,7 +7842,7 @@
      一段 = 我方一次提交的多条台词 + 紧随其后的一轮 Bot 回复。
      时间线就是「一串段」，月光宝盒的截断就是在这串段上做。 */
 
-  // 周期轮询（2s/8s）拉到的数据若和页面里已渲染的一样，就跳过重绘。
+  // 周期轮询（1s/8s）拉到的数据若和页面里已渲染的一样，就跳过重绘。
   // 否则每轮重建 <audio>，正在播的语音会被打断、进度归零
   // （2026-12-01 修的三个语音 bug 的共同根因）。
   function timelinesEqual(a, b) {
@@ -7910,7 +7910,7 @@
       var data = await enqueueQuery("timeline", { room_id: roomId });
       var segments = (data && data.segments) || [];
       // ⚠️ 数据没变就别重绘（2026-12-01）：重绘会重建正在播的 <audio>，
-      //    把语音进度打断、归零（2s/8s 轮询都会触发）。
+      //    把语音进度打断、归零（1s/8s 轮询都会触发）。
       //    ★ 2026-12-05：force=true 时**必须重绘**（对齐刚扫掉一批幕）。
       if (!force && timelinesEqual(state.timeline[roomId], segments)) { return; }
       state.timeline[roomId] = segments;
@@ -8886,7 +8886,7 @@
   }
 
   // 拉一次当前聊天流的剧情偏移（按流隔离：房间 / 私聊对象 + 我方角色）。
-  // TTL 内复用缓存：真实模式每 2s/8s 重绘一次 ⇒ 最多 20s 查一次，不刷爆桥。
+  // TTL 内复用缓存：真实模式每 1s/8s 重绘一次 ⇒ 最多 20s 查一次，不刷爆桥。
   // noRender：切会话时用 —— 偏移照常更新，但别在异步到达后再整屏重绘一次聊天窗
   function ensureStoryOffset(scope, force, noRender) {
     var key = storyScopeKey(scope);
@@ -11562,7 +11562,7 @@
     var deadline = Date.now() + 600000 / speed;
     var _imgWaitSince = 0;   // 2026-12-09：等「图片气泡」的起算时刻（见 IMAGE_REPLY_GRACE_MS）
     while (token === state.turnToken && Date.now() < deadline) {
-      await new Promise(function (resolve) { setTimeout(resolve, 2000); });
+      await new Promise(function (resolve) { setTimeout(resolve, 1000); });
       if (token !== state.turnToken) { return; }
       await loadRoomTimeline(targetRoom);
       var segs = state.timeline[targetRoom] || [];
@@ -11654,7 +11654,7 @@
     var _imgWaitSince = 0;   // 2026-12-09：等「图片气泡」的起算时刻
     try {
     while (token === state.turnToken && Date.now() < deadline) {
-      await new Promise(function (resolve) { setTimeout(resolve, 2000); });
+      await new Promise(function (resolve) { setTimeout(resolve, 1000); });
       if (token !== state.turnToken) { return; }
       await loadRoomTimeline(roomId);
       var segs = state.timeline[roomId] || [];
@@ -12703,8 +12703,8 @@
     startPrivateElapsedTimer();
     updateSubmitButtons();   // 开始等 ⇒ 锁住这一对的发送框
     // ★ 2026-12-16：封顶改用 [plugin].private_reply_timeout_seconds（默认 180 秒），
-    //   和后端「超时终止在途 + 友好提示」同一口径；2 秒一轮不变。
-    //   回显延迟 = 采集器(≤2s) + 本轮询(≤2s) ≈ 4 秒内。
+    //   和后端「超时终止在途 + 友好提示」同一口径；1 秒一轮，回显更快。
+    //   回显延迟 = 采集器(≤1s) + 本轮询(≤1s) ≈ 2 秒内。
     var deadline = Date.now() + privateReplyTimeoutMs() / Math.max(state.speed || 1, 0.1);
     var _imgWaitSince = 0;
     var timeoutNote = "";
@@ -12727,7 +12727,7 @@
         if (!_imgWaitSince) { _imgWaitSince = Date.now(); }
         if (Date.now() - _imgWaitSince >= IMAGE_REPLY_GRACE_MS) { break; }
       }
-      await new Promise(function (resolve) { setTimeout(resolve, 2000); });
+      await new Promise(function (resolve) { setTimeout(resolve, 1000); });
     }
     // ★ 2026-12-16：后端已按配置秒数收口在途并写入友好提示 ⇒ 前端直接结束等待，
     //    不再自己再挂一个「等待中」锁，也不把迟到回复算成正常收尾。
@@ -12776,7 +12776,7 @@
     var imgWaitSince = 0;
     var hasRealReply = false;
     var timeoutNote = "";
-    // 先查一次再睡：回复在重载前就已经入账的情况下，不必白等 2 秒才解锁。
+    // 先查一次再睡：回复在重载前就已经入账的情况下，不必白等 1 秒才解锁。
     while (token === ps.token && ps.turn === turnInfo) {
       state.privateTimeline = {};   // 清缓存 ⇒ privateTurnReplyOf 读最新 thread.segments
       await loadPrivateThreads();
@@ -12790,7 +12790,7 @@
         if (Date.now() - imgWaitSince >= IMAGE_REPLY_GRACE_MS) { break; }
       }
       if (Date.now() >= deadline) { break; }
-      await new Promise(function (resolve) { setTimeout(resolve, 2000); });
+      await new Promise(function (resolve) { setTimeout(resolve, 1000); });
     }
     if (token !== ps.token || ps.turn !== turnInfo) { return; }
     if (timeoutNote) {
@@ -13292,7 +13292,7 @@
       catch (error) { bgRouteFail("错误列表", error); }
       try { await pollBotStatus(); bgRouteOk("Bot 状态"); }
       catch (error) { bgRouteFail("Bot 状态", error); }
-      // 等待期由 pollRealBeat / pollPrivateReal 每 2s 拉，这里只兜底「收尾后」的空窗。
+      // 等待期由 pollRealBeat / pollPrivateReal 每 1s 拉，这里只兜底「收尾后」的空窗。
       // 2026-12-05 v2：仍是每轮 1 次查询，只在房间间轮转，不增加桥负载
       try {
         if (!state.turn) {
@@ -15608,7 +15608,7 @@
       // 2026-12-12：首屏也算一次俩Bot剧情时间一致性（决定私聊右侧窗是否禁用）
       refreshPrivateTimeConsistency();
       // 轮询上游错误 + 当前房间时间线（每 8 秒一次）。
-      // ⚠️ 时间线常驻刷新（2026-11-27 ㊱）：等待窗口内由 pollRealBeat 每 2s 拉；
+      // ⚠️ 时间线常驻刷新（2026-11-27 ㊱）：等待窗口内由 pollRealBeat 每 1s 拉；
       //    收尾后改由这里低频兜底 —— 宿主思考可以远超 600s，collector 30 分钟
       //    宽限期捞到的迟到回复靠它自动显示，不再依赖用户手动切房间/刷新。
       //    loadRoomTimeline 幂等（按 message_id 去重、失败保留旧内容），重绘安全。

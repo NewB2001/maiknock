@@ -420,7 +420,7 @@ except Exception as _sg_exc:  # noqa: BLE001
     mk_style_guard = None
     logger.error("[MaiKnock] 风格守卫模块 style_guard.py 加载失败，风格守卫功能不可用：%r", _sg_exc)
 
-# 功能 A 字数配置：纯逻辑模块 reply_length.py（全文口径+硬上限措辞，无代码截断）
+# 功能 A 字数配置：纯逻辑模块 reply_length.py（全文口径+软范围措辞，无代码截断）
 # ⚠️ 按文件路径加载（裸 import 会 ImportError，踩坑 66）；R6-29：加载失败必须可见
 mk_reply_length = None
 try:  # pragma: no cover - 加载失败只降级字数配置，不阻断插件其余功能
@@ -1977,10 +1977,10 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             return
         while True:
             try:
-                # ⚠️ **2 秒一轮**（原 5 秒）：回复的回显延迟 = 本轮间隔 + 页面轮询间隔，
-                #    5 秒时用户可感知明显滞后（实测反馈「回显很慢」）。
-                #    只在有投递待收时才发 RPC（poll 里有门槛），空转成本很低。
-                await asyncio.sleep(2.0)
+                # ★ 2026-12-16：1 秒一轮（原 2 秒）——回复回显 = 本轮间隔 + 页面轮询。
+                #    仍只在有投递待收时才发 RPC（collector.poll 里有门槛），
+                #    且组件调用在飞时整轮跳过，空转/IPC 风险不变，回显最多省约 1 秒。
+                await asyncio.sleep(1.0)
                 # ⚠️⚠️ **组件调用进行中 ⇒ 跳过这一轮回读**：
                 #    回读要发「插件→宿主」的 RPC（message.get_recent），
                 #    与宿主→插件的组件调用**抢同一条 IPC 通道** ⇒ 重叠就死锁
@@ -6120,16 +6120,35 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
     #    真正的执行交给下游插件（TTS 语音 / 绘卷生图）。
 
     def _chatroom_media_pref(self, session_id: str, bot_id: str) -> Dict[str, Any]:
-        """读「这条聊天流 × 这个 Bot」的媒体开关（**只读缓存**，不碰账本）。
+        """读「这条聊天流 × 这个 Bot」**本幕开始时**的媒体开关（只读缓存）。
 
         ⚠️ Hook 里不能读账本（同步 SQLite 会阻塞整个插件）⇒ 靠后台回读循环
         把快照刷进 _chatroom_media_cache。
+
+        ★ 2026-12-16 用户拍板：行内「图片 / 语音」按钮 = **下一次回复的建议**，
+        不是「这一幕正在回复的要求」。账本里的 stream_pref.updated_at 若晚于
+        本幕第一条消息（segment.created_at），说明开关是本幕开始后才打开的，
+        必须留到下一幕生效，不能把已经跑起来的这一轮改成语音/配图。
         """
         if not session_id or not bot_id:
             return {}
         cache = getattr(self, "_chatroom_media_cache", None) or {}
         item = cache.get(f"{session_id}::{bot_id}")
-        return dict(item) if isinstance(item, dict) else {}
+        if not isinstance(item, dict):
+            return {}
+        pref = dict(item)
+        updated_at = str(pref.get("updated_at") or "")
+        scene_at = str(pref.get("scene_at") or "")
+        if updated_at and scene_at and updated_at[:19] > scene_at[:19]:
+            logger.info(
+                "[MaiKnock][媒体开关] 开关晚于本幕开始 ⇒ 留到下一次回复（session=%s 幕起=%s 开关改=%s）",
+                session_id[:12], scene_at, updated_at,
+            )
+            return {
+                "scope_id": str(pref.get("scope_id") or ""),
+                "image_on": False, "voice_on": False, "deferred": True,
+            }
+        return pref
 
     # ── 跨 Bot 媒体生成闸门（2026-12-15）────────────────────────────────
     #    多 Bot 共用一个下游 API Key（RunningHub / TTS）⇒ 同时生图/语音会撞
@@ -6360,6 +6379,20 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         except Exception as exc:  # noqa: BLE001
             logger.warning("[MaiKnock][媒体开关] 读目标清单失败：%r", exc)
             return
+        # ★ 2026-12-16：每个 scope（群聊房间 / 私聊线程）本幕的开始时刻，
+        #    用来判「开关是不是在本幕开始后才打开的」。按 scope_id 精确匹配，
+        #    不能拿共享 session 里跨多个私聊线程的最新幕凑数。
+        #    ⚠️ 先读幕起点再读开关：万一在这两次读之间用户点了按钮，宁可判成
+        #       「下一幕生效」，也不能把正在跑的这一轮改成语音/配图。
+        scene_at: Dict[str, str] = {}
+        try:
+            latest = await ledger.run(ledger.latest_segments) or {}
+            scene_at = {
+                str(k): str((v or {}).get("created_at") or "")
+                for k, v in latest.items()
+            }
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MaiKnock][媒体开关] 读幕起点失败（按旧行为处理）：%r", exc)
         try:
             prefs = await ledger.run(ledger.list_stream_prefs)
         except Exception as exc:  # noqa: BLE001
@@ -6383,6 +6416,10 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 "scope_id": str(item.get("scope_id") or ""),
                 "image_on": bool(rec.get("image_on")),
                 "voice_on": bool(rec.get("voice_on")),
+                # ★ 2026-12-16：带上开关改动时刻 + 本幕起点，钩子据此判
+                #   「本幕开始后才开的开关留到下一幕」。
+                "updated_at": str(rec.get("updated_at") or ""),
+                "scene_at": scene_at.get(str(item.get("scope_id") or ""), ""),
             }
         self._chatroom_media_cache = cache
 
@@ -6403,6 +6440,8 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         ⚠️ 形态 = **小说体文字 + 播放条**：
            气泡文字用原文（caption），音频用剔除内心想法与动作描写后的台词 ——
            文字是小说体，声音不是小说体。
+
+        ★ 2026-12-16：只读**本幕开始时的**开关；回复进行中打开语音，留到下一幕。
         """
         session_id = str(kwargs.get("session_id") or "")
         response = str(kwargs.get("response") or "")
@@ -6679,6 +6718,8 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
 
         ⚠️ 这里**不等待**生图：回复文本照常发出去，生图在后台跑，
         出图后用 ctx.send.image 补发一条图片消息 ⇒ 不卡回复。
+
+        ★ 2026-12-16：只读**本幕开始时的**开关；回复进行中打开图片，留到下一幕。
         """
         session_id = str(kwargs.get("session_id") or "")
         response = str(kwargs.get("response") or "")
@@ -7218,9 +7259,8 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
     # 功能 A 回复字数配置（软约束；无硬截断）
     #
     # 只挂一个 hook：before_model_request 注入字数契约到 items 末尾。
-    # 契约没有代码层截断，但上限措辞是硬性的——2026-11-26 用户拍板改口径：
-    # 字数按全文算（含【】（）），硬上限；旧口径「只算台词、尽量约等于」导致
-    # 合同合规但用户看着 300+ 字，形同虚设。
+    # 契约没有代码层截断；口径仍是全文（含【】（）），但 2026-12-16 起措辞是
+    # 「大致范围 + 不要逐字数数」——硬上限曾让 Replyer 花 13~27 秒反复验算字数。
     #
     # ⚠️ 返回协议一律 {"action":"continue","modified_kwargs":{...}}；
     #    before hook 必须复制**整份** kwargs 再改 items（只回 {"items":...} 会丢
