@@ -3318,6 +3318,17 @@ class ChatroomService:
         section = cfg.get("plugin") if isinstance(cfg, dict) else {}
         return {"ok": True, "enabled": bool((section or {}).get("sfx_enabled", True))}
 
+    async def shell_config_drift(self) -> Dict[str, Any]:
+        """本机各 Bot 的宿主快捷开关是否偏离插件默认值（页面标红/顶部报错用）。"""
+        plugin = getattr(self, "_plugin", None)
+        getter = getattr(plugin, "host_shortcut_drift", None) if plugin is not None else None
+        if getter is None:
+            return {"ok": False, "fields": {}, "errors": ["插件实例还没就绪"]}
+        try:
+            return await asyncio.to_thread(getter)
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "fields": {}, "errors": [f"检测失败：{exc!r}"]}
+
     async def shell_general_config_get(self) -> Dict[str, Any]:
         """读取「使用页 → 通用」四个模块的当前值（宿主插件配置原始段）。"""
         plugin = getattr(self, "_plugin", None)
@@ -3333,7 +3344,8 @@ class ChatroomService:
         for name in ("plugin", "reply_format", "chatroom", "memory_cross"):
             section = cfg.get(name)
             sections[name] = dict(section) if isinstance(section, dict) else {}
-        return {"ok": True, "config": sections}
+        drift = await self.shell_config_drift()
+        return {"ok": True, "config": sections, "config_drift": drift}
 
     async def shell_general_config_save(self, config_json: str = "") -> Dict[str, Any]:
         """保存「使用页 → 通用」四个模块；只接受插件侧白名单字段。"""

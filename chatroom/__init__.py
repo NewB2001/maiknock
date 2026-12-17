@@ -33,6 +33,7 @@ from typing import Any
 from . import (
     botavatar,
     collector,
+    config_drift,
     errorscan,
     export,
     gateway,
@@ -72,6 +73,7 @@ __all__ = [
     "api_mixin",
     "build_envelope",
     "collector",
+    "config_drift",
     "errorscan",
     "export",
     "gateway",

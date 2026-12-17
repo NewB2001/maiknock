@@ -2958,6 +2958,58 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         except OSError:
             return None
 
+    def host_shortcut_drift(self) -> Dict[str, Any]:
+        """比较本机所有 Bot 的宿主快捷开关，找出偏离插件默认值的 Bot。
+
+        「宿主配置」面板只写当前 Bot 的 bot_config.toml；其它 Bot 的宿主开关
+        各自独立 ⇒ 必须显式检测并把差异告诉用户，不能让页面只显示本机值。
+        """
+        if mk_chatroom is None:
+            return {"ok": False, "errors": ["聊天室子包未就绪"], "fields": {}}
+        workspace = getattr(self, "_chatroom_workspace", None)
+        own_id = str(getattr(self, "_chatroom_bot_id", "") or "")
+        if workspace is None or not own_id:
+            return {"ok": False, "errors": ["工作区或当前 Bot 未就绪"], "fields": {}}
+        try:
+            bots = mk_chatroom.hostinfo.read_bots(Path(workspace))
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "errors": [f"读宿主 Bot 名单失败：{exc!r}"], "fields": {}}
+        entries: List[Dict[str, Any]] = []
+        for bot in bots or []:
+            bid = str(bot.get("bot_id") or "")
+            if not bid:
+                continue
+            root = mk_chatroom.hostinfo.bot_working_dir(
+                Path(workspace), str(bot.get("directory") or ".")
+            )
+            cfg_path = root / "config" / "bot_config.toml"
+            values: Dict[Tuple[str, str], bool] = {}
+            error = ""
+            if not cfg_path.is_file():
+                error = "bot_config.toml 不存在"
+            else:
+                try:
+                    data = tomllib.loads(cfg_path.read_text(encoding="utf-8")) if tomllib else {}
+                    for section, field, host_section, host_key, _as_bool, default in self._HOST_SHORTCUTS:
+                        values[(section, field)] = self._host_shortcut_value(
+                            data, host_section, host_key, default
+                        )
+                except Exception as exc:  # noqa: BLE001
+                    error = f"读取失败：{exc!r}"
+            entries.append({
+                "bot_id": bid,
+                "name": str(bot.get("name") or bid[:12]),
+                "is_self": bid == own_id,
+                "values": values,
+                "error": error,
+            })
+        defaults = {
+            (section, field): bool(default)
+            for section, field, _host_section, _host_key, _as_bool, default
+            in self._HOST_SHORTCUTS
+        }
+        return mk_chatroom.config_drift.compute(entries, defaults)
+
     def _sync_host_shortcuts(self, cfg: Dict[str, Any]) -> None:
         """宿主开关快捷入口同步（2026-12-15 起以宿主为唯一真值源）。
 

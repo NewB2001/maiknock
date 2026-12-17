@@ -301,6 +301,13 @@
   }
   .config-save-bar { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
   .config-save-status { color: var(--muted); font-size: 12px; line-height: 1.5; }
+  /* 宿主配置在每个 Bot 各自独立：不一致的选项标红 + 悬浮列出脱轨 Bot */
+  .config-field--drift {
+    border-color: #e6a0a0;
+    background: rgba(230, 160, 160, .10);
+  }
+  .config-field--drift .config-field-label::after { content: " ⚠"; color: #e6a0a0; }
+  .config-field--drift .config-field-hint { color: #e6a0a0; }
 
 
   .stage {
@@ -3464,7 +3471,7 @@
       <section class="settings-content">
         <div id="settings-modules">
           <div class="settings-placeholder-title">通用</div>
-          <div class="settings-scope-note">作用范围：所有宿主下所有安装了聊天室插件的 Bot。这里是全局设置，不属于某一只 Bot。</div>
+          <div class="settings-scope-note">作用范围：普通配置会同步到本机所有装了聊天室插件的 Bot；标了宿主的开关只改当前 Bot。任一 Bot 偏离插件默认值时，会在选项上标红并在聊天窗口顶部报错。</div>
 
           <details class="config-module" open>
             <summary>
@@ -3507,7 +3514,6 @@
           </details>
 
           <div class="config-save-bar">
-            <button class="maibot-button maibot-button-primary" type="button" id="settings-config-save">保存配置</button>
             <button class="maibot-button maibot-button-plain" type="button" id="settings-config-reload">重新读取</button>
             <span class="config-save-status" id="settings-config-status">读取中…</span>
           </div>
@@ -13407,6 +13413,7 @@
       //   下游生图插件失败时会**取消整次生图** ⇒ 聊天窗口里什么都没发生，
       //   用户只能自己翻日志才知道 ⇒ 这里写进**聊天窗口顶部通知栏**。
       applyMediaNotice(data && data.media_notice);
+      applyConfigDriftBanner(data && data.config_drift);
     } catch (error) {
       /* 轮询失败不打扰用户（可能是插件重载中） */
     }
@@ -13416,6 +13423,38 @@
   // ⚠️ **同一条只显示一次**（按 id 去重）：提示存在共享账本里，8 秒一轮会反复取到。
   // ⚠️ 失败发生在哪个作用域就写哪个窗口；若当前看的不是那个窗口，**两个都写**，
   //    保证用户不管在看群聊还是私聊都能看见（文案里也写明了是私聊还是群聊）。
+  // 宿主配置脱轨 → 聊天窗口顶部通知栏（群聊 / 私聊各一个），持续到差异消失。
+  // 与生图失败提示分开用 noticeSource="config-drift"，清理时只清自己那条。
+  function applyConfigDriftBanner(drift) {
+    var fields = (drift && drift.fields) || {};
+    var keys = Object.keys(fields);
+    var boxes = [$("script-error"), $("private-script-error")];
+    if (!keys.length) {
+      boxes.forEach(function (box) {
+        if (box && box.dataset && box.dataset.noticeSource === "config-drift") { clearNotice(box); }
+      });
+      return;
+    }
+    var summaries = keys.map(function (key) {
+      var f = fields[key];
+      var names = (f.deviants || []).map(function (d) {
+        return d.name + (d.is_self ? "(当前)" : "") + "(" + d.value + ")";
+      });
+      return f.label + "：默认" + f.default + "，脱轨 " + names.join("、");
+    });
+    var text = "⚠️ 宿主配置脱轨：" + summaries.slice(0, 2).join("；")
+      + (summaries.length > 2 ? " 等 " + summaries.length + " 项" : "");
+    var full = "宿主配置属于每个 Bot 自己，以下选项有 Bot 偏离插件默认值：\n"
+      + summaries.join("\n")
+      + "\n请在脱轨 Bot 的宿主页面调整后，回到聊天室点「重新读取」。";
+    boxes.forEach(function (box) {
+      if (!box) { return; }
+      if (box.dataset && box.dataset.noticeSource === "config-drift" && box.title === full) { return; }
+      setNotice(box, "err", text, "config-drift", 86400000);
+      box.title = full;
+    });
+  }
+
   function applyMediaNotice(notice) {
     if (!notice || !notice.text) { return; }
     var id = String(notice.id || "");
@@ -14364,12 +14403,51 @@
     return patch;
   }
 
+  // 宿主快捷开关是每个 Bot 独立的：只要任一 Bot 偏离插件默认值就标红，
+  // 脱轨名单（含当前 Bot 自己）挂到 title 上。
+  function configDriftTooltip(f) {
+    var lines = (f.deviants || []).map(function (d) {
+      return d.name + (d.is_self ? "（当前 Bot）" : "") + "：" + d.value
+        + (d.reason ? "（" + d.reason + "）" : "");
+    });
+    return "宿主配置脱轨：" + f.label + " 插件默认「" + f.default + "」，"
+      + "但以下 Bot 不一致：\n" + lines.join("\n")
+      + "\n宿主配置属于各自 Bot，请在它们的宿主页面调整后重新读取。";
+  }
+
+  function applyGeneralConfigDrift(drift) {
+    var fields = (drift && drift.fields) || {};
+    var old = document.querySelectorAll(".config-field--drift");
+    for (var i = 0; i < old.length; i += 1) {
+      old[i].classList.remove("config-field--drift");
+      old[i].title = "";
+    }
+    var keys = Object.keys(fields);
+    for (var k = 0; k < keys.length; k += 1) {
+      var f = fields[keys[k]];
+      var input = document.querySelector(
+        '.config-field-control [data-config-section="' + f.section + '"][data-config-key="' + f.key + '"]'
+      );
+      if (!input) { continue; }
+      var row = input.closest ? input.closest(".config-field") : null;
+      if (!row) { continue; }
+      row.classList.add("config-field--drift");
+      row.title = configDriftTooltip(f);
+    }
+    return keys.length;
+  }
+
   function loadGeneralConfig(announce) {
     setGeneralConfigStatus("读取中…");
     return enqueueQuery("shell_general_config_get").then(function (res) {
       if (!res || !res.ok) { throw new Error((res && res.error) || "读取失败"); }
       renderGeneralConfig(res.config);
-      setGeneralConfigStatus(announce ? "已读取当前配置" : "");
+      var driftCount = applyGeneralConfigDrift(res.config_drift);
+      if (driftCount) {
+        setGeneralConfigStatus("检测到 " + driftCount + " 项宿主配置与其它 Bot 不一致（已标红，悬停看详情）", true);
+      } else {
+        setGeneralConfigStatus(announce ? "已读取当前配置" : "");
+      }
       return res;
     }).catch(function (err) {
       setGeneralConfigStatus("读取失败：" + (err && err.message ? err.message : err), true);
@@ -14426,7 +14504,18 @@
   $("settings-back").addEventListener("click", function () {
     switchPage("usage");
   });
-  $("settings-config-save").addEventListener("click", saveGeneralConfig);
+  // 通用配置：改完即存（与项目其它操作口径一致），不再需要「保存配置」按钮。
+  // change 覆盖勾选 / 下拉 / 数字框失焦；350ms 合并连续改动，避免一次滑动发多次写。
+  var generalConfigAutosaveTimer = null;
+  $("settings-modules").addEventListener("change", function (ev) {
+    var target = ev && ev.target;
+    if (!target || !target.getAttribute || !target.getAttribute("data-config-key")) { return; }
+    if (generalConfigAutosaveTimer) { clearTimeout(generalConfigAutosaveTimer); }
+    generalConfigAutosaveTimer = setTimeout(function () {
+      generalConfigAutosaveTimer = null;
+      saveGeneralConfig();
+    }, 350);
+  });
   $("settings-config-reload").addEventListener("click", function () { loadGeneralConfig(true); });
   (function bindSettingsTabs() {
     var tabs = document.querySelectorAll(".settings-tab[data-setting-tab]");

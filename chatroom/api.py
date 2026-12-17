@@ -435,7 +435,16 @@ class ChatroomApiMixin:
         except Exception as exc:  # noqa: BLE001
             _log.warning("[聊天室][媒体开关] 读生图失败提示出错：%r", exc)
             notice = {"notice": None}
-        return {"errors": errors, "media_notice": (notice or {}).get("notice")}
+        try:
+            drift = await svc.shell_config_drift()
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[聊天室][宿主配置] 读跨 Bot 脱轨状态出错：%r", exc)
+            drift = {"ok": False, "fields": {}, "errors": [str(exc)]}
+        return {
+            "errors": errors,
+            "media_notice": (notice or {}).get("notice"),
+            "config_drift": drift,
+        }
 
     @API("shell_private_threads", description="读取私聊线程列表（懒加载）", version="1")
     async def shell_private_threads(self) -> Dict[str, Any]:
