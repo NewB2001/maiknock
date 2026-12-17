@@ -161,6 +161,147 @@
   #panel-rooms { flex: 4 1 0; }
   #panel-members { flex: 6 1 0; }
 
+  /* ── 2026-12-17：使用页 / 配置页 整体切换 ─────────────── */
+  .page-view {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  /* 使用页左下角齿轮：悬浮在左栏之上，不额外占一行 */
+  #usage-view { position: relative; }
+  .settings-gear {
+    position: absolute; left: 10px; bottom: 10px; z-index: 20;
+    width: 32px; height: 32px;
+    display: grid; place-items: center;
+    padding: 0;
+    border: 1px solid var(--border) !important;
+    border-radius: 999px !important;
+    background: var(--surface);
+    color: var(--muted);
+    cursor: pointer;
+    font-size: 18px; line-height: 1;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, .35);
+    transition: background .12s ease, color .12s ease;
+  }
+  .settings-gear:hover {
+    background: var(--primary) !important;
+    color: #fff !important;
+    border-color: var(--primary) !important;
+  }
+  /* 配置壳：左右 2:8，左侧假标签，右侧假内容 */
+  .settings-layout {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: 2fr 8fr;
+    gap: 6px;
+  }
+  .settings-nav,
+  .settings-content {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    min-height: 0;
+    overflow: auto;
+  }
+  .settings-nav {
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .settings-tab {
+    width: 100%;
+    text-align: left;
+    padding: 9px 12px;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--muted);
+    cursor: pointer;
+    font: inherit;
+  }
+  .settings-tab:hover { background: rgba(127, 127, 127, .12); color: var(--fg); }
+  .settings-tab.is-active {
+    background: var(--primary) !important;
+    color: #fff !important;
+    border-color: var(--primary) !important;
+  }
+  .settings-back { margin-top: auto; width: 100%; }
+  .settings-content { padding: 18px; }
+  .settings-placeholder-title { font-size: 18px; font-weight: 600; margin-bottom: 8px; }
+  .settings-placeholder-hint { color: var(--muted); font-size: 13px; }
+  /* 通用标签：四个配置模块（全局生效，不属于某一只 Bot） */
+  .settings-scope-note {
+    color: #ffd54a; font-size: 13px; line-height: 1.6;
+    padding: 8px 10px; margin-bottom: 14px;
+    border-left: 3px solid var(--primary);
+    background: rgba(127, 127, 127, .08);
+  }
+  .config-module {
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: rgba(127, 127, 127, .05);
+    margin-bottom: 8px;
+  }
+  .config-module > summary {
+    position: relative;
+    list-style: none;
+    cursor: pointer;
+    padding: 12px 36px 12px 14px;
+    display: flex; flex-direction: column; gap: 3px;
+  }
+  .config-module > summary::-webkit-details-marker { display: none; }
+  .config-module > summary::before {
+    content: "›"; position: absolute; right: 14px; top: 11px;
+    font-size: 20px; line-height: 1; color: var(--muted);
+  }
+  .config-module[open] > summary::before { content: "⌄"; }
+  .config-module-title { font-weight: 600; }
+  .config-module-desc { color: var(--muted); font-size: 12px; line-height: 1.5; }
+  .config-module-body { padding: 0 14px 12px; color: var(--muted); font-size: 12px; }
+  .config-module-body ul { margin: 0; padding-left: 18px; }
+  .config-module-body li { margin: 3px 0; }
+  .config-fields {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+    align-items: stretch;
+  }
+  .config-field {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 8px 10px;
+    border: 1px solid rgba(127, 127, 127, .14);
+    border-radius: 4px;
+    background: rgba(127, 127, 127, .04);
+  }
+  .config-field-label { color: var(--fg); font-size: 13px; line-height: 1.4; }
+  .config-field-hint { color: var(--muted); font-size: 11px; line-height: 1.45; margin-top: 2px; }
+  .config-field-control { min-width: 0; }
+  .config-field-control input[type="number"],
+  .config-field-control select {
+    width: 100%; box-sizing: border-box;
+    padding: 5px 8px;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: var(--surface);
+    color: var(--fg);
+    font: inherit;
+    font-size: 12px;
+  }
+  .config-field-control input[type="checkbox"] { width: 16px; height: 16px; }
+  @media (max-width: 900px) {
+    .config-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  @media (max-width: 620px) {
+    .config-fields { grid-template-columns: minmax(0, 1fr); }
+  }
+  .config-save-bar { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
+  .config-save-status { color: var(--muted); font-size: 12px; line-height: 1.5; }
+
 
   .stage {
     min-height: 0;
@@ -3108,6 +3249,9 @@
 <body class="maibot-page">
 <div id="app">
   <input id="avatar-file" type="file" accept="image/jpeg,image/png,image/webp" hidden>
+
+  <!-- 2026-12-17：使用页（原聊天室页面），点左下齿轮整体切到配置页 -->
+  <section class="page-view" id="usage-view">
   <div class="layout">
     <aside class="side">
       <!-- 顶行：群聊 / 私聊 拨片（在左栏，不占聊天列的标题行） -->
@@ -3301,6 +3445,81 @@
       </section>
     </main>
   </div>
+    <button class="settings-gear" type="button" id="settings-entry"
+            aria-label="聊天室设置" title="打开聊天室配置">⚙</button>
+  </section>
+
+  <!-- 配置页壳子：左右 2:8；三个假标签先占位置，内容区暂为占位文案 -->
+  <section class="page-view" id="settings-view" hidden>
+    <div class="settings-layout">
+      <aside class="settings-nav">
+        <button class="settings-tab is-active" type="button" data-setting-tab="basic"
+                data-title="通用" data-hint="全局设置">通用</button>
+        <button class="settings-tab" type="button" data-setting-tab="members"
+                data-title="机器人与房间" data-hint="这里先占位，具体内容还没定。">机器人与房间</button>
+        <button class="settings-tab" type="button" data-setting-tab="look"
+                data-title="外观与提示" data-hint="这里先占位，具体内容还没定。">外观与提示</button>
+        <button class="maibot-button settings-back" type="button" id="settings-back">← 返回聊天室</button>
+      </aside>
+      <section class="settings-content">
+        <div id="settings-modules">
+          <div class="settings-placeholder-title">通用</div>
+          <div class="settings-scope-note">作用范围：所有宿主下所有安装了聊天室插件的 Bot。这里是全局设置，不属于某一只 Bot。</div>
+
+          <details class="config-module" open>
+            <summary>
+              <span class="config-module-title">插件设置</span>
+              <span class="config-module-desc">页面音效与私聊等待时间。</span>
+            </summary>
+            <div class="config-module-body">
+              <div class="config-fields" data-config-section="plugin"></div>
+            </div>
+          </details>
+
+          <details class="config-module">
+            <summary>
+              <span class="config-module-title">回复格式</span>
+              <span class="config-module-desc">控制回复里的内心、动作和字数。</span>
+            </summary>
+            <div class="config-module-body">
+              <div class="config-fields" data-config-section="reply_format"></div>
+            </div>
+          </details>
+
+          <details class="config-module">
+            <summary>
+              <span class="config-module-title">聊天室参数</span>
+              <span class="config-module-desc">发表情包和生成图片、语音的参数。</span>
+            </summary>
+            <div class="config-module-body">
+              <div class="config-fields" data-config-section="chatroom"></div>
+            </div>
+          </details>
+
+          <details class="config-module">
+            <summary>
+              <span class="config-module-title">宿主配置</span>
+              <span class="config-module-desc">回复后处理、提及回复与跨流记忆。</span>
+            </summary>
+            <div class="config-module-body">
+              <div class="config-fields" data-config-section="memory_cross"></div>
+            </div>
+          </details>
+
+          <div class="config-save-bar">
+            <button class="maibot-button maibot-button-primary" type="button" id="settings-config-save">保存配置</button>
+            <button class="maibot-button maibot-button-plain" type="button" id="settings-config-reload">重新读取</button>
+            <span class="config-save-status" id="settings-config-status">读取中…</span>
+          </div>
+        </div>
+
+        <div id="settings-placeholder" hidden>
+          <div class="settings-placeholder-title" id="settings-placeholder-title">这里先占位，具体内容还没定。</div>
+          <div class="settings-placeholder-hint" id="settings-placeholder-hint">这个标签还没想好放什么。</div>
+        </div>
+      </section>
+    </div>
+  </section>
 </div>
 
 <!-- 2026-12-05：时光机的模态遮罩（点它关掉时光机），默认隐藏 -->
@@ -13983,6 +14202,236 @@
         }, 2000);
       }).catch(function (error) { showError("清理启动失败：" + error.message); });
   }
+
+  /* ── 使用页「通用」四个模块：配置读写（2026-12-17） ─────────── */
+  var GENERAL_CONFIG_FIELDS = {
+    plugin: [
+      { key: "sfx_enabled", label: "页面音效", type: "bool", default: true,
+        hint: "控制页面操作提示音。" },
+      { key: "private_reply_timeout_seconds", label: "私聊等待上限（秒）", type: "int",
+        default: 180, min: 30, max: 600, hint: "一次私聊最多等待多久，含重试。" }
+    ],
+    reply_format: [
+      { key: "内心想法", label: "内心想法", type: "bool", default: true,
+        hint: "回复中保留【内心想法】。" },
+      { key: "动作环境", label: "动作描写", type: "bool", default: true,
+        hint: "回复中保留（动作或环境描写）。" },
+      { key: "回复篇幅", label: "回复篇幅", type: "enum", default: "超短（50~150字）",
+        options: ["超短（50~150字）", "简短（70~170字）", "适中（90~190字）", "详细（110~210字）", "自由"],
+        hint: "选择回复字数档位。" }
+    ],
+    chatroom: [
+      { key: "emoji_probability", label: "发表情包概率", type: "float", default: 0.25,
+        min: 0, max: 1, step: 0.05, hint: "每条回复附带表情包的概率。" },
+      { key: "media_gate_image_limit", label: "生图并发数", type: "int", default: 1,
+        min: 1, max: 8, hint: "同时进行的生图任务数。" },
+      { key: "media_gate_image_wait_seconds", label: "生图排队超时（秒）", type: "int", default: 150,
+        min: 1, hint: "生图排队最多等待多久。" },
+      { key: "media_gate_voice_limit", label: "语音并发数", type: "int", default: 10,
+        min: 1, max: 64, hint: "同时进行的语音任务数。" },
+      { key: "media_gate_voice_wait_seconds", label: "语音排队超时（秒）", type: "int", default: 45,
+        min: 1, hint: "语音排队最多等待多久。" }
+    ],
+    memory_cross: [
+      { key: "enable_response_post_process", storeSection: "reply_format", label: "回复后处理", type: "bool", default: true,
+        hint: "让宿主继续修正回复文字。" },
+      { key: "remove_bracket_content", storeSection: "reply_format", label: "清理括号内容", type: "bool", default: false,
+        hint: "开启后会删掉动作描写，建议关闭。" },
+      { key: "heuristic_memory_cross_chat_enabled", label: "跨流记忆", type: "bool", default: true,
+        hint: "允许 Bot 读取其他聊天流的记忆。" },
+      { key: "heuristic_memory_group_to_private_enabled", label: "私聊读群聊记忆", type: "bool", default: true,
+        hint: "私聊时读取群聊里说过的话。" },
+      { key: "heuristic_memory_private_to_group_enabled", label: "群聊读私聊记忆", type: "bool", default: true,
+        hint: "群聊时读取私聊里说过的话。" },
+      { key: "mentioned_bot_reply", label: "提及必回复", type: "bool", default: false,
+        hint: "提到 Bot 名字时更容易触发回复。" },
+      { key: "chat_summary_writeback_message_threshold", label: "记忆摘要阈值", type: "int",
+        default: 18, min: 1, max: 1000, hint: "攒够多少条消息写一次记忆摘要。" },
+      { key: "heuristic_memory_recall_window_size", label: "记忆回看窗口", type: "int",
+        default: 20, min: 1, max: 1000, hint: "生成聊天印象时回看多少条消息。" }
+    ]
+  };
+  var GENERAL_CONFIG_SECTIONS = ["plugin", "reply_format", "chatroom", "memory_cross"];
+
+  function setGeneralConfigStatus(text, isError) {
+    var el = $("settings-config-status");
+    if (!el) { return; }
+    el.textContent = text || "";
+    el.style.color = isError ? "#e6a0a0" : "";
+  }
+
+  function makeGeneralConfigRow(groupSection, field, cfg) {
+    var section = field.storeSection || groupSection;
+    var sectionCfg = cfg[section] && typeof cfg[section] === "object" ? cfg[section] : {};
+    var value = sectionCfg[field.key];
+    var row = document.createElement("div");
+    row.className = "config-field";
+    var left = document.createElement("div");
+    var label = document.createElement("div");
+    label.className = "config-field-label";
+    label.textContent = field.label;
+    left.appendChild(label);
+    if (field.hint) {
+      var hint = document.createElement("div");
+      hint.className = "config-field-hint";
+      hint.textContent = field.hint;
+      left.appendChild(hint);
+    }
+    var controlWrap = document.createElement("div");
+    controlWrap.className = "config-field-control";
+    var input;
+    if (field.type === "bool") {
+      input = document.createElement("input");
+      input.type = "checkbox";
+      input.checked = value === undefined ? !!field.default : !!value;
+      var boolLabel = document.createElement("label");
+      boolLabel.appendChild(input);
+      boolLabel.appendChild(document.createTextNode(" 开启"));
+      controlWrap.appendChild(boolLabel);
+    } else if (field.type === "enum") {
+      input = document.createElement("select");
+      var options = field.options || [];
+      for (var i = 0; i < options.length; i += 1) {
+        var opt = document.createElement("option");
+        opt.value = options[i];
+        opt.textContent = options[i];
+        input.appendChild(opt);
+      }
+      input.value = value === undefined ? field.default : String(value);
+    } else {
+      input = document.createElement("input");
+      input.type = "number";
+      if (field.min !== undefined) { input.min = String(field.min); }
+      if (field.max !== undefined) { input.max = String(field.max); }
+      input.step = field.step !== undefined ? String(field.step) : "1";
+      input.value = value === undefined || value === null ? String(field.default) : String(value);
+    }
+    input.setAttribute("data-config-section", section);
+    input.setAttribute("data-config-key", field.key);
+    controlWrap.appendChild(input);
+    row.appendChild(left);
+    row.appendChild(controlWrap);
+    return row;
+  }
+
+  function renderGeneralConfig(config) {
+    var cfg = config && typeof config === "object" ? config : {};
+    for (var s = 0; s < GENERAL_CONFIG_SECTIONS.length; s += 1) {
+      var section = GENERAL_CONFIG_SECTIONS[s];
+      var box = document.querySelector('.config-fields[data-config-section="' + section + '"]');
+      if (!box) { continue; }
+      box.textContent = "";
+      var fields = GENERAL_CONFIG_FIELDS[section] || [];
+      for (var i = 0; i < fields.length; i += 1) {
+        box.appendChild(makeGeneralConfigRow(section, fields[i], cfg));
+      }
+    }
+  }
+
+  function readGeneralConfig() {
+    var patch = {};
+    for (var s = 0; s < GENERAL_CONFIG_SECTIONS.length; s += 1) {
+      patch[GENERAL_CONFIG_SECTIONS[s]] = {};
+    }
+    for (var g = 0; g < GENERAL_CONFIG_SECTIONS.length; g += 1) {
+      var group = GENERAL_CONFIG_SECTIONS[g];
+      var fields = GENERAL_CONFIG_FIELDS[group] || [];
+      for (var i = 0; i < fields.length; i += 1) {
+        var field = fields[i];
+        var storeSection = field.storeSection || group;
+        var input = document.querySelector(
+          '.config-field-control [data-config-section="' + storeSection + '"][data-config-key="' + field.key + '"]'
+        );
+        if (!input) { continue; }
+        if (field.type === "bool") {
+          patch[storeSection][field.key] = !!input.checked;
+        } else if (field.type === "enum") {
+          patch[storeSection][field.key] = input.value;
+        } else {
+          var raw = String(input.value || "").trim();
+          if (raw === "") { throw new Error(field.label + " 不能为空"); }
+          if (input.checkValidity && !input.checkValidity()) {
+            throw new Error(field.label + " 的值不在允许范围");
+          }
+          var num = Number(raw);
+          if (!isFinite(num)) { throw new Error(field.label + " 不是有效数字"); }
+          patch[storeSection][field.key] = num;
+        }
+      }
+    }
+    return patch;
+  }
+
+  function loadGeneralConfig(announce) {
+    setGeneralConfigStatus("读取中…");
+    return enqueueQuery("shell_general_config_get").then(function (res) {
+      if (!res || !res.ok) { throw new Error((res && res.error) || "读取失败"); }
+      renderGeneralConfig(res.config);
+      setGeneralConfigStatus(announce ? "已读取当前配置" : "");
+      return res;
+    }).catch(function (err) {
+      setGeneralConfigStatus("读取失败：" + (err && err.message ? err.message : err), true);
+    });
+  }
+
+  function saveGeneralConfig() {
+    var patch;
+    try {
+      patch = readGeneralConfig();
+    } catch (err) {
+      setGeneralConfigStatus("保存失败：" + (err && err.message ? err.message : err), true);
+      return;
+    }
+    setGeneralConfigStatus("保存中…");
+    window.maibot.action("shell_general_config_save", {
+      config_json: JSON.stringify(patch)
+    }).then(function (res) {
+      if (!res || !res.ok) { throw new Error((res && res.error) || "保存失败"); }
+      setGeneralConfigStatus("已保存，并同步到本机所有安装聊天室插件的 Bot");
+      return loadGeneralConfig(false);
+    }).catch(function (err) {
+      setGeneralConfigStatus("保存失败：" + (err && err.message ? err.message : err), true);
+    });
+  }
+
+  renderGeneralConfig({});
+
+  /* ── 使用页 / 配置页整体切换（2026-12-17 壳子） ─────────── */
+  function switchPage(page) {
+    var toSettings = page === "settings";
+    $("usage-view").hidden = toSettings;
+    $("settings-view").hidden = !toSettings;
+  }
+
+  function selectSettingsTab(tab) {
+    var all = document.querySelectorAll(".settings-tab[data-setting-tab]");
+    for (var i = 0; i < all.length; i += 1) {
+      all[i].classList.toggle("is-active", all[i] === tab);
+    }
+    var isGeneral = tab.getAttribute("data-setting-tab") === "basic";
+    $("settings-modules").hidden = !isGeneral;
+    $("settings-placeholder").hidden = isGeneral;
+    if (!isGeneral) {
+      $("settings-placeholder-title").textContent = tab.getAttribute("data-title") || "这里先占位，具体内容还没定。";
+      $("settings-placeholder-hint").textContent = tab.getAttribute("data-hint") || "这个标签还没想好放什么。";
+    }
+  }
+
+  $("settings-entry").addEventListener("click", function () {
+    switchPage("settings");
+    loadGeneralConfig(false);
+  });
+  $("settings-back").addEventListener("click", function () {
+    switchPage("usage");
+  });
+  $("settings-config-save").addEventListener("click", saveGeneralConfig);
+  $("settings-config-reload").addEventListener("click", function () { loadGeneralConfig(true); });
+  (function bindSettingsTabs() {
+    var tabs = document.querySelectorAll(".settings-tab[data-setting-tab]");
+    for (var i = 0; i < tabs.length; i += 1) {
+      tabs[i].addEventListener("click", function () { selectSettingsTab(this); });
+    }
+  }());
 
   /* ── 视图切换 ─────────────────────────────────────────── */
 

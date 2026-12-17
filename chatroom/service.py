@@ -3065,6 +3065,34 @@ class ChatroomService:
         section = cfg.get("plugin") if isinstance(cfg, dict) else {}
         return {"ok": True, "enabled": bool((section or {}).get("sfx_enabled", True))}
 
+    async def shell_general_config_get(self) -> Dict[str, Any]:
+        """读取「使用页 → 通用」四个模块的当前值（宿主插件配置原始段）。"""
+        plugin = getattr(self, "_plugin", None)
+        if plugin is None:
+            return {"ok": False, "error": "插件实例还没就绪，读不了配置", "config": {}}
+        try:
+            cfg = await plugin._plugin_config()
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": f"读取插件配置失败：{exc}", "config": {}}
+        if not isinstance(cfg, dict):
+            return {"ok": False, "error": "插件配置格式异常", "config": {}}
+        sections = {}
+        for name in ("plugin", "reply_format", "chatroom", "memory_cross"):
+            section = cfg.get(name)
+            sections[name] = dict(section) if isinstance(section, dict) else {}
+        return {"ok": True, "config": sections}
+
+    async def shell_general_config_save(self, config_json: str = "") -> Dict[str, Any]:
+        """保存「使用页 → 通用」四个模块；只接受插件侧白名单字段。"""
+        plugin = getattr(self, "_plugin", None)
+        if plugin is None:
+            return {"ok": False, "error": "插件实例还没就绪，保存不了配置"}
+        try:
+            patch = json.loads(config_json or "")
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": f"配置内容不是合法 JSON：{exc}"}
+        return await plugin.save_general_plugin_config(patch)
+
     async def shell_add_my_role(
         self,
         display_name: str,

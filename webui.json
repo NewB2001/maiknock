@@ -47,6 +47,9 @@
         "unread_get": {
           "api": "shell_unread_get"
         },
+        "shell_general_config_get": {
+          "api": "shell_general_config_get"
+        },
         "bot_timeline_status": {
           "api": "shell_bot_timeline_status"
         },
@@ -193,6 +196,16 @@
         },
         "save_proactive_config": {
           "api": "shell_proactive_config_save",
+          "parameters": {
+            "config_json": {
+              "type": "string",
+              "required": true,
+              "max_length": 65536
+            }
+          }
+        },
+        "shell_general_config_save": {
+          "api": "shell_general_config_save",
           "parameters": {
             "config_json": {
               "type": "string",

@@ -435,6 +435,9 @@ class ReplyCollector:
         #: 插件回读循环 poll 完就取走（``take_reply_sessions``）⇒ 立即关阀 + 闭锁，
         #: 不等 2 秒一轮的 sweep（宿主静默判定就是在这个窗口里放行新一轮的）。
         self._reply_sessions: set = set()
+        #: ★ 2026-12-17：本轮 poll 查到的「真私聊在途单」有没有。
+        #: 插件回读循环据此决定要不要跑私聊超时巡检 —— 没有在途就不开账本写事务。
+        self._private_inflight = False
         #: F-04：回读下限读失败时的 WARNING 去重（同一 room 60 秒一次）。
         self._collect_floor_warn_at: Dict[str, float] = {}
 
@@ -447,6 +450,11 @@ class ReplyCollector:
     def collected_count(self) -> int:
         """已收进账本的回复条数。"""
         return self._collected
+
+    @property
+    def has_private_inflight(self) -> bool:
+        """本轮 poll 有没有真私聊在途单（供插件决定是否跑超时巡检）。"""
+        return bool(self._private_inflight)
 
     def set_sessions(self, sessions: Dict[str, str]) -> None:
         """更新要采的群流（房间会增删 ⇒ 要能变）。"""
@@ -986,6 +994,7 @@ class ReplyCollector:
         #    没有投递就不可能有新回复 ⇒ 这一轮根本不用发「插件→宿主」的 RPC。
         #    这把 RPC 量降了约九成 ⇒ 组件调用与回读撞同一条 IPC 通道的概率大幅下降
         #    （实测：回读每 5 秒一次时，宿主调插件经常 10 秒超时）。
+        self._private_inflight = False
         try:
             pending = await self._ledger.run(
                 self._ledger.pending_collect_targets, self._bot_id
@@ -993,6 +1002,16 @@ class ReplyCollector:
         except Exception as exc:  # noqa: BLE001
             self._log.warning("[聊天室] 查待收投递失败：%r", exc)
             return 0
+        # ★ 2026-12-17：顺手记下「真私聊在途」——pending 这一趟已经读过了，
+        #    不再为超时巡检多查一次库。口径与 timeout_stale_private_deliveries 对齐：
+        #    只认已递出待收（state=delivered）、private_ 房间、带 segment_id 的用户单；
+        #    grace 里的 timeout/cancelled 单已经收口，不算在途。
+        self._private_inflight = any(
+            not str(row.get("group_id") or "")
+            and str(row.get("room_id") or "").startswith("private_")
+            and bool(str(row.get("segment_id") or ""))
+            for row in pending or []
+        )
         # ⚠️ **宽限期**（㉛，2026-11-27 实测）：Bot 思考可以远超 150 秒（回复器
         #    实测一轮 218 秒）——超时一标、门槛一关，她**迟到的回复就永远
         #    进不了时间线**。⇒ 超时后 30 分钟内的单仍算「要盯着的流」，

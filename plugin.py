@@ -205,6 +205,7 @@ import logging
 import os
 import random
 import re
+import shutil
 import struct
 import time
 from pathlib import Path
@@ -695,6 +696,63 @@ class MaiknockConfig(PluginConfigBase):
     memory_cross: MemoryCrossConfig = Field(default_factory=MemoryCrossConfig, description="跨流记忆")
 
 
+def _clear_host_plugin_config_page() -> None:
+    """宿主「插件扩展 → 麦麦聊天室」配置页不再展示任何字段。
+
+    所有配置项已经收拢到聊天室使用页的「配置 → 通用」里；这里通过 SDK 的
+    ``hidden`` 元数据把宿主自动生成的四个配置节清空，避免两边重复、互相矛盾。
+    只改展示元数据，不动 config.toml 的读写与运行时默认值。
+    """
+    for section in (PluginSection, ReplyFormatConfig, ChatroomConfig, MemoryCrossConfig):
+        section.__ui_label__ = ""
+        section.__doc__ = ""
+        for field in section.model_fields.values():
+            extra = field.json_schema_extra
+            if isinstance(extra, dict):
+                extra["hidden"] = True
+            else:
+                field.json_schema_extra = {"hidden": True}
+
+
+_clear_host_plugin_config_page()
+
+
+#: 聊天室「使用页 → 通用」四个模块的可写字段白名单。
+#: 格式：section -> key -> (类型, 最小值, 最大值, 可选值)。
+#: 白名单之外的键（config_version / auto_purge_deleted_bot_streams / 子表等）一律不碰。
+_GENERAL_CONFIG_FIELDS: Dict[str, Dict[str, tuple]] = {
+    "plugin": {
+        "sfx_enabled": ("bool", None, None, None),
+        "private_reply_timeout_seconds": ("int", 30, 600, None),
+    },
+    "reply_format": {
+        "内心想法": ("bool", None, None, None),
+        "动作环境": ("bool", None, None, None),
+        "enable_response_post_process": ("bool", None, None, None),
+        "remove_bracket_content": ("bool", None, None, None),
+        "回复篇幅": ("enum", None, None, (
+            "超短（50~150字）", "简短（70~170字）", "适中（90~190字）",
+            "详细（110~210字）", "自由",
+        )),
+    },
+    "chatroom": {
+        "emoji_probability": ("float", 0.0, 1.0, None),
+        "media_gate_image_limit": ("int", 1, 8, None),
+        "media_gate_image_wait_seconds": ("int", 1, None, None),
+        "media_gate_voice_limit": ("int", 1, 64, None),
+        "media_gate_voice_wait_seconds": ("int", 1, None, None),
+    },
+    "memory_cross": {
+        "heuristic_memory_cross_chat_enabled": ("bool", None, None, None),
+        "heuristic_memory_group_to_private_enabled": ("bool", None, None, None),
+        "heuristic_memory_private_to_group_enabled": ("bool", None, None, None),
+        "mentioned_bot_reply": ("bool", None, None, None),
+        "chat_summary_writeback_message_threshold": ("int", 1, 1000, None),
+        "heuristic_memory_recall_window_size": ("int", 1, 1000, None),
+    },
+}
+
+
 # ---------------------------------------------------------------------------
 # 插件本体
 # ---------------------------------------------------------------------------
@@ -835,6 +893,26 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
     """
     # B-1：挂载配置模型，宿主据此生成 config.toml 与 WebUI 配置页
     config_model = MaiknockConfig
+
+    @classmethod
+    def build_config_schema(cls, **kwargs: Any) -> Dict[str, Any]:
+        """宿主「插件扩展」里的聊天室配置页留空。
+
+        配置项已经全部收拢到聊天室使用页的「配置 → 通用」。这里返回空 Schema，
+        宿主的插件配置页就不再生成任何字段卡片；config.toml 的默认值、校验和
+        normalize_plugin_config 仍由 config_model 负责，不受影响。
+        """
+        return {
+            "plugin_id": kwargs.get("plugin_id") or "maiknock.webui_companion",
+            "plugin_info": {
+                "name": kwargs.get("plugin_name") or "麦麦聊天室",
+                "version": kwargs.get("plugin_version") or VERSION,
+                "description": kwargs.get("plugin_description") or "",
+                "author": kwargs.get("plugin_author") or "",
+            },
+            "sections": {},
+            "layout": {"type": "auto", "tabs": []},
+        }
 
     def __init__(self) -> None:
         super().__init__()
@@ -1993,27 +2071,33 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 # ★ 2026-12-16：重试只在总时限内进行；到点直接收口在途、
                 #   写友好提示；迟到回复仍按 recent_collect_targets 宽限期补采，
                 #   但不再占住「等待中」和发送按钮。
-                ledger = getattr(self, "_chatroom_ledger", None)
-                if ledger is not None and hasattr(ledger, "timeout_stale_private_deliveries"):
-                    try:
-                        timeout_sec = int(
-                            getattr(self, "_chatroom_private_reply_timeout_seconds", 180) or 180
-                        )
-                        minutes = max(1, round(timeout_sec / 60.0))
-                        notice = (
-                            f"超过 {minutes} 分钟没收到 Bot 回复，本次发送已终止。"
-                            "若 Bot 稍后补回，仍会显示在时间线。"
-                        )
-                        stale = await self._alwrite(
-                            ledger.timeout_stale_private_deliveries, timeout_sec, notice
-                        ) or []
-                        if stale:
-                            logger.info(
-                                "[聊天室][私聊超时] 收口 %d 张在途单（%s）",
-                                len(stale), ",".join(str(r.get("delivery_id")) for r in stale[:3]),
+                # ★ 2026-12-17：没有真私聊在途就不跑超时巡检 ——
+                #    poll 刚查过待收投递，这里直接复用它的结论；空闲的 Bot 不必
+                #    每 1 秒白开一次账本写事务（也不该刷一屏报错日志）。
+                if getattr(collector, "has_private_inflight", False):
+                    ledger = getattr(self, "_chatroom_ledger", None)
+                    if ledger is not None and hasattr(ledger, "timeout_stale_private_deliveries"):
+                        try:
+                            timeout_sec = int(
+                                getattr(self, "_chatroom_private_reply_timeout_seconds", 180) or 180
                             )
-                    except Exception as exc:  # noqa: BLE001
-                        logger.warning("[聊天室][私聊超时] 巡检失败：%r", exc)
+                            minutes = max(1, round(timeout_sec / 60.0))
+                            notice = (
+                                f"超过 {minutes} 分钟没收到 Bot 回复，本次发送已终止。"
+                                "若 Bot 稍后补回，仍会显示在时间线。"
+                            )
+                            # ★ 本类没有 _alwrite（那是 ChatroomService 的私有方法）：
+                            #   插件侧的账本写路径直接走 ledger.run（失败照常抛给下面的 catch）。
+                            stale = await ledger.run(
+                                ledger.timeout_stale_private_deliveries, timeout_sec, notice
+                            ) or []
+                            if stale:
+                                logger.info(
+                                    "[聊天室][私聊超时] 收口 %d 张在途单（%s）",
+                                    len(stale), ",".join(str(r.get("delivery_id")) for r in stale[:3]),
+                                )
+                        except Exception as exc:  # noqa: BLE001
+                            logger.warning("[聊天室][私聊超时] 巡检失败：%r", exc)
                 valve = self._chatroom_valve
                 # ★ 2026-12-09（用户拍板 · 第二道）：**她一开口就立即关阀**。
                 #   回读刚把她的话写进账本 ⇒ 立刻把阀门拧到 0 并置闭锁，
@@ -2898,6 +2982,167 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             return m.group(1) + token + m.group(3)
 
         return pattern.sub(_sub, text), pattern.search(text) is not None
+
+    @staticmethod
+    def _toml_key_literal(key: str) -> str:
+        """TOML 裸键只能装 ASCII；中文键（如「内心想法」）必须带引号。"""
+        return key if re.fullmatch(r"[A-Za-z0-9_-]+", key) else json.dumps(key, ensure_ascii=False)
+
+    @classmethod
+    def _toml_key_re(cls, key: str):
+        lit = re.escape(cls._toml_key_literal(key))
+        return re.compile(rf"^([ \t]*(?:{lit})[ \t]*=[ \t]*)([^\r\n]*)(\r?\n?)\Z")
+
+    @classmethod
+    def _set_toml_key(cls, text: str, section: str, key: str, token: str) -> str:
+        """在指定 TOML 表里写一个键，保留行尾注释、缩进、行尾风格与其余所有内容。"""
+        lines = text.splitlines(keepends=True)
+        bounds = cls._toml_section_bounds(lines, section)
+        key_re = cls._toml_key_re(key)
+        if bounds is not None:
+            start, end = bounds
+            for i in range(start, end):
+                m = key_re.match(lines[i])
+                if m is None:
+                    continue
+                # 值部分不含 #（我们只会写 true/false/数字/固定中文档位），
+                # 所以第一个 # 之前的空白都算旧值尾随空白，之后的整段原样留作注释。
+                tail = re.match(r"^(.*?)([ \t]*#.*)?$", m.group(2))
+                comment = tail.group(2) if tail is not None and tail.group(2) else ""
+                lines[i] = m.group(1) + token + comment + m.group(3)
+                return "".join(lines)
+            nl = "\r\n" if "\r\n" in text else "\n"
+            if end > 0 and not lines[end - 1].endswith(("\n", "\r")):
+                lines[end - 1] += nl
+            lines.insert(end, f"{cls._toml_key_literal(key)} = {token}{nl}")
+            return "".join(lines)
+        nl = "\r\n" if "\r\n" in text else "\n"
+        body = text
+        if body and not body.endswith(("\n", "\r")):
+            body += nl
+        if body:
+            body += nl
+        return body + f"[{section}]{nl}{cls._toml_key_literal(key)} = {token}{nl}"
+
+    @classmethod
+    def _coerce_general_config_value(cls, section: str, key: str, raw: Any) -> Tuple[Any, Optional[str]]:
+        spec = _GENERAL_CONFIG_FIELDS.get(section, {}).get(key)
+        if spec is None:
+            return None, f"不支持的配置项：{section}.{key}"
+        kind, low, high, options = spec
+        if kind == "bool":
+            if isinstance(raw, bool):
+                return raw, None
+            if isinstance(raw, str):
+                flag = raw.strip().lower()
+                if flag in ("true", "1", "yes", "on"):
+                    return True, None
+                if flag in ("false", "0", "no", "off"):
+                    return False, None
+            return None, f"{section}.{key} 应为 true/false"
+        if isinstance(raw, bool):
+            return None, f"{section}.{key} 不能是布尔值"
+        if kind in ("int", "float"):
+            try:
+                value = int(raw) if kind == "int" else float(raw)
+            except (TypeError, ValueError):
+                return None, f"{section}.{key} 应为数字"
+            if low is not None and value < low:
+                return None, f"{section}.{key} 不能小于 {low}"
+            if high is not None and value > high:
+                return None, f"{section}.{key} 不能大于 {high}"
+            return value, None
+        text = str(raw)
+        if options is not None and text not in options:
+            return None, f"{section}.{key} 不在可选档位里"
+        return text, None
+
+    @staticmethod
+    def _toml_token(value: Any, kind: str) -> str:
+        if kind == "bool":
+            return "true" if value else "false"
+        if kind == "int":
+            return str(int(value))
+        if kind == "float":
+            return repr(float(value))
+        return json.dumps(str(value), ensure_ascii=False)
+
+    def _general_config_paths(self) -> List[Path]:
+        """本机所有装了聊天室插件的 Bot：主目录 + bots/*/plugins/maiknock。"""
+        own = Path(__file__).resolve().parent
+        paths = [own / "config.toml"]
+        workspace = own.parent.parent
+        seen = {p.resolve() for p in paths if p.exists()}
+        for cfg in sorted((workspace / "bots").glob("*/plugins/maiknock/config.toml")):
+            resolved = cfg.resolve()
+            if resolved not in seen:
+                paths.append(cfg)
+                seen.add(resolved)
+        return paths
+
+    async def save_general_plugin_config(self, patch: Dict[str, Any]) -> Dict[str, Any]:
+        """保存「通用」四个模块的白名单字段（本机所有 Bot 副本一起写）。"""
+        if not isinstance(patch, dict):
+            return {"ok": False, "error": "配置内容不是对象"}
+        clean: Dict[str, Dict[str, Any]] = {}
+        for section, fields in patch.items():
+            if section not in _GENERAL_CONFIG_FIELDS:
+                return {"ok": False, "error": f"不支持的配置分组：{section}"}
+            if not isinstance(fields, dict):
+                return {"ok": False, "error": f"{section} 不是对象"}
+            section_clean: Dict[str, Any] = {}
+            for key, raw in fields.items():
+                value, err = self._coerce_general_config_value(section, key, raw)
+                if err is not None:
+                    return {"ok": False, "error": err}
+                section_clean[key] = value
+            if section_clean:
+                clean[section] = section_clean
+        if not clean:
+            return {"ok": False, "error": "没有可保存的配置项"}
+        # 跨流记忆总闸联动：关 ⇒ 两个子开关强制关；关→开 ⇒ 两个子开关自动全开。
+        if "memory_cross" in clean:
+            mc = clean["memory_cross"]
+            master_key = "heuristic_memory_cross_chat_enabled"
+            if master_key in mc:
+                old_cfg = await self._plugin_config()
+                old_mc = old_cfg.get("memory_cross") if isinstance(old_cfg, dict) else {}
+                old_on = bool((old_mc or {}).get(master_key, True))
+                if not mc[master_key]:
+                    mc["heuristic_memory_group_to_private_enabled"] = False
+                    mc["heuristic_memory_private_to_group_enabled"] = False
+                elif not old_on:
+                    mc["heuristic_memory_group_to_private_enabled"] = True
+                    mc["heuristic_memory_private_to_group_enabled"] = True
+        written: List[str] = []
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        for path in self._general_config_paths():
+            try:
+                original = path.read_bytes().decode("utf-8")
+                text = original
+                for section, fields in clean.items():
+                    for key, value in fields.items():
+                        kind = _GENERAL_CONFIG_FIELDS[section][key][0]
+                        text = self._set_toml_key(
+                            text, section, key, self._toml_token(value, kind)
+                        )
+                if text == original:
+                    continue
+                backup = path.with_name(f"{path.name}.bak-webui-{stamp}")
+                shutil.copy2(path, backup)
+                tmp = path.with_name(f"{path.name}.tmp-webui")
+                tmp.write_bytes(text.encode("utf-8"))
+                os.replace(tmp, path)
+                written.append(str(path))
+            except Exception as exc:  # noqa: BLE001
+                if written:
+                    self._config_cache = None
+                    self._chatroom_cfg_cache = None
+                return {"ok": False, "error": f"写 {path} 失败：{exc}", "written": written}
+        self._config_cache = None
+        self._chatroom_cfg_cache = None
+        await self.on_config_update("plugin", clean, "chatroom-webui")
+        return {"ok": True, "written": written, "config": clean}
 
     def _sync_memory_cross_config(self, cfg: Dict[str, Any]) -> None:
         """配置窗口保存后写回本 Bot 的 bot_config.toml，并同步插件 config.toml 保证回显一致。

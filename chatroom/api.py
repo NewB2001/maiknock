@@ -574,6 +574,14 @@ class ChatroomApiMixin:
     async def shell_sfx_enabled_get(self) -> Dict[str, Any]:
         return await self._svc_call("shell_sfx_enabled_get")
 
+    @API("shell_general_config_get", description="读取聊天室使用页「通用」四个模块的当前配置", version="1")
+    async def shell_general_config_get(self) -> Dict[str, Any]:
+        return await self._svc_call("shell_general_config_get")
+
+    @API("shell_general_config_save", description="保存聊天室使用页「通用」四个模块的配置（全局，所有 Bot）", version="1")
+    async def shell_general_config_save(self, config_json: str = "") -> Dict[str, Any]:
+        return await self._svc_call("shell_general_config_save", config_json=config_json)
+
     @API("shell_delete_my_role", description="删除一个我的角色（假数据）", version="1")
     async def shell_delete_my_role(self, member_id: str) -> Dict[str, Any]:
         """删除一个「我的角色」。
