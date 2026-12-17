@@ -4288,18 +4288,38 @@ class ChatroomLedger:
             )
         return {"ok": True, "marked": ids}
 
-    def save_state(self, state: Dict[str, Any]) -> None:
+    def save_state(self, state: Dict[str, Any], live_bot_ids: Optional[Any] = None) -> None:
         """把聊天室的房间/群员/名单整体写进账本（覆盖式）。
 
         ⚠️ **被解散的房间不许被陈旧内存态写回来**（跨进程）：
         账本里的房间行被物理删掉后，别的 Bot 进程的 ``self._rooms`` 还留着它；
         那些进程一旦做写操作，覆盖式写会把房间**复活** ⇒ 用墓碑拦（见
         ``mark_rooms_deleted``），写回时直接跳过它们。
+
+        ★ 2026-12-17：同一类复活还会发生在**已删 Bot 的成员行**上 ——
+        别的进程内存里还留着那只 Bot ⇒ 整表覆盖会把它写回来。调用方传入
+        ``live_bot_ids``（非空才生效）⇒ 这里先把它们的成员行与名单项滤掉。
         """
         rooms = state.get("rooms") or []
         members = state.get("members") or []
         my_roles = state.get("my_role_order") or []
         peers = state.get("peer_order") or []
+        peers_custom = state.get("peer_order_custom") or []
+        live = {str(x) for x in (live_bot_ids or []) if str(x)} if live_bot_ids else set()
+        if live:
+            import re as _re
+            dead_member_ids: Set[str] = set()
+            kept_members = []
+            for member in members:
+                bid = str(member.get("bot_id") or "")
+                if _re.match(r"^[0-9a-f]{32}$", bid) and bid not in live:
+                    dead_member_ids.add(str(member.get("member_id") or ""))
+                    continue
+                kept_members.append(member)
+            members = kept_members
+            my_roles = [m for m in my_roles if str(m) not in dead_member_ids]
+            peers = [m for m in peers if str(m) not in dead_member_ids]
+            peers_custom = [m for m in peers_custom if str(m) not in dead_member_ids]
         with self.write() as conn:
             row = conn.execute(
                 "SELECT value FROM meta WHERE key = 'deleted_rooms'"
@@ -4359,7 +4379,10 @@ class ChatroomLedger:
                         1 if member.get("puppet_pin") else 0,
                     ),
                 )
-            for list_id, order in (("my_roles", my_roles), ("peers", peers)):
+            for list_id, order in (
+                ("my_roles", my_roles), ("peers", peers),
+                ("peer_order_custom", peers_custom),
+            ):
                 for index, member_id in enumerate(order):
                     conn.execute(
                         "INSERT OR REPLACE INTO member_list(list_id, member_id, sort_order)"

@@ -1903,6 +1903,35 @@ class ChatroomService:
         out["ran"] = True
         return out
 
+    def live_bot_ids(self) -> List[str]:
+        """在册 Bot：宿主 registry 里的 + ``bots/`` 下目录还在的。
+
+        私聊暂停规则的孤儿判据用它 —— 目录还在只当停用/故障，**不删规则**；
+        只剩配置里的 bot.* 规则、Bot 本身没了才是孤儿。
+        """
+        workspace = self._workspace()
+        if workspace is None:
+            return []
+        ids: Set[str] = set()
+        try:
+            ids.update(
+                str(b.get("bot_id") or "")
+                for b in read_bots(workspace)
+                if str(b.get("bot_id") or "")
+            )
+        except Exception:  # noqa: BLE001
+            pass
+        my_bid = str(getattr(self._plugin, "_chatroom_bot_id", "") or "")
+        if my_bid:
+            ids.add(my_bid)
+        try:
+            for child in (Path(workspace) / "bots").iterdir():
+                if child.is_dir():
+                    ids.add(child.name)
+        except OSError:
+            pass
+        return sorted(ids)
+
     def deleted_bot_ids(self) -> List[str]:
         """宿主侧已真正删掉的 Bot（与僵尸流清理同一套双确认口径）。
 
@@ -2018,6 +2047,107 @@ class ChatroomService:
         if report.get("ok"):
             try:
                 await ledger.run(ledger.set_meta, key, persona_orphans.sweep_stamp())
+            except Exception as exc:  # noqa: BLE001
+                out["ok"] = False
+                out["reason"] = f"写扫描标记失败：{exc}"
+        return out
+
+    async def maybe_sweep_orphan_private_pauses(self) -> Dict[str, Any]:
+        """启动时一次性清掉 bot_config.toml 里指向已删 Bot 的私聊暂停规则。
+
+        这些 ``bot.*`` 规则确实是插件的傀儡机制写的；宿主 WebUI 的删规则 API
+        对不存在的流会 404，历史上一直没删掉。这里改走配置层（原子替换 + 备份），
+        只删规则、不碰聊天流和记忆；``user.*`` / 在册 Bot 的规则一律保留。
+        """
+        out: Dict[str, Any] = {"ok": True, "ran": False, "reason": "", "removed": []}
+        ledger = self._ledger()
+        if ledger is None:
+            out.update(ok=False, reason="账本未就绪")
+            return out
+        key = "mk_orphan_private_pause_sweep_v1"
+        try:
+            stamp = str(await ledger.run(ledger.get_meta, key) or "")
+        except Exception as exc:  # noqa: BLE001
+            out.update(ok=False, reason=f"读扫描标记失败：{exc}")
+            return out
+        if stamp:
+            out["reason"] = "已体检过（" + stamp + "）"
+            return out
+        keep = set(self.live_bot_ids())
+        if not keep:
+            out.update(ok=False, reason="在册 Bot 名单为空，放弃清理")
+            return out
+        make_mgr = getattr(self._plugin, "_chatroom_pause_mgr", None)
+        if make_mgr is None:
+            out.update(ok=False, reason="暂停规则管理器不可用")
+            return out
+        try:
+            mgr = make_mgr()
+            if mgr is None:
+                out.update(ok=False, reason="拿不到本 Bot 私有配置目录")
+                return out
+            report = await asyncio.to_thread(mgr.purge_orphan_rules, keep)
+        except Exception as exc:  # noqa: BLE001
+            out.update(ok=False, reason=f"清理异常：{exc!r}")
+            return out
+        out.update(report)
+        out["ran"] = True
+        if report.get("ok"):
+            try:
+                await ledger.run(
+                    ledger.set_meta, key, time.strftime("%Y-%m-%d %H:%M:%S")
+                )
+            except Exception as exc:  # noqa: BLE001
+                out["ok"] = False
+                out["reason"] = f"写扫描标记失败：{exc}"
+        return out
+
+    async def maybe_sweep_orphan_bot_data(self) -> Dict[str, Any]:
+        """一次性体检：清掉已删 Bot 在账本 / 插件缓存里的其它残留。
+
+        覆盖私聊流、画像、记忆流、私聊暂停规则之外的面：bot_status、
+        error_report、turn_reply、timeline_clock、hidden_window、stream_pref、
+        puppet_think_task、media_gate_*、delivery、collect_floor meta、
+        proactive 配置、bot_timelines.json、runtime_state.json。
+        """
+        out: Dict[str, Any] = {"ok": True, "ran": False, "reason": "", "removed": {}}
+        ledger = self._ledger()
+        workspace = self._workspace()
+        if ledger is None or workspace is None:
+            out.update(ok=False, reason="账本或工作区未就绪")
+            return out
+        key = "mk_orphan_bot_data_sweep_v1"
+        try:
+            stamp = str(await ledger.run(ledger.get_meta, key) or "")
+        except Exception as exc:  # noqa: BLE001
+            out.update(ok=False, reason=f"读扫描标记失败：{exc}")
+            return out
+        if stamp:
+            out["reason"] = "已体检过（" + stamp + "）"
+            return out
+        live = set(self.live_bot_ids())
+        if not live:
+            out.update(ok=False, reason="在册 Bot 名单为空，放弃清理")
+            return out
+        raw_data_dir = getattr(self._plugin, "_data_file", None)
+        data_dir = Path(str(raw_data_dir)) if raw_data_dir else (
+            Path(workspace) / "data" / "plugins" / "maiknock.webui_companion"
+        )
+        from . import orphan_bot_data
+        try:
+            report = await asyncio.to_thread(
+                orphan_bot_data.sweep, Path(ledger), Path(data_dir), live
+            )
+        except Exception as exc:  # noqa: BLE001
+            out.update(ok=False, reason=f"扫描异常：{exc!r}")
+            return out
+        out.update(report)
+        out["ran"] = True
+        if report.get("ok"):
+            try:
+                await ledger.run(
+                    ledger.set_meta, key, time.strftime("%Y-%m-%d %H:%M:%S")
+                )
             except Exception as exc:  # noqa: BLE001
                 out["ok"] = False
                 out["reason"] = f"写扫描标记失败：{exc}"
@@ -2326,6 +2456,7 @@ class ChatroomService:
                     "peer_order": self._peer_order,
                     "peer_order_custom": self._peer_order_custom,
                 },
+                set(self.live_bot_ids()),  # 已删 Bot 不许被陈旧内存态写回
             )
         except Exception:  # noqa: BLE001
             return

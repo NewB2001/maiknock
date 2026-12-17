@@ -28,11 +28,13 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import time
 import urllib.error
 import urllib.request
 from http.cookiejar import CookieJar
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
 from .identity import DEFAULT_PLATFORM, session_id_for_private
 
@@ -40,6 +42,151 @@ _log = logging.getLogger(__name__)
 
 #: 只有 bot.* 账号的私聊流归本模块管辖（傀儡回投约定）；真实用户/群聊一律不碰。
 BOT_ACCOUNT_PREFIX = "bot."
+
+
+def _is_orphan_rule(item: str, rule_platform: str, keep: Set[str], platform: str) -> bool:
+    """只有 webui 平台的 bot.* 规则、且 Bot 已不在册，才算孤儿。"""
+    return (
+        str(rule_platform or platform) == platform
+        and str(item or "").startswith(BOT_ACCOUNT_PREFIX)
+        and str(item)[len(BOT_ACCOUNT_PREFIX):] not in keep
+    )
+
+
+def _purge_rules_text(
+    text: str, keep: Set[str], platform: str = "webui"
+) -> tuple[str, List[str], int]:
+    """无 tomlkit 时的纯文本兜底：整块删 ``[[...private_reply_pause_rules]]``。
+
+    只认固定块头、逐行读 ``platform`` / ``item_id``；其它行（含注释）原样保留。
+    """
+    header = "[[chat.reply_timing.private_reply_pause_rules]]"
+    lines = text.splitlines(keepends=True)
+    out: List[str] = []
+    removed: List[str] = []
+    kept = 0
+    i = 0
+    while i < len(lines):
+        if lines[i].strip() != header:
+            out.append(lines[i])
+            i += 1
+            continue
+        block = [lines[i]]
+        i += 1
+        while i < len(lines):
+            stripped = lines[i].lstrip()
+            if stripped.startswith("[") and not stripped.startswith("[["):
+                break
+            if stripped.startswith("[["):
+                break
+            block.append(lines[i])
+            i += 1
+        item = ""
+        rule_platform = platform
+        for raw in block[1:]:
+            line = raw.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, _, value = line.partition("=")
+            key = key.strip()
+            value = value.strip().strip('"').strip("'")
+            if key == "item_id":
+                item = value
+            elif key == "platform":
+                rule_platform = value
+        if _is_orphan_rule(item, rule_platform, keep, platform):
+            removed.append(item)
+            if i < len(lines) and not lines[i].strip():
+                i += 1       # 顺手吃掉块后空行，别留一串空行
+            continue
+        kept += 1
+        out.extend(block)
+    return "".join(out), removed, kept
+
+
+def purge_orphan_rules(
+    config_path: Path, keep_bot_ids: Set[str], *, platform: str = "webui",
+) -> Dict[str, Any]:
+    """删掉 bot_config.toml 里指向**已不存在 Bot**的私聊暂停规则。
+
+    ★ 2026-12-17：这些规则确实是插件的傀儡机制写的（见模块 docstring），
+      但宿主 WebUI 的「删规则」走 ``PUT paused=null`` 对不存在的流会 404，
+      所以历史上一直删不掉（日志里刷过 HTTP404）。启动体检改成直接改配置：
+      tomlkit 保注释解析（缺库时走纯文本兜底）→ 只删 bot.* 且 ID 不在
+      ``keep_bot_ids`` 的规则 → tmp + ``os.replace`` 原子替换，并留一份 bak。
+
+    ``user.*`` / 真实 QQ 号 / 在册（或工作目录还在）的 Bot 规则一律保留。
+    """
+    out: Dict[str, Any] = {
+        "ok": False, "changed": False, "removed": [], "kept": 0,
+        "backup": "", "error": "",
+    }
+    path = Path(config_path)
+    if not path.is_file():
+        out["error"] = "bot_config.toml 不存在"
+        return out
+    keep = {str(x) for x in (keep_bot_ids or set()) if str(x)}
+    if not keep:
+        # 名单读不到 ⇒ 一条都不删（宁可留垃圾，不可误伤在册 Bot）。
+        out["error"] = "在册 Bot 名单为空，放弃清理"
+        return out
+    try:
+        text = path.read_text(encoding="utf-8")
+        try:
+            import tomlkit
+        except ImportError:
+            tomlkit = None
+
+        if tomlkit is None:
+            new_text, removed, kept = _purge_rules_text(text, keep, platform)
+        else:
+            doc = tomlkit.loads(text)
+            chat = doc.get("chat")
+            timing = chat.get("reply_timing") if chat is not None else None
+            rules = timing.get("private_reply_pause_rules") if timing is not None else None
+            if rules is None:
+                out.update(ok=True, kept=0)
+                return out
+            kept_items: List[Any] = []
+            removed = []
+            for rule in list(rules):
+                raw = rule.unwrap() if hasattr(rule, "unwrap") else rule
+                if not isinstance(raw, dict):
+                    kept_items.append(rule)
+                    continue
+                item = str(raw.get("item_id") or "")
+                rule_platform = str(raw.get("platform") or platform)
+                if _is_orphan_rule(item, rule_platform, keep, platform):
+                    removed.append(item)
+                    continue
+                kept_items.append(rule)
+            kept = len(kept_items)
+            new_array = tomlkit.array()
+            for rule in kept_items:
+                new_array.append(rule)
+            timing["private_reply_pause_rules"] = new_array
+            new_text = tomlkit.dumps(doc)
+
+        out["kept"] = kept
+        if not removed:
+            out.update(ok=True)
+            return out
+
+        # 备份只在真要改时留；同一秒重复跑有 bak 覆盖也没关系（内容一致）。
+        backup = path.with_name(
+            path.name + ".bak-maiknock-pause-" + time.strftime("%Y%m%d_%H%M%S")
+        )
+        backup.write_text(text, encoding="utf-8")
+
+        tmp = str(path) + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(new_text)
+        os.replace(tmp, path)
+        out.update(ok=True, changed=True, removed=removed, backup=str(backup))
+        return out
+    except Exception as exc:  # noqa: BLE001
+        out["error"] = repr(exc)
+        return out
 
 
 class PrivatePauseManager:
@@ -279,3 +426,7 @@ class PrivatePauseManager:
                 _log.warning("[聊天室][私聊禁言] 清除规则失败 %s HTTP %s：%s",
                              account, status, str(body)[:160])
         return {"ok": not failed, "cleared": cleared, "failed": failed, "platform": platform}
+
+    def purge_orphan_rules(self, keep_bot_ids: Set[str]) -> Dict[str, Any]:
+        """启动体检：只删指向「已不在册 Bot」的 bot.* 规则（不走 404 的宿主 API）。"""
+        return purge_orphan_rules(self._config_path(), keep_bot_ids)

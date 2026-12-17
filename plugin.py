@@ -1128,6 +1128,32 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                             )
                     except Exception as exc:  # noqa: BLE001
                         logger.warning("[MaiKnock][聊天室][画像体检] 失败：%r", exc)
+                    # ★ 2026-12-17：同批孤儿体检 —— 清掉 bot_config.toml 里
+                    #   「宿主侧已删 Bot」的私聊暂停规则（傀儡回投流遗留，
+                    #   宿主 WebUI 删规则对不存在的流会 404，历史一直删不掉）。
+                    try:
+                        pause_report = await svc.maybe_sweep_orphan_private_pauses()
+                        if pause_report.get("removed"):
+                            logger.info(
+                                "[MaiKnock][私聊暂停][体检] 已清 %d 条已删 Bot 的规则：%s",
+                                len(pause_report["removed"]),
+                                ",".join(str(x)[:24] for x in pause_report["removed"][:5]),
+                            )
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning("[MaiKnock][私聊暂停][体检] 失败：%r", exc)
+                    # ★ 2026-12-17：同批体检的第三块 —— 账本 / 插件缓存里
+                    #   按 bot_id 记的其它死数据（bot_status / timeline_clock /
+                    #   stream_pref / puppet_think_task / bot_timelines.json 等）。
+                    try:
+                        stale_report = await svc.maybe_sweep_orphan_bot_data()
+                        if stale_report.get("orphans"):
+                            logger.info(
+                                "[MaiKnock][孤儿数据][体检] 已清 %d 个已删 Bot 的残留：%s",
+                                len(stale_report["orphans"]),
+                                str(stale_report.get("removed") or "")[:300],
+                            )
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning("[MaiKnock][孤儿数据][体检] 失败：%r", exc)
                     # 流齐后同步相通组（总闸在 sync_sharing_group 内读）。
                     # retry=3：Bot 的 WebUI 通道比插件晚就绪（实测 1.5 秒），
                     # 503 时等 2/4/8 秒重试，不直连写库（会被宿主快照覆盖）。
