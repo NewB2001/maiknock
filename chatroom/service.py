@@ -1750,7 +1750,9 @@ class ChatroomService:
             attempts = max(0, min(int(retry_on_not_ready), 3))
             for round_no in range(attempts):
                 errors = report.get("errors") or []
-                if not any("503" in str(e) for e in errors):
+                if not any(
+                    "503" in str(e) or "读列表失败" in str(e) for e in errors
+                ):
                     break
                 wait = 2 ** round_no
                 _log.info(
@@ -6222,6 +6224,37 @@ class ChatroomService:
             "群聊不能重放。「麦麦找你」只在私聊触发，群聊没有可复用的触发源。"
         )
 
+    async def reconcile_role_personas(self) -> Dict[str, Any]:
+        """把「我的角色」当前的名字同步到宿主画像（2026-12-17）。
+
+        宿主 ``person_info`` 按「平台 + 账号」建档、首次登记后不改名字 ⇒
+        角色改名后 Bot 仍按旧名认人（实机：杂鱼哥布林被叫成爸爸）。
+        账号不变、只改名字，不需要重建聊天流或相通组。
+        """
+        workspace = self._workspace()
+        bot_id = str(getattr(self._plugin, "_chatroom_bot_id", "") or "")
+        if workspace is None or not bot_id:
+            return {"ok": False, "error": "缺工作区或 bot_id"}
+        roles: List[Dict[str, Any]] = []
+        for member_id in list(getattr(self, "_my_role_order", []) or []):
+            member = self._member_map().get(str(member_id))
+            if not member or member.get("kind") != "user_role":
+                continue
+            account = str(member.get("account") or "").strip()
+            name = str(member.get("display_name") or "").strip()
+            if account.startswith("user.") and name:
+                roles.append({
+                    "account": account,
+                    "platform": str(member.get("platform") or DEFAULT_PLATFORM),
+                    "display_name": name,
+                })
+        if not roles:
+            return {"ok": True, "action": "none"}
+        import asyncio
+        from .host_persona import PersonaManager
+        manager = PersonaManager(workspace, bot_id)
+        return await asyncio.to_thread(manager.sync_roles, roles)
+
     async def shell_update_member(
         self,
         member_id: str,
@@ -6249,6 +6282,7 @@ class ChatroomService:
         if member.get("kind") != "user_role" and not member.get("custom"):
             return {"ok": False, "error": "Bot 群员的名字和头像来自它自己的配置，不能在这里改"}
 
+        old_name = str(member.get("display_name") or "")
         clean_name = (display_name or "").strip()[:24]
         if display_name and not clean_name:
             return {"ok": False, "error": "群员名字不能为空"}
@@ -6278,13 +6312,27 @@ class ChatroomService:
             # 截成 8 个字符就只剩 "data:ima"，页面只能退回首字圆牌。
             # 存储是插件内存态，没有长度上限；webui.json 那边也放开了 max_length。
             member["avatar"] = avatar
-        return {
+        result = {
             "ok": True,
             "rooms": self._rooms,
             "member_pool": [await self._resolve_member(item) for item in self._member_pool()],
             "my_roles": self._my_role_list(),
             "changed_id": member_id,
         }
+        if clean_name and clean_name != old_name:
+            # ★ 2026-12-17：宿主按账号建档后不改名，不同步就会「叫错人」。
+            #   失败只当警告带回页面，不推翻这次已经成功的改名。
+            try:
+                report = await self.reconcile_role_personas()
+                if report.get("renamed"):
+                    result["warnings"] = ["宿主画像名已同步：" + "；".join(report["renamed"])]
+                if not report.get("ok"):
+                    result.setdefault("warnings", []).append(
+                        "宿主画像名同步失败：" + str(report.get("errors") or report.get("error"))
+                    )
+            except Exception as exc:  # noqa: BLE001
+                result.setdefault("warnings", []).append(f"宿主画像名同步失败：{exc}")
+        return result
 
     async def shell_create_member(
         self,

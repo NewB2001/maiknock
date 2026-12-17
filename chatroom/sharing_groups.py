@@ -128,25 +128,43 @@ class SharingGroupManager:
         except Exception as exc:  # noqa: BLE001
             return None, f"{type(exc).__name__}: {exc}"
 
-    def list_groups(self, opener: urllib.request.OpenerDirector) -> List[Dict[str, Any]]:
+    def list_groups(self, opener: urllib.request.OpenerDirector) -> Optional[List[Dict[str, Any]]]:
+        """读列表；失败返回 None（**绝不能当成「没有组」**。
+
+        ★ 2026-12-17：读列表失败曾被当成「组不存在」⇒ 每次启动遇到一次 503/超时
+        就新建一个同名组（实机积累了 7 个）。这里显式区分「没读到」和「确实没有」。
+        """
         status, body = self._request(opener, "/sharing-groups")
         if status != 200:
             _log.warning("[聊天室][相通组] 读列表失败 HTTP %s：%s", status, body[:200])
-            return []
+            return None
         try:
             data = json.loads(body)
             groups = data.get("data", [])
             return [g for g in groups if isinstance(g, dict)]
         except (ValueError, TypeError) as exc:
             _log.warning("[聊天室][相通组] 列表解析失败：%r", exc)
-            return []
+            return None
 
     def _managed_group(self, groups: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-        """只认领 note 带标记且名字匹配的组（用户手动组一律不碰）。"""
-        for g in groups:
-            if g.get("name") == GROUP_NAME and MANAGED_TAG in str(g.get("note") or ""):
-                return g
-        return None
+        """只认领 note 带标记且名字匹配的组（用户手动组一律不碰）。
+
+        多个历史同名组并存时挑**维护得最多**的那个（revision 大、成员多），
+        别把已经不用的老组又捡起来更新。
+        """
+        managed = [
+            g for g in groups
+            if g.get("name") == GROUP_NAME and MANAGED_TAG in str(g.get("note") or "")
+        ]
+        if not managed:
+            return None
+
+        def rank(group: Dict[str, Any]) -> tuple:
+            revision = group.get("revision")
+            rev = revision if isinstance(revision, int) and not isinstance(revision, bool) else 0
+            return (rev, len(group.get("member_ids") or []))
+
+        return max(managed, key=rank)
 
     # ---------------- 对外操作 ----------------
 
@@ -170,6 +188,11 @@ class SharingGroupManager:
             return {"ok": False, "errors": ["宿主登录失败"], "action": "none"}
 
         groups = self.list_groups(opener)
+        if groups is None:
+            return {
+                "ok": False, "action": "none",
+                "errors": ["读宿主相通组列表失败，未做任何改动"],
+            }
         current = self._managed_group(groups)
         if current is None:
             # 不存在 → 建。重名但无标记的组是用户自己的，不碰。

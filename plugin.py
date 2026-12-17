@@ -706,7 +706,7 @@ def _clear_host_plugin_config_page() -> None:
     for section in (PluginSection, ReplyFormatConfig, ChatroomConfig, MemoryCrossConfig):
         section.__ui_label__ = ""
         section.__doc__ = ""
-        for field in section.model_fields.values():
+        for field in (getattr(section, "model_fields", None) or {}).values():
             extra = field.json_schema_extra
             if isinstance(extra, dict):
                 extra["hidden"] = True
@@ -1118,6 +1118,22 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                     # retry=3：Bot 的 WebUI 通道比插件晚就绪（实测 1.5 秒），
                     # 503 时等 2/4/8 秒重试，不直连写库（会被宿主快照覆盖）。
                     await svc.sync_sharing_group(retry_on_not_ready=3)
+                    # ★ 2026-12-17：启动时把角色当前名字对齐宿主画像 ——
+                    #    宿主按账号建档后不改名，历史遗留的旧名会让 Bot 叫错人。
+                    try:
+                        persona_report = await svc.reconcile_role_personas()
+                        if persona_report.get("renamed"):
+                            logger.info(
+                                "[MaiKnock][聊天室][画像] 已同步角色改名：%s",
+                                "；".join(persona_report["renamed"]),
+                            )
+                        elif not persona_report.get("ok"):
+                            logger.debug(
+                                "[MaiKnock][聊天室][画像] 本次未同步：%s",
+                                persona_report.get("errors") or persona_report.get("error"),
+                            )
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning("[MaiKnock][聊天室][画像] 启动同步失败：%r", exc)
                     # 启动后记录基线签名，并起轮询：其他 Bot 改共享账本时本 Bot 自动跟上。
                     self._chatroom_sg_sig = await self._chatroom_sg_members_signature()
                     if self._chatroom_sg_poll_task is None:
