@@ -614,6 +614,14 @@ class ChatroomConfig(PluginConfigBase):
         description="每次启动清理已被宿主删除的 Bot 对应的私聊流与账本孤儿（幂等，不删记忆）。"
         "⚠️ 高级项：不显示在配置窗口，直接改 config.toml。",
         json_schema_extra={"hidden": True})
+    voice_probability: float = Field(
+        default=0.2, ge=0.0, le=1.0,
+        description="每条回复附带语音的概率。",
+        json_schema_extra={"label": "生语音概率", "step": 0.05})
+    image_probability: float = Field(
+        default=0.1, ge=0.0, le=1.0,
+        description="每条回复附带图片的概率。",
+        json_schema_extra={"label": "生图片概率", "step": 0.05})
     media_gate_image_limit: int = Field(
         default=1, ge=1, le=8,
         description="生图并发槽数（同一账号同时允许几个生图请求）。多 Bot 共用一个下游账号时，"
@@ -737,6 +745,8 @@ _GENERAL_CONFIG_FIELDS: Dict[str, Dict[str, tuple]] = {
     },
     "chatroom": {
         "emoji_probability": ("float", 0.0, 1.0, None),
+        "voice_probability": ("float", 0.0, 1.0, None),
+        "image_probability": ("float", 0.0, 1.0, None),
         "media_gate_image_limit": ("int", 1, 8, None),
         "media_gate_image_wait_seconds": ("int", 1, None, None),
         "media_gate_voice_limit": ("int", 1, 64, None),
@@ -995,6 +1005,10 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         #    同一幕里再来的生图请求一律跳过（不补图、不追加）；对方又说话
         #    （新的一幕，segment 变了）⇒ 自动解封。
         self._chatroom_media_failed: Dict[str, str] = {}
+        # ★ 2026-12-17：每幕固定一组生图/生语音的抽样随机数 ——
+        #   voice/after_response 两个 Hook 对同一幕必须得到同一个判定，
+        #   否则会出现「语音说要生成、图片说不生成」的自相矛盾。
+        self._chatroom_media_prob_rolls: Dict[str, Dict[str, float]] = {}
         # ★ 2026-12-14「她画了就不补」：{session_id: {"scene": 幕 id, "at": 时间戳}}
         #   她这轮**自己**甩过一张「工具裸图」（正文恰好 `[图片]` + 真图片段，
         #   与 collector 的 is_tool_image 同口径）⇒ 记一笔；after_response 钩子
@@ -1102,6 +1116,16 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 if svc is not None:
                     await svc.restore_state()
                     await svc.ensure_host_chat_streams()
+                    # 启动时也按概率 0/1 把行内按钮对齐一次（配置可能是手改的）
+                    try:
+                        link = await svc.sync_media_prefs_to_probability()
+                        if link.get("updated"):
+                            logger.info(
+                                "[MaiKnock][媒体开关] 启动按概率联动了 %d 个行内按钮",
+                                link["updated"],
+                            )
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning("[MaiKnock][媒体开关] 启动联动行内按钮失败：%r", exc)
                     # ★ 2026-12-15：僵尸流清理——每次启动都清一次（用户拍板，由「每天首次」改来）。
                     #   开关 auto_purge_deleted_bot_streams 决定清不清（隐藏配置）。
                     #   失败只记日志，不影响启动。
@@ -3273,6 +3297,15 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 return {"ok": False, "error": f"写 {path} 失败：{exc}", "written": written}
         self._config_cache = None
         self._chatroom_cfg_cache = None
+        # 概率写成 0/1 ⇒ 行内图片/语音按钮跟着真实写一遍，别让页面显示与门控打架
+        try:
+            svc = self._svc()
+            if svc is not None and hasattr(svc, "sync_media_prefs_to_probability"):
+                link = await svc.sync_media_prefs_to_probability(clean)
+                if link.get("errors"):
+                    logger.warning("[MaiKnock][媒体开关] 行内按钮联动没全成功：%s", link["errors"])
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MaiKnock][媒体开关] 行内按钮联动失败：%r", exc)
         await self.on_config_update("plugin", clean, "chatroom-webui")
         return {"ok": True, "written": written, "config": clean}
 
@@ -3381,6 +3414,8 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         self._config_cache = None
         # 聊天室配置缓存也要刷新（否则 WebUI 查询里读到的是旧值）
         self._chatroom_cfg_cache = None
+        # 概率改了 ⇒ 旧幕的抽样结果作废，下一幕按新概率重抽
+        self._chatroom_media_prob_rolls = {}
         # C-2：配置变更后立刻用插件自己的模型校验一遍读到的值——
         # 宿主校验用的是「归一化后」的配置，插件读到的是「原始 TOML」，
         # 两边对同一文件的解读**可能不同**（宿主支持 normalize_plugin_config 钩子）。
@@ -6496,6 +6531,30 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
     #    聊天室插件只当「上级」：这里**只做 yes/no**，
     #    真正的执行交给下游插件（TTS 语音 / 绘卷生图）。
 
+    def _chatroom_media_probability(self, key: str, default: float) -> float:
+        """同步读 config.toml 里的媒体概率（按 mtime 缓存，不依赖宿主的缓存）。
+
+        `_chatroom_cfg_cache` 是宿主能力读回来的镜像，实测可能停留在旧值；
+        概率三档必须跟用户刚保存的配置一致，所以这里直接认盘上的 config.toml。
+        """
+        path = Path(__file__).resolve().parent / "config.toml"
+        try:
+            mtime = path.stat().st_mtime_ns
+            cache = getattr(self, "_media_probability_cache", None) or {}
+            hit = cache.get(key)
+            if isinstance(hit, tuple) and hit[0] == mtime:
+                return float(hit[1])
+            with path.open("rb") as fp:
+                raw_cfg = tomllib.load(fp)
+            section = raw_cfg.get("chatroom") if isinstance(raw_cfg, dict) else None
+            raw = (section or {}).get(key, default)
+            value = float(raw)
+            cache[key] = (mtime, value)
+            self._media_probability_cache = cache
+            return value
+        except Exception:  # noqa: BLE001
+            return float(default)
+
     def _chatroom_media_pref(self, session_id: str, bot_id: str) -> Dict[str, Any]:
         """读「这条聊天流 × 这个 Bot」**本幕开始时**的媒体开关（只读缓存）。
 
@@ -6521,10 +6580,35 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 "[MaiKnock][媒体开关] 开关晚于本幕开始 ⇒ 留到下一次回复（session=%s 幕起=%s 开关改=%s）",
                 session_id[:12], scene_at, updated_at,
             )
+            # ★ 2026-12-17：概率闸门不改变这条语义 —— 行内按钮仍是「下一次回复的建议」，
+            #   本幕新开的开关（含概率 1）也不回头影响已经跑起来的这一轮。
             return {
                 "scope_id": str(pref.get("scope_id") or ""),
                 "image_on": False, "voice_on": False, "deferred": True,
             }
+
+        # ★ 2026-12-17：全局生图/生语音概率三档 —— p=1 强制开、p=0 强制关；
+        #   中间档：行内按钮开=必定生成；按钮关=按配置概率抽样（本幕固定随机数）。
+        mp = getattr(mk_chatroom, "media_probability", None) if mk_chatroom is not None else None
+        if mp is not None:
+            scene = self._chatroom_scene_id(session_id) or session_id
+            roll_key = f"{session_id}::{scene}::{bot_id}"
+            rolls = getattr(self, "_chatroom_media_prob_rolls", None) or {}
+            entry = rolls.get(roll_key)
+            if not isinstance(entry, dict):
+                entry = {"image": random.random(), "voice": random.random()}
+                rolls[roll_key] = entry
+                if len(rolls) > 64:
+                    rolls = dict(list(rolls.items())[-32:])
+                self._chatroom_media_prob_rolls = rolls
+            for field, key, default, roll_field in (
+                ("image_on", "image_probability", 0.1, "image"),
+                ("voice_on", "voice_probability", 0.2, "voice"),
+            ):
+                pref[field] = bool(mp.effective_media_on(
+                    self._chatroom_media_probability(key, default),
+                    bool(pref.get(field)), entry.get(roll_field), default,
+                ))
         return pref
 
     # ── 跨 Bot 媒体生成闸门（2026-12-15）────────────────────────────────

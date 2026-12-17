@@ -4649,12 +4649,24 @@ class ChatroomService:
             except Exception as exc:  # noqa: BLE001
                 _log.warning("[聊天室][媒体开关] 读开关表失败：%r", exc)
         out: List[Dict[str, Any]] = []
+        plugin = getattr(self, "_plugin", None)
+        from . import media_probability as mp
+        image_p = mp.normalize_probability(
+            plugin._chatroom_media_probability("image_probability", 0.1) if plugin is not None else 0.1,
+            0.1,
+        )
+        voice_p = mp.normalize_probability(
+            plugin._chatroom_media_probability("voice_probability", 0.2) if plugin is not None else 0.2,
+            0.2,
+        )
         for item in self._media_pref_targets():
             rec = prefs.get(f"{item['scope_id']}::{item['bot_id']}") or {}
             out.append({
                 **item,
-                "image_on": bool(rec.get("image_on")),
-                "voice_on": bool(rec.get("voice_on")),
+                # 全局概率三档：1 强制显示开、0 强制显示关；
+                # 中间档按行内按钮显示：开=必定生成，关=按配置概率抽样。
+                "image_on": mp.display_state(image_p, bool(rec.get("image_on")), 0.1),
+                "voice_on": mp.display_state(voice_p, bool(rec.get("voice_on")), 0.2),
             })
         # 2026-12-14：傀儡 Bot 的「替我想配图」开关用 selfimg_<member> 独立 scope，
         #   它不属于 _media_pref_targets（那套是对方Bot回复配图），但前端按钮渲染
@@ -4672,10 +4684,128 @@ class ChatroomService:
                 "scope": "selfimg",
                 "scope_id": _scope_id,
                 "bot_id": _rec.get("bot_id") or _key.split("::", 1)[1],
-                "image_on": bool(_rec.get("image_on")),
+                "image_on": mp.display_state(image_p, bool(_rec.get("image_on")), 0.1),
                 "voice_on": False,   # 傀儡无语音开关
             })
-        return {"ok": True, "prefs": out}
+        return {
+            "ok": True,
+            "prefs": out,
+            "image_probability": image_p,
+            "voice_probability": voice_p,
+        }
+
+    async def sync_media_prefs_to_probability(
+        self, patch: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, Any]:
+        """概率为 0/1 时，把所有聊天流的行内开关**真实写**成关/开。
+
+        这样页面按钮和后端门控一致，不会出现「配置写 0、按钮却亮着」的感观撕裂。
+        包括傀儡 Bot 的 ``selfimg_*`` 图片按钮；它们没有语音，语音恒 0。
+        中间档不写行内按钮，之后开 = 必定生成、关 = 按配置概率抽样。
+        """
+        out: Dict[str, Any] = {"ok": True, "updated": 0, "errors": []}
+        ledger = self._ledger()
+        plugin = getattr(self, "_plugin", None)
+        if ledger is None or plugin is None:
+            out.update(ok=False, errors=["账本或插件未就绪"])
+            return out
+        try:
+            cfg = patch if isinstance(patch, dict) else await plugin._plugin_config()
+            chat_cfg = cfg.get("chatroom") if isinstance(cfg, dict) else None
+            chat_cfg = chat_cfg if isinstance(chat_cfg, dict) else {}
+            from . import media_probability as mp
+            image_p = mp.normalize_probability(chat_cfg.get("image_probability", 0.1), 0.1)
+            voice_p = mp.normalize_probability(chat_cfg.get("voice_probability", 0.2), 0.2)
+        except Exception as exc:  # noqa: BLE001
+            out.update(ok=False, errors=[f"读概率配置失败：{exc!r}"])
+            return out
+
+        image_mode = 1 if image_p >= 1.0 else (0 if image_p <= 0.0 else None)
+        voice_mode = 1 if voice_p >= 1.0 else (0 if voice_p <= 0.0 else None)
+        if image_mode is None and voice_mode is None:
+            return out
+
+        try:
+            existing = {
+                f"{row.get('scope_id')}::{row.get('bot_id')}": row
+                for row in await ledger.run(ledger.list_stream_prefs)
+            }
+        except Exception as exc:  # noqa: BLE001
+            out.update(ok=False, errors=[f"读现有开关失败：{exc!r}"])
+            return out
+
+        desired: Dict[str, tuple] = {}
+
+        def want(scope_id: str, bot_id: str, field: str, value: bool) -> None:
+            scope_id = str(scope_id or "")
+            bot_id = str(bot_id or "")
+            if not scope_id or not bot_id:
+                return
+            key = f"{scope_id}::{bot_id}"
+            prev = desired.get(key)
+            row = dict((prev[2] if prev else existing.get(key)) or {})
+            row["scope_id"], row["bot_id"] = scope_id, bot_id
+            row[field] = bool(value)
+            desired[key] = (scope_id, bot_id, row)
+
+        for item in self._media_pref_targets():
+            if image_mode is not None:
+                want(item.get("scope_id"), item.get("bot_id"), "image_on", image_mode == 1)
+            if voice_mode is not None:
+                want(item.get("scope_id"), item.get("bot_id"), "voice_on", voice_mode == 1)
+
+        # 傀儡 Bot 的「替我想配图」：私聊按对方配对、群聊按房间 × 群员隔离。
+        # 它们没有语音 ⇒ 语音恒 0，不写 voice_on。
+        if image_mode is not None:
+            members = getattr(self, "_members", None) or {}
+            for mid, member in members.items():
+                if not is_puppet_member(member):
+                    continue
+                bot_id = str(member.get("bot_id") or "")
+                if not bot_id:
+                    continue
+                for peer_id in (getattr(self, "_peer_order", None) or []):
+                    want(f"selfimg_pair_{peer_id}_{mid}", bot_id, "image_on", image_mode == 1)
+                for room in (getattr(self, "_rooms", None) or []):
+                    room_id = str(room.get("room_id") or "")
+                    if not room_id:
+                        continue
+                    room_mids = list(room.get("member_ids") or []) or [
+                        str(b.get("member_id") or "")
+                        for b in (room.get("bots") or []) if isinstance(b, dict)
+                    ]
+                    if str(mid) in room_mids:
+                        want(f"selfimg_room_{room_id}_{mid}", bot_id, "image_on", image_mode == 1)
+
+        # 账本里可能留着当前内存态已不存在的行（页面/运行时仍可能读到），
+        # 所以已有行一律按概率对齐；傀儡的 selfimg_* 没有语音，voice_on 恒关。
+        for key, row in existing.items():
+            scope_id = str(row.get("scope_id") or key.split("::", 1)[0])
+            bot_id = str(row.get("bot_id") or key.split("::", 1)[1])
+            if image_mode is not None:
+                want(scope_id, bot_id, "image_on", image_mode == 1)
+            if voice_mode is not None and not scope_id.startswith("selfimg_"):
+                want(scope_id, bot_id, "voice_on", voice_mode == 1)
+
+        for key, (scope_id, bot_id, row) in desired.items():
+            if str(scope_id).startswith("selfimg_"):
+                row["voice_on"] = False
+
+        for key, (scope_id, bot_id, row) in desired.items():
+            old = existing.get(key) or {}
+            if bool(old.get("image_on")) == bool(row.get("image_on")) and \
+                    bool(old.get("voice_on")) == bool(row.get("voice_on")):
+                continue
+            try:
+                await ledger.run(
+                    ledger.set_stream_pref, scope_id, bot_id,
+                    bool(row.get("image_on")), bool(row.get("voice_on")),
+                )
+                out["updated"] += 1
+            except Exception as exc:  # noqa: BLE001
+                out["errors"].append(f"{scope_id}: {exc!r}")
+        out["ok"] = not out["errors"]
+        return out
 
     async def shell_media_notice(self) -> Dict[str, Any]:
         """最近一次「生图失败」的提示（**聊天窗口顶部通知栏**用）。
@@ -4703,10 +4833,38 @@ class ChatroomService:
         """设置「这条聊天流里、这个 Bot」的生图 / 生语音开关。
 
         ⚠️ 开关**纯手动**：没有任何自动逻辑（不按剧情、不按人设决定）。
+        ⚠️ 全局概率为 0 / 1 时对应开关被锁死，后端也拒绝改写（防绕过页面）。
         """
         ledger = self._ledger()
         if ledger is None:
             return {"ok": False, "error": "账本未就绪"}
+        plugin = getattr(self, "_plugin", None)
+        from . import media_probability as mp
+
+        def prob(key: str, default: float) -> float:
+            return (plugin._chatroom_media_probability(key, default)
+                    if plugin is not None else default)
+
+        modes = (
+            ("image_on", "生图片概率", mp.media_mode(prob("image_probability", 0.1), 0.1), bool(image_on)),
+            ("voice_on", "生语音概率", mp.media_mode(prob("voice_probability", 0.2), 0.2), bool(voice_on)),
+        )
+        if any(mode != "custom" for _, _, mode, _ in modes):
+            try:
+                old = await ledger.run(
+                    ledger.get_stream_pref, str(scope_id or ""), str(bot_id or "")
+                ) or {}
+            except Exception:  # noqa: BLE001
+                old = {}
+            for field, label, mode, wanted in modes:
+                if mode == "custom" or wanted == bool(old.get(field)):
+                    continue
+                action = "开启" if wanted else "关闭"
+                verb = "禁用" if mode == "off" else "启用"
+                return {
+                    "ok": False,
+                    "error": f"已在设置-通用-聊天室参数-{label}{verb}，不能手动{action}",
+                }
         try:
             await ledger.run(
                 ledger.set_stream_pref,

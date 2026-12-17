@@ -2504,6 +2504,8 @@
   #members-bot .icon-btn[data-mute-btn]:hover { color: #e8b84b; }
   /* 2026-12-08：群员 Bot 行的图片/语音 hover 也用黄字（跟禁言一致），不再是绿色 */
   #members-bot .icon-btn.media-pref-btn:hover { color: #e8b84b !important; }
+  /* 全局概率 0/1 锁死的行内按钮：看着就能看出不可点，但保留 title 悬浮说明 */
+  .icon-btn.media-pref-btn.is-locked { opacity: .55; cursor: not-allowed; }
   /* 私聊对象：原生特意给未选中行设了 transparent，这里覆盖成和其他窗口一样的微亮 */
   #private-peers > li:not(.is-current):hover { background: var(--soft) !important; }
 
@@ -3746,7 +3748,9 @@
     privateElapsedTimer: null,
     privateElapsedNode: null,
     // 媒体开关（生图 / 生语音）：按「聊天流 × Bot」存
-    mediaPrefs: {}
+    mediaPrefs: {},
+    // 全局概率三档：off=全关锁定 / on=全开锁定 / custom=按行内开关
+    mediaModes: {}
   };
   var roomClockStatusCache = {};
 
@@ -5568,6 +5572,18 @@
     if (kind === "voice") return "voice_on";
     return kind;
   }
+  // 全局概率 0/1 锁死按钮；中间值才交给各 Bot 行内开关按 100%/0% 决定。
+  function mediaProbabilityMode(raw, fallback) {
+    var p = Number(raw);
+    if (!isFinite(p)) { p = Number(fallback) || 0; }
+    p = Math.max(0, Math.min(1, p));
+    if (p <= 0) { return "off"; }
+    if (p >= 1) { return "on"; }
+    return "custom";
+  }
+  function mediaMode(kind) {
+    return (state.mediaModes || {})[kind] || "custom";
+  }
   // 2026-12-15 傀儡 Bot 图片开关作用域（需求文档 3.1 / 3.6 / 6.4 / 6.5）：
   //   · 私聊：按「这只傀儡 Bot × 当前对话的正常 Bot」有向配对隔离 —— 对尔尔开的图，
   //     切到爸爸时按钮必须显示关（绝不把对 A 的值串给 B）；
@@ -5593,6 +5609,10 @@
     try {
       var data = await enqueueQuery("media_prefs");
       if (data && data.prefs) {
+        state.mediaModes = {
+          image: mediaProbabilityMode(data.image_probability, 0.1),
+          voice: mediaProbabilityMode(data.voice_probability, 0.2)
+        };
         applyMediaPrefs(data.prefs);
         renderMembers();
         renderPrivatePeers();
@@ -5602,6 +5622,7 @@
     } catch (error) { /* 读不到就保持现状（开关不会误显示成已开） */ }
   }
   async function setMediaPref(scopeId, botId, kind) {
+    if (mediaMode(kind) !== "custom") { return; }
     var rec = mediaPref(scopeId, botId);
     var next = { image_on: !!rec.image_on, voice_on: !!rec.voice_on };
     next[mediaPrefField(kind)] = !next[mediaPrefField(kind)];
@@ -5635,9 +5656,20 @@
     btn.type = "button";
     btn.className = "icon-btn media-pref-btn" + (on ? " is-muted-on" : "");
     btn.textContent = label;
-    // 2026-12-16 用户拍板：行内按钮 = 「下一次回复的建议」，不是对正在回复的这一轮下命令。
-    var prefTip = kind === "image" ? "下一次回复建议带图片（若正在回复，则下一条消息起生效）"
-      : (kind === "voice" ? "下一次回复建议带语音（若正在回复，则下一条消息起生效）" : (label + "：未开启"));
+    var mode = mediaMode(kind);
+    if (mode !== "custom") {
+      var settingName = kind === "image" ? "生图片概率" : (kind === "voice" ? "生语音概率" : label);
+      btn.classList.add("is-locked");
+      btn.setAttribute("aria-disabled", "true");
+      btn.title = "已在设置-通用-聊天室参数-" + settingName
+        + (mode === "off" ? "禁用" : "启用（固定开启）");
+      btn.onclick = function (event) { event.stopPropagation(); };
+      return btn;
+    }
+    // 中间档：开 = 本 Bot 必定生成；关 = 回到全局概率抽样；都是「下一次回复」起生效。
+    var noun = kind === "image" ? "图片" : (kind === "voice" ? "语音" : label);
+    var prefTip = "下一次回复起，本 Bot " + (on ? "每条回复都带" : "按配置概率随机带")
+      + noun + "（正在回复则下一幕生效）";
     // ★ 私聊开关按「对方 Bot × 我的角色」分 ⇒ 提示里带上这一对，免得看串
     btn.title = pairLabel ? (pairLabel + "：" + prefTip) : prefTip;
     btn.onclick = function (event) {
@@ -14264,6 +14296,10 @@
     chatroom: [
       { key: "emoji_probability", label: "发表情包概率", type: "float", default: 0.25,
         min: 0, max: 1, step: 0.05, hint: "每条回复附带表情包的概率。" },
+      { key: "voice_probability", label: "生语音概率", type: "float", default: 0.2,
+        min: 0, max: 1, step: 0.05, hint: "0=全局关闭，1=全局开启，中间值=按钮开必生成、关则按此概率。" },
+      { key: "image_probability", label: "生图片概率", type: "float", default: 0.1,
+        min: 0, max: 1, step: 0.05, hint: "0=全局关闭，1=全局开启，中间值=按钮开必生成、关则按此概率。" },
       { key: "media_gate_image_limit", label: "生图并发数", type: "int", default: 1,
         min: 1, max: 8, hint: "同时进行的生图任务数。" },
       { key: "media_gate_image_wait_seconds", label: "生图排队超时（秒）", type: "int", default: 150,
@@ -14468,6 +14504,7 @@
     }).then(function (res) {
       if (!res || !res.ok) { throw new Error((res && res.error) || "保存失败"); }
       setGeneralConfigStatus("已保存，并同步到本机所有安装聊天室插件的 Bot");
+      loadMediaPrefs();
       return loadGeneralConfig(false);
     }).catch(function (err) {
       setGeneralConfigStatus("保存失败：" + (err && err.message ? err.message : err), true);

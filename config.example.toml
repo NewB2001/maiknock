@@ -20,6 +20,8 @@ remove_bracket_content = false        # ⚠️ 开=清掉（）动作描写，�
 # 2026-12-15：聊天室已是插件本体、恒开恒 real，原「私人聊天室」模块/总开关/mock 概念删除。
 [chatroom]
 emoji_probability = 0.25              # 表情包概率（0~1）：压住模型照抄图注导致的每张都带图
+voice_probability = 0.2               # 每条回复附带语音的概率（0~1）
+image_probability = 0.1               # 每条回复附带图片的概率（0~1）
 media_gate_image_limit = 1            # 生图并发槽数（多 Bot 共用一个账号时排队，避开 421/1520）
 media_gate_image_wait_seconds = 150   # 生图排队最长等待秒数，超时发失败提示
 media_gate_voice_limit = 10           # 语音合成并发槽数（默认 10：腾讯云最低默认并发；硅基流动按 RPM/TPM）
