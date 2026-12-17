@@ -125,7 +125,8 @@ class ChatroomApiMixin:
                     warnings.append("相通组同步失败：%s" % (exc,))
                 if warnings:
                     result = dict(result)
-                    result["warnings"] = warnings
+                    # 保留业务方法自己带回的警告（如画像改名同步失败），别覆盖掉。
+                    result["warnings"] = list(result.get("warnings") or []) + warnings
             return result
         finally:
             self._chatroom_api_busy = max(0, getattr(self, "_chatroom_api_busy", 1) - 1)

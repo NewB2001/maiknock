@@ -4104,8 +4104,23 @@ class ChatroomService:
         room = self._room_by_id(room_id)
         if room is None:
             return {"ok": False, "error": f"房间不存在：{room_id}"}
+        old_name = str(room.get("name") or "")
         room["name"] = clean
-        return {"ok": True, "rooms": self._rooms, "renamed": room}
+        result = {"ok": True, "rooms": self._rooms, "renamed": room}
+        if clean != old_name:
+            # ★ 房间旁白 = 宿主里的固定画像账号（g1_narrator_room_<id>），
+            #   房间改名后不同步 ⇒ Bot 仍按旧房间名认旁白。
+            try:
+                report = await self.reconcile_host_personas()
+                if report.get("renamed"):
+                    result["warnings"] = ["宿主画像名已同步：" + "；".join(report["renamed"])]
+                if not report.get("ok"):
+                    result.setdefault("warnings", []).append(
+                        "宿主画像名同步失败：" + str(report.get("errors") or report.get("error"))
+                    )
+            except Exception as exc:  # noqa: BLE001
+                result.setdefault("warnings", []).append(f"宿主画像名同步失败：{exc}")
+        return result
 
     async def shell_add_member(self, room_id: str, member_id: str) -> Dict[str, Any]:
         """把候选池里选中的角色加进房间。
@@ -6224,36 +6239,75 @@ class ChatroomService:
             "群聊不能重放。「麦麦找你」只在私聊触发，群聊没有可复用的触发源。"
         )
 
-    async def reconcile_role_personas(self) -> Dict[str, Any]:
-        """把「我的角色」当前的名字同步到宿主画像（2026-12-17）。
+    def host_persona_entries(self) -> List[Dict[str, Any]]:
+        """当前展示名 → 宿主画像账号的全量清单（角色 / 房间旁白 / Bot）。
 
-        宿主 ``person_info`` 按「平台 + 账号」建档、首次登记后不改名字 ⇒
-        角色改名后 Bot 仍按旧名认人（实机：杂鱼哥布林被叫成爸爸）。
-        账号不变、只改名字，不需要重建聊天流或相通组。
+        三项都按「固定账号 + 当前展示名」给，账号绝不变、只让名字跟着走：
+        - 我方角色：账本里的 ``user.*``；
+        - 房间旁白：每个房间一个 ``g1_narrator_room_<room_id>``，名字随房间名；
+        - Bot 成员（含 peer）：名字以**该 Bot 自己的当前配置**为准 ——
+          宿主侧改了 nickname，这里下次轮询就能感应到，不会刻舟求剑。
         """
-        workspace = self._workspace()
-        bot_id = str(getattr(self._plugin, "_chatroom_bot_id", "") or "")
-        if workspace is None or not bot_id:
-            return {"ok": False, "error": "缺工作区或 bot_id"}
-        roles: List[Dict[str, Any]] = []
+        entries: Dict[Tuple[str, str], Dict[str, Any]] = {}
+
+        def add(account: Any, name: Any, platform: Any = DEFAULT_PLATFORM) -> None:
+            acct = str(account or "").strip()
+            label = str(name or "").strip()
+            plat = str(platform or DEFAULT_PLATFORM)
+            if acct and label:
+                entries[(plat, acct)] = {
+                    "platform": plat, "account": acct, "display_name": label,
+                }
+
         for member_id in list(getattr(self, "_my_role_order", []) or []):
             member = self._member_map().get(str(member_id))
             if not member or member.get("kind") != "user_role":
                 continue
+            if str(member.get("account") or "").startswith("user."):
+                add(member["account"], member.get("display_name"), member.get("platform"))
+
+        for room in list(self._rooms or []):
+            room_id = str(room.get("room_id") or "")
+            if room_id:
+                add(
+                    narrator.narrator_account_for_room(room_id),
+                    narrator.narrator_display_for_room(room.get("name") or ""),
+                    DEFAULT_PLATFORM,
+                )
+
+        for member in list(self._member_pool()):
+            if str(member.get("kind") or "") != "bot":
+                continue
             account = str(member.get("account") or "").strip()
-            name = str(member.get("display_name") or "").strip()
-            if account.startswith("user.") and name:
-                roles.append({
-                    "account": account,
-                    "platform": str(member.get("platform") or DEFAULT_PLATFORM),
-                    "display_name": name,
-                })
-        if not roles:
+            if not (account.startswith("bot.") or account.startswith("peer.")):
+                continue
+            name = str(member.get("display_name") or "")
+            bot_id = str(member.get("bot_id") or "")
+            if bot_id:
+                profile = self._load_bot_profile(bot_id)
+                if profile and profile.get("display_name"):
+                    name = str(profile["display_name"])
+            add(account, name, member.get("platform"))
+
+        return [entries[key] for key in sorted(entries)]
+
+    async def reconcile_host_personas(self) -> Dict[str, Any]:
+        """把上面的全量清单对齐到宿主画像（改名后 Bot 不再按旧名认人）。"""
+        workspace = self._workspace()
+        bot_id = str(getattr(self._plugin, "_chatroom_bot_id", "") or "")
+        if workspace is None or not bot_id:
+            return {"ok": False, "error": "缺工作区或 bot_id"}
+        entries = self.host_persona_entries()
+        if not entries:
             return {"ok": True, "action": "none"}
         import asyncio
         from .host_persona import PersonaManager
         manager = PersonaManager(workspace, bot_id)
-        return await asyncio.to_thread(manager.sync_roles, roles)
+        return await asyncio.to_thread(manager.sync_entries, entries)
+
+    async def reconcile_role_personas(self) -> Dict[str, Any]:
+        """兼容旧调用：只对账本里的自建角色做画像改名对账。"""
+        return await self.reconcile_host_personas()
 
     async def shell_update_member(
         self,
@@ -6323,7 +6377,7 @@ class ChatroomService:
             # ★ 2026-12-17：宿主按账号建档后不改名，不同步就会「叫错人」。
             #   失败只当警告带回页面，不推翻这次已经成功的改名。
             try:
-                report = await self.reconcile_role_personas()
+                report = await self.reconcile_host_personas()
                 if report.get("renamed"):
                     result["warnings"] = ["宿主画像名已同步：" + "；".join(report["renamed"])]
                 if not report.get("ok"):

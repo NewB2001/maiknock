@@ -166,14 +166,15 @@ class PersonaManager:
             page += 1
         return persons
 
-    def sync_roles(self, roles: List[Dict[str, Any]]) -> Dict[str, Any]:
-        """把 ``roles``（account/platform/display_name）的画像名对齐到账本。
+    def sync_entries(self, entries: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """把 ``entries``（account/platform/display_name）的画像名对齐到当前展示名。
 
-        只改名字不同的，已经一致的零写入；失败只汇报，不影响调用方主流程。
+        调用方决定范围（角色 / 房间旁白 / Bot），这里只按账号找人、只改名字；
+        已经一致的零写入，失败只汇报，不影响调用方主流程。
         """
         wanted = [
-            r for r in roles
-            if str(r.get("account") or "").startswith("user.")
+            r for r in entries
+            if str(r.get("account") or "").strip()
             and str(r.get("display_name") or "").strip()
         ]
         if not wanted:
@@ -201,8 +202,14 @@ class PersonaManager:
             )
             if status == 200:
                 renamed.append(f"{account} → {name}")
-                _log.info("[聊天室][画像] 角色改名已同步：%s → %s", account, name)
+                _log.info("[聊天室][画像] 展示名已同步：%s → %s", account, name)
             else:
                 errors.append(f"{account}: HTTP {status}: {body[:200]}")
         return {"ok": not errors, "action": "updated" if renamed else "none",
                 "renamed": renamed, "errors": errors}
+
+    def sync_roles(self, roles: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """兼容旧调用：只同步聊天室自建角色（``user.`` 账号）。"""
+        return self.sync_entries([
+            r for r in roles if str(r.get("account") or "").startswith("user.")
+        ])

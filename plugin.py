@@ -1121,7 +1121,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                     # ★ 2026-12-17：启动时把角色当前名字对齐宿主画像 ——
                     #    宿主按账号建档后不改名，历史遗留的旧名会让 Bot 叫错人。
                     try:
-                        persona_report = await svc.reconcile_role_personas()
+                        persona_report = await svc.reconcile_host_personas()
                         if persona_report.get("renamed"):
                             logger.info(
                                 "[MaiKnock][聊天室][画像] 已同步角色改名：%s",
@@ -1168,7 +1168,18 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                  str((a or {}).get("group_id") or ""))
                 for _label, a in targets
             ))
-            return accounts
+            # ★ 2026-12-17：画像显示名也进签名 ——
+            #   角色改名 / 房间改名 / 宿主侧把 Bot 改名，都要唤醒画像对账，
+            #   不能只在插件自己的改名接口里同步（那会刻舟求剑）。
+            try:
+                names = tuple(sorted(
+                    (str(e.get("account") or ""), str(e.get("display_name") or ""))
+                    for e in svc.host_persona_entries()
+                ))
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("[聊天室][画像] 读展示名签名失败：%r", exc)
+                names = ()
+            return accounts, names
         except Exception as exc:  # noqa: BLE001
             logger.debug("[聊天室][相通组] 读成员签名失败：%r", exc)
             return None
@@ -1213,6 +1224,19 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 if report.get("ok"):
                     self._chatroom_sg_sig = sg_sig
                     logger.debug("[聊天室][相通组] 账本成员变化已同步：%s", report.get("action"))
+                # ★ 画像对账独立于相通组：宿主侧改了 Bot 名 / 房间名后签名一变，
+                #   哪怕组同步失败也要把名字对齐，避免按旧名片认人。
+                try:
+                    persona_report = await svc.reconcile_host_personas()
+                    if persona_report.get("renamed"):
+                        logger.info(
+                            "[MaiKnock][聊天室][画像] 已同步改名：%s",
+                            "；".join(persona_report["renamed"]),
+                        )
+                except asyncio.CancelledError:
+                    return
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("[MaiKnock][聊天室][画像] 对账失败：%r", exc)
             except asyncio.CancelledError:
                 return
             except Exception as exc:  # noqa: BLE001
