@@ -1114,6 +1114,20 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                             )
                     except Exception as exc:  # noqa: BLE001
                         logger.warning("[MaiKnock][聊天室][僵尸流清理] 每日清理失败：%r", exc)
+                    # ★ 2026-12-17：首次启动体检一次垃圾人物画像（只清无主空壳，
+                    #   有记忆的画像/麦麦自己的 self 画像一律保留）。
+                    try:
+                        sweep_report = await svc.maybe_sweep_orphan_personas()
+                        if sweep_report.get("purged"):
+                            logger.info(
+                                "[MaiKnock][聊天室][画像体检] 已清 %d 个无主画像"
+                                "（其中已删 Bot 带记忆 %d 个）：%s",
+                                len(sweep_report["purged"]),
+                                len(sweep_report.get("purged_with_memory") or []),
+                                ",".join(str(x)[:12] for x in sweep_report["purged"][:5]),
+                            )
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning("[MaiKnock][聊天室][画像体检] 失败：%r", exc)
                     # 流齐后同步相通组（总闸在 sync_sharing_group 内读）。
                     # retry=3：Bot 的 WebUI 通道比插件晚就绪（实测 1.5 秒），
                     # 503 时等 2/4/8 秒重试，不直连写库（会被宿主快照覆盖）。
@@ -7115,20 +7129,46 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         except Exception as exc:  # noqa: BLE001
             logger.warning("[MaiKnock][媒体开关] 写生图失败提示出错：%r", exc)
 
-    async def _chatroom_send_media_failure(self, session_id: str, kind: str) -> None:
-        """2026-12-14 文档4.5：生成失败 ⇒ 在聊天流里发 1 条文字气泡提示异常终止。
+    async def _chatroom_send_media_failure(
+        self, session_id: str, kind: str, reason: str = ""
+    ) -> None:
+        """图片/语音没生成 ⇒ 在聊天流里发一条**说清原因**的友好提示。
 
-        只发文字、不带媒体；文案一眼可辨是失败。发送失败不致命（记日志即可），
-        绝不再静默——静默会让用户以为 Bot 没说话。
+        ★ 2026-12-17（用户拍板）：不能只说「生成失败」就静默消失 ——
+        要像私聊超时那样，告诉用户「发生了什么 + 文字还在 + 下一步能做什么」。
+        失败文案仍由页面 ``isMediaFailureMessage`` 识别，用来结束「等图片」轮询。
+
+        ★ ``reason`` 是下游失败原文。以前 ``_chatroom_push_media_notice``
+        定义了却从没被调用 ⇒ 顶部通知栏永远拿不到原因；现在图片失败
+        同时写共享账本，``queued`` 等非失败路径照旧不写。
         """
         if not session_id:
             return
-        label = "图片" if str(kind or "").startswith("图") else "语音"
-        text = f"⚠️ 本次{label}生成失败，已终止本次回复。"
+        is_image = str(kind or "").startswith("图")
+        label = "图片" if is_image else "语音"
+        raw = str(reason or "").strip()
+        mod = getattr(mk_chatroom, "medianotice", None) if mk_chatroom is not None else None
+        if is_image and mod is not None and hasattr(mod, "describe_image_failure_bubble"):
+            why = str(mod.describe_image_failure_bubble(raw) or "").strip()
+        else:
+            why = raw[:80]
+        why = why or "下游没有给出原因"
+        if is_image and mod is not None and getattr(mod, "is_audit_failure", lambda *_: False)(raw):
+            # 用户拍板：审核失败就一句话，别在气泡里堆解释（完整原因仍进顶部通知栏）。
+            text = why
+        elif is_image:
+            text = (
+                f"⚠️ {label}这次没出来：{why}。"
+                "文字回复已照常发出，改完再发一句就能重试。"
+            )
+        else:
+            text = f"⚠️ {label}这次没出来：{why}。文字回复已照常发出，稍后再试即可。"
         try:
             await self.ctx.send.text(text, session_id)
         except Exception as exc:  # noqa: BLE001
             logger.warning("[MaiKnock][媒体开关] 发失败提示气泡出错：%r", exc)
+        if is_image and raw:
+            await self._chatroom_push_media_notice(raw, session_id=session_id)
 
     async def _chatroom_clear_media_notice(self) -> None:
         """生图成功 ⇒ 把上一条失败提示清掉（页面别再挂陈旧的红字）。"""
@@ -7333,10 +7373,14 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                         "[MaiKnock][媒体开关] 生图排队超时（等了 %.0fs 仍未轮到，session=%s）",
                         g_wait, session_id[:12],
                     )
-                    await self._chatroom_send_media_failure(session_id, "图片")
+                    await self._chatroom_send_media_failure(
+                        session_id, "图片", f"生图排队超时（等了 {g_wait:.0f}s 仍未轮到）"
+                    )
                     return
                 if not await self._chatroom_media_lease_guard(gate_ok, "生图"):
-                    await self._chatroom_send_media_failure(session_id, "图片")
+                    await self._chatroom_send_media_failure(
+                        session_id, "图片", "生图闸门租约失效，已放弃生成"
+                    )
                     return
                 result, call_exc = await _call_image_cap()
         else:
@@ -7344,7 +7388,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         if call_exc is not None:
             logger.warning("[MaiKnock][媒体开关] 调生图接口失败：%r", call_exc)
             # 2026-12-14 文档4.5：生成失败 ⇒ 发 1 条文字气泡提示异常终止（不静默）。
-            await self._chatroom_send_media_failure(session_id, "图片")
+            await self._chatroom_send_media_failure(session_id, "图片", repr(call_exc))
             return
         payload = _unwrap_api_result(result)
         if not isinstance(payload, dict) or not payload.get("success"):
@@ -7363,12 +7407,14 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             logger.warning(
                 "[MaiKnock][媒体开关] 生图失败：%s", str(payload)[:200]
             )
-            await self._chatroom_send_media_failure(session_id, "图片")
+            await self._chatroom_send_media_failure(session_id, "图片", err_text)
             return
         image_base64 = str(payload.get("image_base64") or "")
         if not image_base64:
             # 2026-12-14 文档4.5：没返回图片也算失败 ⇒ 发文字气泡提示。
-            await self._chatroom_send_media_failure(session_id, "图片")
+            await self._chatroom_send_media_failure(
+                session_id, "图片", "下游生图插件没有返回图片"
+            )
             return
         # ⚠️ 2026-12-09 源头预防（不是事后补救）：
         #    宿主全仓只有三处会识图 —— ①入站消息 ②**同步进 Maisaka 历史的已发送消息**
@@ -7431,7 +7477,9 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 last_exc, exc2,
             )
             # 2026-12-14 文档4.5：发送失败也发 1 条文字气泡提示。
-            await self._chatroom_send_media_failure(session_id, "图片")
+            await self._chatroom_send_media_failure(
+                session_id, "图片", f"发图失败：{last_exc!r} / {exc2!r}"
+            )
 
     @HookHandler(
         "maisaka.replyer.after_response",

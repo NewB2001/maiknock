@@ -1903,6 +1903,126 @@ class ChatroomService:
         out["ran"] = True
         return out
 
+    def deleted_bot_ids(self) -> List[str]:
+        """宿主侧已真正删掉的 Bot（与僵尸流清理同一套双确认口径）。
+
+        名单读不到 / 账本读不到 ⇒ 返回空集，宁可漏清不可误删。
+        """
+        workspace = self._workspace()
+        ledger_path = self._ledger()
+        my_bid = str(getattr(self._plugin, "_chatroom_bot_id", "") or "")
+        if workspace is None or ledger_path is None or not my_bid:
+            return []
+        try:
+            live_ids = {
+                str(b.get("bot_id") or "")
+                for b in read_bots(workspace)
+                if str(b.get("bot_id") or "")
+            }
+        except Exception:  # noqa: BLE001
+            return []
+        if not live_ids:
+            return []
+        candidates: Set[str] = set()
+        try:
+            conn = sqlite3.connect(cleanup_mod._ro_uri(Path(ledger_path)), uri=True, timeout=5.0)
+            try:
+                rows = conn.execute(
+                    "SELECT bot_id FROM member WHERE kind='bot'"
+                ).fetchall()
+            finally:
+                conn.close()
+            candidates.update(str(r[0] or "") for r in rows if str(r[0] or ""))
+        except Exception:  # noqa: BLE001
+            return []
+        # 账本可能已经把已删 Bot 清掉了，但画像还在 ⇒ 再从两张宿主库里补候选。
+        for db_path in (
+            Path(workspace) / "data" / "a-memorix" / "metadata" / "metadata.db",
+            Path(workspace) / "data" / "MaiBot.db",
+        ):
+            if not db_path.is_file():
+                continue
+            try:
+                conn = sqlite3.connect(cleanup_mod._ro_uri(db_path), uri=True, timeout=5.0)
+                try:
+                    cols = {r[1] for r in conn.execute("PRAGMA table_info(person_identities)")}
+                    table = "person_identities" if "user_id" in cols else "person_info"
+                    for (uid,) in conn.execute(f"SELECT DISTINCT user_id FROM {table}"):
+                        text = str(uid or "")
+                        for prefix in ("bot.", "peer."):
+                            if text.startswith(prefix) and text[len(prefix):]:
+                                candidates.add(text[len(prefix):])
+                finally:
+                    conn.close()
+            except Exception:  # noqa: BLE001
+                continue
+
+        out: Set[str] = set()
+        for bid in sorted(candidates):
+            if bid == my_bid or bid in live_ids:
+                continue
+            try:
+                if bot_working_dir(workspace, f"bots/{bid}").is_dir():
+                    continue  # 目录还在，按停用/故障处理
+            except Exception:  # noqa: BLE001
+                continue
+            out.add(bid)
+        return sorted(out)
+
+    async def maybe_sweep_orphan_personas(self) -> Dict[str, Any]:
+        """首次启动体检一次垃圾人物画像（版本化 meta，只跑一次）。
+
+        只清「无主空壳」（见 :mod:`persona_orphans`）：有事实、有快照的画像
+        一律保留，麦麦自己的 internal/self 画像更是绝对不碰。
+        """
+        out: Dict[str, Any] = {"ok": True, "ran": False, "reason": ""}
+        ledger = self._ledger()
+        workspace = self._workspace()
+        if ledger is None or workspace is None:
+            out.update(ok=False, reason="账本或工作区未就绪")
+            return out
+        key = "mk_orphan_persona_sweep_v2"
+        try:
+            stamp = str(await ledger.run(ledger.get_meta, key) or "")
+        except Exception as exc:  # noqa: BLE001
+            out.update(ok=False, reason=f"读扫描标记失败：{exc}")
+            return out
+        if stamp:
+            out["reason"] = "已体检过（" + stamp + "）"
+            return out
+        memory_db = Path(workspace) / "data" / "a-memorix" / "metadata" / "metadata.db"
+        main_db = Path(workspace) / "data" / "MaiBot.db"
+        import asyncio
+        from . import persona_orphans
+        try:
+            deleted = set(self.deleted_bot_ids())
+            keep_ids = set()
+            for e in self.host_persona_entries():
+                account = str(e.get("account") or "")
+                if not account:
+                    continue
+                # 已删 Bot 虽然还留在账本名单里，但绝不能当「在用账号」保护起来。
+                suffix = account.split(".", 1)[-1]
+                if account.startswith(("bot.", "peer.")) and suffix in deleted:
+                    continue
+                keep_ids.add(account)
+            report = await asyncio.to_thread(
+                persona_orphans.sweep, memory_db, main_db,
+                keep_ids=keep_ids, deleted_bot_ids=deleted,
+            )
+        except Exception as exc:  # noqa: BLE001
+            out.update(ok=False, reason=f"扫描异常：{exc!r}")
+            return out
+        out.update(report)
+        out["ran"] = True
+        if report.get("ok"):
+            try:
+                await ledger.run(ledger.set_meta, key, persona_orphans.sweep_stamp())
+            except Exception as exc:  # noqa: BLE001
+                out["ok"] = False
+                out["reason"] = f"写扫描标记失败：{exc}"
+        return out
+
     async def purge_deleted_bot_streams(self) -> Dict[str, Any]:
         """动态清理：宿主侧已删除的 Bot，清掉本 Bot 侧与它的私聊流 + 账本孤儿数据。
 
@@ -6249,6 +6369,19 @@ class ChatroomService:
           宿主侧改了 nickname，这里下次轮询就能感应到，不会刻舟求剑。
         """
         entries: Dict[Tuple[str, str], Dict[str, Any]] = {}
+        # Bot 名以它自己**当前**的 bot_config.toml 为准（宿主侧改名也能感应）。
+        # 这里必须走同步读：本方法在签名计算 / 启动体检里被同步调用。
+        workspace = self._workspace()
+        bot_dirs: Dict[str, Any] = {}
+        if workspace is not None:
+            try:
+                bot_dirs = {
+                    str(item.get("bot_id") or ""): item.get("directory")
+                    for item in read_bots(workspace)
+                    if str(item.get("bot_id") or "")
+                }
+            except Exception:  # noqa: BLE001
+                bot_dirs = {}
 
         def add(account: Any, name: Any, platform: Any = DEFAULT_PLATFORM) -> None:
             acct = str(account or "").strip()
@@ -6283,10 +6416,14 @@ class ChatroomService:
                 continue
             name = str(member.get("display_name") or "")
             bot_id = str(member.get("bot_id") or "")
-            if bot_id:
-                profile = self._load_bot_profile(bot_id)
-                if profile and profile.get("display_name"):
-                    name = str(profile["display_name"])
+            directory = bot_dirs.get(bot_id)
+            if directory:
+                try:
+                    cfg = read_bot_config(workspace, directory) or {}
+                    if cfg.get("nickname"):
+                        name = str(cfg["nickname"])
+                except Exception:  # noqa: BLE001
+                    pass
             add(account, name, member.get("platform"))
 
         return [entries[key] for key in sorted(entries)]

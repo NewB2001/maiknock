@@ -1496,10 +1496,14 @@ class ReplyCollector:
                 # ★ 2026-12-16（群聊补图漏采）：图片开关的补图是**回复收口之后**
                 #   由插件再发一条（`_chatroom_send_image`，实测晚 36s）。群聊这边
                 #   文本/语音一收口就没有 pending/grace ⇒ poll 提前 return ⇒
-                #   那条图永远不进账本/时间线（私聊侧有独立在途恢复，故只有群聊踩）。
-                #   ⇒ 群流收下任何回复后再多盯 120s，靠 message_id 去重兜底，
+                #   那条图永远不进账本/时间线。
+                # ★ 2026-12-17（私聊同病）：私聊靠「在途投递」兜底的假设对**收口之后**
+                #   才到的补图/生图失败气泡不成立 —— 第 8 幕 10:30:48 回复收口，
+                #   10:31:17 审核失败提示才发出去，此时已无在途 ⇒ 回读门槛关闭，
+                #   失败气泡永远不进账本，用户只看到「图没了」。
+                # ⇒ 私聊/群流统一在收到回复后再多盯 120s，靠 message_id 去重兜底，
                 #   不会把老消息重写进账本；120s 覆盖常见生图延迟，超过仍可能漏。
-                if written and room_id and not str(room_id).startswith("private_"):
+                if written and room_id:
                     _until = time.time() + 120.0
                     _prev = self._voice_pending.get(session_id)
                     if not _prev or _until > float(_prev[1] or 0.0):

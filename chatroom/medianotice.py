@@ -30,6 +30,9 @@ META_KEY = "media_notice"
 #: 提示的最长有效期（秒）：过期就当没有 ⇒ 页面重载后不会翻出陈年旧错。
 TTL_SECONDS = 600.0
 
+#: 审核失败的用户可见短句（用户 2026-12-17 拍板：不要长篇解释）
+IMAGE_AUDIT_BUBBLE = "图片生成失败，下游审核判定画面违规！"
+
 #: 作用域：私聊线程 / 虚拟群房间
 SCOPE_PRIVATE = "private"
 SCOPE_ROOM = "room"
@@ -110,6 +113,16 @@ def _classify_failure(error: Any) -> str:
         return "timeout"
     if "提示词优化失败" in raw:
         return "optimizer"
+    # ★ 2026-12-17：绘卷/ComfyUI 的内容审核节点（RHAuditException: Porn 等）
+    #   拒绝画面 ⇒ 图确实生成不了，但必须说清楚是「审核」而不是「服务挂了」。
+    if (
+        "RHAUDITEXCEPTION" in upper
+        or "AUDITEXCEPTION" in upper
+        or ("AUDIT" in upper and any(k in upper for k in ("PORN", "NSFW", "VIOLATION")))
+        or "内容审核" in raw
+        or ("审核" in raw and any(k in raw for k in ("违规", "不通过", "拒绝")))
+    ):
+        return "audit"
     return "other"
 
 
@@ -141,6 +154,12 @@ def describe_image_failure(error: Any) -> str:
             "生图失败：下游生图插件的提示词优化没成功，它已取消本次生图"
             "（可在该插件日志里看具体原因）"
         )
+    if kind == "audit":
+        return (
+            "生图失败：下游内容审核节点拒绝了本幕画面（" + raw[:120] + "）。"
+            "插件不替你改提示词绕审核；可调整剧情/用词，"
+            "或在绘图插件里换工作流/审核节点"
+        )
     if _is_send_failure(raw):
         return raw[:200]
     return "生图失败：" + raw[:160]
@@ -163,6 +182,25 @@ def describe_image_failure_brief(error: Any) -> str:
         return "生图失败：辅助 LLM 超时，已取消本次生图（可调大 basic.llm_timeout_seconds）"
     if kind == "optimizer":
         return "生图失败：提示词优化没成功，已取消本次生图"
+    if kind == "audit":
+        return IMAGE_AUDIT_BUBBLE
     if _is_send_failure(raw):
         return raw[:60]
     return "生图失败：" + raw[:40]
+
+
+def is_audit_failure(error: Any) -> bool:
+    """下游内容审核拒绝画面（RHAuditException: Porn 等）。"""
+    return _classify_failure(error) == "audit"
+
+
+def describe_image_failure_bubble(error: Any) -> str:
+    """聊天流里那句失败提示的**原因段**（不带「生图失败：」前缀）。
+
+    审核失败按用户拍板用固定短句；其它失败沿用通知栏的精简文案。
+    """
+    if is_audit_failure(error):
+        return IMAGE_AUDIT_BUBBLE
+    brief = describe_image_failure_brief(error)
+    prefix = "生图失败："
+    return brief[len(prefix):] if brief.startswith(prefix) else brief
