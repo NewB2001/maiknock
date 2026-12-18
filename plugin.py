@@ -1121,6 +1121,9 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         #   voice/after_response 两个 Hook 对同一幕必须得到同一个判定，
         #   否则会出现「语音说要生成、图片说不生成」的自相矛盾。
         self._chatroom_media_prob_rolls: Dict[str, Dict[str, float]] = {}
+        # ★ 2026-12-18：每轮回复开始时冻结一次媒体按钮状态；after_response 不能重新读
+        #   用户在回复进行中刚改过的行内按钮，否则「下一次回复建议」会变成当前轮命令。
+        self._chatroom_media_reply_snapshots: Dict[str, Dict[str, Any]] = {}
         # ★ 2026-12-14「她画了就不补」：{session_id: {"scene": 幕 id, "at": 时间戳}}
         #   她这轮**自己**甩过一张「工具裸图」（正文恰好 `[图片]` + 真图片段，
         #   与 collector 的 is_tool_image 同口径）⇒ 记一笔；after_response 钩子
@@ -6201,6 +6204,61 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         return value
 
     @HookHandler(
+        "maisaka.replyer.before_request",
+        name="maiknock_media_reply_snapshot",
+        mode=HookMode.BLOCKING,
+        order=HookOrder.EARLY,
+        timeout_ms=3000,
+    )
+    async def _hook_media_reply_snapshot(self, **kwargs: Any) -> Dict[str, Any]:
+        """在回复启动时冻结行内媒体开关，后续 Hook 不得把新设置倒灌进当前回复。
+
+        图片/语音开关的定义是「下一次回复建议」。只在 after_response 读取开关会有竞态：
+        用户在本轮生成期间点击，后置 Hook 就可能把开关立刻消费到当前轮。这里在
+        before_request 记录本轮的 (scene, image_on, voice_on)，供语音与图片 Hook 复用。
+        """
+        session_id = str(kwargs.get("session_id") or "")
+        bot_id = str(getattr(self, "_chatroom_bot_id", "") or "")
+        if not session_id or not bot_id:
+            return {"action": "continue"}
+        scene = self._chatroom_scene_id(session_id)
+        key = f"{session_id}::{bot_id}"
+        pref = self._chatroom_media_pref(session_id, bot_id)
+        # Hook 覆盖整个宿主：插件外的宿主私聊/群聊没有媒体目标快照，必须放行且不留快照。
+        if not pref.get("scope_id"):
+            return {"action": "continue"}
+        snapshots = getattr(self, "_chatroom_media_reply_snapshots", None)
+        if not isinstance(snapshots, dict):
+            snapshots = {}
+        existing = snapshots.get(key)
+        # 同一幕内可能有模型重试/工具续跑；保留第一次请求快照，不读入回复期间的新设置。
+        if isinstance(existing, dict) and str(existing.get("scene") or "") == scene:
+            return {"action": "continue"}
+        snapshots[key] = {
+            "scene": scene,
+            "image_on": bool(pref.get("image_on")),
+            "voice_on": bool(pref.get("voice_on")),
+            "captured_at": time.time(),
+        }
+        if len(snapshots) > 128:
+            # 字典保留最近一批；避免长时间运行的私聊 session 快照无界累积。
+            snapshots = dict(list(snapshots.items())[-64:])
+        self._chatroom_media_reply_snapshots = snapshots
+        return {"action": "continue"}
+
+    def _chatroom_media_pref_for_reply(self, session_id: str, bot_id: str) -> Dict[str, Any]:
+        """取本轮启动时冻结的媒体偏好；旧宿主路径无快照时兼容读取当前缓存。"""
+        key = f"{session_id}::{bot_id}"
+        snapshot = (getattr(self, "_chatroom_media_reply_snapshots", None) or {}).get(key)
+        if isinstance(snapshot, dict):
+            pref = dict(snapshot)
+            pref["snapshot"] = True
+            return pref
+        pref = self._chatroom_media_pref(session_id, bot_id)
+        pref["snapshot"] = False
+        return pref
+
+    @HookHandler(
         "maisaka.replyer.before_model_request",
         name="maiknock_replier_timeline",
         mode=HookMode.BLOCKING,
@@ -6720,7 +6778,9 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         except Exception:  # noqa: BLE001
             return float(default)
 
-    def _chatroom_media_pref(self, session_id: str, bot_id: str) -> Dict[str, Any]:
+    def _chatroom_media_pref(
+        self, session_id: str, bot_id: str, scene_at_override: str = ""
+    ) -> Dict[str, Any]:
         """读「这条聊天流 × 这个 Bot」**本幕开始时**的媒体开关（只读缓存）。
 
         ⚠️ Hook 里不能读账本（同步 SQLite 会阻塞整个插件）⇒ 靠后台回读循环
@@ -6739,8 +6799,17 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             return {}
         pref = dict(item)
         updated_at = str(pref.get("updated_at") or "")
-        scene_at = str(pref.get("scene_at") or "")
-        if updated_at and scene_at and updated_at[:19] > scene_at[:19]:
+        scene_at = str(scene_at_override or pref.get("scene_at") or "")
+        changed_after_scene = False
+        if updated_at and scene_at:
+            try:
+                updated_dt = time.strptime(updated_at[:19], "%Y-%m-%d %H:%M:%S")
+                scene_dt = time.strptime(scene_at[:19], "%Y-%m-%d %H:%M:%S")
+                changed_after_scene = updated_dt > scene_dt
+            except (TypeError, ValueError):
+                # 时间戳格式未知时按“尚未判定延后”处理，兼容旧缓存。
+                changed_after_scene = False
+        if changed_after_scene:
             logger.info(
                 "[MaiKnock][媒体开关] 开关晚于本幕开始 ⇒ 留到下一次回复（session=%s 幕起=%s 开关改=%s）",
                 session_id[:12], scene_at, updated_at,
@@ -7079,7 +7148,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         session_id = str(kwargs.get("session_id") or "")
         response = str(kwargs.get("response") or "")
         bot_id = str(getattr(self, "_chatroom_bot_id", "") or "")
-        pref = self._chatroom_media_pref(session_id, bot_id)
+        pref = self._chatroom_media_pref_for_reply(session_id, bot_id)
         if not session_id or not response.strip():
             return {"action": "continue"}
         if not pref.get("voice_on"):
@@ -7389,7 +7458,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         if not session_id or not response.strip():
             return {"action": "continue"}
         bot_id = str(getattr(self, "_chatroom_bot_id", "") or "")
-        pref = self._chatroom_media_pref(session_id, bot_id)
+        pref = self._chatroom_media_pref_for_reply(session_id, bot_id)
         # ★ 2026-12-14 诊断（排障用，别删）：这条 hook 出现过「开关开着、一张图没有、
         #   日志一片空白」⇒ 三个静默 return 分支无法区分。每次调用留一行，
         #   把「缓存是否命中 / 开关值 / 正文长度」一起记下来，一眼能看出断在哪。
@@ -7641,6 +7710,46 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 )
             delay = 60.0 if misses <= 10 else 300.0
 
+    async def _chatroom_image_scene_guard(
+        self, session_id: str, scene: str, checkpoint: str
+    ) -> bool:
+        """仅在下一幕开始前允许补发当前幕生图。
+
+        生图任务脱离回复后台执行，可能在下一幕台词已经发出后才完成。此时再补图，
+        用户会看到已结束的上一幕突然冒图。调下游前和发送前各检查一次共享账本
+        最新幕，按图片任务携带的稳定 segment_id 阻止迟到图片跨幕插入。
+        开关只在 after_response 起任务时按本幕快照判定；后续用户改开关不取消本幕任务。
+        """
+        session_id = str(session_id or "")
+        scene = str(scene or "")
+        if not session_id or not scene:
+            return True  # 兼容旧调用没有幕 id 的情况
+        ledger = getattr(self, "_chatroom_ledger", None)
+        if ledger is None:
+            return True  # 尚未建立账本时保持旧行为
+        try:
+            segment = await ledger.run(ledger.get_segment, scene)
+            if not isinstance(segment, dict):
+                return True
+            room_id = str(segment.get("room_id") or "")
+            if not room_id:
+                return True
+            latest = await ledger.run(ledger.latest_segments) or {}
+            current = str((latest.get(room_id) or {}).get("segment_id") or "")
+            if current and current != scene:
+                logger.info(
+                    "[MaiKnock][媒体开关] 下一幕已开始，丢弃迟到图片（%s，session=%s 任务幕=%s 当前幕=%s）",
+                    checkpoint, session_id[:12], scene, current,
+                )
+                return False
+            return True
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "[MaiKnock][媒体开关] %s 检查图片幕归属失败，取消补发以防跨幕（session=%s 幕=%s）：%r",
+                checkpoint, session_id[:12], scene, exc,
+            )
+            return False
+
     async def _chatroom_image_task_guard(
         self, session_id: str, prompt: str, scene: str = ""
     ) -> None:
@@ -7677,6 +7786,8 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         #    会互相等，实测能死锁 ⇒ 这里错开几秒）。
         await asyncio.sleep(_MEDIA_PUBLISH_DELAY)
         logger.info("[MaiKnock][媒体开关] 生图任务已过延迟，准备调生图接口（session=%s）", session_id[:12])
+        if not await self._chatroom_image_scene_guard(session_id, scene, "调生图前"):
+            return
         # ★ 2026-12-14「她画了就不补」第二道闸：延迟这几秒里她可能才把工具裸图
         #   发出来（draw_picture 跑 ComfyUI 要几十秒，图可能落在 after_response 之后）
         #   ⇒ 真去调生图接口之前再核一次，命中就整单取消，**不烧算力**。
@@ -7804,6 +7915,8 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         #    会让麦麦把自己发的图当成别人发的 —— 那是拆东墙。
         description = (prompt or "").strip()
         description = f"[图片：{description[:120]}]" if description else "[图片：生成图片]"
+        if not await self._chatroom_image_scene_guard(session_id, scene, "发图片前"):
+            return
         segments = [{
             "type": "image",
             "data": description,
