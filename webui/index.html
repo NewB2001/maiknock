@@ -3873,8 +3873,11 @@
   <ul class="alert-list" id="alert-list"></ul>
   <div class="alert-pop-foot">
     <span class="muted">只是后台摘要，不影响聊天收发。</span>
+    <!-- 2026-12-19：复制这份故障清单（iframe 沙箱无 clipboard API，走 execCommand，同 copyTo） -->
+    <button class="maibot-button maibot-button-secondary" type="button" id="alert-copy"
+            title="把当前这份故障清单复制到剪贴板">复制</button>
     <button class="maibot-button maibot-button-secondary" type="button" id="alert-dismiss"
-            title="本页不再提示当前这批故障；刷新页面后会重新出现（故障本身仍记录在账本里）">全部忽略（本页）</button>
+            title="本页不再提示当前这批故障；刷新页面后会重新出现（故障本身仍记录在账本里）">忽略</button>
   </div>
 </div>
 
@@ -10128,6 +10131,36 @@
         '<path d="m7 10 5 5 5-5"></path>' +
         "</svg><span>保存图片</span>";
 
+      var copyPromptBtn = document.createElement("button");
+      copyPromptBtn.type = "button";
+      copyPromptBtn.className = "img-viewer-save";
+      copyPromptBtn.style.left = "148px";
+      copyPromptBtn.textContent = "复制提示词";
+      copyPromptBtn.hidden = true;
+      copyPromptBtn.addEventListener("click", function () {
+        var promptText = String(v.__currentPic && v.__currentPic.__prompt || "");
+        if (!promptText) { return; }
+        var area = document.createElement("textarea");
+        area.value = promptText;
+        area.setAttribute("readonly", "");
+        area.style.position = "fixed";
+        area.style.left = "-9999px";
+        document.body.appendChild(area);
+        area.focus();
+        area.select();
+        var copied = false;
+        try { copied = document.execCommand("copy"); } catch (error) { copied = false; }
+        document.body.removeChild(area);
+        if (copied) {
+          var oldText = copyPromptBtn.textContent;
+          copyPromptBtn.textContent = "已复制";
+          setTimeout(function () { copyPromptBtn.textContent = oldText; }, 1500);
+        } else {
+          copyPromptBtn.textContent = "复制失败";
+          setTimeout(function () { copyPromptBtn.textContent = "复制提示词"; }, 1500);
+        }
+      });
+
       var stage = document.createElement("div");
       stage.className = "img-viewer-stage";
       var big = document.createElement("img");
@@ -10161,6 +10194,8 @@
       saveToast.hidden = true;
 
       v.appendChild(saveBtn);
+      v.appendChild(copyPromptBtn);
+      v.__copyPromptBtn = copyPromptBtn;
       v.__saveBtn = saveBtn;   // 2026-12-07：打开时按图片来源控制显隐
       v.appendChild(saveToast);
       v.__saveToast = saveToast;
@@ -10309,6 +10344,10 @@
         if (!target) { return; }
         v.__currentPic = target;
         big.src = target.__fullUri;
+        if (v.__copyPromptBtn) {
+          v.__copyPromptBtn.hidden = !target.__prompt;
+          v.__copyPromptBtn.textContent = "复制提示词";
+        }
         resetView();
         syncNav();
         // 2026-12-07：翻页时隐藏保存结果提示（下一张图的提示该重置了）
@@ -10346,6 +10385,10 @@
     v.__big.src = pic.__fullUri;
     // 2026-12-07：我的角色发的图 = 本来就在本地 ⇒ 不显示「保存图片」
     if (v.__saveBtn) { v.__saveBtn.hidden = !!pic.__isMine; }
+    if (v.__copyPromptBtn) {
+      v.__copyPromptBtn.hidden = !pic.__prompt;
+      v.__copyPromptBtn.textContent = "复制提示词";
+    }
     // 2026-12-07：每次重新打开放大窗都清掉上一次的保存结果提示
     if (v.__hideSaveToast) { v.__hideSaveToast(); }
     v.hidden = false;
@@ -10545,7 +10588,9 @@
       // 2026-12-07：标记是不是「我的角色」发的图 ⇒ viewer 里隐藏保存按钮
       // （自己的图本来就在本地，没必要再存一份）
       pic.__isMine = isMine;
-      if (!isEmojiPic) { pic.title = "点一下放大"; }
+      var promptRecord = imagePromptRecord(rawText);
+      pic.__prompt = promptRecord ? (promptRecord.final || promptRecord.original) : "";
+      pic.title = pic.__prompt;
       if (sticker.indexOf("data:image/") === 0) {
         pic.src = sticker;
         pic.__fullUri = sticker;
@@ -10929,11 +10974,26 @@
   //    那是麦麦角色扮演的正文，删了就是拆东墙（2026-12-02 用户明确）。
   function stripImageCaption(text) {
     return String(text || "")
+      .replace(/\n?⁣MAIKNOCK_PROMPT:[^⁣]*⁣/g, "")
       .replace(/\[表情包(?:[:：][^\]]*)?\]/g, "")
       .replace(/\[图片[：:][^\]]*\]/g, "")
       .replace(/\[图片[ ×xX]\d*\]/g, "")
       .replace(/^\[图片\]$/gm, "")
       .trim();
+  }
+
+  function imagePromptRecord(text) {
+    var match = String(text || "").match(/⁣MAIKNOCK_PROMPT:([^⁣]*)⁣/);
+    if (!match) { return null; }
+    try {
+      var record = JSON.parse(match[1]);
+      return {
+        original: String(record.original || ""),
+        final: String(record.final || "")
+      };
+    } catch (error) {
+      return null;
+    }
   }
 
   // 这条消息**带不带媒体**（图 / 表情包 / 语音）。
@@ -13751,6 +13811,42 @@
       var box = $(id);
       if (box && box.dataset.noticeSource === "upstream") { clearNotice(box); }
     });
+  }
+
+  // 2026-12-19：复制故障清单到剪贴板。iframe 沙箱（allow-scripts allow-forms，无
+  // clipboard-write）⇒ navigator.clipboard 不可用，沿用 copyTo 的 execCommand 通路。
+  // 复制内容 = 弹窗标题 + 每条故障的元信息与正文（即气泡里看得见的全部文字）。
+  function copyAlertContent(btn) {
+    var title = $("alert-pop-title");
+    var list = $("alert-list");
+    var lines = [];
+    if (title) { lines.push(title.textContent.trim()); }
+    if (list) {
+      Array.prototype.forEach.call(list.querySelectorAll("li"), function (li) {
+        lines.push((li.textContent || "").trim());
+      });
+    }
+    var text = lines.join("\n");
+    if (!text || !btn) { return; }
+    try {
+      var area = document.createElement("textarea");
+      area.value = text;
+      area.setAttribute("readonly", "");
+      area.style.position = "fixed";
+      area.style.left = "-9999px";   // 离屏但可 focus/select（display:none 时 execCommand 不生效）
+      document.body.appendChild(area);
+      area.focus();
+      area.select();
+      document.execCommand("copy");
+      document.body.removeChild(area);
+      var old = btn.textContent;
+      btn.textContent = "已复制";
+      setTimeout(function () { btn.textContent = old; }, 1500);
+    } catch (error) {
+      // 复制失败就留着让用户手动选文字，不弹错打扰
+      btn.textContent = "复制失败";
+      setTimeout(function () { btn.textContent = "复制"; }, 1500);
+    }
   }
 
   function dismissErrorsForPage() {
@@ -17022,6 +17118,13 @@
       };
     });
     $("alert-dismiss").onclick = dismissErrorsForPage;
+    var alertCopy = $("alert-copy");
+    if (alertCopy) {
+      alertCopy.onclick = function (event) {
+        if (event && event.stopPropagation) { event.stopPropagation(); }
+        copyAlertContent(this);
+      };
+    }
 
     // 「麦麦找你」配置浮层（2026-12-01）
     // 2026-12-09：左栏「麦麦找你」入口已删（详情窗第三个标签即入口）

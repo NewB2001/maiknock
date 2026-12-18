@@ -30,6 +30,7 @@ import asyncio
 import base64
 import difflib
 import hashlib
+import itertools
 import logging
 import re
 import sqlite3
@@ -44,6 +45,10 @@ from .identity import (
 from .textfmt import ensure_inner_paragraph_breaks
 
 _log = logging.getLogger("plugin.maiknock.webui_companion")
+
+#: 2026-12-19 日志降噪：表情「补齐成功」是逐条高频 DEBUG（实测约 1.1 万行/天），
+#: 采样后每 50 条记 1 条。失败分支照旧每条都记，不影响排障。
+_EMOJI_READBACK_LOG_TICK = itertools.count()
 
 #: 我方角色的账号前缀（`user.<member_id>`）⇒ 用它区分「谁说的话」
 USER_ACCOUNT_PREFIX = "user."
@@ -255,7 +260,8 @@ def _emoji_uri_by_hash(
         encoded = base64.b64encode(path.read_bytes()).decode("ascii")
         if not encoded:
             return None
-        _log.debug("[聊天室][表情回读] hash=%s 已从宿主图片库补齐", image_hash[:8])
+        if next(_EMOJI_READBACK_LOG_TICK) % 50 == 0:
+            _log.debug("[聊天室][表情回读] hash=%s 已从宿主图片库补齐", image_hash[:8])
         return f"data:{image_mime_of_base64(encoded)};base64,{encoded}"
     except (OSError, sqlite3.Error, ValueError) as exc:
         _log.debug(
@@ -440,6 +446,9 @@ class ReplyCollector:
         self._private_inflight = False
         #: F-04：回读下限读失败时的 WARNING 去重（同一 room 60 秒一次）。
         self._collect_floor_warn_at: Dict[str, float] = {}
+        #: 2026-12-19 日志降噪：回读成功 DEBUG 每 2 秒一轮刷屏（实测约 1 万行/天），
+        #: 采样后每 30 条记 1 条；真正的新回复另有 INFO 记录，不影响可观测性。
+        self._readback_log_tick = 0
 
     def _bot_member_ids(self) -> List[str]:
         """这个 Bot 在账本里的所有 member_id（名义 id 可能不是 bot_<bot_id>，要反查）。"""
@@ -1094,10 +1103,13 @@ class ReplyCollector:
             # ⚠️ 回读每 2 秒一轮、门槛开着时会对**所有房间**都打这条日志
             #    （实测 2 条/2 秒、几千条/小时，把控制台刷爆）。真正的新回复
             #    下面另有「收到回复」INFO；这里降为 DEBUG，只留给排障用。
-            self._log.debug(
-                "[聊天室] 回读 %s：取到 %d 条（room=%s）",
-                session_id[:12], len(fetched), room_id,
-            )
+            # 2026-12-19：再叠加 1/30 采样，避免 DEBUG 写满日志文件。
+            self._readback_log_tick += 1
+            if self._readback_log_tick % 30 == 1:
+                self._log.debug(
+                    "[聊天室] 回读 %s：取到 %d 条（room=%s）",
+                    session_id[:12], len(fetched), room_id,
+                )
             for message in fetched:
                 if not isinstance(message, dict):
                     continue

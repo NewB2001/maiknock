@@ -2167,12 +2167,11 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 self._chatroom_api_busy = int(getattr(self, "_chatroom_api_busy", 0) or 0) + 1
                 try:
                     planning_started, planning_returned = self._chatroom_planning_state(sid)
-                    # ★ 2026-12-13：入站记了 started 但 planner 从没启动（抹除/时光机
-                    #   命令吞掉宿主调度）⇒ 这是**假在途**，不能让兜底被 240 秒 thinking
-                    #   窗口拖住（连续抹除+重放表现为没反应）。planner 没启动过就把
-                    #   started 当 0 ⇒ is_thinking 走「无信息」分支正常放行 ⇒ 及时催。
-                    if planning_started > 0 and not self._chatroom_planner_seen(sid):
-                        planning_started = 0.0
+                    # 入站 Hook 仅对非命令、非通知的真实私聊消息记 started；
+                    # planner 可能在上下文准备数十秒后才启动。planner_seen=False
+                    # 表示仍处在这段准备期，不能清空 started，否则到 25 秒会误触发
+                    # proactive，与尚未完成的正常回复并发，造成同一消息双回复。
+                    # 命令/通知已在 _hook_chat_receive_before_process 入口排除。
                     # ★ 2026-12-12 傀儡 Bot：傀儡那条流里，对方是**用户替她开口**的
                     #   傀儡 ⇒ 对方该回话 ⇒ 兜底要追（别被「Bot↔Bot 不催」那条规则挡掉）。
                     _chase_bot = sid in (getattr(self, "_chatroom_puppet_private_session_ids", None) or set())
@@ -7914,7 +7913,13 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         #    reply_prompt.py:487 会渲染成「<昵称>(你)」）。默认的 "plugin_send"
         #    会让麦麦把自己发的图当成别人发的 —— 那是拆东墙。
         description = (prompt or "").strip()
-        description = f"[图片：{description[:120]}]" if description else "[图片：生成图片]"
+        original_prompt = str(payload.get("original_prompt") or description)
+        final_prompt = str(payload.get("final_prompt") or description)
+        prompt_record = "\n⁣MAIKNOCK_PROMPT:" + json.dumps(
+            {"original": original_prompt, "final": final_prompt}, ensure_ascii=False,
+            separators=(",", ":"),
+        ) + "⁣"
+        description = f"[图片：{final_prompt}]{prompt_record}" if final_prompt else "[图片：生成图片]"
         if not await self._chatroom_image_scene_guard(session_id, scene, "发图片前"):
             return
         segments = [{
