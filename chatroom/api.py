@@ -42,7 +42,7 @@ class ChatroomApiMixin:
         "shell_proactive_config_save",
     }
 
-    async def _svc_call(self, name: str, *args, **kwargs):
+    async def _svc_call(self, method_name: str, *args, **kwargs):
         """调服务的方法；**改动类**的成功结果顺手写回账本。
 
         ⚠️ **为什么写回要挂在这一层**：改动点散落在十几个接口里，
@@ -82,7 +82,7 @@ class ChatroomApiMixin:
             # persist_state 会把假房间落进 mock 库（实测串台）。写前先确保已从账本恢复。
             if not getattr(svc, "_state_restored", False):
                 await svc.restore_state()
-            if name in self._MUTATING:
+            if method_name in self._MUTATING:
                 # ★ 2026-12-06 方案 A「写前先刷新」：改动类操作**动手前**把内存对齐
                 #    账本。落盘是整份覆盖，本进程过期的内存会把别的进程刚做的改动
                 #    盖掉（群员复活 / 别的进程新建的角色消失）。
@@ -96,8 +96,8 @@ class ChatroomApiMixin:
                         "ok": False,
                         "error": "读账本失败，本次操作已中止（没有改动任何数据）：%s" % (exc,),
                     }
-            result = await getattr(svc, name)(*args, **kwargs)
-            if name in self._MUTATING and isinstance(result, dict) and result.get("ok"):
+            result = await getattr(svc, method_name)(*args, **kwargs)
+            if method_name in self._MUTATING and isinstance(result, dict) and result.get("ok"):
                 await svc.persist_state()
                 # ⚠️ 2026-12-06 P1「失败不静默」：改动**成功**但收尾没成
                 #   （宿主聊天流补建失败 / 相通组同步失败）时，把失败**如实
@@ -584,13 +584,35 @@ class ChatroomApiMixin:
     async def shell_sfx_enabled_get(self) -> Dict[str, Any]:
         return await self._svc_call("shell_sfx_enabled_get")
 
-    @API("shell_general_config_get", description="读取聊天室使用页「通用」四个模块的当前配置", version="1")
+    @API("shell_bot_voice_routes", description="读取受管 Bot 名单供语音路由配置", version="1")
+    async def shell_bot_voice_routes(self) -> Dict[str, Any]:
+        return await self._svc_call("shell_bot_voice_routes")
+
+    @API("shell_general_config_get", description="读取聊天室通用与语音配置", version="1")
     async def shell_general_config_get(self) -> Dict[str, Any]:
         return await self._svc_call("shell_general_config_get")
 
-    @API("shell_general_config_save", description="保存聊天室使用页「通用」四个模块的配置（全局，所有 Bot）", version="1")
+    @API("shell_general_config_save", description="保存聊天室使用页通用四个模块与语音标签页的配置（全局，所有 Bot）", version="1")
     async def shell_general_config_save(self, config_json: str = "") -> Dict[str, Any]:
         return await self._svc_call("shell_general_config_save", config_json=config_json)
+
+    @API("shell_tts_reference_upload", description="上传本地素材音色参考录音", version="1")
+    async def shell_tts_reference_upload(
+        self, upload_id: str = "", name: str = "", offset: int = 0, data: str = "",
+        size: int = 0, final: bool = False,
+    ) -> Dict[str, Any]:
+        try:
+            return await self._svc_call(
+                "shell_tts_reference_upload", upload_id=upload_id, name=name,
+                offset=offset, data=data, size=size, final=final,
+            )
+        except Exception:
+            _log.exception("[聊天室][TTS参考音频上传] 插件 API 执行失败")
+            return {"ok": False, "error": "上传失败：插件内部处理出错，详细原因已记入插件日志。"}
+
+    @API("shell_tts_preview", description="用当前内置 TTS 配置合成一句试听音频", version="1")
+    async def shell_tts_preview(self, text: str = "你好呀，我是麦麦。今天也想用声音，和你分享一点小小的快乐。") -> Dict[str, Any]:
+        return await self._svc_call("shell_tts_preview", text=text)
 
     @API("shell_delete_my_role", description="删除一个我的角色（假数据）", version="1")
     async def shell_delete_my_role(self, member_id: str) -> Dict[str, Any]:

@@ -47,6 +47,9 @@
         "unread_get": {
           "api": "shell_unread_get"
         },
+        "shell_bot_voice_routes": {
+          "api": "shell_bot_voice_routes"
+        },
         "shell_general_config_get": {
           "api": "shell_general_config_get"
         },
@@ -145,6 +148,9 @@
         "voided_fold_get": {
           "api": "shell_voided_fold_get"
         },
+        "bot_voice_routes": {
+          "api": "shell_bot_voice_routes"
+        },
         "media_prefs": {
           "api": "shell_media_prefs"
         },
@@ -211,6 +217,27 @@
               "type": "string",
               "required": true,
               "max_length": 65536
+            }
+          }
+        },
+        "shell_tts_reference_upload": {
+          "api": "shell_tts_reference_upload",
+          "parameters": {
+            "upload_id": {"type": "string", "required": true, "max_length": 80},
+            "name": {"type": "string", "required": true, "max_length": 200},
+            "offset": {"type": "integer", "required": true},
+            "data": {"type": "string", "required": true, "max_length": 65536},
+            "size": {"type": "integer", "required": true},
+            "final": {"type": "boolean", "required": true}
+          }
+        },
+        "shell_tts_preview": {
+          "api": "shell_tts_preview",
+          "parameters": {
+            "text": {
+              "type": "string",
+              "required": false,
+              "max_length": 512
             }
           }
         },

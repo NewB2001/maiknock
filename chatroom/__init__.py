@@ -53,6 +53,7 @@ from . import (
     splitter_guard,
     talkrules,
     talkvalve,
+    tts,
     worker,
 )
 from .gateway import GatewayPool, MaimConnection, build_envelope
@@ -96,6 +97,7 @@ __all__ = [
     "splitter_guard",
     "talkrules",
     "talkvalve",
+    "tts",
     "virtual_group_id",
     "worker",
 ]

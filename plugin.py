@@ -690,6 +690,95 @@ class MemoryCrossConfig(PluginConfigBase):
         json_schema_extra={"label": "召回印象窗口"})
 
 
+class VoiceConfig(PluginConfigBase):
+    """内置语音合成（第一版：所有 Bot 共用同一份服务商、音色与 Key）。"""
+
+    __ui_label__ = "语音"
+
+    provider: str = Field(
+        default="tencenthub",
+        description="当前服务商类型（兼容旧配置；三级树以 providers_json 为准）。",
+        json_schema_extra={"label": "服务商"})
+    api_key: str = Field(
+        default="",
+        description="当前服务商的 API Key，只保存在本机配置里，不会写进日志。",
+        json_schema_extra={"label": "API Key"})
+    api_keys: Dict[str, str] = Field(
+        default_factory=dict,
+        description="按服务商分开保存的 API Key，只保存在本机配置里。",
+        json_schema_extra={"hidden": True, "label": "各服务商 API Key"})
+    providers_json: str = Field(
+        default="",
+        description="服务商→模型→音色三级树的 JSON；空时用内置默认树。",
+        json_schema_extra={"hidden": True, "label": "服务商树"})
+    bot_routes_json: str = Field(
+        default="{}",
+        description="每个 Bot 单独选择的服务商、模型与音色路由。",
+        json_schema_extra={"hidden": True, "label": "Bot 音色路由"})
+    active_provider: str = Field(
+        default="",
+        description="当前用于合成的服务商 id。",
+        json_schema_extra={"hidden": True, "label": "当前服务商"})
+    active_model: str = Field(
+        default="",
+        description="当前用于合成的模型 id。",
+        json_schema_extra={"hidden": True, "label": "当前模型"})
+    active_voice: str = Field(
+        default="",
+        description="当前用于合成的音色 id。",
+        json_schema_extra={"hidden": True, "label": "当前音色"})
+    service_name: str = Field(
+        default="腾讯云TokenHub",
+        description="服务商显示名字，只用于页面区分。",
+        json_schema_extra={"label": "服务商名字"})
+    endpoint: str = Field(
+        default="https://tokenhub.tencentmaas.com/v1/wand/minimax-tts/sync_tts",
+        description="语音合成接口完整地址。切换服务商后要同步改这里。",
+        json_schema_extra={"label": "接口地址"})
+    model: str = Field(
+        default="minimax-speech-2.8-turbo",
+        description="语音模型 ID。",
+        json_schema_extra={"label": "模型"})
+    voice: str = Field(
+        default="Chinese (Mandarin)_Warm_Girl",
+        description="音色 ID。",
+        json_schema_extra={"label": "音色"})
+    voice_name: str = Field(
+        default="温暖少女",
+        description="音色显示名称，可修改。",
+        json_schema_extra={"label": "音色名称"})
+    voice_reference_file: str = Field(
+        default="",
+        description="本地素材音色使用的参考音频路径。",
+        json_schema_extra={"label": "参考音频文件"})
+    voice_reference_text: str = Field(
+        default="",
+        description="本地素材音色对应的参考录音文字。",
+        json_schema_extra={"label": "参考录音文字"})
+    voice_editor_mode: str = Field(
+        default="id",
+        description="音色编辑方式：id 为远程 ID 导入，reference 为本地素材导入。",
+        json_schema_extra={"label": "音色导入方式"})
+    response_format: Literal["wav", "mp3"] = Field(
+        default="wav",
+        description="音频输出格式。",
+        json_schema_extra={"label": "音频格式"})
+    speed: float = Field(
+        default=1.0, ge=0.5, le=2.0,
+        description="语速倍率。",
+        json_schema_extra={"label": "语速", "step": 0.1})
+
+    # 高级内部项，不在聊天室配置窗口显示，手改 config.toml 可覆盖。
+    timeout_seconds: int = Field(
+        default=90, ge=5, le=300,
+        description="单次语音合成请求超时（秒）。",
+        json_schema_extra={"hidden": True})
+    max_audio_size_mb: int = Field(
+        default=20, ge=1, le=100,
+        description="单条音频大小上限（MiB）。",
+        json_schema_extra={"hidden": True})
+
+
 class MaiknockConfig(PluginConfigBase):
     """麦麦聊天室插件总配置。"""
 
@@ -703,6 +792,8 @@ class MaiknockConfig(PluginConfigBase):
 
     memory_cross: MemoryCrossConfig = Field(default_factory=MemoryCrossConfig, description="跨流记忆")
 
+    voice: VoiceConfig = Field(default_factory=VoiceConfig, description="语音")
+
 
 def _clear_host_plugin_config_page() -> None:
     """宿主「插件扩展 → 麦麦聊天室」配置页不再展示任何字段。
@@ -711,7 +802,7 @@ def _clear_host_plugin_config_page() -> None:
     ``hidden`` 元数据把宿主自动生成的四个配置节清空，避免两边重复、互相矛盾。
     只改展示元数据，不动 config.toml 的读写与运行时默认值。
     """
-    for section in (PluginSection, ReplyFormatConfig, ChatroomConfig, MemoryCrossConfig):
+    for section in (PluginSection, ReplyFormatConfig, ChatroomConfig, MemoryCrossConfig, VoiceConfig):
         section.__ui_label__ = ""
         section.__doc__ = ""
         for field in (getattr(section, "model_fields", None) or {}).values():
@@ -725,7 +816,7 @@ def _clear_host_plugin_config_page() -> None:
 _clear_host_plugin_config_page()
 
 
-#: 聊天室「使用页 → 通用」四个模块的可写字段白名单。
+#: 聊天室「使用页 → 通用」五个模块的可写字段白名单。
 #: 格式：section -> key -> (类型, 最小值, 最大值, 可选值)。
 #: 白名单之外的键（config_version / auto_purge_deleted_bot_streams / 子表等）一律不碰。
 _GENERAL_CONFIG_FIELDS: Dict[str, Dict[str, tuple]] = {
@@ -751,6 +842,25 @@ _GENERAL_CONFIG_FIELDS: Dict[str, Dict[str, tuple]] = {
         "media_gate_image_wait_seconds": ("int", 1, None, None),
         "media_gate_voice_limit": ("int", 1, 64, None),
         "media_gate_voice_wait_seconds": ("int", 1, None, None),
+    },
+    "voice": {
+        "provider": ("str", None, None, None),
+        "api_key": ("str", None, None, None),
+        "api_keys": ("dict", None, None, None),
+        "providers_json": ("json", None, None, None),
+        "bot_routes_json": ("json", None, None, None),
+        "active_provider": ("str", None, None, None),
+        "active_model": ("str", None, None, None),
+        "active_voice": ("str", None, None, None),
+        "service_name": ("str", None, None, None),
+        "model": ("str", None, None, None),
+        "voice": ("str", None, None, None),
+        "voice_name": ("str", None, None, None),
+        "voice_reference_file": ("str", None, None, None),
+        "voice_reference_text": ("str", None, None, None),
+        "voice_editor_mode": ("enum", None, None, ("id", "reference")),
+        "response_format": ("enum", None, None, ("wav", "mp3")),
+        "speed": ("float", 0.5, 2.0, None),
     },
     "memory_cross": {
         "heuristic_memory_cross_chat_enabled": ("bool", None, None, None),
@@ -1005,6 +1115,8 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         #    同一幕里再来的生图请求一律跳过（不补图、不追加）；对方又说话
         #    （新的一幕，segment 变了）⇒ 自动解封。
         self._chatroom_media_failed: Dict[str, str] = {}
+        self._chatroom_voice_configured: Dict[str, bool] = {}
+        self._chatroom_voice_pending: Dict[str, Dict[str, Any]] = {}
         # ★ 2026-12-17：每幕固定一组生图/生语音的抽样随机数 ——
         #   voice/after_response 两个 Hook 对同一幕必须得到同一个判定，
         #   否则会出现「语音说要生成、图片说不生成」的自相矛盾。
@@ -3208,6 +3320,51 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             if high is not None and value > high:
                 return None, f"{section}.{key} 不能大于 {high}"
             return value, None
+        if kind == "dict":
+            if isinstance(raw, str):
+                try:
+                    raw = json.loads(raw)
+                except (TypeError, ValueError):
+                    return None, f"{section}.{key} 应为对象"
+            if not isinstance(raw, dict):
+                return None, f"{section}.{key} 应为对象"
+            return {str(k): str(v) for k, v in raw.items()}, None
+        if kind == "json":
+            # providers_json 与 bot_routes_json：统一接受 JSON 对象并规范化存入 TOML。
+            if isinstance(raw, str):
+                try:
+                    raw = json.loads(raw)
+                except (TypeError, ValueError):
+                    return None, f"{section}.{key} 不是合法 JSON"
+            if not isinstance(raw, dict):
+                return None, f"{section}.{key} 应为 JSON 对象"
+            if key == "bot_routes_json":
+                routes = {}
+                for bot_id, route in raw.items():
+                    if not isinstance(bot_id, str) or not bot_id.strip() or not isinstance(route, dict):
+                        return None, f"{section}.{key} 的 Bot 路由格式不正确"
+                    provider_id = str(route.get("provider") or "").strip()
+                    model_id = str(route.get("model") or "").strip()
+                    voice_id = str(route.get("voice") or "").strip()
+                    if not (provider_id or model_id or voice_id):
+                        continue
+                    if not (provider_id and model_id and voice_id):
+                        return None, f"Bot「{bot_id}」的服务商、模型和音色必须全部选择"
+                    routes[bot_id] = {"provider": provider_id, "model": model_id, "voice": voice_id}
+                return json.dumps(routes, ensure_ascii=False), None
+            if not isinstance(raw.get("providers"), list):
+                return None, f"{section}.{key} 应为包含 providers 数组的对象"
+            tts_mod = getattr(mk_chatroom, "tts", None) if mk_chatroom is not None else None
+            if tts_mod is None:
+                return None, "语音模块尚未加载，无法保存服务商"
+            try:
+                providers = tts_mod.providers_from_config(
+                    {"providers_json": json.dumps(raw, ensure_ascii=False)})
+            except Exception:  # noqa: BLE001
+                return None, f"{section}.{key} 服务商数据格式不正确"
+            if len(providers) != len(raw["providers"]):
+                return None, f"{section}.{key} 存在空或重复的服务商 ID"
+            return json.dumps({"providers": providers}, ensure_ascii=False), None
         text = str(raw)
         if options is not None and text not in options:
             return None, f"{section}.{key} 不在可选档位里"
@@ -3221,6 +3378,14 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             return str(int(value))
         if kind == "float":
             return repr(float(value))
+        if kind == "dict":
+            parts = []
+            for key, item in (value or {}).items():
+                raw_key = str(key)
+                quoted_key = raw_key if re.fullmatch(r"[A-Za-z0-9_-]+", raw_key) \
+                    else json.dumps(raw_key, ensure_ascii=False)
+                parts.append(quoted_key + " = " + json.dumps(str(item), ensure_ascii=False))
+            return "{" + ", ".join(parts) + "}"
         return json.dumps(str(value), ensure_ascii=False)
 
     def _general_config_paths(self) -> List[Path]:
@@ -3237,7 +3402,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         return paths
 
     async def save_general_plugin_config(self, patch: Dict[str, Any]) -> Dict[str, Any]:
-        """保存「通用」四个模块的白名单字段（本机所有 Bot 副本一起写）。"""
+        """保存通用四个模块与语音标签页的白名单字段（本机所有 Bot 副本一起写）。"""
         if not isinstance(patch, dict):
             return {"ok": False, "error": "配置内容不是对象"}
         clean: Dict[str, Dict[str, Any]] = {}
@@ -6882,6 +7047,13 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 "updated_at": str(rec.get("updated_at") or ""),
                 "scene_at": scene_at.get(str(item.get("scope_id") or ""), ""),
             }
+        try:
+            self._chatroom_voice_configured = {
+                str(bot_id): bool(configured)
+                for bot_id, configured in (await svc._bot_voice_routes_status()).items()
+            }
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MaiKnock][媒体开关] 刷新 Bot 音色状态失败，保留上一版：%r", exc)
         self._chatroom_media_cache = cache
 
     @HookHandler(
@@ -6911,6 +7083,10 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         if not session_id or not response.strip():
             return {"action": "continue"}
         if not pref.get("voice_on"):
+            return {"action": "continue"}
+        voice_configured = getattr(self, "_chatroom_voice_configured", None) or {}
+        if not voice_configured.get(bot_id, False):
+            logger.warning("[MaiKnock][语音] 当前 Bot 未完成专属音色配置，本轮仅发送文字")
             return {"action": "continue"}
         text = _voice_text_from_reply(response)
         if not text:
@@ -7116,6 +7292,32 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
 
         def remain_ms() -> int:
             return max(1, int((deadline - time.monotonic()) * 1000))
+
+        # ★ 2026-12-17：内置 TTS 优先。配置没填好或合成失败才回退旧语音插件，
+        #   这样外部插件尚未卸载时也不会突然没声音。
+        local_tts = getattr(mk_chatroom, "tts", None) if mk_chatroom is not None else None
+        voice_cfg: Dict[str, Any] = {}
+        if local_tts is not None:
+            try:
+                raw_cfg = await self._plugin_config()
+                section = raw_cfg.get("voice") if isinstance(raw_cfg, dict) else None
+                section = dict(section) if isinstance(section, dict) else {}
+                voice_cfg = local_tts.resolve_bot_route(section, self._chatroom_bot_id)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[MaiKnock][语音] 当前 Bot 的音色配置无效，本轮仅发送文字：%r", exc)
+                return ""
+            try:
+                settings = local_tts.settings_from_config(voice_cfg)
+                if not settings.ready:
+                    logger.warning("[MaiKnock][语音] 当前 Bot 的专属服务商配置未就绪，本轮仅发送文字")
+                    return ""
+                audio = await local_tts.synthesize(
+                    text, voice_cfg, data_dir=self._ensure_data_dir(), timeout_s=budget_s
+                )
+                return base64.b64encode(audio).decode("ascii")
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[MaiKnock][语音] 当前 Bot 的专属 TTS 合成失败：%r", exc)
+                return ""
 
         try:
             result = await self.ctx.call_capability(

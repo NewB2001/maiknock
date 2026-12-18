@@ -1,0 +1,256 @@
+{
+ "version": 1,
+ "providers": [
+  {
+   "id": "siliconflow",
+   "kind": "siliconflow",
+   "name": "硅基流动23",
+   "endpoint": "https://api.siliconflow.cn/v1/audio/speech",
+   "api_key": "",
+   "models": [
+    {
+     "id": "FunAudioLLM/CosyVoice2-0.5B",
+     "name": "CosyVoice2",
+     "voices": [
+      {
+       "id": "FunAudioLLM/CosyVoice2-0.5B:anna",
+       "name": "anna",
+       "reference_file": "",
+       "reference_text": ""
+      },
+      {
+       "id": "FunAudioLLM/CosyVoice2-0.5B:claire",
+       "name": "claire",
+       "reference_file": "",
+       "reference_text": ""
+      },
+      {
+       "id": "FunAudioLLM/CosyVoice2-0.5B:diana",
+       "name": "diana",
+       "reference_file": "",
+       "reference_text": ""
+      },
+      {
+       "id": "ref-sample-1",
+       "name": "音色素材 1",
+       "reference_file": "reference_audio/sample-1.wav",
+       "reference_text": "今天天气不错，我打算去公园走走。路上遇到一位老朋友，我们聊了很久，还一起喝了杯咖啡。"
+      },
+      {
+       "id": "ref-sample-2",
+       "name": "音色素材 2",
+       "reference_file": "reference_audio/sample-2.wav",
+       "reference_text": "今天天气不错，我打算去公园走走。路上遇到一位老朋友，我们聊了很久，还一起喝了杯咖啡。"
+      },
+      {
+       "id": "ref-sample-3",
+       "name": "音色素材 3",
+       "reference_file": "reference_audio/sample-3.wav",
+       "reference_text": "今天天气不错，我打算去公园走走。路上遇到一位老朋友，我们聊了很久，还一起喝了杯咖啡。"
+      },
+      {
+       "id": "ref-sample-4",
+       "name": "音色素材 4",
+       "reference_file": "reference_audio/sample-4.wav",
+       "reference_text": "今天天气不错，我打算去公园走走。路上遇到一位老朋友，我们聊了很久，还一起喝了杯咖啡。"
+      },
+      {
+       "id": "ref-sample-5",
+       "name": "音色素材 5",
+       "reference_file": "reference_audio/sample-5.wav",
+       "reference_text": "今天天气不错，我打算去公园走走。路上遇到一位老朋友，我们聊了很久，还一起喝了杯咖啡。"
+      },
+      {
+       "id": "ref-sample-6",
+       "name": "音色素材 6",
+       "reference_file": "reference_audio/sample-6.wav",
+       "reference_text": "今天天气不错，我打算去公园走走。路上遇到一位老朋友，我们聊了很久，还一起喝了杯咖啡。"
+      },
+      {
+       "id": "ref-sample-7",
+       "name": "音色素材 7",
+       "reference_file": "reference_audio/sample-7.wav",
+       "reference_text": "今天天气不错，我打算去公园走走。路上遇到一位老朋友，我们聊了很久，还一起喝了杯咖啡。"
+      },
+      {
+       "id": "ref-hinata-shaonv",
+       "name": "日向雏田·少女（中文）",
+       "reference_file": "reference_audio/hinata-zh-shaonv.wav",
+       "reference_text": "今天天气不错，我打算去公园走走。路上遇到一位老朋友，我们聊了很久，还一起喝了杯咖啡。"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "tencenthub",
+   "kind": "tencenthub",
+   "name": "腾讯云TokenHub",
+   "endpoint": "https://tokenhub.tencentmaas.com/v1/wand/minimax-tts/sync_tts",
+   "api_key": "",
+   "models": [
+    {
+     "id": "minimax-speech-2.8-turbo",
+     "name": "MiniMax Speech 2.8 Turbo",
+     "voices": [
+      {
+       "id": "hinata-tencent",
+       "name": "雏田(腾讯云克隆)",
+       "reference_file": "",
+       "reference_text": ""
+      },
+      {
+       "id": "Chinese_wenrounvxing",
+       "name": "治愈博主",
+       "reference_file": "",
+       "reference_text": ""
+      },
+      {
+       "id": "Chinese_huolishaonv",
+       "name": "元气少女",
+       "reference_file": "",
+       "reference_text": ""
+      },
+      {
+       "id": "Chinese_worker_female",
+       "name": "班味女社畜",
+       "reference_file": "",
+       "reference_text": ""
+      },
+      {
+       "id": "Chinese_patitent_teacher",
+       "name": "温柔女教师",
+       "reference_file": "",
+       "reference_text": ""
+      },
+      {
+       "id": "Chinese (Mandarin)_Mature_Woman",
+       "name": "傲娇御姐",
+       "reference_file": "",
+       "reference_text": ""
+      },
+      {
+       "id": "Arrogant_Miss",
+       "name": "嚣张小姐",
+       "reference_file": "",
+       "reference_text": ""
+      },
+      {
+       "id": "Chinese (Mandarin)_HK_Flight_Attendant",
+       "name": "港普空姐",
+       "reference_file": "",
+       "reference_text": ""
+      },
+      {
+       "id": "Chinese (Mandarin)_Warm_Bestie",
+       "name": "温暖闺蜜",
+       "reference_file": "",
+       "reference_text": ""
+      },
+      {
+       "id": "Chinese (Mandarin)_Sweet_Lady",
+       "name": "甜美女声",
+       "reference_file": "",
+       "reference_text": ""
+      },
+      {
+       "id": "Chinese_sweet_girl_nv1",
+       "name": "甜美少女",
+       "reference_file": "",
+       "reference_text": ""
+      },
+      {
+       "id": "Chinese_news_anchor_nv1",
+       "name": "新闻主播",
+       "reference_file": "",
+       "reference_text": ""
+      },
+      {
+       "id": "Chinese_crisp_podcaster_nv1",
+       "name": "清爽女声",
+       "reference_file": "",
+       "reference_text": ""
+      },
+      {
+       "id": "moss_audio_3dee3d0c-7ce6-11f0-8ff8-2a857e2646d2",
+       "name": "Wary Willow",
+       "reference_file": "",
+       "reference_text": ""
+      },
+      {
+       "id": "moss_audio_aaa1346a-7ce7-11f0-8e61-2e6e3c7ee85d",
+       "name": "Grounded Grace",
+       "reference_file": "",
+       "reference_text": ""
+      },
+      {
+       "id": "Chinese (Mandarin)_Warm_Girl",
+       "name": "温暖少女",
+       "reference_file": "",
+       "reference_text": ""
+      },
+      {
+       "id": "Chinese (Mandarin)_Cute_Spirit",
+       "name": "憨憨萌兽",
+       "reference_file": "",
+       "reference_text": ""
+      },
+      {
+       "id": "Chinese (Mandarin)_Gentle_Senior",
+       "name": "温柔学姐",
+       "reference_file": "",
+       "reference_text": ""
+      },
+      {
+       "id": "Chinese (Mandarin)_Crisp_Girl",
+       "name": "清脆少女",
+       "reference_file": "",
+       "reference_text": ""
+      },
+      {
+       "id": "Chinese (Mandarin)_Soft_Girl",
+       "name": "软软女孩",
+       "reference_file": "",
+       "reference_text": ""
+      },
+      {
+       "id": "Chinese (Mandarin)_IntellectualGirl",
+       "name": "智性少女",
+       "reference_file": "",
+       "reference_text": ""
+      },
+      {
+       "id": "Chinese (Mandarin)_Warm_HeartedGirl",
+       "name": "热心女孩",
+       "reference_file": "",
+       "reference_text": ""
+      },
+      {
+       "id": "Chinese (Mandarin)_Laid_BackGirl",
+       "name": "松弛女声",
+       "reference_file": "",
+       "reference_text": ""
+      },
+      {
+       "id": "Chinese (Mandarin)_ExplorativeGirl",
+       "name": "漫游少女",
+       "reference_file": "",
+       "reference_text": ""
+      },
+      {
+       "id": "Chinese (Mandarin)_BashfulGirl",
+       "name": "腼腆女孩",
+       "reference_file": "",
+       "reference_text": ""
+      }
+     ]
+    },
+    {
+     "id": "hy-3d-3.6-flash",
+     "name": "hy-3d-3.6-flash",
+     "voices": []
+    }
+   ]
+  }
+ ]
+}

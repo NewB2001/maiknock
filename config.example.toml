@@ -47,6 +47,29 @@ auto_purge_deleted_bot_streams = true
 # 扫描间隔、回读参数、重生上限等内部机制项同样不出现在 WebUI 配置页，
 # 代码内置同值默认；旧 config.toml 里残留的键会被忽略、不报错。
 
+# ── 语音（配置窗口可见，所有 Bot 共用第一版）──────────────────────────────
+# 内置 TTS 客户端；填好 API Key 后聊天室的「生语音概率」直接走这里，不再依赖外部语音插件。
+[voice]
+provider = "tencenthub"                       # tencenthub（JSON+Hex）或 siliconflow（OpenAI 兼容）
+api_key = ""                                  # 当前服务商的 Key，只存本机，不写日志
+api_keys = {}                                  # 按服务商分开保存 Key：{ tencenthub = "...", siliconflow = "..." }
+# 服务商→模型→音色 三级树（WebUI 管理后自动写入；留空用内置默认树）：
+# providers_json = '{"providers":[...]}'
+# active_provider = ""                         # 当前用于合成的服务商 id
+# active_model = ""                            # 当前用于合成的模型 id
+# active_voice = ""                            # 当前用于合成的音色 id
+service_name = "腾讯云TokenHub"                # 服务商显示名字
+endpoint = "https://tokenhub.tencentmaas.com/v1/wand/minimax-tts/sync_tts"
+model = "minimax-speech-2.8-turbo"
+voice = "Chinese (Mandarin)_Warm_Girl"
+voice_name = "温暖少女"                     # 音色显示名称，可修改
+voice_reference_file = ""                  # 本地素材导入时的参考音频路径
+voice_reference_text = ""                  # 本地素材导入时的参考录音文字
+voice_editor_mode = "id"                   # id=远程ID导入，reference=本地素材导入
+response_format = "wav"                       # wav 或 mp3
+speed = 1.0                                   # 语速倍率 0.5~2.0
+# 高级项（不显示在配置窗口）：timeout_seconds = 90、max_audio_size_mb = 20
+
 # ── 跨流记忆（保存后需重启 Bot 才生效）────────────────────────────────────────
 # ⚠️ 这一组虽写在插件配置里，真正生效的是宿主 config/bot_config.toml 的
 #    [a_memorix.integration] 段；保存配置窗口时插件会自动同步那四个字段。

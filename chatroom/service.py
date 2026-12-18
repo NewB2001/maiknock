@@ -3110,6 +3110,7 @@ class ChatroomService:
             "my_roles": self._my_role_list(),
             "peers": self._peer_list(),
             "managed_bots": await self._managed_bot_list(),
+            "bot_voice_configured": await self._bot_voice_routes_status(),
             "peer_order": list(self._peer_order),
             "peer_order_custom": self._peer_order_custom,
             "narrator": NARRATOR,
@@ -3329,8 +3330,34 @@ class ChatroomService:
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "fields": {}, "errors": [f"检测失败：{exc!r}"]}
 
+    async def _bot_voice_routes_status(self) -> Dict[str, bool]:
+        """当前受管 Bot 的路由配置完整性快照，不返回任何 Key。"""
+        plugin = getattr(self, "_plugin", None)
+        if plugin is None:
+            return {}
+        try:
+            cfg = await plugin._plugin_config()
+            section = cfg.get("voice") if isinstance(cfg, dict) else {}
+            from . import tts as _tts
+            result: Dict[str, bool] = {}
+            for bot in await self._managed_bot_list():
+                bot_id = str(bot.get("bot_id") or "")
+                try:
+                    route = _tts.resolve_bot_route(section or {}, bot_id)
+                    result[bot_id] = bool(_tts.settings_from_config(route).ready)
+                except Exception:  # noqa: BLE001
+                    result[bot_id] = False
+            return result
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[聊天室][Bot语音] 读取路由状态失败：%r", exc)
+            return {}
+
+    async def shell_bot_voice_routes(self) -> Dict[str, Any]:
+        """供语音设置页编辑的受管 Bot 名称和 ID。"""
+        return {"ok": True, "bots": await self._managed_bot_list()}
+
     async def shell_general_config_get(self) -> Dict[str, Any]:
-        """读取「使用页 → 通用」四个模块的当前值（宿主插件配置原始段）。"""
+        """读取「使用页 → 通用」四个模块与语音标签页的当前值（宿主插件配置原始段）。"""
         plugin = getattr(self, "_plugin", None)
         if plugin is None:
             return {"ok": False, "error": "插件实例还没就绪，读不了配置", "config": {}}
@@ -3341,14 +3368,23 @@ class ChatroomService:
         if not isinstance(cfg, dict):
             return {"ok": False, "error": "插件配置格式异常", "config": {}}
         sections = {}
-        for name in ("plugin", "reply_format", "chatroom", "memory_cross"):
+        for name in ("plugin", "reply_format", "chatroom", "memory_cross", "voice"):
             section = cfg.get(name)
-            sections[name] = dict(section) if isinstance(section, dict) else {}
+            section = dict(section) if isinstance(section, dict) else {}
+            if name == "voice":
+                # 语音页用三级树：把解析好的服务商树和当前路由一起给前端。
+                try:
+                    from . import tts as _tts
+                    section["tree"] = {"providers": _tts.providers_from_config(section)}
+                    section["route"] = _tts.describe_route(section)
+                except Exception:  # noqa: BLE001
+                    section["tree"] = {"providers": []}
+            sections[name] = section
         drift = await self.shell_config_drift()
         return {"ok": True, "config": sections, "config_drift": drift}
 
     async def shell_general_config_save(self, config_json: str = "") -> Dict[str, Any]:
-        """保存「使用页 → 通用」四个模块；只接受插件侧白名单字段。"""
+        """保存「使用页 → 通用」四个模块与语音标签页；只接受插件侧白名单字段。"""
         plugin = getattr(self, "_plugin", None)
         if plugin is None:
             return {"ok": False, "error": "插件实例还没就绪，保存不了配置"}
@@ -3357,6 +3393,66 @@ class ChatroomService:
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": f"配置内容不是合法 JSON：{exc}"}
         return await plugin.save_general_plugin_config(patch)
+
+    async def shell_tts_reference_upload(
+        self, upload_id: str, name: str, offset: int, data: str, size: int, final: bool,
+    ) -> Dict[str, Any]:
+        """上传硅基流动本地素材音色的参考录音到 maiknock 插件数据目录。"""
+        plugin = self._plugin
+        if plugin is None:
+            return {"ok": False, "error": "插件还没就绪"}
+        try:
+            from . import reference_audio
+            root = Path(plugin._ensure_data_dir())
+            result = await reference_audio.save_upload(root, upload_id, name, offset, data, size, final)
+            return {"ok": True, **result}
+        except (OSError, ValueError) as exc:
+            return {"ok": False, "error": str(exc)}
+
+    async def shell_tts_preview(self, text: str = "你好呀，我是麦麦。今天也想用声音，和你分享一点小小的快乐。") -> Dict[str, Any]:
+        """用当前三级树路由（服务商→模型→音色）合成一句试听音频。"""
+        import base64 as _b64
+
+        plugin = getattr(self, "_plugin", None)
+        if plugin is None:
+            return {"ok": False, "error": "插件实例还没就绪"}
+        try:
+            raw = await plugin._plugin_config()
+            voice_cfg = raw.get("voice") if isinstance(raw, dict) else None
+            from . import tts as _tts
+            route = _tts.resolve_route(voice_cfg if isinstance(voice_cfg, dict) else {})
+            if not str(route.get("api_key") or "").strip():
+                return {"ok": False, "error": "当前服务商还没填 API Key"}
+            audio = await _tts.synthesize(
+                str(text or "你好呀，我是麦麦。今天也想用声音，和你分享一点小小的快乐。"),
+                route,
+                data_dir=plugin._ensure_data_dir(),
+            )
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": f"试听失败：{exc}"}
+        mime = "audio/wav" if route.get("response_format") == "mp3" else "audio/wav"
+        if str(route.get("response_format") or "").lower() in ("mp3", "mpeg"):
+            mime = "audio/mpeg"
+        uri = "data:%s;base64,%s" % (mime, _b64.b64encode(audio).decode("ascii"))
+        route_info = _tts.describe_route(voice_cfg if isinstance(voice_cfg, dict) else {})
+        raw_id = hashlib.sha256(uri.encode("utf-8")).hexdigest()[:32]
+        self._tts_preview_media = getattr(self, "_tts_preview_media", {}) or {}
+        now = time.time()
+        self._tts_preview_media = {
+            key: item for key, item in self._tts_preview_media.items()
+            if now - float(item.get("at") or 0) < 600
+        }
+        self._tts_preview_media[raw_id] = {"uri": uri, "at": now}
+        if len(self._tts_preview_media) > 4:
+            oldest = sorted(self._tts_preview_media, key=lambda key: self._tts_preview_media[key]["at"])
+            for key in oldest[:-4]:
+                self._tts_preview_media.pop(key, None)
+        return {
+            "ok": True,
+            "media_id": f"tts-preview:{raw_id}",
+            "chunks": media_chunk_count(uri),
+            "route": route_info,
+        }
 
     async def shell_add_my_role(
         self,
@@ -4668,6 +4764,9 @@ class ChatroomService:
                 "image_on": mp.display_state(image_p, bool(rec.get("image_on")), 0.1),
                 "voice_on": mp.display_state(voice_p, bool(rec.get("voice_on")), 0.2),
             })
+        route_status = await self._bot_voice_routes_status()
+        for item in out:
+            item["voice_configured"] = bool(route_status.get(str(item.get("bot_id") or "")))
         # 2026-12-14：傀儡 Bot 的「替我想配图」开关用 selfimg_<member> 独立 scope，
         #   它不属于 _media_pref_targets（那套是对方Bot回复配图），但前端按钮渲染
         #   需要读到它的状态 ⇒ 把账本里所有 selfimg_ 记录原样并入返回。
@@ -7164,14 +7263,18 @@ class ChatroomService:
         ⚠️ 宿主给页面搬数据的单条 JSON 上限 **512 KiB** ⇒ 大图/大语音不整段塞
         （实测报「JSON 超过 512 KiB」），前端按片取（每片 ≤240K 字符）拼回原串。
         媒体 ID 词法见 mediaref.parse_media_id（mock-img-N / mock-voice-N /
-        mock-emoji-N / msg:<message_id> / voice:<voice_id>）。**纯读**，不写任何数据。
+        mock-emoji-N / msg:<message_id> / voice:<voice_id> / tts-preview:<hash>）。**纯读**，不写任何数据。
         """
         parsed = parse_media_id(str(media_id or ""))
         if not parsed:
             return {"ok": False, "error": f"不认识的媒体 id: {media_id!r}"}
         kind, arg = parsed
         uri: Optional[str] = None
-        if kind == "mock-img":
+        if kind == "tts-preview":
+            preview = (getattr(self, "_tts_preview_media", {}) or {}).get(arg)
+            if preview and time.time() - float(preview.get("at") or 0) < 600:
+                uri = str(preview.get("uri") or "")
+        elif kind == "mock-img":
             n = int(arg)
             if n <= len(IMAGE_POOL):
                 uri = IMAGE_POOL[n - 1]
