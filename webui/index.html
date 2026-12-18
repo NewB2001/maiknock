@@ -4066,7 +4066,7 @@
     if (!unreadLoaded) { return; }
     var snapshot = JSON.stringify(unread);
     unreadSaveChain = unreadSaveChain.catch(function () {}).then(function () {
-      return window.maibot.action("save_unread", { state_json: snapshot });
+      return enqueueAction("save_unread", { state_json: snapshot });
     }).catch(function () { /* 存失败不影响当前交互 */ });
   }
 
@@ -4185,9 +4185,14 @@
   }
 
   function clearUnread(kind, key) {
-    delete unread[kind][key];
+    var dict = unread[kind] || (unread[kind] = {});
+    var had = Object.prototype.hasOwnProperty.call(dict, key) && !!dict[key];
+    delete dict[key];
     refreshUnreadBadges();
-    saveUnread();
+    // ★ 2026-12-18：没有真的清掉未读就不写账本。renderPrivate() 每次重绘都会调这里，
+    //    而私聊视图下后台刷新每 8 秒强制 renderPrivate(true) 一次 ⇒ 原来每 8 秒
+    //    都空发一次 save_unread 直达 action（写账本 + 占桥槽）。
+    if (had) { saveUnread(); }
   }
 
   // 2026-12-05：聊天窗滚动联动——记录贴底意图，滚回底部清未读，滚离底部恢复浮泡
@@ -5196,7 +5201,7 @@
     var desired = !cached.data.locked;
     button.disabled = true;
     try {
-      var result = await window.maibot.action("timeline_clock_set", {
+      var result = await enqueueAction("timeline_clock_set", {
         room_id: roomId,
         locked: desired
       });
@@ -5335,7 +5340,7 @@
       hint.textContent = "正在保存…";
       var dir = (pathInput.value || "").trim();
       state.exportTargetDir = dir;   // 点保存时也记一次
-      window.maibot.action("save_export", {
+      enqueueAction("save_export", {
         room_id: room.room_id,
         fmt: typeSelect.value,
         target_dir: dir
@@ -5478,7 +5483,7 @@
   //    （askConfirm 只有 title/detail 两行，放不下房间清单）。
   async function confirmDeleteRoomGroup(room) {
     try {
-      var preview = await window.maibot.action("delete_room_preview", { room_id: room.room_id });
+      var preview = await enqueueAction("delete_room_preview", { room_id: room.room_id });
       var failure = businessError(preview);
       if (failure) {
         showError("无法读取待解散的房间：" + failure);
@@ -5506,7 +5511,7 @@
 
   async function deleteRoom(room) {
     try {
-      var result = await window.maibot.action("delete_room", { room_id: room.room_id });
+      var result = await enqueueAction("delete_room", { room_id: room.room_id });
       var failure = businessError(result);
       if (failure) {
         closeCleanup();
@@ -5636,7 +5641,7 @@
       return;
     }
     try {
-      var result = await window.maibot.action("create_room", { name: name });
+      var result = await enqueueAction("create_room", { name: name });
       var failure = businessError(result);
       if (failure) { showError("新建房间失败：" + failure); return; }
       state.rooms = result.rooms || state.rooms;
@@ -5655,7 +5660,7 @@
     var name = (value || "").trim();
     if (!name || name === room.name) { renderRooms(); return; }
     try {
-      var result = await window.maibot.action("rename_room", { room_id: room.room_id, name: name });
+      var result = await enqueueAction("rename_room", { room_id: room.room_id, name: name });
       var failure = businessError(result);
       if (failure) { showError("重命名失败：" + failure); renderRooms(); return; }
       state.rooms = result.rooms || state.rooms;
@@ -5724,7 +5729,7 @@
       var file = input.files && input.files[0];
       if (!file) { return; }
       shrinkImage(file).then(function (dataUrl) {
-        return window.maibot.action("update_member", {
+        return enqueueAction("update_member", {
           member_id: memberId,
           avatar: dataUrl
         });
@@ -5903,7 +5908,7 @@
     var next = { image_on: !!rec.image_on, voice_on: !!rec.voice_on };
     next[mediaPrefField(kind)] = !next[mediaPrefField(kind)];
     try {
-      var result = await window.maibot.action("set_media_pref", {
+      var result = await enqueueAction("set_media_pref", {
         scope_id: String(scopeId || ""),
         bot_id: String(botId || ""),
         image_on: !!next.image_on,
@@ -6462,7 +6467,7 @@
     var room = currentRoom();
     if (!room) { showError("没有选中的房间"); return; }
     try {
-      var result = await window.maibot.action("set_room_mute", {
+      var result = await enqueueAction("set_room_mute", {
         room_id: room.room_id,
         member_id: memberId,
         muted: !!muted
@@ -6520,7 +6525,7 @@
     if (!room) { showError("先选一个房间"); return; }
     var payload = { room_id: room.room_id };
     Object.keys(args || {}).forEach(function (key) { payload[key] = args[key]; });
-    window.maibot.action(action, payload).then(function (result) {
+    enqueueAction(action, payload).then(function (result) {
       var failure = businessError(result);
       if (failure) {
         // 2026-12-05：剧情时间线不一致 → 提示放群员标题行，不弹 toast
@@ -7809,7 +7814,7 @@
     if (rid) {
       // 后端第二道：真掐在途任务（失败也不挡前端复位）——上游已发出的 token 可能仍会烧。
       try {
-        var _cancelResult = window.maibot.action("puppet_think_cancel", { request_id: rid });
+        var _cancelResult = enqueueAction("puppet_think_cancel", { request_id: rid });
         if (_cancelResult && typeof _cancelResult.catch === "function") {
           _cancelResult.catch(function (error) {
             // ★ F-17：失败不再静默——前端已停，但后端任务可能还在烧。
@@ -7921,7 +7926,7 @@
       // 2026-12-14：傀儡「我的角色」图片开关快照（与麦麦Bot面板的开关彻底独立）。
       want_image: !!ctx.wantImage
     };
-    var started = await window.maibot.action("puppet_think", payload);
+    var started = await enqueueAction("puppet_think", payload);
     if (!started || !started.ok) {
       throw new Error((started && started.error) || "发起想话失败");
     }
@@ -7933,7 +7938,7 @@
     while (true) {
       if (ctx.cancelled && ctx.cancelled()) { return ""; }
       if (Date.now() > deadline) { throw new Error("她这次想得有点久，还没想出来"); }
-      var st = await window.maibot.action("puppet_think_status", { request_id: rid });
+      var st = await enqueueAction("puppet_think_status", { request_id: rid });
       if (!st || !st.ok) { throw new Error((st && st.error) || "查询想话状态失败"); }
       if (st.status === "done") {
         // 2026-12-14：图片按分片引用回传（避开宿主 512KiB JSON 预算）；
@@ -8224,7 +8229,7 @@
     roles[at] = moved;
     state.myRoles = roles;
     renderMyRoles();   // 立刻响应，只重绘角色列表
-    window.maibot.action("reorder_my_roles", {
+    enqueueAction("reorder_my_roles", {
       order: roles.map(function (m) { return m.member_id; })
     }).then(function (result) {
       var failure = businessError(result);
@@ -8268,7 +8273,7 @@
       "彻底删除角色「" + name + "」",
       "这会从聊天室移除该角色，并清空麦麦对它的通讯录、聊天流、历史消息和长期记忆（含提到它的所有剧情段落）。此操作不可恢复，删完无法复活。确定继续吗？",
       function () {
-        window.maibot.action("delete_my_role", { member_id: memberId }).then(function (result) {
+        enqueueAction("delete_my_role", { member_id: memberId }).then(function (result) {
           var failure = businessError(result);
           if (failure) { showError("删除角色失败：" + failure); return; }
           applyMemberResult(result);
@@ -8328,7 +8333,7 @@
   }
 
   function myRoleAction(action, args, onOk) {
-    window.maibot.action(action, args).then(function (result) {
+    enqueueAction(action, args).then(function (result) {
       var failure = businessError(result);
       if (failure) {
         // 2026-12-05：角色重名提示挪到「我的角色」标题行（可双击隐藏），不弹 toast
@@ -8616,12 +8621,12 @@
       try {
         var payloadG = { room_id: state.currentRoomId, cutoff_seq: seq };
         if (landing) { payloadG.story_landing = landing; }
-        result = await window.maibot.action("truncate_from", payloadG);
+        result = await enqueueAction("truncate_from", payloadG);
       } catch (error) {
         showError("「回到此处」失败：" + (error && error.message ? error.message : error));
         state.truncateTarget = null;
         renderScope(scope, true);
-        return;
+        return false;
       }
     } else if (isReal && scope === "private" && state.currentPeerId) {
       try {
@@ -8631,12 +8636,12 @@
           cutoff_seq: seq
         };
         if (landing) { payloadP.story_landing = landing; }
-        result = await window.maibot.action("truncate_from_private", payloadP);
+        result = await enqueueAction("truncate_from_private", payloadP);
       } catch (error) {
         showError("「回到此处」失败：" + (error && error.message ? error.message : error));
         state.truncateTarget = null;
         renderScope(scope, true);
-        return;
+        return false;
       }
     }
     if (result !== null) {
@@ -8645,7 +8650,7 @@
         showError(failure);
         state.truncateTarget = null;
         renderScope(scope, true);
-        return;
+        return false;
       }
       // 静默回退的结果只留控制台，不弹窗、不进聊天流（真相不能让 Bot "说"出来）
       if (result && result.timeline) {
@@ -8672,6 +8677,7 @@
     else { currentPrivatePair().lock = null; }   // 2026-12-06：逐对存
     updateSubmitButtons();
     renderScope(scope, true);
+    return true;
   }
 
   // ★ 2026-12-04「重放剧情」= 抹除剧情 + 我的角色/旁白重新发言。
@@ -8751,7 +8757,7 @@
         // 后端再校验一遍：直接调接口也绕不过（口径同「进群上锁」的后端校验）
         var gr;
         try {
-          gr = await window.maibot.action("replay_guard_private", {
+          gr = await enqueueAction("replay_guard_private", {
             peer_member_id: state.currentPeerId,
             my_member_id: state.privateSpeaker,
             cutoff_seq: seq
@@ -8766,12 +8772,20 @@
         if (gr && gr.only_bot_spoke === true) {
           // ① 先抹除记忆（这一步不能省！）
           //    ★ 2026-12-13：重放维持老口径 —— 回到**这一幕**的剧情时间。
-          await confirmTruncate(scope, index, { story_landing: "cutoff" });
+          var truncatedP = await confirmTruncate(scope, index, { story_landing: "cutoff" });
+          if (!truncatedP) { return; }
           var afterP = segmentsOf(scope);
-          if (!afterP[index] || !afterP[index].voided) { return; }
+          var targetAfterP = afterP.find(function (item) {
+            return item && (String(item.segment_id || "") === String(target.segment_id || "")
+              || Number(item.seq) === Number(seq));
+          });
+          if (!targetAfterP || !targetAfterP.voided) {
+            showError("已执行截断，但找不到作废后的目标幕；为避免错重放，已停止。");
+            return;
+          }
           // ② 再复用「麦麦找你」手动路径（不设冷却、不受免打扰/每日上限限制）
           try {
-            var pr = await window.maibot.action("submit_narrator_private", {
+            var pr = await enqueueAction("submit_narrator_private", {
               peer_member_id: state.currentPeerId,
               my_member_id: state.privateSpeaker,
               lines: [], number: 0, unit: "", anchor_ts: 0, direction: "forward",
@@ -8796,11 +8810,17 @@
 
     // ① 抹除剧情：复用同一个函数（含真删记忆、静默回退、清锁、重绘）
     //    ★ 2026-12-13：重放维持老口径 —— 回到**这一幕**的剧情时间（不跟抹除混）。
-    await confirmTruncate(scope, index, { story_landing: "cutoff" });
-    // confirmTruncate 失败时会自己报错并清 target；这里只在仍有作废段时继续
-    // （成功会把段标 voided；这里按作废段是否存在判断，不依赖模式）
+    var truncated = await confirmTruncate(scope, index, { story_landing: "cutoff" });
+    if (!truncated) { return; }
     var after = segmentsOf(scope);
-    if (!after[index] || !after[index].voided) { return; }
+    var targetAfter = after.find(function (item) {
+      return item && (String(item.segment_id || "") === String(target.segment_id || "")
+        || Number(item.seq) === Number(seq));
+    });
+    if (!targetAfter || !targetAfter.voided) {
+      showError("已执行截断，但找不到作废后的目标幕；为避免错重放，已停止。");
+      return;
+    }
 
     // ★ 2026-12-07 用户拍板：「重放剧情」= 原班人马，**不看**面板上勾了谁。
     //   所以重放一旦真的开始（抹除已成功），就把「接话顺序」多选框**全部清空**，
@@ -8873,13 +8893,13 @@
       if (narratorTexts.length) {
         var nr;
         if (scope === "private" && isReal && state.currentPeerId) {
-          nr = await window.maibot.action("submit_narrator_private", {
+          nr = await enqueueAction("submit_narrator_private", {
             peer_member_id: state.currentPeerId,
             my_member_id: state.privateSpeaker,
             lines: narratorTexts, number: 0, unit: "", anchor_ts: 0, direction: "forward"
           });
         } else if (scope === "group" && isReal && state.currentRoomId) {
-          nr = await window.maibot.action("submit_narrator", {
+          nr = await enqueueAction("submit_narrator", {
             room_id: state.currentRoomId,
             lines: narratorTexts, number: 0, unit: "", anchor_ts: 0, direction: "forward"
           });
@@ -8904,12 +8924,12 @@
         var mr;
         if (scope === "private" && isReal && state.currentPeerId) {
           // ⚠️ 私聊的图走**顶层 images**（行内不能带 images，宿主会拒）
-          mr = await window.maibot.action("submit_private", {
+          mr = await enqueueAction("submit_private", {
             peer_member_id: state.currentPeerId, lines: mineLines,
             images: privateImages
           });
         } else if (scope === "group" && isReal && state.currentRoomId) {
-          mr = await window.maibot.action("submit_beat", {
+          mr = await enqueueAction("submit_beat", {
             room_id: state.currentRoomId, lines: mineLines,
             speakers: [], auto_reply: state.autoReply
           });
@@ -9059,7 +9079,7 @@
     if (scope === "private" && state.currentPeerId) {
       var pr;
       try {
-        pr = await window.maibot.action("submit_narrator_private", {
+        pr = await enqueueAction("submit_narrator_private", {
           peer_member_id: state.currentPeerId,
           my_member_id: state.privateSpeaker,
           lines: lines,
@@ -9106,7 +9126,7 @@
     if (scope === "group" && state.currentRoomId) {
       var result;
       try {
-        result = await window.maibot.action("submit_narrator", {
+        result = await enqueueAction("submit_narrator", {
           room_id: state.currentRoomId,
           lines: lines,
           number: amount || 0,
@@ -9545,7 +9565,7 @@
     // 串行化：快速连点时不能让旧快照后到、覆盖掉新状态
     var snapshot = JSON.stringify(voidedFolded);
     foldSaveChain = foldSaveChain.catch(function () {}).then(function () {
-      return window.maibot.action("save_voided_fold", { state_json: snapshot });
+      return enqueueAction("save_voided_fold", { state_json: snapshot });
     }).catch(function () { /* 存失败不影响当前折叠交互 */ });
   }
 
@@ -9947,15 +9967,41 @@
   //    errors / bot_status 仍是直达 ⇒ 图片分片的请求在页面刚打开时抢不到槽位，
   //    被拒后气泡退回 `[图片：…]` 文本，要等下一次时间线变化才重绘。
   //    ⇒ 现在**所有**页面查询都走这一条队，任一时刻最多 1 个在途请求。
-  function enqueueQuery(name, args) {
+  // ★ 2026-12-18：**action 也必须走同一条队**。原来 ~50 处 window.maibot.action
+  //    是直达、不走队列：页面只要「队列里一个查询在飞 + 一个直达 action 在飞」
+  //    就占满了桥的 2 个槽（实测每 8 秒后台刷新都会出现：save_unread 与
+  //    private_timeline_consistent 同时 START），此时用户点开关/按钮发出的第 3 个
+  //    请求会被桥直接拒掉：Two requests are already running。
+  //    ⇒ 统一入口 maibotCall(kind, ...)：查询与动作共用一条串行队列；万一仍被
+  //    桥/宿主并发上限拒掉，短暂退避重试（120/240/360ms），不把错误甩给用户。
+  function maibotCall(kind, name, args) {
     var queue = window.__maiknockVoiceQueue || (window.__maiknockVoiceQueue = Promise.resolve());
     var task = queue.then(function () {
-      return window.maibot.query(name, args);
+      var attempt = 0;
+      function once() {
+        var bridge = window.maibot;
+        var call = kind === "action"
+          ? bridge.action(name, args)
+          : bridge.query(name, args);
+        return call.catch(function (error) {
+          var msg = String((error && error.message) || error || "");
+          if (attempt < 3
+              && (msg.indexOf("Two requests are already running") >= 0
+                || msg.indexOf("Concurrency limit reached") >= 0)) {
+            attempt += 1;
+            return new Promise(function (resolve) { setTimeout(resolve, 120 * attempt); }).then(once);
+          }
+          throw error;
+        });
+      }
+      return once();
     });
     // 队列不能因一次失败断掉：吞掉错误让后续任务照常跑（调用方自己处理失败）。
     window.__maiknockVoiceQueue = task.then(function () {}, function () {});
     return task;
   }
+  function enqueueQuery(name, args) { return maibotCall("query", name, args); }
+  function enqueueAction(name, args) { return maibotCall("action", name, args); }
 
   function enqueueVoiceFetch(voiceId) {
     return enqueueQuery("voice", { voice_id: voiceId });
@@ -10221,7 +10267,7 @@
         try {
           var result = null;
           for (var i = 0; i < total; i += 1) {
-            result = await window.maibot.action("save_image", {
+            result = await enqueueAction("save_image", {
               upload_id: uid,
               index: i,
               total: total,
@@ -11887,7 +11933,7 @@
     var button = $("submit-beat");
     button.disabled = true;
     try {
-      var result = await window.maibot.action("submit_beat", {
+      var result = await enqueueAction("submit_beat", {
         room_id: room.room_id,
         lines: lines,
         speakers: state.speakerOrder.slice(),
@@ -12362,7 +12408,7 @@
     var CHUNK = 60000;   // ⚠️ 宿主 args JSON ≤ 65536 字节（见上），片长不许放大
     var total = Math.max(1, Math.ceil(dataUri.length / CHUNK));
     for (var i = 0; i < total; i += 1) {
-      var res = await window.maibot.action("push_media", {
+      var res = await enqueueAction("push_media", {
         upload_id: uid,
         index: i,
         total: total,
@@ -12557,7 +12603,7 @@
     var button = $("submit-private");
     button.disabled = true;
     try {
-      var result = await window.maibot.action("submit_private", {
+      var result = await enqueueAction("submit_private", {
         peer_member_id: state.currentPeerId,
         lines: [{
           speaker_member_id: speakerId,
@@ -12764,7 +12810,7 @@
     // ⚠️ 非阻塞：本轮收尾不该卡在账本写入上；失败也无所谓
     //    （后端 bootstrap 有「在途 + 5 分钟」双判据兜底）。
     if (!turnId) { return; }
-    window.maibot.action("clear_active_turn", { turn_id: turnId }).catch(function () {});
+    enqueueAction("clear_active_turn", { turn_id: turnId }).catch(function () {});
   }
 
   // ⚠️ 异常/超时判定（2026-11-28 用户拍板）：
@@ -13061,7 +13107,7 @@
       renderTurnState(stopNote);
     }
     try {
-      var _stopResult = window.maibot.action("stop_turn", { room_id: state.currentRoomId });
+      var _stopResult = enqueueAction("stop_turn", { room_id: state.currentRoomId });
       if (_stopResult && typeof _stopResult.catch === "function") {
         _stopResult.catch(_stopTurnFailed);
       } else if (_stopResult === false) {
@@ -13393,7 +13439,7 @@
       renderPrivateTurnState(stopNote);
     }
     try {
-      var _stopResult = window.maibot.action("stop_turn", {
+      var _stopResult = enqueueAction("stop_turn", {
         peer_member_id: state.currentPeerId,
         my_member_id: state.privateSpeaker
       });
@@ -14139,7 +14185,7 @@
     var desired = button.dataset.locked !== "true";
     button.disabled = true;
     try {
-      var result = await window.maibot.action("timeline_clock_set", {
+      var result = await enqueueAction("timeline_clock_set", {
         peer_member_id: botEditMemberId,
         locked: desired
       });
@@ -14257,7 +14303,7 @@
       if (!target || !botEditMemberId) { return; }
       var btn = $("bot-edit-sync");
       btn.disabled = true;
-      window.maibot.action("bot_timeline_align", {
+      enqueueAction("bot_timeline_align", {
         source_member_id: target,
         target_member_id: botEditMemberId
       }).then(async function (result) {
@@ -14491,7 +14537,7 @@
   function startCleanup(memberId, displayName) {
     showError("");
     enqueueQuery("cleanup_status", {}).catch(function () {}); // 预热（无害）
-    window.maibot.action("cleanup_preview", { member_id: memberId }).then(function (preview) {
+    enqueueAction("cleanup_preview", { member_id: memberId }).then(function (preview) {
       var failure = businessError(preview);
       if (failure) { showError("预检失败：" + failure); return; }
       if (!preview.ok) {
@@ -14510,7 +14556,7 @@
   }
 
   function runCleanup(memberId, displayName) {
-    window.maibot.action("cleanup_bot", { member_id: memberId, confirm: true })
+    enqueueAction("cleanup_bot", { member_id: memberId, confirm: true })
       .then(function (result) {
         var failure = businessError(result);
         if (failure) { showError("清理启动失败：" + failure); return; }
@@ -14788,7 +14834,7 @@
       return;
     }
     setGeneralConfigStatus("保存中…");
-    window.maibot.action("shell_general_config_save", {
+    enqueueAction("shell_general_config_save", {
       config_json: JSON.stringify(patch)
     }).then(function (res) {
       if (!res || !res.ok) { throw new Error((res && res.error) || "保存失败"); }
@@ -15124,7 +15170,7 @@
         completeDrafts.forEach(function ([key, route]) {
           merged[key] = route;
         });
-        return window.maibot.action("shell_general_config_save", {
+        return enqueueAction("shell_general_config_save", {
           config_json: JSON.stringify({ voice: { bot_routes_json: JSON.stringify(merged) } })
         }).then(function (saveResult) {
           if (!saveResult || !saveResult.ok) {
@@ -15364,7 +15410,7 @@
   function saveVoiceStudio(silent) {
     var cfg = voiceStudioCollect();
     if (!silent) { voiceStudioStatus("保存中…"); }
-    window.maibot.action("shell_general_config_save", {
+    enqueueAction("shell_general_config_save", {
       config_json: JSON.stringify({voice: cfg})
     }).then(function (res) {
       if (!res || !res.ok) { throw new Error((res && res.error) || "保存失败"); }
@@ -15387,7 +15433,7 @@
           for (var i = 0; i < bytes.length; i += 8192) {
             binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
           }
-          return window.maibot.action("shell_tts_reference_upload", {
+          return enqueueAction("shell_tts_reference_upload", {
             upload_id: uploadId, name: file.name, offset: start,
             data: btoa(binary), size: file.size, final: start + chunkSize >= file.size
           });
@@ -15415,7 +15461,7 @@
     var player = $("voice-player");
     var wrap = $("voice-player-wrap");
     voiceStudioStatus("正在合成试听…");
-    window.maibot.action("shell_tts_preview", { text: "你好呀，我是麦麦。今天也想用声音，和你分享一点小小的快乐。" }).then(function (res) {
+    enqueueAction("shell_tts_preview", { text: "你好呀，我是麦麦。今天也想用声音，和你分享一点小小的快乐。" }).then(function (res) {
       if (generation !== voicePreviewGeneration) { return null; }
       if (!res || !res.ok || !res.media_id || !res.chunks) {
         throw new Error((res && res.error) || "试听接口没返回音频引用");
@@ -16341,7 +16387,7 @@
         };
       }),
     };
-    window.maibot.action("save_proactive_config", { config_json: JSON.stringify(cfg) }).then(function (result) {
+    enqueueAction("save_proactive_config", { config_json: JSON.stringify(cfg) }).then(function (result) {
       // 后端 shell_proactive_config_save 返回 {ok:true, config}，不是 {success:true}
       if (result && (result.ok === true || result.success === true)) {
         if (!silent) {
@@ -16371,7 +16417,7 @@
   function saveReorder(action, ids, label, extra) {
     var payload = { order: ids };
     if (extra) { for (var k in extra) { if (extra.hasOwnProperty(k)) { payload[k] = extra[k]; } } }
-    window.maibot.action(action, payload).then(function (result) {
+    enqueueAction(action, payload).then(function (result) {
       if (result && result.ok === false) {
         showError(label + "排序未保存：" + (result.error || "未知错误"));
       }
@@ -16596,7 +16642,7 @@
     function loadConfig() {
       try {
         if (!window.maibot || !window.maibot.action) { return; }
-        window.maibot.action("get_sfx_enabled").then(function (result) {
+        enqueueAction("get_sfx_enabled").then(function (result) {
           if (result && typeof result.enabled === "boolean") {
             muted = !result.enabled;
             try { localStorage.setItem(KEY, muted ? "1" : "0"); } catch (err) {}
