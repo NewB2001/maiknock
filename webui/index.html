@@ -347,7 +347,8 @@
   #settings-voice .voice-model-rows,
   #settings-voice .voice-catalog-rows { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   #settings-voice .voice-provider-rows > .voice-row-group,
-  #settings-voice .voice-model-rows > .voice-row-group { min-width: 0; }
+  #settings-voice .voice-model-rows > .voice-row-group,
+  #settings-voice .voice-catalog-rows > .voice-row-group { min-width: 0; }
   #settings-voice .voice-row-group > .config-field-control { min-width: 0; }
   #settings-voice .voice-provider-rows select,
   #settings-voice .voice-model-rows select,
@@ -530,6 +531,8 @@
   .alert-item-meta { opacity: .65; margin-right: 6px; white-space: nowrap; }
   .alert-pop-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 9px; }
   .alert-pop-foot .muted { opacity: .65; }
+  /* 2026-12-19：复制/忽略两按钮成组，space-between 只在提示语与按钮组之间生效，别把按钮撑开 */
+  .alert-pop-actions { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
 
   /* ── 「麦麦找你」配置浮层（2026-12-01）──────────────────────────────
      骨架对齐 .alert-pop（fixed / 可滚动 / 可放表单），配色用中性主题。 */
@@ -3651,7 +3654,6 @@
           <details class="config-module" open>
             <summary>
               <span class="config-module-title">服务商</span>
-              <span class="config-module-desc">名字用来区分平台，密钥用来连接平台。</span>
             </summary>
             <div class="config-module-body">
               <div class="config-fields">
@@ -3659,14 +3661,14 @@
                   <div class="config-field-label" id="voice-provider-label">服务商</div>
                   <div class="voice-provider-rows" id="voice-provider-rows">
                     <div class="voice-row-group" id="voice-provider-add-group">
-                      <div class="config-field-hint" id="voice-provider-add-label">已有模型</div>
+                      <div class="config-field-hint" id="voice-provider-add-label">已有服务商</div>
                       <div class="config-field-control voice-actions voice-provider-add-row" id="voice-provider-add-row">
                         <select id="voice-provider-add-select" data-placeholder="请选择" aria-label="选择要添加的服务商"></select>
                         <button class="maibot-button maibot-button-plain" type="button" id="voice-provider-add">添加服务商</button>
                       </div>
                     </div>
                     <div class="voice-row-group" id="voice-provider-manage-group">
-                      <div class="config-field-hint" id="voice-provider-manage-label">添加模型</div>
+                      <div class="config-field-hint" id="voice-provider-manage-label">添加服务商</div>
                       <div class="config-field-control voice-actions" id="voice-provider-manage-row">
                         <select id="voice-provider-select" aria-label="管理服务商"></select>
                         <button class="maibot-button maibot-button-plain" type="button" id="voice-provider-delete">删除服务商</button>
@@ -3689,7 +3691,6 @@
           <details class="config-module" open>
             <summary>
               <span class="config-module-title">模型与音色</span>
-              <span class="config-module-desc">模型、音色、参考素材都在同一页配置。</span>
             </summary>
             <div class="config-module-body">
               <div class="config-fields">
@@ -3739,13 +3740,20 @@
                 <div class="config-field voice-span-all" id="voice-editor-field">
                   <div class="config-field-label" id="voice-editor-label">音色</div>
                   <div class="voice-catalog-rows" id="voice-catalog-rows">
-                    <div class="config-field-control voice-actions" id="voice-select-row">
-                      <select id="voice-select" aria-label="管理音色"></select>
-                      <button class="maibot-button maibot-button-plain" type="button" id="voice-preview">试听</button>
+                    <!-- 2026-12-19：跟服务商/模型区同构——每个 grid 格子里包一层分组，标题在上、控件在下 -->
+                    <div class="voice-row-group">
+                      <div class="config-field-hint">已有音色</div>
+                      <div class="config-field-control voice-actions" id="voice-select-row">
+                        <select id="voice-select" aria-label="管理音色"></select>
+                        <button class="maibot-button maibot-button-plain" type="button" id="voice-preview">试听</button>
+                      </div>
                     </div>
-                    <div class="config-field-control voice-actions" id="voice-catalog-add-row">
-                      <select id="voice-voice-add-select" data-placeholder="请选择" aria-label="选择要快捷添加的音色"></select>
-                      <button class="maibot-button maibot-button-plain" type="button" id="voice-catalog-add">快捷添加音色</button>
+                    <div class="voice-row-group">
+                      <div class="config-field-hint">添加音色</div>
+                      <div class="config-field-control voice-actions" id="voice-catalog-add-row">
+                        <select id="voice-voice-add-select" data-placeholder="请选择" aria-label="选择要快捷添加的音色"></select>
+                        <button class="maibot-button maibot-button-plain" type="button" id="voice-catalog-add">快捷添加音色</button>
+                      </div>
                     </div>
                   </div>
                   <section class="voice-current-card" id="voice-current-card">
@@ -3873,11 +3881,13 @@
   <ul class="alert-list" id="alert-list"></ul>
   <div class="alert-pop-foot">
     <span class="muted">只是后台摘要，不影响聊天收发。</span>
-    <!-- 2026-12-19：复制这份故障清单（iframe 沙箱无 clipboard API，走 execCommand，同 copyTo） -->
-    <button class="maibot-button maibot-button-secondary" type="button" id="alert-copy"
-            title="把当前这份故障清单复制到剪贴板">复制</button>
-    <button class="maibot-button maibot-button-secondary" type="button" id="alert-dismiss"
-            title="本页不再提示当前这批故障；刷新页面后会重新出现（故障本身仍记录在账本里）">忽略</button>
+    <div class="alert-pop-actions">
+      <!-- 2026-12-19：复制这份故障清单（iframe 沙箱无 clipboard API，走 execCommand，同 copyTo） -->
+      <button class="maibot-button maibot-button-secondary" type="button" id="alert-copy"
+              title="把当前这份故障清单复制到剪贴板">复制</button>
+      <button class="maibot-button maibot-button-secondary" type="button" id="alert-dismiss"
+              title="本页不再提示当前这批故障；刷新页面后会重新出现（故障本身仍记录在账本里）">忽略</button>
+    </div>
   </div>
 </div>
 
@@ -7949,7 +7959,8 @@
         var imgRef = String(st.image_ref || "");
         if (imgRef && typeof ctx.onImage === "function") {
           try {
-            var uri = await resolveMedia(imgRef, Number(st.image_chunks || 1));
+            var uri;
+            uri = await resolveMedia(imgRef, Number(st.image_chunks || 1));
             if (uri) { await ctx.onImage(uri); }
           } catch (e) { /* 图挂失败不影响台词回填 */ }
         }
@@ -10588,7 +10599,7 @@
       // 2026-12-07：标记是不是「我的角色」发的图 ⇒ viewer 里隐藏保存按钮
       // （自己的图本来就在本地，没必要再存一份）
       pic.__isMine = isMine;
-      var promptRecord = imagePromptRecord(rawText);
+      var promptRecord = imagePromptRecord(message.image_prompt);
       pic.__prompt = promptRecord ? (promptRecord.final || promptRecord.original) : "";
       pic.title = pic.__prompt;
       if (sticker.indexOf("data:image/") === 0) {
@@ -10982,11 +10993,10 @@
       .trim();
   }
 
-  function imagePromptRecord(text) {
-    var match = String(text || "").match(/⁣MAIKNOCK_PROMPT:([^⁣]*)⁣/);
-    if (!match) { return null; }
+  function imagePromptRecord(value) {
+    if (!value) { return null; }
     try {
-      var record = JSON.parse(match[1]);
+      var record = (typeof value === "string") ? JSON.parse(value) : value;
       return {
         original: String(record.original || ""),
         final: String(record.final || "")
@@ -13797,14 +13807,14 @@
       }
     });
     // 清单开着就跟着刷新（故障可能新增/过期）
+    // ★ 2026-12-19：用户已经打开时**绝不自动收起**——轮询里故障过期/被清会让 errs 变空，
+    //   旧逻辑直接 closeAlertPop()，害得用户每次都得重新点开。现在只有用户主动点
+    //   「忽略」/点弹窗外/Esc 才关；errs 为空时保留当前显示内容，小圆点照常隐藏。
     var pop = $("alert-pop");
-    if (pop && !pop.hidden) {
-      if (!errs.length) { closeAlertPop(); }
-      else {
-        fillAlertList(errs);
-        var bell = state.currentView === "private" ? $("alert-bell-private") : $("alert-bell-group");
-        if (bell && !bell.hidden) { positionAlertPop(bell); }
-      }
+    if (pop && !pop.hidden && errs.length) {
+      fillAlertList(errs);
+      var bell = state.currentView === "private" ? $("alert-bell-private") : $("alert-bell-group");
+      if (bell && !bell.hidden) { positionAlertPop(bell); }
     }
     // 旧版会把「上游故障」写进标题行文字：这里兜底清掉残留，升级后不会再写。
     ["script-error", "private-script-error"].forEach(function (id) {

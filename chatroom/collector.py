@@ -1176,6 +1176,10 @@ class ReplyCollector:
                 # ★ 2026-12-05：宿主「回复」样式把中性种子拼进正文开头 ⇒
                 #   先剥种子再走后续（剥掉的种子不进 quote，不是她引用的话）。
                 text = strip_seed_prefix(text)
+                # 纯图片消息必须保留：图片本体在 raw_message，正文用占位符入账。
+                sticker_data = emoji_data_uri(message, self._instance_root)
+                if not text and sticker_data:
+                    text = "[图片]"
                 if not text:
                     text = voice_component_text(message)
                 if not text:
@@ -1268,10 +1272,7 @@ class ReplyCollector:
                 #    ⇒ 后半句永远进不来（用户只看到图、看不到字）。
                 #    ⇒ 裸图照常写账本，但**不收口这张投递**，让门槛自然保持；
                 #    后面的文字回复才收口。全程不放宽扫描范围（防串流/重复）。
-                is_tool_image = text.strip() == "[图片]" and bool(
-                    emoji_data_uri(message, self._instance_root)
-                )
-                sticker_data = emoji_data_uri(message, self._instance_root)
+                is_tool_image = text.strip() == "[图片]" and bool(sticker_data)
                 segment_id = str((reply_delivery or {}).get("segment_id") or "")
                 if not segment_id:
                     # 没有对应的投递（可能是历史消息）⇒ 挂到房间的"未归属"段
@@ -1360,10 +1361,8 @@ class ReplyCollector:
                 #    严格限定同段同人 + 二进制 MD5 比对（不靠时间近似，防串幕）。
                 if sticker_data and text.startswith("[图片：") and segment_id:
                     try:
-                        import base64
-                        import hashlib as _hl
                         _raw = base64.b64decode(sticker_data.split(",", 1)[1])
-                        _md5 = _hl.md5(_raw).hexdigest()
+                        _md5 = hashlib.md5(_raw).hexdigest()
                     except Exception as exc:  # noqa: BLE001
                         self._log.debug(
                             "[聊天室] 同图去重解码失败，按新图保留（message=%s）：%r",
@@ -1523,6 +1522,11 @@ class ReplyCollector:
                 if written:
                     collected += 1
                     self._collected += 1
+                    if sticker_data:
+                        self._log.info(
+                            "[聊天室][图片回读] 图片已写入账本：message=%s room=%s segment=%s",
+                            message_id[:24], room_id[:24], segment_id[:24],
+                        )
                     # ★ 2026-12-09：记下「这条流上她自己开口了」⇒ 插件回读循环
                     #   poll 完立刻关阀 + 闭锁（不等 sweep 的 2 秒节奏）。
                     self._reply_sessions.add(session_id)

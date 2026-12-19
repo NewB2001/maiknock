@@ -75,7 +75,7 @@ def parse_media_id(media_id: str) -> Optional[Tuple[str, str]]:
     * ``msg:abc``      -> ``("msg", "abc")``
     * ``voice:abc``    -> ``("voice", "abc")``
     * ``tts-preview:abc`` -> ``("tts-preview", "abc")``
-    * ``pthink:abc``   -> ``("pthink", "abc")``（2026-12-14 替我想配图）
+    * ``art-history:<job_id>`` -> 绘图插件总账中的历史图片。
     """
     mid = str(media_id or "")
     if mid.startswith("mock-img-"):
@@ -96,9 +96,9 @@ def parse_media_id(media_id: str) -> Optional[Tuple[str, str]]:
     if mid.startswith("voice:"):
         rest = mid[len("voice:"):]
         return ("voice", rest) if rest else None
-    if mid.startswith("pthink:"):
-        rest = mid[len("pthink:"):]
-        return ("pthink", rest) if rest else None
+    if mid.startswith("art-history:"):
+        rest = mid[len("art-history:"):]
+        return ("art-history", rest) if rest and len(rest) <= 40 else None
     return None
 
 

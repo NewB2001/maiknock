@@ -24,6 +24,7 @@
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -325,6 +326,7 @@ SCHEMA: Tuple[str, ...] = (
         content           TEXT NOT NULL DEFAULT '',
         quote             TEXT NOT NULL DEFAULT '',   -- 被引原文（回复哪句；显示引用块用）
         emoji_data        TEXT NOT NULL DEFAULT '',   -- 表情包/图片 data URI（kind 仍 reply）
+        image_prompt     TEXT NOT NULL DEFAULT '',   -- 生图使用提示词 JSON（完整留档）
         voice_id          TEXT NOT NULL DEFAULT '',   -- 语音附件 id（音频在 voice_blob 表）
         created_at        TEXT NOT NULL DEFAULT '',
         story_offset_sec  REAL,
@@ -333,6 +335,13 @@ SCHEMA: Tuple[str, ...] = (
     """,
     "CREATE INDEX IF NOT EXISTS idx_message_segment ON message(segment_id)",
     "CREATE INDEX IF NOT EXISTS idx_message_room ON message(room_id)",
+    """
+    CREATE TABLE IF NOT EXISTS image_prompt_record (
+        image_hash  TEXT PRIMARY KEY,
+        prompt_json TEXT NOT NULL DEFAULT '',
+        created_at  REAL NOT NULL DEFAULT 0
+    )
+    """,
     # ── 投递任务（跨 Bot 的工作单）───────────────────────────────────────
     """
     CREATE TABLE IF NOT EXISTS voice_blob (
@@ -492,8 +501,7 @@ SCHEMA: Tuple[str, ...] = (
         intent          TEXT NOT NULL DEFAULT '',        -- 输入框里已有的字（方向）
         status          TEXT NOT NULL DEFAULT 'pending', -- pending|running|done|failed|cancelled
         text            TEXT NOT NULL DEFAULT '',
-        -- 2026-12-14：图片开关开启时，生图 base64 随任务回传（done 后前端上传成附件）
-        image_base64    TEXT NOT NULL DEFAULT '',
+        image_history_id TEXT NOT NULL DEFAULT '',
         want_image      INTEGER NOT NULL DEFAULT 0,  -- 发起时快照图片开关
         error           TEXT NOT NULL DEFAULT '',
         created_at      REAL NOT NULL DEFAULT 0,
@@ -551,6 +559,7 @@ MIGRATIONS: Dict[str, Dict[str, str]] = {
         # ⚠️ 表情包图片 data URI（2026-11-28）：Bot 回复表情包时，
         #    processed_plain_text 只有情感标签 ⇒ 另存图片让前端画出来。
         "emoji_data": "TEXT NOT NULL DEFAULT ''",
+        "image_prompt": "TEXT NOT NULL DEFAULT ''",
         # ⚠️ 语音附件 id（2026-11-28）：音频本体存 voice_blob 表，按需 API 取，
         #    timeline 只带这个 id（不能把音频塞进 bootstrap）。
         "voice_id": "TEXT NOT NULL DEFAULT ''",
@@ -561,10 +570,7 @@ MIGRATIONS: Dict[str, Dict[str, str]] = {
         "avatar": "TEXT NOT NULL DEFAULT ''",
     },
     "puppet_think_task": {
-        # 2026-12-14：傀儡「替我想」开图片开关时，生图结果（base64）随任务回传，
-        #   前端拿它上传成附件、挂在输入框随「发送消息」一起发。
-        "image_base64": "TEXT NOT NULL DEFAULT ''",
-        # 2026-12-14：发起时快照「这只傀儡的图片开关」，1=要生图；取消后生成完也丢弃
+        "image_history_id": "TEXT NOT NULL DEFAULT ''",
         "want_image": "INTEGER NOT NULL DEFAULT 0",
     },
     "delivery": {
@@ -599,7 +605,6 @@ MIGRATIONS: Dict[str, Dict[str, str]] = {
         "error_type": "TEXT NOT NULL DEFAULT ''",
     },
     "segment": {
-        # 每幕创建那一刻的剧情偏移（冻结用，2026-12-04）：
         # 旁白幕 = 拨表针之后；普通幕 = 当时；NULL = 老数据没存 ⇒ 前端退回现算。
         "story_offset_sec": "REAL",
     },
@@ -2253,7 +2258,24 @@ class ChatroomLedger:
         sql += " ORDER BY rowid"
         with self.read() as conn:
             rows = conn.execute(sql, params).fetchall()
-        return [dict(row) for row in rows]
+            messages = [dict(row) for row in rows]
+            digests = {
+                self._image_digest(str(message.get("emoji_data") or ""))
+                for message in messages
+            }
+            digests.discard("")
+            if digests:
+                marks = ",".join("?" for _ in digests)
+                prompt_rows = conn.execute(
+                    f"SELECT image_hash, prompt_json FROM image_prompt_record WHERE image_hash IN ({marks})",
+                    tuple(digests),
+                ).fetchall()
+                prompts = {str(row["image_hash"]): str(row["prompt_json"] or "") for row in prompt_rows}
+                for message in messages:
+                    digest = self._image_digest(str(message.get("emoji_data") or ""))
+                    if digest:
+                        message["_image_prompt_json"] = prompts.get(digest, "")
+        return messages
 
     def truncate_from(
         self, room_id: str, cutoff_seq: int, exclude_segment_id: str = ""
@@ -2770,17 +2792,14 @@ class ChatroomLedger:
         return dict(row) if row is not None else None
 
     def finish_puppet_think_task(
-        self, request_id: str, text: str, image_base64: str = "",
+        self, request_id: str, text: str, image_history_id: str = "",
     ) -> bool:
-        # 2026-12-14：image_base64 = 图片开关开启时傀儡进程生出的图（空串=没要图/生成失败）。
-        # ⚠️ 只在任务仍是 running/pending 时写回：取消(cancelled)后即使图才生成完也不入库
-        #    ⇒ 前端轮询拿不到图，天然实现「停止 ⇒ 图丢弃」。
         with self.write() as conn:
             cur = conn.execute(
                 "UPDATE puppet_think_task SET status = 'done', text = ?,"
-                " image_base64 = ?, error = '',"
+                " image_history_id = ?, error = '',"
                 " updated_at = ? WHERE request_id = ? AND status IN ('running', 'pending')",
-                (str(text or ""), str(image_base64 or ""), time.time(), request_id),
+                (str(text or ""), str(image_history_id or ""), time.time(), request_id),
             )
             return bool(cur.rowcount)
 
@@ -4152,10 +4171,19 @@ class ChatroomLedger:
         room_id = str(message.get("room_id") or "")
         with self.write() as conn:
             emoji_data = str(message.get("emoji_data") or "")
+            image_prompt = str(message.get("image_prompt") or "")
+            if not image_prompt and emoji_data:
+                image_hash = self._image_digest(emoji_data)
+                if image_hash:
+                    prompt_row = conn.execute(
+                        "SELECT prompt_json FROM image_prompt_record WHERE image_hash = ?",
+                        (image_hash,),
+                    ).fetchone()
+                    image_prompt = str(prompt_row["prompt_json"] or "") if prompt_row else ""
             cur = conn.execute(
                 "INSERT OR IGNORE INTO message(message_id, segment_id, room_id,"
-                " speaker_member_id, speaker_name, kind, content, quote, emoji_data,"
-                " created_at, voided) VALUES (?,?,?,?,?,?,?,?,?,?,0)",
+                " speaker_member_id, speaker_name, kind, content, quote, emoji_data, image_prompt,"
+                " created_at, voided) VALUES (?,?,?,?,?,?,?,?,?,?,?,0)",
                 (
                     message_id,
                     segment_id,
@@ -4166,6 +4194,7 @@ class ChatroomLedger:
                     str(message.get("content") or ""),
                     str(message.get("quote") or ""),
                     emoji_data,
+                    image_prompt,
                     str(message.get("created_at") or ""),
                 ),
             )
@@ -4175,24 +4204,56 @@ class ChatroomLedger:
             conn.execute(
                 "UPDATE message SET segment_id = ?, room_id = ?,"
                 " quote = CASE WHEN ? != '' THEN ? ELSE quote END,"
-                " emoji_data = CASE WHEN ? != '' THEN ? ELSE emoji_data END"
+                " emoji_data = CASE WHEN ? != '' THEN ? ELSE emoji_data END,"
+                " image_prompt = CASE WHEN ? != '' THEN ? ELSE image_prompt END"
                 " WHERE message_id = ?",
                 (segment_id, room_id,
                  str(message.get("quote") or ""), str(message.get("quote") or ""),
-                 emoji_data, emoji_data, message_id),
+                 emoji_data, emoji_data, image_prompt, image_prompt, message_id),
             )
             return False
 
+    def save_image_prompt(self, image_hash: str, prompt_json: str) -> bool:
+        """按图片 SHA-256 持久保存完整提示词；同图重试时只更新该记录。"""
+        digest = str(image_hash or "").strip().lower()
+        payload = str(prompt_json or "")
+        if len(digest) != 64 or not payload:
+            return False
+        with self.write() as conn:
+            conn.execute(
+                "INSERT INTO image_prompt_record(image_hash, prompt_json, created_at) VALUES (?,?,?) "
+                "ON CONFLICT(image_hash) DO UPDATE SET prompt_json=excluded.prompt_json, created_at=excluded.created_at",
+                (digest, payload, time.time()),
+            )
+        return True
+
+    def get_image_prompt(self, image_hash: str) -> str:
+        digest = str(image_hash or "").strip().lower()
+        if len(digest) != 64:
+            return ""
+        with self.read() as conn:
+            row = conn.execute(
+                "SELECT prompt_json FROM image_prompt_record WHERE image_hash = ?",
+                (digest,),
+            ).fetchone()
+        return str(row["prompt_json"] or "") if row else ""
+
+    @staticmethod
+    def _image_digest(data_uri: str) -> str:
+        raw = str(data_uri or "")
+        if not raw.startswith("data:image/") or "," not in raw:
+            return ""
+        try:
+            return hashlib.sha256(base64.b64decode(raw.split(",", 1)[1])).hexdigest()
+        except (ValueError, TypeError):
+            return ""
+
     @staticmethod
     def _page_message(m: Dict[str, Any]) -> Dict[str, Any]:
-        """一条消息的**页面形状**（字段白名单）。
-
-        ⚠️ 大图（2026-11-29）：emoji_data 整串 base64 塞进时间线 JSON 会顶爆
-        宿主 512 KiB 单条上限 ⇒ 超阈值只带 ``emoji_ref``/``emoji_chunks``，
-        前端按片取（shell_media_chunk）拼回。小图照旧内联，行为零变化。
-        """
+        """一条消息的页面形状；附带按图片哈希找到的提示词记录。"""
         mid = m.get("message_id")
-        emoji = m.get("emoji_data") or ""
+        emoji = str(m.get("emoji_data") or "")
+        image_prompt = str(m.get("image_prompt") or m.get("_image_prompt_json") or "")
         kind = str(m.get("kind") or "line")
         content = str(m.get("content") or "")
         # ★ F-58：老消息/别的进程写入的正文也可能被宿主吞掉段首换行。
@@ -4206,6 +4267,7 @@ class ChatroomLedger:
             "kind": kind,
             "content": content,
             "quote": m.get("quote") or "",
+            "image_prompt": image_prompt,
             # ⚠️ 表情包图片（2026-11-28）：前端据此渲染图片而非情感标签
             "emoji_data": emoji if is_inline(emoji) else "",
             "voice_id": m.get("voice_id") or "",

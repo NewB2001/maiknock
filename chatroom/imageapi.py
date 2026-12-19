@@ -12,14 +12,13 @@ Hook / 生图任务只读发现结果缓存，绝不现场调 api.list）：
    标了生图的 API；
 3. 都找不到 ⇒ 返回空，调用方降级（台词照常、不生图）。
 
-**返回契约**：调用方拿 ``api_name`` + ``version`` 走 ``api.call``，
-args 统一 ``{"prompt": ...}``，返回体从 ``data``/直接业务字段里取
-``image_base64`` —— 与绘卷现有 ``generate_image`` 接口一致。
+**返回契约**：聊天室调用生图 API 时只取提示词元数据与绘图历史 ID；图片通过绘图插件的历史记录分片读取。
 """
 from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from typing import Any, Dict, List, Optional
 
 _log = logging.getLogger(__name__)
@@ -90,29 +89,20 @@ async def _probe_api_list(ctx: Any, timeout_s: float = 8.0) -> Optional[List[Any
 
 
 def _unwrap_api_payload(value: Any) -> Dict[str, Any]:
-    """把 ``api.call`` 的返回拆到业务字段那一层。
-
-    宿主要包一层 ``{"success": …, "result": {…}}``（plugin._unwrap_api_result 同款），
-    部分插件自己再包一层 ``{"ok": …, "data": {…}}``；绘卷直接回业务字段。
-    """
+    """兼容宿主与插件可能叠加的 success/result/data 包络。"""
     cur = value
-    for _ in range(3):
-        if (
-            isinstance(cur, dict)
-            and "success" in cur
-            and isinstance(cur.get("result"), dict)
-        ):
+    for _ in range(5):
+        if not isinstance(cur, dict):
+            return {}
+        if cur.get("success") is False or cur.get("ok") is False:
+            return cur
+        if isinstance(cur.get("result"), dict):
             cur = cur["result"]
             continue
-        break
-    if (
-        isinstance(cur, dict)
-        and isinstance(cur.get("data"), dict)
-        and (
-            "ok" in cur or "success" in cur or "image_base64" not in cur
-        )
-    ):
-        cur = cur["data"]
+        if isinstance(cur.get("data"), dict) and ("success" in cur or "ok" in cur):
+            cur = cur["data"]
+            continue
+        return cur
     return cur if isinstance(cur, dict) else {}
 
 
@@ -154,31 +144,117 @@ async def discover_image_api(
 
 async def call_image_api(
     ctx: Any, prompt: str, *, preferred: str = "", timeout_ms: int = 300000,
-) -> Optional[str]:
-    """发现 + 调用生图 API，返回图片 data URI（或 None 表示没图/失败）。
-
-    这是聊天室调用生图的**唯一入口** —— 两处（对方回复配图 / 替我想配图）
-    都走这里，换绘图插件只需换 api.list 里注册的实现，聊天室代码不动。
-    """
+    prompt_context: str = "roleplay", prompt_language: str = "",
+) -> Optional[Dict[str, Any]]:
+    """发现 + 调用生图 API，仅返回绘图历史 ID 与提示词元数据。"""
     api = await discover_image_api(ctx, preferred)
     if not api or not api.get("api_name"):
         _log.warning("[聊天室][生图解耦] 没发现可用的生图 API（配置=%r），本次不出图", preferred)
         return None
+    prompt_language = str(prompt_language or "").strip().lower()
+    if prompt_language and prompt_language not in {"zh", "en"}:
+        _log.warning("[聊天室][生图解耦] 忽略不支持的提示词语言：%r", prompt_language)
+        prompt_language = ""
     try:
         result = await ctx.call_capability(
             "api.call",
             timeout_ms=timeout_ms,
             api_name=api["api_name"],
             version=api.get("version") or "1",
-            args={"prompt": prompt},
+            args={
+                "prompt": prompt, "prompt_context": prompt_context,
+                "optimize_prompt": True, "prompt_language": prompt_language,
+                "include_image": False,
+            },
         )
     except Exception as exc:  # noqa: BLE001
         _log.warning("[聊天室][生图解耦] 调生图 API %s 失败：%r", api["api_name"], exc)
         return None
 
-    # 兼容两种包装：api.call 的 success/result（及 ok/data）两层；或绘图插件直接回业务字段。
     payload = _unwrap_api_payload(result)
-    b64 = str(payload.get("image_base64") or "")
-    if not b64:
+    if not isinstance(payload, dict) or not payload.get("success"):
         return None
-    return b64 if b64.startswith("data:") else ("data:image/png;base64," + b64)
+    history_job_id = str(payload.get("history_job_id") or "")
+    if not history_job_id:
+        _log.warning("[聊天室][生图解耦] 生图 API 未返回绘图历史任务 ID，放弃保存/展示图片")
+        return None
+    return {
+        "original_prompt": payload.get("original_prompt") or prompt,
+        "final_prompt": payload.get("final_prompt") or prompt,
+        "prompt_context": payload.get("prompt_context") or prompt_context,
+        "prompt_language": payload.get("prompt_language") or prompt_language,
+        "history_job_id": history_job_id,
+    }
+
+
+def _safe_api_error(value: Any) -> str:
+    """提取有限长度错误摘要；绝不记录完整 RPC 包络或图片数据。"""
+    payload = _unwrap_api_payload(value)
+    error = payload.get("error") or payload.get("message") or ""
+    text = " ".join(str(error).split())
+    text = re.sub(r"(?i)(token|api[_ -]?key|authorization|password|secret)\s*[:=]\s*[^,;\s]+", r"\1=[已隐藏]", text)
+    return text[:240] if text else "未提供错误详情"
+
+
+async def fetch_image_history(ctx: Any, history_job_id: str, *, timeout_ms: int = 30000) -> Optional[str]:
+    """从绘图插件的历史账本读取图片；聊天室不接收或保存独立副本。"""
+    history_job_id = str(history_job_id or "").strip()
+    if not history_job_id or len(history_job_id) > 40:
+        _log.warning("[聊天室][生图解耦] 绘图历史编号格式无效，长度=%d", len(history_job_id))
+        return None
+    stage = "元数据"
+    try:
+        metadata_result = await ctx.call_capability(
+            "api.call", timeout_ms=timeout_ms,
+            api_name="1021143806.mais_art_journal.trial_history_item", version="1",
+            args={"job_id": history_job_id},
+        )
+        metadata = _unwrap_api_payload(metadata_result)
+        item = metadata.get("item") if isinstance(metadata, dict) else None
+        if not isinstance(item, dict):
+            _log.warning(
+                "[聊天室][生图解耦] 历史元数据无 item，job_id=%s type=%s keys=%s error=%s",
+                history_job_id, type(metadata_result).__name__,
+                sorted(metadata.keys())[:20] if isinstance(metadata, dict) else "<non-dict>",
+                _safe_api_error(metadata_result),
+            )
+            return None
+        size = int(item.get("image_size") or 0)
+        mime = str(item.get("image_mime") or "image/png")
+        if size <= 0 or mime not in {"image/png", "image/jpeg", "image/webp", "image/gif"}:
+            _log.warning(
+                "[聊天室][生图解耦] 历史元数据不含可读图片，job_id=%s size=%d mime=%s",
+                history_job_id, size, mime[:80],
+            )
+            return None
+        chunk_bytes = 180000
+        chunk_count = (size + chunk_bytes - 1) // chunk_bytes
+        if chunk_count > 200:
+            _log.warning("[聊天室][生图解耦] 绘图历史图片分片超限，job_id=%s", history_job_id)
+            return None
+        chunks = []
+        stage = "图片分片"
+        for index in range(chunk_count):
+            response = await ctx.call_capability(
+                "api.call", timeout_ms=timeout_ms,
+                api_name="1021143806.mais_art_journal.trial_history_result", version="1",
+                args={"job_id": history_job_id, "index": index},
+            )
+            payload = _unwrap_api_payload(response)
+            data = str(payload.get("data") or "") if isinstance(payload, dict) else ""
+            if not data or len(data) > 240000:
+                _log.warning(
+                    "[聊天室][生图解耦] 历史图片分片无效，job_id=%s index=%d type=%s keys=%s error=%s",
+                    history_job_id, index, type(response).__name__,
+                    sorted(payload.keys())[:20] if isinstance(payload, dict) else "<non-dict>",
+                    _safe_api_error(response),
+                )
+                return None
+            chunks.append(data)
+        return f"data:{mime};base64," + "".join(chunks)
+    except Exception as exc:  # noqa: BLE001
+        _log.warning(
+            "[聊天室][生图解耦] 绘图历史读取异常，stage=%s job_id=%s error=%s",
+            stage, history_job_id, " ".join(str(exc).split())[:240],
+        )
+        return None

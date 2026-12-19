@@ -6932,27 +6932,20 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         return str(info.get("latest") or "")
 
     def _chatroom_note_tool_image(self, session_id: str, message: Dict[str, Any]) -> None:
-        """她刚发出一条「工具裸图」⇒ 记一笔（**同步、只写内存**，可在 Hook 里调）。
+        """她本轮已经发出图片了吗？命中后不再调用付费生图 API。
 
-        ★ 2026-12-14 用户拍板「她画了就不补」：
-        绘卷的 ``draw_picture`` 是 LLM 用 ``tool_search`` 搜出来再调的，
-        **不在 planner 的 tool_definitions 里** ⇒ 插件层摘不掉（实测确认）。
-        只能在事后判：她这一轮已经自己甩过图 ⇒ 图片开关不再补第二张。
-
-        判据与 ``chatroom/collector.py`` 的 ``is_tool_image`` **同口径**：
-        正文恰好 ``[图片]``（没有描述）且真的带图片段 ——
-        带描述的 ``[图片：…]`` 是正常配图，不算裸图。
+        不以正文必须是裸 ``[图片]`` 为条件：绘图工具和回复补充器可能带图片说明，
+        只看描述会漏判并导致一次回复重复生成两张图。
         """
         sid = str(session_id or "")
         if not sid:
             return
         text = str(message.get("processed_plain_text") or "").strip()
-        if text != "[图片]":
-            return
         raw = message.get("raw_message")
-        if not isinstance(raw, list) or not any(
+        has_image_segment = isinstance(raw, list) and any(
             isinstance(seg, dict) and seg.get("type") in ("emoji", "image") for seg in raw
-        ):
+        )
+        if not has_image_segment:
             return
         marks = getattr(self, "_chatroom_tool_image_scene", None)
         if not isinstance(marks, dict):
@@ -7015,9 +7008,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         for row in rows or []:
             if str(row.get("kind") or "") != "reply":
                 continue
-            if str(row.get("content") or "").strip() != "[图片]":
-                continue
-            if str(row.get("emoji_data") or ""):
+            if str(row.get("content") or "").strip().startswith("[图片") and str(row.get("emoji_data") or ""):
                 return True
         return False
 
@@ -7490,16 +7481,16 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 session_id[:12],
             )
             return {"action": "continue"}
-        # 2026-12-14 文档4.5：不再做「幕级封杀」，失败只发提示气泡，下次照常生图。
-        # ⚠️ 同一个回复可能被重试一次（风格守卫打回重生）⇒ 同一段文字不重复生图。
-        marker = f"{session_id}::{hash(prompt)}"
+        # A single reply scene may be retried by the host after post-processing. Keep
+        # the guard keyed to the scene rather than prompt text: retries can rewrite it.
+        marker = f"{session_id}::scene::{scene}" if scene else f"{session_id}::prompt::{hash(prompt)}"
         seen = getattr(self, "_chatroom_image_seen", None) or {}
         now = time.time()
-        # 窗口 180s→30s：原值会把紧接着的下一次真回复误杀（该出不出）。
-        if seen.get(marker) and now - float(seen[marker]) < 30.0:
+        existing = float(seen.get(marker) or 0.0)
+        if existing and now - existing < 900.0:
             logger.info(
-                "[MaiKnock][媒体开关] 30s 内同提示词，跳过重复生图（session=%s）",
-                session_id[:12],
+                "[MaiKnock][媒体开关] 当前幕已经尝试过补图，跳过重复付费生图（session=%s scene=%s）",
+                session_id[:12], scene or "?",
             )
             return {"action": "continue"}
         seen[marker] = now
@@ -7825,7 +7816,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                     timeout_ms=300000,
                     api_name=str(_api.get("full_name") or ""),
                     version=str(_api.get("version") or "1"),
-                    args={"prompt": prompt},
+                    args={"prompt": prompt, "prompt_context": "roleplay", "optimize_prompt": True, "prompt_language": "", "include_image": False},
                 )
                 return res, None
             except Exception as exc:  # noqa: BLE001
@@ -7883,85 +7874,78 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             )
             await self._chatroom_send_media_failure(session_id, "图片", err_text)
             return
-        image_base64 = str(payload.get("image_base64") or "")
-        if not image_base64:
-            # 2026-12-14 文档4.5：没返回图片也算失败 ⇒ 发文字气泡提示。
-            await self._chatroom_send_media_failure(
-                session_id, "图片", "下游生图插件没有返回图片"
-            )
+        history_job_id = str(payload.get("history_job_id") or "")
+        if not history_job_id:
+            logger.error("[MaiKnock][媒体开关] 生图接口未返回绘图历史编号，停止发送未入总账的图片")
+            await self._chatroom_send_media_failure(session_id, "图片", "绘图历史记录缺失，已取消发图")
             return
-        # ⚠️ 2026-12-09 源头预防（不是事后补救）：
-        #    宿主全仓只有三处会识图 —— ①入站消息 ②**同步进 Maisaka 历史的已发送消息**
-        #    （maisaka/runtime.py:666，由 send_service.py:1011 在
-        #    sync_to_maisaka_history=True 时调度）③工具返回的图片。
-        #    插件发图这两条能力里 sync_to_maisaka_history 默认 **False**
-        #    （plugin_runtime/capabilities/core.py:523/579）⇒ ②永远不触发
-        #    ⇒ 图片入库 vlm_processed=0 且**没人会补** ⇒ 该会话每轮开始前白等
-        #    global_config.visual.wait_image_recognize_max_time（默认 32 秒）。
-        #    实测 2026-12-08 23:01:42 → 23:02:16 / 23:56:06→23:56:38 /
-        #    23:59:23→23:59:57 / 00:06:46→00:07:20 四次复现。
-        #
-        #    三道防线，缺一不可：
-        #    ① 图片段**必须**带非空文字描述 ⇒ 入库即 vlm_processed=1（第一道）；
-        #    ② 同时 sync_to_maisaka_history=True ⇒ 宿主自己也会后台补识图，
-        #       就算描述丢了也不会再变成永久占位（第二道，真正的兜底）；
-        #    ③ hybrid 失败先重试一次；仍失败才退回 send.image，且兜底路径**同样**
-        #       带 sync_to_maisaka_history=True —— 绝不再产生「无描述且不同步」的图。
-        #
-        #    ⚠️ maisaka_source_kind 必须给 "guided_reply"：宿主 append 时用
-        #    source_kind == "guided_reply" 判定「这是麦麦自己发的」（runtime.py:611，
-        #    reply_prompt.py:487 会渲染成「<昵称>(你)」）。默认的 "plugin_send"
-        #    会让麦麦把自己发的图当成别人发的 —— 那是拆东墙。
-        description = (prompt or "").strip()
-        original_prompt = str(payload.get("original_prompt") or description)
-        final_prompt = str(payload.get("final_prompt") or description)
-        prompt_record = "\n⁣MAIKNOCK_PROMPT:" + json.dumps(
-            {"original": original_prompt, "final": final_prompt}, ensure_ascii=False,
-            separators=(",", ":"),
-        ) + "⁣"
-        description = f"[图片：{final_prompt}]{prompt_record}" if final_prompt else "[图片：生成图片]"
+        image_api = _sys.modules.get("maichat_chatroom.imageapi")
+        if image_api is None:
+            await self._chatroom_send_media_failure(session_id, "图片", "聊天室生图接口未加载")
+            return
+        logger.info(
+            "[MaiKnock][媒体开关] 开始读取绘图历史：session=%s scene=%s history_id=%s",
+            session_id[:12], scene or "?", history_job_id,
+        )
+        image_base64 = await image_api.fetch_image_history(self.ctx, history_job_id)
+        if not image_base64:
+            logger.error(
+                "[MaiKnock][媒体开关] 绘图历史读取返回空：session=%s scene=%s history_id=%s",
+                session_id[:12], scene or "?", history_job_id,
+            )
+            await self._chatroom_send_media_failure(session_id, "图片", "无法从绘图插件历史读取图片")
+            return
+        final_prompt = str(payload.get("final_prompt") or prompt)
+        original_prompt = str(payload.get("original_prompt") or prompt)
+        ledger = getattr(self, "_chatroom_ledger", None)
+        if ledger is not None:
+            try:
+                image_bytes = base64.b64decode(image_base64.split(",", 1)[-1], validate=True)
+                image_hash = hashlib.sha256(image_bytes).hexdigest()
+                prompt_record = json.dumps(
+                    {"original": original_prompt, "final": final_prompt}, ensure_ascii=False
+                )
+                saved = await ledger.run(ledger.save_image_prompt, image_hash, prompt_record)
+                if not saved:
+                    logger.warning(
+                        "[MaiKnock][媒体开关] 图片悬浮提示映射未写入：session=%s hash=%s",
+                        session_id[:12], image_hash[:12],
+                    )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[MaiKnock][媒体开关] 保存图片提示词悬浮记录失败：%r", exc)
         if not await self._chatroom_image_scene_guard(session_id, scene, "发图片前"):
             return
-        segments = [{
-            "type": "image",
-            "data": description,
-            "binary_data_base64": image_base64,
-        }]
-        last_exc: Any = None
-        for attempt in (1, 2):
-            try:
-                await self.ctx.send.hybrid(
-                    segments=segments,
-                    stream_id=session_id,
-                    sync_to_maisaka_history=True,
-                    maisaka_source_kind="guided_reply",
-                )
-                await self._chatroom_clear_media_notice()
-                return
-            except Exception as exc:  # noqa: BLE001
-                last_exc = exc
-                logger.warning(
-                    "[MaiKnock][媒体开关] 带描述发图失败（第 %d 次）：%r", attempt, exc
-                )
-                if attempt == 1:
-                    await asyncio.sleep(1.0)
         try:
-            await self.ctx.send.image(
-                image_base64,
+            if "," in image_base64:
+                _mime_header, encoded_image = image_base64.split(",", 1)
+            else:
+                encoded_image = image_base64
+            image_bytes = base64.b64decode(encoded_image, validate=True)
+            image_hash = hashlib.sha256(image_bytes).hexdigest()
+            send_result = await self.ctx.send.image(
+                encoded_image,
                 session_id,
+                return_details=True,
                 sync_to_maisaka_history=True,
                 maisaka_source_kind="guided_reply",
             )
+            if isinstance(send_result, dict):
+                result_ok = bool(send_result.get("sent", send_result.get("success", False)))
+                sent_message_id = str(send_result.get("message_id") or "")
+            else:
+                result_ok = send_result is True
+                sent_message_id = ""
+            logger.info(
+                "[MaiKnock][媒体开关] 图片发送调用返回：sent=%s message_id=%s session=%s history_id=%s hash=%s",
+                result_ok, sent_message_id[:24] or "?", session_id[:12],
+                history_job_id, image_hash[:12],
+            )
+            if not result_ok:
+                raise RuntimeError("宿主 send.image 返回失败")
             await self._chatroom_clear_media_notice()
-        except Exception as exc2:  # noqa: BLE001
-            logger.warning(
-                "[MaiKnock][媒体开关] 兜底发图也失败（最后一次 hybrid 错误：%r）：%r",
-                last_exc, exc2,
-            )
-            # 2026-12-14 文档4.5：发送失败也发 1 条文字气泡提示。
-            await self._chatroom_send_media_failure(
-                session_id, "图片", f"发图失败：{last_exc!r} / {exc2!r}"
-            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MaiKnock][媒体开关] 发送图片失败：%r", exc)
+            await self._chatroom_send_media_failure(session_id, "图片", f"发图失败：{exc!r}")
 
     @HookHandler(
         "maisaka.replyer.after_response",

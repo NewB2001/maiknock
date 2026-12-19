@@ -11,6 +11,7 @@ import base64
 import hashlib
 import json
 import logging
+import math
 import os
 import random
 import re
@@ -28,7 +29,7 @@ from .mediaref import (
     pack_media,
     parse_media_id,
 )
-from .imageapi import call_image_api  # 2026-12-14 生图解耦：运行时发现下游生图插件
+from .imageapi import call_image_api, fetch_image_history, _unwrap_api_payload  # 生图 API + 由绘图插件总账读取图片
 from .media_gate import MediaGate  # 2026-12-15 跨 Bot 媒体生成闸门（共享账本排队）
 from .mock_data import (
     DELAY_MAX_SECONDS,
@@ -69,6 +70,7 @@ from . import export as export_mod, formation, forget, narrator
 from . import cleanup as cleanup_mod
 
 _log = logging.getLogger("plugin.maiknock.webui_companion")
+CHUNK_SIZE = 240000
 
 #: 纯图片消息行的 content 形如「（图N）」——重放校验时不算「有可重放内容」
 #: （2026-12-05：图片在重投范围里，但**旁白带图先不开发**，见 replay 相关注释）
@@ -7260,10 +7262,7 @@ class ChatroomService:
     async def shell_media_chunk(self, media_id: str, index: int = 0) -> Dict[str, Any]:
         """大媒体分片取用（2026-11-29）。
 
-        ⚠️ 宿主给页面搬数据的单条 JSON 上限 **512 KiB** ⇒ 大图/大语音不整段塞
-        （实测报「JSON 超过 512 KiB」），前端按片取（每片 ≤240K 字符）拼回原串。
-        媒体 ID 词法见 mediaref.parse_media_id（mock-img-N / mock-voice-N /
-        mock-emoji-N / msg:<message_id> / voice:<voice_id> / tts-preview:<hash>）。**纯读**，不写任何数据。
+        纯读，不写任何数据。
         """
         parsed = parse_media_id(str(media_id or ""))
         if not parsed:
@@ -7297,15 +7296,8 @@ class ChatroomService:
             if ledger is None:
                 return {"ok": False, "error": "账本未开"}
             uri = await self._alread(ledger.get_voice, arg)
-        elif kind == "pthink":
-            # 2026-12-14：傀儡「替我想」生成的配图（arg = request_id）。
-            # 只在任务 done 时给；取消/失败的任务行图为空 ⇒ 取不到 ⇒ 天然丢弃。
-            ledger = self._ledger()
-            if ledger is None:
-                return {"ok": False, "error": "账本未开"}
-            prow = await self._alread(ledger.get_puppet_think_task, arg) or {}
-            if str(prow.get("status") or "") == "done":
-                uri = str(prow.get("image_base64") or "")
+        elif kind == "art-history":
+            return await self.shell_puppet_image_chunk(arg, index)
         if not uri:
             return {"ok": False, "error": "没有这份媒体"}
         if not isinstance(index, int) or isinstance(index, bool):
@@ -9202,23 +9194,73 @@ class ChatroomService:
             return {"ok": False, "error": "查询想话状态失败：%s" % exc}
         if row is None:
             return {"ok": False, "error": "没有这条想话任务"}
-        # 2026-12-14：图片只在 done 且确实生成了才给引用（不整段回 base64，
-        # 走宿主 512 KiB JSON 预算 ⇒ 前端按 shell_media_chunk 分片拼回）。
-        # 取消(cancelled)/失败后即使后台图才回来，finish 因状态守卫写不进去 ⇒
-        # image_base64 为空 ⇒ 这里不给 ref ⇒ 图天然丢弃。
         _status = str(row.get("status") or "")
-        _img = str(row.get("image_base64") or "") if _status == "done" else ""
         out: Dict[str, Any] = {
             "ok": True,
             "status": _status,
             "text": str(row.get("text") or ""),
             "error": str(row.get("error") or ""),
         }
-        if _img:
-            # data URI 前缀由生成端补齐（见 generate_puppet_think）
-            out["image_ref"] = "pthink:" + str(request_id)
-            out["image_chunks"] = media_chunk_count(_img)
+        image_history_id = str(row.get("image_history_id") or "") if _status == "done" else ""
+        if image_history_id:
+            image_item = await self.shell_puppet_image_info(image_history_id)
+            if image_item.get("ok"):
+                out["image_history_id"] = image_history_id
+                out["image_ref"] = "art-history:" + image_history_id
+                out["image_chunks"] = image_item["chunks"]
+                out["image_mime"] = image_item["mime"]
         return out
+
+    async def shell_puppet_image_info(self, image_history_id: str) -> Dict[str, Any]:
+        ctx = getattr(self._plugin, "ctx", None)
+        if ctx is None:
+            return {"ok": False, "error": "绘图插件不可用"}
+        try:
+            result = await ctx.call_capability(
+                "api.call", timeout_ms=10000,
+                api_name="1021143806.mais_art_journal.trial_history_item", version="1",
+                args={"job_id": str(image_history_id or "")},
+            )
+        except Exception as exc:
+            _log.warning("[聊天室] 读取绘图历史图片元数据失败：%r", exc)
+            return {"ok": False, "error": "无法读取绘图历史图片"}
+        payload = _unwrap_api_payload(result)
+        if isinstance(payload, dict) and isinstance(payload.get("item"), dict):
+            payload = payload["item"]
+        if not isinstance(payload, dict) or not payload.get("image_size"):
+            return {"ok": False, "error": "绘图历史图片不存在"}
+        size = int(payload["image_size"])
+        return {
+            "ok": True,
+            "chunks": max(1, math.ceil(size / (CHUNK_SIZE // 4 * 3))),
+            "mime": str(payload.get("image_mime") or "image/png"),
+        }
+
+    async def shell_puppet_image_chunk(self, image_history_id: str, index: int = 0) -> Dict[str, Any]:
+        ctx = getattr(self._plugin, "ctx", None)
+        if ctx is None:
+            return {"ok": False, "error": "绘图插件不可用"}
+        info = await self.shell_puppet_image_info(image_history_id)
+        if not info.get("ok"):
+            return info
+        try:
+            result = await ctx.call_capability(
+                "api.call", timeout_ms=10000,
+                api_name="1021143806.mais_art_journal.trial_history_result", version="1",
+                args={"job_id": str(image_history_id or ""), "index": index},
+            )
+        except Exception as exc:
+            _log.warning("[聊天室] 分片读取绘图历史图片失败：%r", exc)
+            return {"ok": False, "error": "无法读取绘图历史图片"}
+        payload = _unwrap_api_payload(result)
+        if not isinstance(payload, dict) or not payload.get("success"):
+            return {"ok": False, "error": str(payload.get("error") or "无法读取绘图历史图片") if isinstance(payload, dict) else "无法读取绘图历史图片"}
+        data = str(payload.get("data") or "")
+        if not data:
+            return {"ok": False, "error": "绘图历史图片分片为空"}
+        if index == 0:
+            data = f"data:{info['mime']};base64," + data
+        return {"ok": True, "data": data, "chunks": info["chunks"]}
 
     async def shell_puppet_think_cancel(self, request_id: str = "") -> Dict[str, Any]:
         """取消一条想话任务（作废任务行；前端 token 是第二道保险）。"""
@@ -9389,14 +9431,7 @@ class ChatroomService:
         if not text:
             raise RuntimeError("生成返回了空文本")
 
-        # 2026-12-14 傀儡「我的角色」图片开关：开了就顺带生一张图，随任务回传，
-        #   前端把它上传成附件挂在输入框、跟台词一起「发送消息」发出。
-        #   ⚠️ 仍不 send、不写消息/记忆：只把 base64 塞回 task 给 worker 落库。
-        #   ⚠️ 取消语义：停止想后任务行变 cancelled，worker 的 finish 状态守卫写不回
-        #      ⇒ 就算图这时才生成完也会被丢弃（界面不会出现不该有的图）。
-        #   ⚠️ 语音不做：近期没有给「我的角色」开发发送语音功能，故这里只处理图片。
-        #   ⚠️ 生图解耦：聊天室只当「上游阀门」，用 api.list 运行时发现任一
-        #      提供 generate_image 的插件（不写死绘卷）。换绘图插件不影响这里。
+        # 2026-12-19：按需把绘图插件历史图片分片读入输入框暂存，不在聊天室账本保存图片本体。
         if bool(task.get("want_image")):
             try:
                 img_prompt = text[:120] or "角色回应"
@@ -9431,7 +9466,8 @@ class ChatroomService:
                     ) as gate_ok:
                         if gate_ok:
                             data_uri = await call_image_api(
-                                ctx, img_prompt, preferred=preferred, timeout_ms=300000
+                                ctx, img_prompt, preferred=preferred, timeout_ms=300000,
+                                prompt_context="roleplay", prompt_language="",
                             )
                         else:
                             _log.info(
@@ -9440,10 +9476,11 @@ class ChatroomService:
                             )
                 else:
                     data_uri = await call_image_api(
-                        ctx, img_prompt, preferred=preferred, timeout_ms=300000
+                        ctx, img_prompt, preferred=preferred, timeout_ms=300000,
+                        prompt_context="roleplay", prompt_language="",
                     )
                 if data_uri:
-                    task["__image_base64"] = data_uri
+                    task["__image_history_id"] = str(data_uri["history_job_id"])
             except Exception as exc:  # noqa: BLE001
                 _log.warning("[替我想] 生图失败（台词照常返回）：%r", exc)
         return text
