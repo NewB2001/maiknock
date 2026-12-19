@@ -6257,6 +6257,30 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         pref["snapshot"] = False
         return pref
 
+    def _is_chatroom_media_session(self, session_id: str, bot_id: str = "") -> bool:
+        """来源硬门槛：这条会话是不是**麦麦聊天室**自己的会话。
+
+        ★ 2026-12-20：不拿「有没有 session_id」当来源判据 —— 那是所有聊天
+          （真 QQ 群、真私聊）都有的通用标识，撞号就会误伤。改用聊天室
+          **特有**的标识：聊天室的会话号由插件按 ``webui`` 平台 +
+          ``webui_virtual_group_<房间>`` 虚拟群自己算出（chatroom/identity.py），
+          普通 QQ 群 / 真私聊的会话号根本不在这张表里。
+
+          白名单缓存 ``_chatroom_media_cache`` 由后台循环从聊天室账本的房间 /
+          私聊线程实时刷新（_chatroom_refresh_media_cache），键 ``session_id::bot_id``。
+          命中 = 聊天室自己的会话；缓存没刷到时保守判 False（宁可不出，绝不外溢）。
+        """
+        sid = str(session_id or "")
+        if not sid:
+            return False
+        cache = getattr(self, "_chatroom_media_cache", None) or {}
+        if not cache:
+            return False
+        if bot_id:
+            return f"{sid}::{bot_id}" in cache
+        prefix = f"{sid}::"
+        return any(str(k).startswith(prefix) for k in cache)
+
     @HookHandler(
         "maisaka.replyer.before_model_request",
         name="maiknock_replier_timeline",
@@ -7138,6 +7162,9 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         session_id = str(kwargs.get("session_id") or "")
         response = str(kwargs.get("response") or "")
         bot_id = str(getattr(self, "_chatroom_bot_id", "") or "")
+        # ★ 来源硬门槛：只认聊天室自己的会话（webui 虚拟群/私聊），真群聊/私聊直接放行
+        if not self._is_chatroom_media_session(session_id, bot_id):
+            return {"action": "continue"}
         pref = self._chatroom_media_pref_for_reply(session_id, bot_id)
         if not session_id or not response.strip():
             return {"action": "continue"}
@@ -7448,6 +7475,9 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         if not session_id or not response.strip():
             return {"action": "continue"}
         bot_id = str(getattr(self, "_chatroom_bot_id", "") or "")
+        # ★ 来源硬门槛：只认聊天室自己的会话（webui 虚拟群/私聊），真群聊/私聊直接放行
+        if not self._is_chatroom_media_session(session_id, bot_id):
+            return {"action": "continue"}
         pref = self._chatroom_media_pref_for_reply(session_id, bot_id)
         # ★ 2026-12-14 诊断（排障用，别删）：这条 hook 出现过「开关开着、一张图没有、
         #   日志一片空白」⇒ 三个静默 return 分支无法区分。每次调用留一行，
