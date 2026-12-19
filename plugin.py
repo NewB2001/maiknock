@@ -6943,7 +6943,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         text = str(message.get("processed_plain_text") or "").strip()
         raw = message.get("raw_message")
         has_image_segment = isinstance(raw, list) and any(
-            isinstance(seg, dict) and seg.get("type") in ("emoji", "image") for seg in raw
+            isinstance(seg, dict) and seg.get("type") == "image" for seg in raw
         )
         if not has_image_segment:
             return
@@ -7755,7 +7755,13 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             logger.warning("[MaiKnock][媒体开关] 生图任务被取消（session=%s）", session_id[:12])
             raise
         except Exception as exc:  # noqa: BLE001
-            logger.warning("[MaiKnock][媒体开关] 生图任务异常退出：%r", exc)
+            logger.warning(
+                "[MaiKnock][媒体开关] 生图任务异常退出（session=%s scene=%s）：%r",
+                session_id[:12], scene or "?", exc,
+            )
+            await self._chatroom_send_media_failure(
+                session_id, "图片", f"生图流程异常终止：{exc!r}"
+            )
         finally:
             logger.info("[MaiKnock][媒体开关] 生图任务结束（session=%s）", session_id[:12])
 
@@ -7781,11 +7787,21 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         # ★ 2026-12-14「她画了就不补」第二道闸：延迟这几秒里她可能才把工具裸图
         #   发出来（draw_picture 跑 ComfyUI 要几十秒，图可能落在 after_response 之后）
         #   ⇒ 真去调生图接口之前再核一次，命中就整单取消，**不烧算力**。
-        if self._chatroom_tool_image_guard(session_id, scene) or await self._chatroom_scene_has_tool_image(session_id, scene):
+        tool_image_marked = self._chatroom_tool_image_guard(session_id, scene)
+        has_tool_image = await self._chatroom_scene_has_tool_image(session_id, scene)
+        if has_tool_image:
             logger.info(
-                "[MaiKnock][媒体开关] 延迟期间她自己出了图 ⇒ 取消本次补图（session=%s 幕=%s）",
+                "[MaiKnock][媒体开关] 本幕工具图已确认写入聊天室，跳过补图（session=%s 幕=%s）",
                 session_id[:12], scene or "?",
             )
+            return
+        if tool_image_marked:
+            reason = "检测到工具图片发送，但聊天室尚未确认入账；为避免重复生图费用，已取消补图"
+            logger.error(
+                "[MaiKnock][媒体开关] 工具图片发送未确认入账，补图已取消并提示（session=%s 幕=%s）",
+                session_id[:12], scene or "?",
+            )
+            await self._chatroom_send_media_failure(session_id, "图片", reason)
             return
         # 2026-12-14 生图解耦：运行时发现任一「生图」API（不写死绘卷）。
         # 聊天室只是上游阀门，换/删绘图插件不改这里。找到才调，找不到安静跳过。
