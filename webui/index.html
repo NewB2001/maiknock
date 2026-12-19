@@ -233,6 +233,64 @@
   .settings-placeholder-title { font-size: 18px; font-weight: 600; margin-bottom: 8px; }
   .settings-placeholder-hint { color: var(--muted); font-size: 13px; }
 
+  /* ── 图片标签页（2026-12-20）：布局复刻麦麦绘卷，样式全用聊天室变量 ──
+     仅前端骨架，不接后端 action；为后续「合体」留位置。 */
+  #settings-image { padding-right: 6px; padding-bottom: 28px; }
+  #settings-image .img-card {
+    border: 1px solid var(--border); border-radius: var(--radius);
+    background: rgba(127, 127, 127, .05); padding: 18px; margin-bottom: 14px;
+  }
+  #settings-image .img-card-title { font-size: 16px; font-weight: 600; margin: 0 0 4px; }
+  #settings-image .img-card-sub { color: var(--muted); font-size: 12px; margin: 0 0 14px; line-height: 1.5; }
+  #settings-image .img-section-title {
+    color: var(--muted); font-size: 12px; font-weight: 600; margin: 16px 0 8px;
+    display: flex; align-items: center; gap: 8px;
+  }
+  #settings-image .img-section-title::before {
+    content: ''; width: 3px; height: 12px; border-radius: 2px; background: var(--primary); opacity: .7;
+  }
+  #settings-image .img-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 18px; }
+  #settings-image .img-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+  #settings-image .img-field.wide { grid-column: 1 / -1; }
+  #settings-image .img-field label { font-size: 13px; }
+  #settings-image .img-field input,
+  #settings-image .img-field select,
+  #settings-image .img-field textarea {
+    width: 100%; padding: 9px 11px; border: 1px solid var(--border);
+    border-radius: 6px; color: var(--fg); background: var(--surface); font: inherit;
+  }
+  #settings-image .img-field textarea { min-height: 80px; resize: vertical; line-height: 1.6; }
+  #settings-image .img-hint { color: var(--muted); font-size: 11px; line-height: 1.5; margin: 0; }
+  #settings-image .img-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  #settings-image .img-row input[type=file] { flex: 0 0 42%; min-width: 0; }
+  #settings-image .img-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 12px; }
+  /* 2026-12-20：生图记录下拉框缩短到和「解密模型」同宽——与 .img-grid 用同样的两列口径 */
+  #settings-image .img-history { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 18px; align-items: end; margin-top: 14px; }
+  #settings-image .img-history > button { justify-self: start; }
+  #settings-image .img-preview {
+    width: 100%; max-height: 480px; object-fit: contain; border-radius: 6px;
+    background: rgba(127, 127, 127, .08);
+  }
+  #settings-image .img-empty { padding: 32px; text-align: center; color: var(--muted); font-size: 13px; }
+  /* 2026-12-20：动态添加的模型卡片（点「添加模型」生成） */
+  #settings-image .img-model-head { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
+  #settings-image .img-model-no { color: var(--primary); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; font: 12px ui-monospace, monospace; }
+  #settings-image .img-model-name { font-weight: 600; font-size: 15px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #settings-image .img-model-del { margin-left: auto; }
+  /* 代理地址右侧的「走代理」勾选框 */
+  #settings-image .img-proxy-toggle { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); white-space: nowrap; }
+  #settings-image .img-proxy-toggle input { width: auto; }
+  #settings-image .img-field:has(.img-proxy-toggle) { flex-direction: row; flex-wrap: wrap; align-items: center; }
+  #settings-image .img-field:has(.img-proxy-toggle) select,
+  #settings-image .img-field:has(.img-proxy-toggle) input[type=text] { flex: 1 1 140px; }
+  #settings-image .img-language { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; }
+  #settings-image .img-language label { display: inline-flex; align-items: center; gap: 4px; }
+  #settings-image .img-language input { width: auto; }
+  @media (max-width: 720px) {
+    #settings-image .img-grid { grid-template-columns: 1fr; }
+    #settings-image .img-field.wide { grid-column: auto; }
+  }
+
   /* ── 语音标签页：卡片用参考布局，操作按钮单独成行，可换行不重叠 ── */
   #settings-voice { padding-right: 6px; padding-bottom: 28px; }
   #settings-voice .voice-studio-title { font-size: 18px; font-weight: 600; margin: 2px 0 6px; }
@@ -1722,6 +1780,16 @@
   }
   .confirm-card .cf-title { font-weight: 600; margin-bottom: 6px; }
   .confirm-card .cf-detail { color: var(--muted); font-size: 12px; margin-bottom: 14px; }
+  /* 2026-12-20：可选清单块（房间解散）——样式对齐旧 .cleanup-body，仍在同一张简单确认卡里 */
+  .confirm-card .cf-body {
+    max-height: 40vh; overflow: auto;
+    margin: 0 0 14px; padding: 8px 10px;
+    border: 1px solid var(--border); border-radius: 8px;
+    background: var(--soft); color: var(--fg);
+    font: 11px/1.6 ui-monospace, Consolas, monospace;
+    white-space: pre-wrap; word-break: break-word;
+  }
+  .confirm-card .cf-body[hidden] { display: none; }
   .confirm-card .cf-actions { display: flex; justify-content: flex-end; gap: 8px; }
   /* 2026-12-09：解散成功后的状态提示（卡片左下角，绿色） */
   .confirm-card .cf-status { color: var(--primary); font-size: 12px; margin-top: 8px; }
@@ -3464,8 +3532,7 @@
           <!-- 2026-12-07：翻幕器 —— 输入第 N 幕，聊天窗滚到那一幕 -->
           <span class="beat-nav" id="beat-nav" hidden>
             <span class="beat-nav-label">跳转到幕</span>
-            <input type="text" inputmode="numeric" id="beat-nav-input" placeholder="幕号"
-                   title="输入幕序号后按回车，或移开鼠标即定位">
+            <input type="text" inputmode="numeric" id="beat-nav-input" placeholder="幕号">
           </span>
           <span class="head-notice" id="script-error" hidden></span>
           <button class="alert-bell" type="button" id="alert-bell-group" hidden
@@ -3484,8 +3551,7 @@
           <!-- 2026-12-07：私聊聊天窗的翻幕器（跟群聊同款） -->
           <span class="beat-nav" id="beat-nav-private" hidden>
             <span class="beat-nav-label">跳转到幕</span>
-            <input type="text" inputmode="numeric" id="beat-nav-private-input" placeholder="幕号"
-                   title="输入幕序号后按回车，或移开鼠标即定位">
+            <input type="text" inputmode="numeric" id="beat-nav-private-input" placeholder="幕号">
           </span>
           <span class="head-notice" id="private-script-error" hidden></span>
           <button class="alert-bell" type="button" id="alert-bell-private" hidden
@@ -3525,7 +3591,7 @@
             <div class="muted" id="turn-hint" style="margin-top:6px"></div>
           </div>
           <!-- 2026-12-08：单角色样式下才出现，跟私聊窗同款图片按钮 -->
-          <button class="maibot-button maibot-button-secondary" type="button" id="attach-images-group" title="选择图片">
+          <button class="maibot-button maibot-button-secondary" type="button" id="attach-images-group">
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor"
                  stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M16 5h6"></path>
@@ -3537,7 +3603,7 @@
           </button>
           <!-- 2026-12-09：消息窗展开/收起（放在操作栏最右，不悬浮不遮字） -->
           <button class="maibot-button maibot-button-secondary composer-toggle" type="button"
-                  id="composer-toggle-group" aria-expanded="true" title="收起消息窗，给聊天记录腾地方">↓</button>
+                  id="composer-toggle-group" aria-expanded="true">↓</button>
         </div>
       </section>
 
@@ -3559,7 +3625,7 @@
           <button class="maibot-button maibot-button-secondary" type="button" id="time-machine-private-btn"
                   title="用旁白推动剧情，可指定时间。">注入旁白</button>
           <!-- 2026-12-08：跟群聊输入框式消息窗统一——图片按钮固定跟在「注入旁白」右边，不再靠右 -->
-          <button class="maibot-button maibot-button-secondary" type="button" id="attach-images" title="选择图片">
+          <button class="maibot-button maibot-button-secondary" type="button" id="attach-images">
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor"
                  stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M16 5h6"></path>
@@ -3570,14 +3636,19 @@
             </svg>
           </button>
           <button class="maibot-button maibot-button-secondary composer-toggle" type="button"
-                  id="composer-toggle-private" aria-expanded="true" title="收起消息窗，给聊天记录腾地方">↓</button>
+                  id="composer-toggle-private" aria-expanded="true">↓</button>
           <input type="file" id="attach-input" accept="image/*" multiple hidden>
         </div>
       </section>
     </main>
   </div>
     <button class="settings-gear" type="button" id="settings-entry"
-            aria-label="聊天室设置" title="打开聊天室配置">⚙</button>
+            aria-label="聊天室设置" title="打开聊天室配置">
+      <!-- 2026-12-20：原字符 ⚙ 太细像小太阳/主题切换键 ⇒ 换成实心粗齿齿轮 -->
+      <svg viewBox="0 0 24 24" width="19" height="19" fill="currentColor" fill-rule="evenodd" aria-hidden="true">
+        <path d="M19.4 13a7.8 7.8 0 0 0 0-2l2.1-1.7a.5.5 0 0 0 .1-.6l-2-3.4a.5.5 0 0 0-.6-.2l-2.5 1a7.6 7.6 0 0 0-1.7-1L14.5 2.4a.5.5 0 0 0-.5-.4h-4a.5.5 0 0 0-.5.4L9.2 5.1a7.6 7.6 0 0 0-1.7 1l-2.5-1a.5.5 0 0 0-.6.2l-2 3.4a.5.5 0 0 0 .1.6L4.6 11a7.8 7.8 0 0 0 0 2l-2.1 1.7a.5.5 0 0 0-.1.6l2 3.4a.5.5 0 0 0 .6.2l2.5-1a7.6 7.6 0 0 0 1.7 1l.3 2.7a.5.5 0 0 0 .5.4h4a.5.5 0 0 0 .5-.4l.3-2.7a7.6 7.6 0 0 0 1.7-1l2.5 1a.5.5 0 0 0 .6-.2l2-3.4a.5.5 0 0 0-.1-.6L19.4 13zM12 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z"/>
+      </svg>
+    </button>
   </section>
 
   <!-- 配置页壳子：左右 2:8；三个假标签先占位置，内容区暂为占位文案 -->
@@ -3588,8 +3659,9 @@
                 data-title="通用" data-hint="全局设置">通用</button>
         <button class="settings-tab" type="button" data-setting-tab="voice"
                 data-title="语音" data-hint="语音合成配置">语音</button>
-        <button class="settings-tab" type="button" data-setting-tab="members"
-                data-title="机器人与房间" data-hint="这里先占位，具体内容还没定。">机器人与房间</button>
+        <!-- 2026-12-20：原「机器人与房间」占位标签改成「图片」，右侧复刻画图插件布局（前端骨架，供后续合体） -->
+        <button class="settings-tab" type="button" data-setting-tab="image"
+                data-title="图片" data-hint="这里先占位，具体内容还没定。" id="settings-tab-image">图片</button>
         <button class="settings-tab" type="button" data-setting-tab="look"
                 data-title="外观与提示" data-hint="这里先占位，具体内容还没定。">外观与提示</button>
         <button class="maibot-button settings-back" type="button" id="settings-back">← 返回聊天室</button>
@@ -3779,6 +3851,70 @@
           </div>
         </div>
 
+        <!-- 2026-12-20：图片标签页 —— 布局复刻麦麦绘卷，样式用聊天室变量；纯前端骨架，不接后端 -->
+        <div id="settings-image" hidden>
+          <section class="img-card" id="img-models-card">
+            <h2 class="img-card-title" id="img-label-manage-models">管理模型</h2>
+            <p class="img-card-sub" id="img-label-models-hint">这里先占位，具体内容还没定。</p>
+            <div class="img-grid" id="img-defaults">
+              <div class="img-field">
+                <label for="img-default-model" id="img-label-default-model">默认使用哪个模型</label>
+                <select id="img-default-model"><option value="">请选择模型</option></select>
+              </div>
+            </div>
+            <p class="img-section-title" id="img-label-decrypt-section">解密模型</p>
+            <div class="img-grid">
+              <div class="img-field">
+                <label for="img-decrypt-model" id="img-label-decrypt-model">解密模型</label>
+                <select id="img-decrypt-model"><option value="">不使用（关闭自动解密）</option></select>
+              </div>
+              <div class="img-field">
+                <label for="img-decrypt-save-dir" id="img-label-decrypt-save-dir">加密文件保存地址</label>
+                <input id="img-decrypt-save-dir" type="text" placeholder="例如本地 ComfyUI 的 input 目录">
+              </div>
+            </div>
+            <p class="img-hint" id="img-label-decrypt-hint">仅当工作流最终产物是 .latent 文件时才自动执行解密模型；输出图片时自动跳过。</p>
+            <p class="img-section-title" id="img-label-workflow-section">上传工作流json文件</p>
+            <div class="img-row">
+              <input id="img-workflow-file" type="file" accept=".json,application/json" aria-label="上传工作流json文件">
+              <button class="maibot-button" type="button" id="img-workflow-upload">上传工作流</button>
+              <button class="maibot-button" type="button" id="img-add-model">添加模型</button>
+            </div>
+          </section>
+
+          <section class="img-card" id="img-draw-card">
+            <h2 class="img-card-title" id="img-label-drawing">绘图</h2>
+            <div class="img-grid">
+              <div class="img-field wide">
+                <textarea id="img-prompt" maxlength="2000" placeholder="例如：雨后的街角，一只撑着伞的小猫" rows="5" aria-label="想画什么"></textarea>
+              </div>
+            </div>
+            <div class="img-actions">
+              <span class="img-language" id="img-prompt-language-choice">提示词最终使用的语言
+                <label id="img-label-lang-zh"><input type="radio" name="img-prompt-language" value="zh">中文</label>
+                <label id="img-label-lang-en"><input type="radio" name="img-prompt-language" value="en" checked>英文</label>
+              </span>
+              <button class="maibot-button" type="button" id="img-start-optimized">开始绘图-提示词优化</button>
+              <button class="maibot-button" type="button" id="img-start">开始绘图-无提示词优化</button>
+            </div>
+            <div class="img-history">
+              <div class="img-field">
+                <label for="img-history-select" id="img-label-history">生图记录</label>
+                <select id="img-history-select"><option value="">加载中…</option></select>
+              </div>
+              <button class="maibot-button" type="button" id="img-history-refresh">刷新记录</button>
+            </div>
+            <p id="img-status" role="status" aria-live="polite"></p>
+            <div class="img-card" id="img-result-card" style="margin-top:14px;margin-bottom:0">
+              <p class="img-empty" id="img-empty">期待你的作品</p>
+              <img id="img-preview" class="img-preview" alt="绘图生成结果" hidden>
+            </div>
+          </section>
+
+          <!-- 2026-12-20：点「添加模型」在这里追加模型卡片（纯前端，不保存） -->
+          <div id="img-models"></div>
+        </div>
+
         <div id="settings-placeholder" hidden>
           <div class="settings-placeholder-title" id="settings-placeholder-title">这里先占位，具体内容还没定。</div>
           <div class="settings-placeholder-hint" id="settings-placeholder-hint">这个标签还没想好放什么。</div>
@@ -3796,6 +3932,8 @@
   <div class="confirm-card" role="alertdialog" aria-modal="true">
     <div class="cf-title" id="confirm-title"></div>
     <div class="cf-detail" id="confirm-detail"></div>
+    <!-- 2026-12-20：可选列表块（房间解散清单），沿用旧清理卡片的样式；默认隐藏 -->
+    <pre class="cf-body" id="confirm-body" hidden></pre>
     <div class="cf-actions">
       <button class="maibot-button" type="button" id="confirm-cancel">取消</button>
       <button class="maibot-button" type="button" id="confirm-ok">确认删除</button>
@@ -4035,7 +4173,9 @@
     mediaPrefs: {},
     voiceConfigured: {},
     // 全局概率三档：off=全关锁定 / on=全开锁定 / custom=按行内开关
-    mediaModes: {}
+    mediaModes: {},
+    // 2026-12-20：概率原始值（0~1）——custom 档的开关悬浮提示要显示「当前的概率是N%」
+    mediaProbabilities: { image: 0.1, voice: 0.2 }
   };
   var roomClockStatusCache = {};
 
@@ -5027,7 +5167,7 @@
     var createBtn = $("room-create-form") && $("room-create-form").querySelector("button[type=submit]");
     if (createBtn) {
       createBtn.disabled = state.rooms.length >= 4;
-      createBtn.title = createBtn.disabled ? "最多 4 个房间，先删掉一个再新建" : "新建房间";
+      // 2026-12-20：删掉悬浮提示（用户嫌碍事）；禁用态本身已表达不可新建
     }
     var roomGroups = roomGroupSnapshot();
     orderedRoomsForDisplay().forEach(function (room) {
@@ -5491,9 +5631,10 @@
   }
 
   // 删房间 = 解散**交集房间组**（源房间 + 所有交集连坐房间）。
-  // 先向后端要波及范围（房间 + 每个房间对应的 Bot），再弹确认清单。
-  // ⚠️ 复用 showCleanup：它是页面里唯一带**列表槽**的确认层
-  //    （askConfirm 只有 title/detail 两行，放不下房间清单）。
+  // 先向后端要波及范围（房间 + 每个房间对应的 Bot），再弹简单确认框。
+  // ★ 2026-12-20：原来复用 showCleanup() —— 它内部会 showRoleDetailTab("reset")
+  //   把确认卡片搬进 Bot 详情窗 ⇒ 删房间居然带出详情窗、「确认解散」还塞在里面。
+  //   改成跟「我的角色-删除」同款 askConfirm()：独立确认框，清单压成一行 detail。
   async function confirmDeleteRoomGroup(room) {
     try {
       var preview = await enqueueAction("delete_room_preview", { room_id: room.room_id });
@@ -5503,18 +5644,18 @@
         return;
       }
       var group = preview.rooms || [];
+      // 2026-12-20：恢复旧模板的清单块——当前房 + 关联房，每行带各自的 Bot
       var lines = group.map(function (item) {
         var names = (item.bots || []).map(function (b) { return b.display_name || b.member_id; });
         return "· " + (item.name || item.room_id) + "（" + (names.length ? names.join("、") : "没有 Bot") + "）";
       });
-      showCleanup(
+      askConfirm(
         group.length > 1 ? "解散这 " + group.length + " 个房间？" : "解散房间「" + (room.name || "") + "」？",
         group.length > 1
           ? "下面这些房间有共同的 Bot，会一起解散。聊天记录会一起清掉，不可撤销；Bot 的记忆不会被删除。"
           : "这个房间的聊天记录会一起清掉，不可撤销；Bot 的记忆不会被删除。",
-        lines.join("\n"),
         function () { deleteRoom(room); },
-        "确认解散"
+        lines.join("\n")
       );
     } catch (error) {
       var message = error && error.message ? error.message : String(error);
@@ -5527,7 +5668,6 @@
       var result = await enqueueAction("delete_room", { room_id: room.room_id });
       var failure = businessError(result);
       if (failure) {
-        closeCleanup();
         if (String(failure).indexOf("房间不存在") >= 0) {
           await recoverMissingRoomDelete(room.room_id, failure);
         } else {
@@ -5550,16 +5690,13 @@
           state.currentRoomId = state.rooms.length ? state.rooms[0].room_id : null;
         }
       });
-      closeCleanup();
-      // 2026-12-09：成功解散后就在卡片左下角给确认反馈（原来一声不响地关掉）
-      var status = $("cleanup-status");
-      if (status) {
-        status.textContent = gone.length > 1
+      // 2026-12-20：确认框已由 askConfirm 自动收起；成功提示改到房间面板
+      //   （原来挂在 cleanup-status，那块在 Bot 详情窗里，用户看不见）
+      if (!hadWarnings) {
+        setNotice($("room-error"), "ok", gone.length > 1
           ? "已解散 " + gone.length + " 个房间，聊天记录已清除。"
-          : "已解散房间「" + (room.name || room.room_id) + "」，聊天记录已清除。";
-        status.hidden = false;
+          : "已解散房间「" + (room.name || room.room_id) + "」，聊天记录已清除。");
       }
-      if (!hadWarnings) { clearError(); }
       renderRooms();
       renderMembers();
       renderSpeakerChecks();
@@ -5568,7 +5705,6 @@
       renderTimeline();
     } catch (error) {
       var message = error && error.message ? error.message : String(error);
-      closeCleanup();
       if (message.indexOf("房间不存在") >= 0) {
         await recoverMissingRoomDelete(room.room_id, message);
       } else {
@@ -5907,6 +6043,15 @@
           image: mediaProbabilityMode(data.image_probability, 0.1),
           voice: mediaProbabilityMode(data.voice_probability, 0.2)
         };
+        // 2026-12-20：留原始概率供悬浮提示显示 N%（配置保存后会重拉本函数，提示跟着变）
+        function probOr(raw, fallback) {
+          var p = Number(raw);
+          return isFinite(p) ? Math.max(0, Math.min(1, p)) : fallback;
+        }
+        state.mediaProbabilities = {
+          image: probOr(data.image_probability, 0.1),
+          voice: probOr(data.voice_probability, 0.2)
+        };
         applyMediaPrefs(data.prefs);
         renderMembers();
         renderPrivatePeers();
@@ -5968,10 +6113,16 @@
       return btn;
     }
     // 中间档：开 = 本 Bot 必定生成；关 = 回到全局概率抽样；都是「下一次回复」起生效。
+    // 2026-12-20 用户定案：提示改成「<这一对>：下一次回复必带图片/语音，当前的概率是N%」。
+    //   N = 配置-通用-聊天室参数-生图片/生语音概率（0~1 ⇒ 百分数），配置保存后重拉即更新。
+    //   off/on 两档有各自专属提示，不走这里。
     var noun = kind === "image" ? "图片" : (kind === "voice" ? "语音" : label);
-    var prefTip = "下一次回复起，本 Bot " + (on ? "每条回复都带" : "按配置概率随机带")
-      + noun + "（正在回复则下一幕生效）";
-    // ★ 私聊开关按「对方 Bot × 我的角色」分 ⇒ 提示里带上这一对，免得看串
+    var rawProb = (state.mediaProbabilities || {})[kind];
+    var prob = Number(rawProb);
+    if (!isFinite(prob)) { prob = kind === "image" ? 0.1 : 0.2; }
+    var pct = Math.round(prob * 1000) / 10;   // 0.15 ⇒ 15%，保留一位小数去掉浮点尾
+    var prefTip = "下一次回复必带" + noun + "，当前的概率是" + pct + "%";
+    // ★ 私聊开关按「对方 Bot × 我的角色」分 ⇒ 提示里带上这一对，免得看串（pairLabel 已是「伊伊 ⇄ 爸爸」）
     btn.title = pairLabel ? (pairLabel + "：" + prefTip) : prefTip;
     btn.onclick = function (event) {
       event.stopPropagation();
@@ -10670,7 +10821,8 @@
       var playBtn = document.createElement("button");
       playBtn.type = "button";
       playBtn.className = "voice-btn";
-      playBtn.title = "播放 / 暂停";
+      // 2026-12-20：删掉悬浮提示（用户嫌碍事）；aria-label 保留给读屏/无障碍
+      playBtn.setAttribute("aria-label", "播放 / 暂停");
       playBtn.innerHTML = ICON_PLAY;
 
       // —— 进度条（点按/拖动 seek，方滑块平轨，flex-1 填满剩余宽度）——
@@ -10698,7 +10850,8 @@
       var menuBtn = document.createElement("button");
       menuBtn.type = "button";
       menuBtn.className = "voice-btn";
-      menuBtn.title = "更多";
+      // 2026-12-20：删掉悬浮提示（用户嫌碍事）；aria-label 保留给读屏/无障碍
+      menuBtn.setAttribute("aria-label", "更多");
       menuBtn.innerHTML = '<svg width="18" height="18" viewBox="0 0 18 18" fill="currentColor"><circle cx="4" cy="9" r="1.4"/><circle cx="9" cy="9" r="1.4"/><circle cx="14" cy="9" r="1.4"/></svg>';
 
       bar.appendChild(playBtn);
@@ -10810,7 +10963,7 @@
           if (all[ai] !== audio && !all[ai].paused) { all[ai].pause(); }
         }
         playBtn.innerHTML = ICON_PAUSE;
-        playBtn.title = "暂停";
+        playBtn.setAttribute("aria-label", "暂停");
         if (!audio.src) {
           // 兜底重试（正常情况下渲染时已取好）
           audio.__voiceRetries = 0;
@@ -10820,7 +10973,7 @@
       });
       var resetPlayIcon = function () {
         playBtn.innerHTML = ICON_PLAY;
-        playBtn.title = "播放 / 暂停";
+        playBtn.setAttribute("aria-label", "播放 / 暂停");
       };
       audio.addEventListener("pause", resetPlayIcon);
       audio.addEventListener("ended", resetPlayIcon);
@@ -14098,12 +14251,19 @@
     if (overlay) { overlay.hidden = true; }
   }
 
-  function askConfirm(title, detail, onConfirm) {
+  // 2026-12-20：新增可选 body（列表文本）——房间解散要恢复「· 房间（Bot）」清单块，
+  //   但不再借 showCleanup 把确认卡搬进 Bot 详情窗。不传 body 时行为完全不变。
+  function askConfirm(title, detail, onConfirm, body) {
     var overlay = $("confirm-overlay");
     if (!overlay) { if (onConfirm) { onConfirm(); } return; }
     confirmAction = onConfirm || null;
     $("confirm-title").textContent = title;
     $("confirm-detail").textContent = detail || "这个操作不可撤销。";
+    var bodyEl = $("confirm-body");
+    if (bodyEl) {
+      bodyEl.textContent = body || "";
+      bodyEl.hidden = !body;
+    }
     overlay.hidden = false;
     $("confirm-ok").focus();
   }
@@ -14969,10 +15129,12 @@
     var tabName = tab.getAttribute("data-setting-tab");
     var isGeneral = tabName === "basic";
     var isVoice = tabName === "voice";
+    var isImage = tabName === "image";   // 2026-12-20：图片页（前端骨架）
     $("settings-modules").hidden = !isGeneral;
     $("settings-voice").hidden = !isVoice;
-    $("settings-placeholder").hidden = isGeneral || isVoice;
-    if (!isGeneral && !isVoice) {
+    $("settings-image").hidden = !isImage;
+    $("settings-placeholder").hidden = isGeneral || isVoice || isImage;
+    if (!isGeneral && !isVoice && !isImage) {
       $("settings-placeholder-title").textContent = tab.getAttribute("data-title") || "这里先占位，具体内容还没定。";
       $("settings-placeholder-hint").textContent = tab.getAttribute("data-hint") || "这个标签还没想好放什么。";
     }
@@ -14981,6 +15143,141 @@
       loadBotVoiceRoutes();
     }
   }
+
+  /* ── 图片标签页（2026-12-20）：纯前端骨架，「添加模型」可追加卡片 ───── */
+  (function bindImageTabSkeleton() {
+    var addBtn = $("img-add-model");
+    var listBox = $("img-models");
+    if (!addBtn || !listBox) { return; }
+    // 2026-12-20：严格按画图插件真实模型卡片复刻（字段名/顺序/控件类型都对齐 ui_schema.py）
+    //   RunningHub：模型名字|服务来源 / API密钥|代理地址(+走代理) / 工作流文件|出图等待上限（秒）
+    //   本地 ComfyUI：把「API 密钥」换成「请求地址」，其余不变。
+    var IMG_SOURCE_OPTIONS = [
+      ["runninghub-intl", "RunningHub 国际版"],
+      ["runninghub-cn", "RunningHub 国内版"],
+      ["local", "本地 ComfyUI"]
+    ];
+    var IMG_WORKFLOW_OPTIONS = ["krea2_fineporn_v6_txt2img_api.json", "local_z_image_api.json", "qwen_image_vae.json"];
+    function imgField(index, key, labelText, type, options) {
+      var wrap = document.createElement("div");
+      wrap.className = "img-field";
+      wrap.setAttribute("data-img-field", key);
+      var label = document.createElement("label");
+      label.textContent = labelText;
+      label.htmlFor = "img-model-" + index + "-" + key;
+      label.id = "img-label-model-" + index + "-" + key;
+      var input;
+      if (options) {
+        input = document.createElement("select");
+        options.forEach(function (opt) {
+          var value = Array.isArray(opt) ? opt[0] : opt;
+          var text = Array.isArray(opt) ? opt[1] : opt;
+          var option = document.createElement("option");
+          option.value = value; option.textContent = text;
+          input.append(option);
+        });
+      } else {
+        input = document.createElement("input");
+        input.type = type || "text";
+        input.placeholder = labelText;
+      }
+      input.id = label.htmlFor;
+      wrap.append(label, input);
+      return wrap;
+    }
+    function imgModelCard(index) {
+      var card = document.createElement("section");
+      card.className = "img-card";
+      card.setAttribute("data-img-model-index", String(index));
+      card.id = "img-model-card-" + index;
+      var head = document.createElement("div");
+      head.className = "img-model-head";
+      var no = document.createElement("span");
+      no.className = "img-model-no";
+      no.textContent = String(index + 1).padStart(2, "0");
+      var name = document.createElement("span");
+      name.className = "img-model-name";
+      name.textContent = "模型 " + (index + 1);
+      name.id = "img-model-name-" + index;
+      var del = document.createElement("button");
+      del.type = "button";
+      del.className = "maibot-button img-model-del";
+      del.textContent = "删除模型";
+      del.id = "img-model-delete-" + index;
+      del.onclick = function () { card.remove(); updateImgModelNumbers(); };
+      head.append(no, name, del);
+
+      var grid = document.createElement("div");
+      grid.className = "img-grid";
+      grid.id = "img-model-grid-" + index;
+
+      function renderDynamicFields() {
+        // 先从当前 DOM 读来源（切换时旧 select 已被 replaceChildren 清掉前拿到值）
+        var currentSource = null;
+        var oldSourceEl = grid.querySelector('[data-img-field="source"] select');
+        if (oldSourceEl) { currentSource = oldSourceEl.value; }
+        grid.replaceChildren();
+        var sourceSel = null;
+        var fields = [
+          ["name", "模型名字", "text", null],
+          ["source", "服务来源", null, IMG_SOURCE_OPTIONS],
+          [null, null, null, null],  // 第三格：API 密钥 / 请求地址，按来源变化
+          ["proxy_url", "代理地址", "text", null],
+          ["model", "工作流文件", null, IMG_WORKFLOW_OPTIONS],
+          ["wait_seconds", "出图等待上限（秒）", "number", null]
+        ];
+        fields.forEach(function (f, idx) {
+          var wrap;
+          if (idx === 2) {
+            var src = currentSource || (sourceSel ? sourceSel.value : "runninghub-intl");
+            var isLocal = src === "local";
+            wrap = imgField(index, isLocal ? "local_url" : "api_key",
+              isLocal ? "请求地址" : "API 密钥", "text", null);
+          } else {
+            wrap = imgField(index, f[0], f[1], f[2], f[3]);
+          }
+          if (f[0] === "source") { sourceSel = wrap.querySelector("select"); }
+          if (f[0] === "name") {
+            wrap.querySelector("input").oninput = function () {
+              name.textContent = this.value.trim() || ("模型 " + (index + 1));
+            };
+          }
+          if (f[0] === "proxy_url") {
+            // 代理地址右侧「走代理」勾选框（与真实卡片同布局）
+            var toggle = document.createElement("label");
+            toggle.className = "img-proxy-toggle";
+            toggle.id = "img-label-model-" + index + "-use_proxy";
+            var box = document.createElement("input");
+            box.type = "checkbox";
+            box.id = "img-model-" + index + "-use_proxy";
+            toggle.append(box, document.createTextNode("走代理"));
+            wrap.append(toggle);
+          }
+          grid.append(wrap);
+        });
+        // 来源切换 ⇒ 第三格在 API 密钥 / 请求地址间切换
+        if (sourceSel) {
+          sourceSel.onchange = renderDynamicFields;
+        }
+      }
+      renderDynamicFields();
+      card.append(head, grid);
+      return card;
+    }
+    function updateImgModelNumbers() {
+      var cards = listBox.querySelectorAll(".img-card[data-img-model-index]");
+      for (var i = 0; i < cards.length; i += 1) {
+        var no = cards[i].querySelector(".img-model-no");
+        if (no) { no.textContent = String(i + 1).padStart(2, "0"); }
+      }
+    }
+    addBtn.onclick = function () {
+      var cards = listBox.querySelectorAll(".img-card[data-img-model-index]");
+      var card = imgModelCard(cards.length);
+      listBox.append(card);
+      if (card.scrollIntoView) { card.scrollIntoView({ block: "center" }); }
+    };
+  }());
 
   /* ── 语音标签页：按原 TTS 工作台布局，第一版共用一套全局配置 ───────── */
     var VOICE_PROVIDER_OPTIONS = [["tencenthub","腾讯云TokenHub"],["siliconflow","硅基流动"],["breeze","BreezeTTS"],["openai","OpenAI"],["qwen","阿里云_千问"],["cosyvoice","阿里云_CosyVoice"],["minimax","MiniMax"],["bailian_minimax","阿里云_MiniMax"],["volcengine","火山引擎"],["mimo","小米MiMo"],["gpt_sovits","GPT-SoVITS"],["compatible","OpenAI兼容服务"]];
@@ -16902,7 +17199,8 @@
     if (!composer || !btn) { return; }
     composer.classList.toggle("is-collapsed", collapsed);
     btn.textContent = collapsed ? "↑" : "↓";   // 展开态显示下箭头（点了收起），收起态显示上箭头（点了展开）
-    btn.title = collapsed ? "展开消息窗，继续输入" : "收起消息窗，给聊天记录腾地方";
+    // 2026-12-20：删掉悬浮提示（用户嫌碍事）；aria-label 保留给读屏/无障碍
+    btn.setAttribute("aria-label", collapsed ? "展开消息窗" : "收起消息窗");
     btn.setAttribute("aria-expanded", collapsed ? "false" : "true");
     try { localStorage.setItem("maiknock.composer.collapsed." + scope, collapsed ? "1" : "0"); }
     catch (e) { /* 隐私模式下 localStorage 不可用就只管本次会话 */ }
