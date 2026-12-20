@@ -22,6 +22,15 @@ logger = logging.getLogger("plugin.maiknock.webui_companion")
 # 旁白至少需要「超过 5 个字」（按去空白后的字符数算）才能触发优化
 MIN_NARRATION_CHARS = 5
 
+# 2026-12-21：输入框空 / 太短、但聊天里已有正常幕时不再拦（跟前端「无米之炊」门禁同一口径：
+# 有正常幕 **或** 输入框有 >5 字参考内容就能用）。模板写的是「改写草稿」，
+# 没草稿时补这一句，让模型直接据最近几幕写一段新旁白（不改用户自己的模板文件）。
+_DRAFT_FROM_BEATS_HINT = (
+    "\n\n⚠️ 本次 narration 为空或过短，没有可改写的草稿：不要输出空内容，也不要拒绝或反问。"
+    "请直接根据 recent_beats 的场景、人物与气氛（以及 time_skip）写出一段**新的**剧情旁白，"
+    "其余规则照旧（称呼用 characters 里的名字、第三人称、不替角色写台词、不加前缀）。"
+)
+
 LLM_TASK = "utils"
 LLM_TEMPERATURE = 0.7
 LLM_MAX_TOKENS = 1024
@@ -163,9 +172,11 @@ async def optimize_narrator(
     """按模板优化旁白，返回 (成功, 优化后的旁白或错误信息)。"""
     raw = str(text or "").strip()
     compact_len = len(re.sub(r"\s+", "", raw))
-    if compact_len == 0:
-        return False, "请先写入剧情旁白，再点优化。"
-    if compact_len <= MIN_NARRATION_CHARS:
+    beats = _normalize_recent_beats(recent)
+    # 2026-12-21：门禁 = 有正常幕（recent_beats 非空）**或** 草稿 >5 字；两者皆无才拦
+    if compact_len <= MIN_NARRATION_CHARS and not beats:
+        if compact_len == 0:
+            return False, "请先写入剧情旁白，再点优化。"
         return False, f"字数不够：旁白至少需要超过 {MIN_NARRATION_CHARS} 个字（当前 {compact_len} 字）。"
 
     style_key = "nsfw" if str(style or "").strip().lower() == "nsfw" else "sfw"
@@ -173,14 +184,18 @@ async def optimize_narrator(
     if template_error:
         return False, template_error
 
+    system_prompt = template
+    if compact_len <= MIN_NARRATION_CHARS:
+        system_prompt = template + _DRAFT_FROM_BEATS_HINT
+
     payload = {
         "narration": raw,
         "time_skip": _time_skip_payload(number, unit, direction),
         "characters": _normalize_characters(characters),
-        "recent_beats": _normalize_recent_beats(recent),
+        "recent_beats": beats,
     }
     messages = [
-        {"role": "system", "content": template},
+        {"role": "system", "content": system_prompt},
         {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
     ]
 

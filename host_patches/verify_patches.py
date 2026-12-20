@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """MaiKnock 聊天室必备宿主补丁 自检脚本。
 
-适用版本：MaiBot 1.4.10（仅此版本）
+适用版本：MaiBot 1.5.0（2026-12-20 重打适配；历史 1.4.10/1.4.11）
 
 用法：
     python verify_patches.py                # 自动定位 uv 工具安装的 MaiBot
@@ -26,20 +26,30 @@ except Exception:
     pass
 
 PATCH_FILES = ["reply_supplement.py", "runtime.py", "mode_policy.py", "reasoning_engine.py"]
-# 补丁 5 改 5 个文件：3 个 prompt + 2 个 py，路径都相对 src\
+# 补丁 5 改 6 个文件：4 个 prompt + 1 个 py（主补丁），路径都相对 src\
+# ★ 1.5.0：原第 5 个 py「services/person_fact_verifier.py」被上游删除，
+#   核验逻辑迁移到 A_memorix/core/storage/person_verification.py，
+#   且上游用 candidate_has_sender 兜底原生实现了「聊天室剧情事实不被临时标记拒绝」，
+#   故该文件不再打补丁，改为检查兜底机制仍在位（见下方 P5_FILE5_REL/P5_FILE5_MARKERS）。
 PATCH5_RELS = [
     Path("_resources") / "prompts" / "zh-CN" / "main" / "memory" / "a_memorix_chat_summary.prompt",
     Path("_resources") / "prompts" / "zh-CN" / "instructions" / "memory" / "planner_memory_group.prompt",
     Path("_resources") / "prompts" / "zh-CN" / "main" / "planner" / "focus" / "planner_focus.prompt",
     Path("A_memorix") / "core" / "utils" / "person_profile_service.py",
-    Path("services") / "person_fact_verifier.py",
 ]
 PATCH5_MARKERS = [
     "13. 剧情事实写入规则（角色扮演专属）",        # 摘要提示词：RP 专属写入（不限聊天流类型）
     "相通组授权的记忆可以在当前群聊中使用",       # 群聊记忆提示词
     "相通组授权的记忆可以关联",                   # 焦点提示词
     "麦麦聊天室里用户角色明确设定的剧情事实也归这里",  # 画像分类提示词
-    'story_chat = platform == "webui" and group_id.startswith("webui_virtual_group_")',  # 事实校验
+]
+# 文件 5 上游替代机制的检查（1.5.0）：两个锚点都在才算兜底仍在位
+P5_FILE5_REL = Path("A_memorix") / "core" / "storage" / "person_verification.py"
+P5_FILE5_MARKERS = ["def candidate_has_sender(", "def inspect_source("]
+# 附项 6/7：两个群聊回复模板（1.5.0 仍在原路径）
+P5_REPLY_RELS = [
+    Path("_resources") / "prompts" / "zh-CN" / "main" / "reply" / "group" / "reply_group.prompt",
+    Path("_resources") / "prompts" / "zh-CN" / "main" / "reply" / "mai_replier" / "group" / "reply_group_mai_replier.prompt",
 ]
 
 # 占位符基线（1.4.9 实测）。宿主升级若改了注入符名，这里的对比会报警：
@@ -57,8 +67,8 @@ PROMPT_PLACEHOLDER_BASELINE = {
 }
 _PLACEHOLDER_RE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
-# ★ 1.4.10 锁定版本
-LOCKED_VERSION = "1.4.10"
+# ★ 1.5.0 锁定版本（2026-12-20 补丁5重打）
+LOCKED_VERSION = "1.5.0"
 
 
 def locate_maisaka(explicit: str) -> Path:
@@ -137,11 +147,16 @@ def main() -> int:
     n_p6 = rs.count("MaiKnock 宿主补丁 6")
     applied6 = (n_dedup >= 2) and (n_p6 >= 1)   # 定义 + 调用
     inactive6 = (n_dedup == 1) and (n_p6 >= 1)  # 只留方法定义，未调用
-    ok6 = applied6 or inactive6
+    # ★ 1.5.0：上游 rewrite 彻底移除该机制（n_dedup==0 且 n_p6==0），
+    #   视为「上游已替代，无需打」，与搁置态一样算通过。
+    removed_upstream6 = (n_dedup == 0) and (n_p6 == 0)
+    ok6 = applied6 or inactive6 or removed_upstream6
     if applied6:
         state6 = "已打入"
     elif inactive6:
         state6 = "未打入（搁置，方法保留未调用）"
+    elif removed_upstream6:
+        state6 = "未打入（1.5.0 上游已移除该机制，无需打）"
     else:
         state6 = "状态异常（半打半留）"
     results.append(("补丁6 表情清单去重", ok6,
@@ -160,10 +175,23 @@ def main() -> int:
         results.append(("补丁5 " + rel.name, ok5,
                         f"锚点 `{marker[:24]}` " + ("命中" if ok5 else "缺失")))
 
+    # ---- 补丁5 文件5：1.5.0 上游迁移 + 兜底替代 ----
+    f5 = src_dir / P5_FILE5_REL
+    if f5.is_file():
+        t5 = read(f5)
+        n5 = [t5.count(m) for m in P5_FILE5_MARKERS]
+        ok_f5 = all(n >= 1 for n in n5)
+        results.append((
+            "补丁5 文件5 上游兜底", ok_f5,
+            "person_verification.py 兜底核验在位（candidate_has_sender/inspect_source），"
+            "聊天室剧情事实放行已由上游原生实现，无需打补丁"
+            if ok_f5 else f"兜底机制锚点缺失（{n5}），请核对上游是否再次重构",
+        ))
+    else:
+        results.append(("补丁5 文件5 上游兜底", False, f"未找到 {f5}（上游核验逻辑被移动，请核对）"))
+
     # ---- 补丁 5 附项：群聊回复模板角色扮演专属化 ----
-    rg_rel = Path("_resources") / "prompts" / "zh-CN" / "main" / "reply" / "group" / "reply_group.prompt"
-    rmr_rel = (Path("_resources") / "prompts" / "zh-CN" / "main" / "reply" / "mai_replier" / "group"
-               / "reply_group_mai_replier.prompt")
+    rg_rel, rmr_rel = P5_REPLY_RELS
     rp_text = read(src_dir / rg_rel) if (src_dir / rg_rel).is_file() else ""
     rmr_text = read(src_dir / rmr_rel) if (src_dir / rmr_rel).is_file() else ""
     old_scene = ("你正在群里聊天" in rp_text) or ("你正在群里聊天" in rmr_text)
@@ -236,7 +264,10 @@ def main() -> int:
             f"守卫 {n_guard} 处 / 裸调用 {n_raw} 处",
         ))
     else:
-        results.append(("补丁7 peer不触发提及", False, f"未找到 {p7}"))
+        # ★ 1.5.0：scenes/group/mentions.py 被上游移除，补丁 7 早已搁置（改用宿主开关），
+        #   文件不存在视为「上游已移除，无需打」，算通过。
+        results.append(("补丁7 peer不触发提及", True,
+                        "1.5.0 上游已移除 mentions.py，补丁 7 搁置态（改用宿主开关），无需打"))
 
     # ---- 汇总 ----
     print(f"{'检查项':<28} 结果")

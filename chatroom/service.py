@@ -1254,10 +1254,14 @@ class ChatroomService:
 
         Bot 已加入任一房间 ⇒ **不继续执行并报错**（参考 Java 抛异常的语义：
         本次操作直接中止，错误带回给调用方/前端，绝不带着锁往下跑）。
-        进群后私聊侧所有改剧情时间的入口全部封闭（时光机 / 回到此处 /
-        编辑·剧情时间线对齐），改剧情时间只能走房间时光机——注意不止
-        「那个群」的时光机：房间之间靠「共有 Bot」手拉手连通，连通房间的
-        时光机同样能改（外加静默连坐）。退群 / 删房后自动恢复放行。
+        进群后私聊侧所有**改剧情时间**的入口全部封闭（注入旁白的时间组件 /
+        回到此处 / 编辑·剧情时间线对齐），改剧情时间只能走房间的注入旁白
+        ——注意不止「那个群」：房间之间靠「共有 Bot」手拉手连通，连通房间的
+        注入旁白同样能改（外加静默连坐）。退群 / 删房后自动恢复放行。
+
+        ⚠️ 只封「改时间」，不封注入旁白本身（2026-12-21 用户纠正）：
+        不带时间参数的旁白走 ``/mk hi``、根本不拨时间线，调用方**不要**拿
+        这道校验去拦它（见 ``_real_submit_narrator_private`` 的调用点）。
 
         返回 None = 放行；返回 {"ok": False, ...} = 拒绝，调用方直接 return。
         """
@@ -1266,7 +1270,7 @@ class ChatroomService:
                 "ok": False,
                 "error": (
                     f"该Bot已加入群聊，私聊「{entry_label}」已封闭："
-                    "剧情时间只能从房间时光机修改（含共有Bot连通的其他房间），"
+                    "剧情时间只能从房间的注入旁白修改（含共有Bot连通的其他房间），"
                     "退群或删房后自动恢复"
                 ),
                 "private_timeline_hidden": True,
@@ -8465,14 +8469,20 @@ class ChatroomService:
         peer = pool.get(peer_member_id)
         if peer is None or peer.get("kind") != "bot" or not str(peer.get("bot_id") or ""):
             return {"ok": False, "error": f"私聊对象不可用：{peer_member_id}"}
-        # ★ 2026-12-04 后台上锁：Bot 一旦进群聊 ⇒ 私聊时光机入口封闭。
-        #   前端隐藏按钮，这里再拦一道——不继续执行并报错，防旧 Tab / 直接
-        #   调 action 绕过 ⇒ 在私聊拨出独特时间，污染整个连通房间组。
-        guard = self._reject_private_timeline_change(
-            str(peer.get("member_id") or peer_member_id), "时光机"
-        )
-        if guard is not None:
-            return guard
+        # ★ 2026-12-04 后台上锁：Bot 一旦进群聊 ⇒ 私聊侧**改剧情时间**封闭。
+        #   前端隐藏/禁用时间组件，这里再拦一道——防旧 Tab / 直接调 action
+        #   绕过 ⇒ 在私聊拨出独特时间，污染整个连通房间组。
+        # ★ 2026-12-21 用户纠正：封的是注入旁白**上面的时间组件**，不是注入旁白
+        #   本身。不带时间参数（number=0 或单位空 ⇒ duration_seconds=0 ⇒
+        #   build_mk_lines 走 `/mk hi`；共享时钟那步 calib_ts>0 才写）根本不拨
+        #   时间线，必须放行。原先这里无条件拦 ⇒ 校验被误触：前端已把时间组件
+        #   禁用、用户根本没法填时间，点「生成剧情」却只弹这句红字、聊天不动。
+        if narrator.duration_seconds(number, unit) > 0:
+            guard = self._reject_private_timeline_change(
+                str(peer.get("member_id") or peer_member_id), "注入旁白·时间组件"
+            )
+            if guard is not None:
+                return guard
         speaker_id = str(my_member_id or "").strip() or str(self._last_used_role or "")
         speaker = pool.get(speaker_id)
         if speaker is None or not can_speak_as(speaker):

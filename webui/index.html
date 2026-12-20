@@ -7175,6 +7175,7 @@
     });
   }
   function saveGroupDraft() {
+    saveNarratorDrafts();   // 2026-12-21：注入旁白的草稿也记回旧房间
     var room = currentRoom();
     if (!room) { return; }
     var box = $("group-simple-text");
@@ -7197,8 +7198,10 @@
     // 增高只在用户实际输入（oninput）时发生。
     if (box) { box.value = d ? (d.simpleText || "") : ""; }
     renderAttachStrip("group");
+    loadNarratorDrafts();   // 2026-12-21：面板开着就换成新房间的注入旁白草稿
   }
   function savePrivateDraft() {
+    saveNarratorDrafts();   // 2026-12-21：注入旁白的草稿也记回旧聊天
     if (!state.currentPeerId) { return; }
     var box = $("private-text");
     state.privateDraftsByPair[draftPrivateKey()] = {
@@ -7214,6 +7217,7 @@
     if (box) { box.value = d ? (d.text || "") : ""; }
     state.privateAttach = d ? (d.attach || []).slice() : [];
     renderAttachStrip();
+    loadNarratorDrafts();   // 2026-12-21：面板开着就换成新聊天的注入旁白草稿
   }
 
   // 略缩图条拖拽换位（私聊 + 剧本行共用，2026-11-30 三版·Pointer 自实现）：
@@ -9377,6 +9381,38 @@
 
   /* ── 时光机：前往未来（生成剧情段）────────────────────── */
 
+  // ── 2026-12-21：注入旁白输入框按聊天隔离 ──────────────────────────
+  // 面板是「每种 scope 一个 DOM」（群聊一个、私聊一个），输入框内容以前全局共用：
+  // 角色 A 写了 / 优化出旁白但没发，切到角色 B 再打开还能看到（用户实机反馈）。
+  // 现在草稿按聊天各存各的：群聊按房间，私聊按「对方 Bot × 我的角色」。
+  var narratorDrafts = {};
+
+  function narratorDraftKey(scope) {
+    if (scope === "private") {
+      return "private:" + String(state.currentPeerId || "") + ":" + String(state.privateSpeaker || "");
+    }
+    return "group:" + String(state.currentRoomId || "");
+  }
+
+  // 面板开着时跟着聊天切换：切换前把输入框内容记回**旧**聊天，切换后装**新**聊天的草稿。
+  // （用户手动切角色 / 切对象会点在外面 ⇒ 面板先关掉，重新打开时已按新聊天装载；
+  //   这里兜的是程序自动换对象 / 删角色这类「面板还开着就换了聊天」的情况。）
+  function saveNarratorDrafts() {
+    [state.tmPrivate, state.tmGroup].forEach(function (panel) {
+      var plot = panel && panel.plotEl;
+      if (plot && typeof plot.__saveNarratorDraft === "function") { plot.__saveNarratorDraft(); }
+    });
+  }
+
+  function loadNarratorDrafts() {
+    [[state.tmPrivate, "private"], [state.tmGroup, "group"]].forEach(function (pair) {
+      var panel = pair[0];
+      if (!panel || panel.hidden || typeof panel.loadNarratorDraft !== "function") { return; }
+      if (panel.__draftKey === narratorDraftKey(pair[1])) { return; }
+      panel.loadNarratorDraft();
+    });
+  }
+
   function buildTimeMachine(scope, slotId) {
     var slot = $(slotId);
     if (!slot) { return; }
@@ -9451,8 +9487,13 @@
       generate.click();
     };
     // 2026-12-20：无米之炊门禁——旁白内容变化实时刷新两个优化按钮的禁用态
-    plot.oninput = function () { syncNarratorOptButtons(); };
+    // 2026-12-21：顺手把草稿记到「当前聊天」名下（切角色 / 切对象不会串台）
+    plot.__saveNarratorDraft = function () {
+      narratorDrafts[narratorDraftKey(scope)] = String(plot.value || "");
+    };
+    plot.oninput = function () { plot.__saveNarratorDraft(); syncNarratorOptButtons(); };
     panel.appendChild(plot);
+    panel.plotEl = plot;   // 2026-12-21：给「面板开着时跟着聊天切换」用
 
     // 2026-12-20：与精简版替我想/傀儡 Bot 同一套「无米之炊」门禁（hasNarrativeMaterial）
     // 有正常幕 或 输入框 >5 字参考内容 ⇒ 解禁；两者皆无才禁用
@@ -9485,10 +9526,13 @@
     generate.id = "tm-generate";   // 2026-12-05：跟「发送消息」同款绿底白字
     generate.textContent = "生成剧情";
     generate.onclick = function () {
-      // ★ 2026-12-11 A+B：同一弹窗连点去重 + 点下即关窗（关窗只 hidden，DOM 引用仍在）
+      // ★ 2026-12-11 A：同一弹窗连点去重（锁到整条链 settle）。
+      // ★ 2026-12-21：**不再点下即关窗** —— 输入框空 / 时间数字填错时会被拦下，
+      //   原来先把窗关了再校验 ⇒ 用户只看到「窗口消失、聊天纹丝不动」。
+      //   现在校验不过就留在窗里提示；真正投递成功由 generatePlot 自己关窗。
       runActionOnce("narrator:" + scope, function () {
         return generatePlot(scope, number.value, unit.value, plot.value, panel, direction.value, plot);
-      }, closeTimeMachine);
+      });
     };
     // 2026-12-20：「优化旁白」两个按钮（SFW / NSFW 各一套模板），结果直接回填输入框
     var optButtons = [];
@@ -9512,15 +9556,27 @@
 
     slot.appendChild(panel);
     panel.toggle = function () { panel.hidden = !panel.hidden; };
+    // 2026-12-21：打开时按「当前聊天」装载草稿 —— 换角色 / 换对象看到的是那一条自己的内容
+    panel.loadNarratorDraft = function () {
+      panel.__draftKey = narratorDraftKey(scope);
+      plot.value = narratorDrafts[panel.__draftKey] || "";
+      syncNarratorOptButtons();
+    };
     return panel;
   }
 
   async function generatePlot(scope, numberText, unit, plotText, panel, direction, plotEl) {
+    // ★ 2026-12-21：失败一律留在窗里提示 —— 弹窗开着时全局错误栏被遮罩挡住，
+    //   原来又是「点下即关窗」⇒ 校验不过时用户只看到窗口消失、聊天纹丝不动。
+    var fail = function (message) {
+      if (panel && panel.optHint) { setNarratorOptMessage(panel.optHint, message, true); }
+      else { showError(message); }
+    };
     // 2026-12-20：剧情旁白不能为空 —— 空白/纯换行一律拦下，不投递空旁白气泡
     var lines = (plotText || "").split(/\r?\n/).map(function (line) { return line.trim(); })
       .filter(function (line) { return line.length > 0; });
     if (!lines.length) {
-      showError("剧情旁白不能为空：请先在输入框写入剧情内容，再点「生成剧情」。");
+      fail("剧情旁白不能为空：请先在输入框写入剧情内容（或先点「优化旁白」起草），再点「生成剧情」。");
       if (plotEl) { plotEl.focus(); }
       return;
     }
@@ -9529,6 +9585,7 @@
     // 2026-12-07：生成成功后清空剧情编辑框（失败/校验不过时保留用户写的内容）
     var clearPlot = function () {
       if (plotEl && typeof plotEl.value === "string") { plotEl.value = ""; }
+      delete narratorDrafts[narratorDraftKey(scope)];   // 2026-12-21：这条聊天已发出 ⇒ 草稿一起清
     };
     var hasNumber = String(numberText || "").trim().length > 0;
     var amount = parseInt(numberText, 10);
@@ -9537,7 +9594,7 @@
     //    数字填了但不是正数 ⇒ 才算填错。
     if (!hasNumber) { amount = 0; unit = ""; }
     else if (!amount || amount <= 0) {
-      showError("时间数字要填大于 0 的整数；留空就是不指定时间。");
+      fail("时间数字要填大于 0 的整数；留空就是不指定时间。");
       return;
     }
     // ⚠️ 私聊时光机（2026-11-27）：私聊不是真一对一，是「我 + Bot + 旁白」三人小群。
@@ -9556,11 +9613,11 @@
           direction: direction || "forward"
         });
       } catch (error) {
-        showError("生成剧情失败：" + (error && error.message ? error.message : error));
+        fail("生成剧情失败：" + (error && error.message ? error.message : error));
         return;
       }
       var pf = businessError(pr);
-      if (pf) { showError(pf); return; }
+      if (pf) { fail(pf); return; }
       clearError();
       // ★ 2026-12-03：时光机 add/back 的记忆副作用（写约定 / 撤回+删摘要）只进控制台，
       //    不弹窗、不进聊天流——用户看到的是「剧情变了」，画像在后台自动重算。
@@ -9602,11 +9659,11 @@
           direction: direction || "forward"
         });
       } catch (error) {
-        showError("生成剧情失败：" + (error && error.message ? error.message : error));
+        fail("生成剧情失败：" + (error && error.message ? error.message : error));
         return;
       }
       var failure = businessError(result);
-      if (failure) { showError(failure); return; }
+      if (failure) { fail(failure); return; }
       clearError();
       // ★ 2026-12-03：时光机 add/back 的记忆副作用（写约定 / 撤回+删摘要）只进控制台，
       //    不弹窗、不进聊天流——用户看到的是「剧情变了」，画像在后台自动重算。
@@ -9656,6 +9713,7 @@
     insertSegment(segments, segment);
     clearPlot();   // 2026-12-07：生成成功后清空剧情编辑框
     clearError();
+    closeTimeMachine();   // 2026-12-21：成功才关窗（原来靠「点下即关」，现在改成投递成功再关）
     renderScope(scope);
   }
 
@@ -9764,14 +9822,13 @@
 
   async function optimizePlot(scope, style, numberText, unit, direction, plotEl, buttons, statusEl) {
     var text = plotEl ? String(plotEl.value || "") : "";
-    var compactLen = text.replace(/\s+/g, "").length;
-    if (compactLen === 0) {
-      setNarratorOptMessage(statusEl, "请先写入剧情旁白，再点优化。", true);
-      if (plotEl) { plotEl.focus(); }
-      return;
-    }
-    if (compactLen <= 5) {
-      setNarratorOptMessage(statusEl, "字数不够：旁白至少需要超过 5 个字（当前 " + compactLen + " 字）。", true);
+    // ★ 2026-12-21：点击时的拦截必须和按钮门禁同一口径 —— 有正常幕 **或** 输入框有 >5 字就能用。
+    //   原来这里无条件要求输入框有字 ⇒ 30 多幕的聊天、输入框空着点下去也被「请先写入剧情旁白」拦掉。
+    if (!hasNarrativeMaterial(scope, text)) {
+      var compactLen = text.replace(/\s+/g, "").length;
+      setNarratorOptMessage(statusEl, compactLen === 0
+        ? "无米之炊：这条聊天还没有正常幕，请先写入剧情旁白再点优化。"
+        : "字数不够：旁白至少需要超过 5 个字（当前 " + compactLen + " 字），或这条聊天已有正常幕。", true);
       if (plotEl) { plotEl.focus(); }
       return;
     }
@@ -9805,7 +9862,11 @@
       if (failure) { setNarratorOptMessage(statusEl, failure, true); return; }
       var optimized = result && typeof result.text === "string" ? result.text : "";
       if (!optimized) { setNarratorOptMessage(statusEl, "旁白优化失败：没有返回内容", true); return; }
-      if (plotEl) { plotEl.value = optimized; plotEl.focus(); }
+      if (plotEl) {
+        plotEl.value = optimized; plotEl.focus();
+        // 2026-12-21：回填的内容同样记到当前聊天的草稿里
+        if (typeof plotEl.__saveNarratorDraft === "function") { plotEl.__saveNarratorDraft(); }
+      }
       setNarratorOptMessage(statusEl, "已优化并回填（" + style.toUpperCase() + "），可继续修改后再点「生成剧情」。", false);
     } catch (error) {
       setNarratorOptMessage(statusEl, "旁白优化失败：" + (error && error.message ? error.message : error), true);
@@ -9918,6 +9979,8 @@
       closeTimeMachine();
       panel.hidden = false;
       if (panel.optHint) { panel.optHint.hidden = true; panel.optHint.textContent = ""; }
+      // 2026-12-21：先按当前聊天装载草稿（换角色 / 换对象不串台），再刷新按钮门禁
+      if (typeof panel.loadNarratorDraft === "function") { panel.loadNarratorDraft(); }
       if (typeof panel.syncNarratorOptButtons === "function") { panel.syncNarratorOptButtons(); }
       var backdrop = $("tm-backdrop");
       if (backdrop) { backdrop.hidden = false; }
