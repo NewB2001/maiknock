@@ -2,7 +2,8 @@
 
 画图插件的 core 代码以「plugin 对象」为宿主入口（读取 config / ctx / plugin_dir /
 get_config / api_generate_image / get_character_age|gender）。移植到聊天室后，
-由本文件构造 ImageGenHost 作为这个 plugin 对象：配置独立存在 artjournal_data/，
+由本文件构造 ImageGenHost 作为这个 plugin 对象：配置独立存在
+maichat/artjournal_data/（工作区共享目录，多 Bot 共用一份），
 宿主能力沿用聊天室插件自己的 ctx（同一套 SDK PluginContext）。
 """
 from __future__ import annotations
@@ -266,6 +267,9 @@ class ImageGenHost:
         latent_path = str(req.extras.get("decrypted_latent_path") or "")
         if latent_path:
             result["latent_path"] = latent_path
+        plain_image_path = str(req.extras.get("plain_image_path") or "")
+        if plain_image_path:
+            result["plain_image_path"] = plain_image_path
         if record_history:
             try:
                 result["history_job_id"] = self._trial_manager.record_api_result(result, str(prompt).strip())

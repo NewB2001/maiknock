@@ -15,6 +15,10 @@ TTS 语音）。这类服务按「账号」限并发 —— 例如 RunningHub �
 **两类闸门互相独立**：``image``（生图）与 ``voice``（语音合成）各一个队列，
 互不阻塞（生图与 TTS 通常不是同一个服务/账号）。
 
+**生图闸门按模型卡片分流**（2026-12-20）：闸门键为 ``image:<模型卡片 id>``
+（见 :func:`image_gate_key`）—— 同一个模型卡片下的多个 Bot 共用配置的并发槽数
+（同一生图 API Key 的前提），不同模型卡片各自独立、互不排队。
+
 **用法**（``ledger`` 为 ``ChatroomLedger``；没开账本时降级为不拦）::
 
     gate = MediaGate(ledger, bot_id=bot_id, log=logger)
@@ -37,6 +41,15 @@ from typing import Any, AsyncIterator, Dict, Optional
 #: 闸门名
 GATE_IMAGE = "image"
 GATE_VOICE = "voice"
+
+
+def image_gate_key(model_id: str) -> str:
+    """生图闸门键：按生图模型卡片分流（``image:<模型卡片 id>``）。
+
+    模型 ID 为空时退回旧键 ``image``，兼容旧调用方。
+    """
+    mid = str(model_id or "").strip()
+    return f"{GATE_IMAGE}:{mid}" if mid else GATE_IMAGE
 
 #: 默认并发槽数（1 = 全账号同一时刻只允许一个请求；生图账号常见 1 并发）
 DEFAULT_LIMIT = 1

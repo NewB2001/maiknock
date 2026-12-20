@@ -310,6 +310,18 @@
   /* 2026-12-20：提示词标签旁的复制按钮 */
   #settings-image .img-prompt-head { display: flex; align-items: center; gap: 8px; }
   #settings-image .img-prompt-copy { padding: 2px 10px; font-size: 12px; line-height: 1.5; }
+  /* 2026-12-20：Bot 的生图模型使用情况（只读输入框显示 Bot 名 + 下拉框选生图模型卡片） */
+  #settings-image .img-bot-row { display: grid; grid-template-columns: minmax(120px, 1fr) minmax(0, 2fr); gap: 8px; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--border); }
+  #settings-image .img-bot-row input[readonly],
+  #settings-image .img-bot-row select {
+    width: 100%; box-sizing: border-box; padding: 7px 10px; border: 1px solid var(--border);
+    border-radius: 6px; color: var(--fg); background: var(--surface); font: inherit;
+  }
+  #settings-image .img-bot-row input[readonly] { cursor: default; }
+  #settings-image .img-bot-empty { color: var(--muted); font-size: 12px; padding: 4px 0; }
+  @media (max-width: 600px) {
+    #settings-image .img-bot-row { grid-template-columns: 1fr; }
+  }
   @media (max-width: 720px) {
     #settings-image .img-grid { grid-template-columns: 1fr; }
     #settings-image .img-model-grid { grid-template-columns: 1fr; }
@@ -2002,6 +2014,10 @@
     color: var(--muted);
     margin: 6px 0 8px;
   }
+  /* 2026-12-20：注入旁白操作行（生成剧情 + 优化旁白·SFW + 优化旁白·NSFW）与优化提示 */
+  .tm-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .tm-opt-status { margin: 6px 0 0; }
+  .tm-opt-status.is-error { color: var(--danger, #e05c5c); }
 
   /* ── 剧本（结构化行）──────────────────────────────────── */
   .composer {
@@ -3878,15 +3894,14 @@
 
         <!-- 2026-12-20：图片标签页 —— 布局复刻麦麦绘卷，样式用聊天室变量；纯前端骨架，不接后端 -->
         <div id="settings-image" hidden>
+          <!-- 2026-12-20：Bot 的生图模型使用情况（只读输入框 Bot 名 + 下拉框选生图模型） -->
+          <section class="img-card" id="img-bot-usage">
+            <h2 class="img-card-title" id="img-label-bot-image-usage">Bot 的生图模型使用情况</h2>
+            <div id="img-bot-usage-rows"></div>
+          </section>
           <section class="img-card" id="img-models-card">
             <h2 class="img-card-title" id="img-label-manage-models">管理模型</h2>
             <p class="img-card-sub" id="img-label-models-hint">这里先占位，具体内容还没定。</p>
-            <div class="img-grid" id="img-defaults">
-              <div class="img-field">
-                <label for="img-default-model" id="img-label-default-model">默认使用哪个模型（主模型）</label>
-                <select id="img-default-model"><option value="">请选择模型</option></select>
-              </div>
-            </div>
             <p class="img-section-title" id="img-label-decrypt-section">解密模型（如果主模型的产物是latent文件而不是图片的话，那这就是必填项！）</p>
             <div class="img-grid">
               <div class="img-field">
@@ -3909,6 +3924,13 @@
 
           <section class="img-card" id="img-draw-card">
             <h2 class="img-card-title" id="img-label-drawing">绘图</h2>
+            <!-- 2026-12-20：主模型从「管理模型」移入绘图区，改名「使用模型（主模型）」 -->
+            <div class="img-grid" id="img-defaults">
+              <div class="img-field">
+                <label for="img-default-model" id="img-label-default-model">使用模型（主模型）</label>
+                <select id="img-default-model"><option value="">请选择模型</option></select>
+              </div>
+            </div>
             <div class="img-grid">
               <div class="img-field wide">
                 <textarea id="img-prompt" maxlength="2000" placeholder="例如：雨后的街角，一只撑着伞的小猫" rows="5" aria-label="想画什么"></textarea>
@@ -4226,6 +4248,8 @@
     // 媒体开关（生图 / 生语音）：按「聊天流 × Bot」存
     mediaPrefs: {},
     voiceConfigured: {},
+    // 2026-12-20：每个 Bot 是否已配置可用的生图模型（未配置 ⇒ 图片按钮禁用）
+    imageConfigured: {},
     // 全局概率三档：off=全关锁定 / on=全开锁定 / custom=按行内开关
     mediaModes: {},
     // 2026-12-20：概率原始值（0~1）——custom 档的开关悬浮提示要显示「当前的概率是N%」
@@ -6078,16 +6102,21 @@
   function applyMediaPrefs(list) {
     var map = {};
     var configured = {};
+    var imageConfigured = {};
     (list || []).forEach(function (item) {
       map[mediaPrefKey(item.scope_id, item.bot_id)] = {
         image_on: !!item.image_on,
         voice_on: !!item.voice_on
       };
       var botId = String(item.bot_id || "");
-      if (botId) { configured[botId] = !!item.voice_configured; }
+      if (botId) {
+        configured[botId] = !!item.voice_configured;
+        imageConfigured[botId] = !!item.image_configured;
+      }
     });
     state.mediaPrefs = map;
     state.voiceConfigured = configured;
+    if (Object.keys(imageConfigured).length) { state.imageConfigured = imageConfigured; }
   }
   async function loadMediaPrefs() {
     try {
@@ -6155,6 +6184,14 @@
       btn.disabled = true;
       btn.setAttribute("aria-disabled", "true");
       btn.title = "请先前往 设置-语音 为Bot配置音色";
+      return btn;
+    }
+    // 2026-12-20：没配生图模型的 Bot 直接禁用图片按钮，生图概率固定为 0%
+    if (kind === "image" && !(state.imageConfigured || {})[String(botId || "")]) {
+      btn.classList.add("is-locked");
+      btn.disabled = true;
+      btn.setAttribute("aria-disabled", "true");
+      btn.title = "请先前往 设置-图片 为Bot配置生图模型";
       return btn;
     }
     if (mode !== "custom") {
@@ -9255,6 +9292,13 @@
     hint.textContent = "不指定时间=默认使用当前时间；不指定剧情=让麦麦自由发挥；";
     panel.appendChild(hint);
 
+    // 2026-12-20：优化旁白的结果/错误提示（显示在弹窗内，弹窗打开时错误栏被遮罩挡住看不到）
+    var optHint = document.createElement("div");
+    optHint.className = "tm-hint tm-opt-status";
+    optHint.hidden = true;
+    panel.appendChild(optHint);
+    panel.optHint = optHint;
+
     var generate = document.createElement("button");
     generate.type = "button";
     generate.className = "maibot-button maibot-button-primary";
@@ -9266,7 +9310,24 @@
         return generatePlot(scope, number.value, unit.value, plot.value, panel, direction.value, plot);
       }, closeTimeMachine);
     };
-    panel.appendChild(generate);
+    // 2026-12-20：「优化旁白」两个按钮（SFW / NSFW 各一套模板），结果直接回填输入框
+    var optButtons = [];
+    [["sfw", "优化旁白·SFW", "tm-optimize-sfw"], ["nsfw", "优化旁白·NSFW", "tm-optimize-nsfw"]].forEach(function (spec) {
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "maibot-button";
+      btn.id = spec[2];
+      btn.dataset.style = spec[0];
+      btn.textContent = spec[1];
+      btn.onclick = function () {
+        optimizePlot(scope, spec[0], number.value, unit.value, direction.value, plot, optButtons, optHint);
+      };
+      optButtons.push(btn);
+    });
+    var actionsRow = document.createElement("div");
+    actionsRow.className = "tm-actions";
+    actionsRow.append(generate, optButtons[0], optButtons[1]);
+    panel.appendChild(actionsRow);
 
     slot.appendChild(panel);
     panel.toggle = function () { panel.hidden = !panel.hidden; };
@@ -9411,6 +9472,89 @@
     renderScope(scope);
   }
 
+  // ── 2026-12-20：注入旁白「优化旁白」──
+  // 上下文三部分：① 用户写的旁白（>5 字）② 时间设定（前进/后退/无）③ 最近 3 个正常幕的对话
+  // （正常幕 = 未置灰的段，按时间从早到晚；前面不够 3 幕有多少取多少；置灰幕一律跳过）
+  function collectRecentBeatsForNarrator(scope) {
+    var segs = (typeof segmentsOf === "function" ? segmentsOf(scope) : null) || [];
+    var active = segs.filter(function (s) { return s && !s.voided; });
+    var beats = [];
+    active.slice(-3).forEach(function (seg) {
+      var lines = [];
+      (seg.messages || []).forEach(function (m) {
+        if (!m) { return; }
+        if (typeof isMediaOnlyMessage === "function" && isMediaOnlyMessage(m)) { return; }
+        var content = String(m.content == null ? "" : m.content).replace(/\s+/g, " ").trim();
+        if (!content) { return; }
+        var isNarr = m.kind === "narrator" || m.speaker_kind === "narrator"
+          || String(m.speaker_member_id || "") === "narrator";
+        var who = isNarr ? "旁白" : String(m.speaker_name || "").trim();
+        if (!who) { who = m.speaker_kind === "bot" ? "Bot" : "我"; }
+        if (content.length > 300) { content = content.slice(0, 300) + "…"; }
+        lines.push(who + "：" + content);
+      });
+      if (lines.length) { beats.push(lines.join("\n").slice(0, 2000)); }
+    });
+    return beats;
+  }
+
+  function setNarratorOptMessage(el, text, isError) {
+    if (!el) { return; }
+    el.textContent = text || "";
+    el.hidden = !text;
+    el.classList.toggle("is-error", !!isError);
+  }
+
+  async function optimizePlot(scope, style, numberText, unit, direction, plotEl, buttons, statusEl) {
+    var text = plotEl ? String(plotEl.value || "") : "";
+    var compactLen = text.replace(/\s+/g, "").length;
+    if (compactLen === 0) {
+      setNarratorOptMessage(statusEl, "请先写入剧情旁白，再点优化。", true);
+      if (plotEl) { plotEl.focus(); }
+      return;
+    }
+    if (compactLen <= 5) {
+      setNarratorOptMessage(statusEl, "字数不够：旁白至少需要超过 5 个字（当前 " + compactLen + " 字）。", true);
+      if (plotEl) { plotEl.focus(); }
+      return;
+    }
+    // 锁定 Bot 的时间调节已禁用 —— 即使框里还留着旧值也不带时间参数（与「生成剧情」同口径）
+    if (scope === "private" && peerInGroup(state.currentPeerId)) { numberText = ""; unit = ""; }
+    var hasNumber = String(numberText || "").trim().length > 0;
+    var amount = parseInt(numberText, 10);
+    if (!hasNumber || !amount || amount <= 0) { amount = 0; unit = ""; }
+    var list = buttons || [];
+    var clicked = null;
+    for (var i = 0; i < list.length; i += 1) {
+      if (list[i] && list[i].dataset && list[i].dataset.style === style) { clicked = list[i]; break; }
+    }
+    var oldText = clicked ? clicked.textContent : "";
+    list.forEach(function (btn) { if (btn) { btn.disabled = true; } });
+    if (clicked) { clicked.textContent = "优化中…"; }
+    setNarratorOptMessage(statusEl, "", false);
+    try {
+      var result = await enqueueAction("narrator_optimize", {
+        text: text,
+        style: style,
+        number: amount || 0,
+        unit: amount ? (unit || "") : "",
+        direction: direction || "forward",
+        recent: collectRecentBeatsForNarrator(scope)
+      });
+      var failure = businessError(result);
+      if (failure) { setNarratorOptMessage(statusEl, failure, true); return; }
+      var optimized = result && typeof result.text === "string" ? result.text : "";
+      if (!optimized) { setNarratorOptMessage(statusEl, "旁白优化失败：没有返回内容", true); return; }
+      if (plotEl) { plotEl.value = optimized; plotEl.focus(); }
+      setNarratorOptMessage(statusEl, "已优化并回填（" + style.toUpperCase() + "），可继续修改后再点「生成剧情」。", false);
+    } catch (error) {
+      setNarratorOptMessage(statusEl, "旁白优化失败：" + (error && error.message ? error.message : error), true);
+    } finally {
+      list.forEach(function (btn) { if (btn) { btn.disabled = false; } });
+      if (clicked) { clicked.textContent = oldText; }
+    }
+  }
+
   function closeTimeMachine() {
     if (state.tmGroup) { state.tmGroup.hidden = true; }
     if (state.tmPrivate) { state.tmPrivate.hidden = true; }
@@ -9429,6 +9573,7 @@
     } else {
       closeTimeMachine();
       panel.hidden = false;
+      if (panel.optHint) { panel.optHint.hidden = true; panel.optHint.textContent = ""; }
       var backdrop = $("tm-backdrop");
       if (backdrop) { backdrop.hidden = false; }
       sfx.play("tick", .4);   // 2026-12-06：时光机弹窗出现音效（动态面板，observer 抓不到）
@@ -14983,7 +15128,7 @@
       { key: "image_probability", label: "生图片概率", type: "float", default: 0.1,
         min: 0, max: 1, step: 0.05, hint: "0=全局关闭，1=全局开启，中间值=按钮开必生成、关则按此概率。" },
       { key: "media_gate_image_limit", label: "生图并发数", type: "int", default: 1,
-        min: 1, max: 8, hint: "同时进行的生图任务数。" },
+        min: 1, max: 8, hint: "基于同一生图 API Key 的前提：同一模型卡片下的生图任务共用这个并发数，超出会排队；不同模型卡片各自独立。" },
       { key: "media_gate_image_wait_seconds", label: "生图排队超时（秒）", type: "int", default: 150,
         min: 1, hint: "生图排队最多等待多久。" },
       { key: "media_gate_voice_limit", label: "语音并发数", type: "int", default: 10,
@@ -15256,6 +15401,7 @@
       promptStyle: "sfw",
       fields: {}, newModel: {},
       revision: "", workflowFiles: [],
+      bots: [], botRoutes: {},
       timer: null
     };
     var imgTrial = { jobId: "", running: false, cancelling: false, pollTimer: null, imageUrl: "", previewJobId: "", historySig: "" };
@@ -15326,11 +15472,17 @@
         askConfirm("删除模型", "删除「" + label + "」？删除后会自动保存。", function () {
           var idx = imgState.items.indexOf(item);
           if (idx < 0) { return; }
+          var removedId = item.id;
           imgState.items.splice(idx, 1);
-          if (imgState.defaults.default_txt2img_model === item.id) { imgState.defaults.default_txt2img_model = ""; }
-          if (imgState.decrypt.model_id === item.id) { imgState.decrypt.model_id = ""; }
+          if (imgState.defaults.default_txt2img_model === removedId) { imgState.defaults.default_txt2img_model = ""; }
+          if (imgState.decrypt.model_id === removedId) { imgState.decrypt.model_id = ""; }
+          // 2026-12-20：删掉的模型卡片若正被某些 Bot 用作生图模型 ⇒ 同步清掉这些 Bot 的路由
+          var affectedBots = Object.keys(imgState.botRoutes || {}).filter(function (bid) {
+            return imgState.botRoutes[bid] === removedId;
+          });
           imgRender();
           imgChanged();
+          affectedBots.forEach(function (bid) { imgSaveBotRoute(bid, ""); });
         });
       };
       head.append(no, name, del);
@@ -15451,15 +15603,159 @@
       card.append(head, grid);
       return card;
     }
+    // ── 2026-12-20：Bot 的生图模型使用情况（每 Bot 一行：只读输入框 Bot 名 + 下拉框模型卡片）──
+    var imgRouteSaveQueue = Promise.resolve();
+    function imgApplyImageConfigured() {
+      var configured = {};
+      var decryptId = String((imgState.decrypt || {}).model_id || "");
+      (imgState.bots || []).forEach(function (bot) {
+        var id = String((bot && bot.bot_id) || "");
+        if (!id) { return; }
+        var mid = String((imgState.botRoutes || {})[id] || "");
+        configured[id] = !!(mid && mid !== decryptId && imgState.items.some(function (it) { return it.id === mid; }));
+      });
+      state.imageConfigured = configured;
+      if (typeof renderMembers === "function") { renderMembers(); }
+      if (typeof renderPrivatePeers === "function") { renderPrivatePeers(); }
+      if (typeof renderMyRoles === "function") { renderMyRoles(); }
+    }
+    function imgRenderBotRoutes() {
+      var root = $("img-bot-usage-rows");
+      if (!root) { return; }
+      root.replaceChildren();
+      var roster = (imgState.bots || []).filter(function (bot) {
+        return bot && bot.bot_id && bot.selectable !== false;
+      });
+      if (!roster.length) {
+        var empty = document.createElement("div");
+        empty.className = "img-bot-empty";
+        empty.textContent = "当前没有可配置的受管 Bot。";
+        root.appendChild(empty);
+        return;
+      }
+      roster.forEach(function (bot) {
+        var botId = String(bot.bot_id);
+        var row = document.createElement("div");
+        row.className = "img-bot-row";
+        row.setAttribute("data-bot-id", botId);
+        var nameInput = document.createElement("input");
+        nameInput.type = "text";
+        nameInput.readOnly = true;
+        nameInput.className = "img-bot-name";
+        nameInput.value = bot.bot_name || bot.peer_name || botId;
+        nameInput.title = nameInput.value;
+        nameInput.setAttribute("aria-label", "Bot 名字");
+        var select = document.createElement("select");
+        select.setAttribute("aria-label", nameInput.value + "生图模型");
+        var placeholder = document.createElement("option");
+        placeholder.value = "";
+        placeholder.textContent = "请选择生图模型";
+        select.appendChild(placeholder);
+        var decryptId = String((imgState.decrypt || {}).model_id || "");
+        imgState.items.forEach(function (item, index) {
+          // 2026-12-20：解密模型是寄生工作流，不能当生图模型用 —— 不出现在选项里
+          if (decryptId && item.id === decryptId) { return; }
+          var opt = document.createElement("option");
+          opt.value = item.id;
+          opt.textContent = imgModelTitle(item, index) + "（" + item.id + "）";
+          select.appendChild(opt);
+        });
+        var current = String((imgState.botRoutes || {})[botId] || "");
+        if (current && !imgState.items.some(function (it) { return it.id === current; })) {
+          var missing = document.createElement("option");
+          missing.value = current;
+          missing.textContent = current + "（模型不存在，请重新选择）";
+          select.appendChild(missing);
+        }
+        select.value = current;
+        select.onchange = function () { imgSaveBotRoute(botId, select.value || ""); };
+        row.appendChild(nameInput);
+        row.appendChild(select);
+        root.appendChild(row);
+      });
+    }
+    function imgSaveBotRoute(botId, modelId) {
+      var next = Object.assign({}, imgState.botRoutes || {});
+      if (modelId) { next[botId] = modelId; } else { delete next[botId]; }
+      imgState.botRoutes = next;
+      imgApplyImageConfigured();
+      imgRenderBotRoutes();
+      imgMessage("Bot 的生图模型保存中…");
+      imgRouteSaveQueue = imgRouteSaveQueue.then(function () {
+        return enqueueQuery("shell_general_config_get").then(function (result) {
+          if (!result || !result.ok) { throw new Error((result && result.error) || "读取 Bot 生图模型配置失败"); }
+          var chat = ((result.config || {}).chatroom || {});
+          var raw = chat.bot_image_models_json || "{}";
+          var latest = {};
+          try { latest = typeof raw === "string" ? JSON.parse(raw || "{}") : (raw || {}); }
+          catch (e) { throw new Error("Bot 生图模型配置格式异常"); }
+          var merged = Object.assign({}, latest);
+          if (modelId) { merged[botId] = modelId; } else { delete merged[botId]; }
+          return enqueueAction("shell_general_config_save", {
+            config_json: JSON.stringify({ chatroom: { bot_image_models_json: JSON.stringify(merged) } })
+          }).then(function (saveResult) {
+            if (!saveResult || !saveResult.ok) {
+              throw new Error((saveResult && saveResult.error) || "保存 Bot 生图模型失败");
+            }
+            imgState.botRoutes = merged;
+            imgApplyImageConfigured();
+            imgRenderBotRoutes();
+            imgMessage("已保存 Bot 的生图模型。");
+            if (typeof loadMediaPrefs === "function") { loadMediaPrefs(); }
+          });
+        }).catch(function (error) {
+          imgMessage("保存 Bot 生图模型失败：" + (error && error.message ? error.message : error), true);
+          imgLoadBotRoutes();
+        });
+      });
+    }
+    function imgLoadBotRoutes() {
+      return Promise.all([
+        enqueueQuery("bot_image_routes"),
+        enqueueQuery("shell_general_config_get")
+      ]).then(function (results) {
+        var botsResult = results[0] || {};
+        var genResult = results[1] || {};
+        if (botsResult && botsResult.ok && Array.isArray(botsResult.bots)) {
+          imgState.bots = botsResult.bots;
+        }
+        var chat = (((genResult || {}).config || {}).chatroom || {});
+        var raw = chat.bot_image_models_json || "{}";
+        try { imgState.botRoutes = typeof raw === "string" ? JSON.parse(raw || "{}") : (raw || {}); }
+        catch (e) { imgState.botRoutes = {}; }
+        imgRenderBotRoutes();
+        imgApplyImageConfigured();
+      }).catch(function () { /* 读不到保持现状 */ });
+    }
+    // 2026-12-20：解密模型是寄生工作流，不能当生图模型用 —— 从主模型与 Bot 路由中剔除指向它的选择
+    function imgPurgeDecryptModel() {
+      var dec = String((imgState.decrypt || {}).model_id || "");
+      if (!dec) { return; }
+      if (imgState.defaults && imgState.defaults.default_txt2img_model === dec) {
+        imgState.defaults.default_txt2img_model = "";
+        imgChanged();
+      }
+      var routes = imgState.botRoutes || {};
+      Object.keys(routes).forEach(function (bid) {
+        if (String(routes[bid] || "") === dec) { imgSaveBotRoute(bid, ""); }
+      });
+    }
     function imgRenderDefaults() {
       var sel = $("img-default-model");
       if (!sel) { return; }
+      var decryptId = String((imgState.decrypt || {}).model_id || "");
       var current = imgState.defaults.default_txt2img_model || "";
+      if (decryptId && current === decryptId) {
+        current = "";
+        imgState.defaults.default_txt2img_model = "";
+      }
       sel.replaceChildren();
       var placeholder = document.createElement("option");
       placeholder.value = ""; placeholder.textContent = "请选择模型";
       sel.append(placeholder);
       imgState.items.forEach(function (item, index) {
+        // 2026-12-20：解密模型不出现在主模型选项里
+        if (decryptId && item.id === decryptId) { return; }
         var opt = document.createElement("option");
         opt.value = item.id;
         opt.textContent = imgModelTitle(item, index) + "（" + item.id + "）";
@@ -15528,6 +15824,8 @@
       imgState.items.forEach(function (item, index) { listBox.append(imgModelCard(item, index)); });
       imgRenderDefaults();
       imgRenderDecrypt();
+      imgRenderBotRoutes();
+      imgApplyImageConfigured();
     }
     async function imgSave() {
       clearTimeout(imgState.timer); imgState.timer = null;
@@ -15573,10 +15871,14 @@
       try {
         var results = await Promise.all([
           enqueueQuery("img_load"),
-          enqueueQuery("img_workflow_files")
+          enqueueQuery("img_workflow_files"),
+          enqueueQuery("bot_image_routes"),
+          enqueueQuery("shell_general_config_get")
         ]);
         var result = results[0] || {};
         var wfResult = results[1] || {};
+        var botsResult = results[2] || {};
+        var genResult = results[3] || {};
         if (!result.success) { throw new Error(result.error || "加载失败"); }
         imgState.items = result.items || [];
         imgState.defaults = result.defaults || { default_txt2img_model: "" };
@@ -15592,6 +15894,12 @@
         imgState.newModel = result.new_model || {};
         imgState.revision = result.revision || "";
         imgState.workflowFiles = (wfResult.success && Array.isArray(wfResult.files)) ? wfResult.files : [];
+        imgState.bots = (botsResult.ok && Array.isArray(botsResult.bots)) ? botsResult.bots : [];
+        var chatCfg = (((genResult || {}).config || {}).chatroom || {});
+        var rawBotRoutes = chatCfg.bot_image_models_json || "{}";
+        try { imgState.botRoutes = typeof rawBotRoutes === "string" ? JSON.parse(rawBotRoutes || "{}") : (rawBotRoutes || {}); }
+        catch (e) { imgState.botRoutes = {}; }
+        imgPurgeDecryptModel();
         imgState.loaded = true;
         imgState.dirty = false;
         imgRender();
@@ -15629,7 +15937,11 @@
     if (decryptSel) {
       decryptSel.onchange = function () {
         imgState.decrypt.model_id = decryptSel.value;
+        imgPurgeDecryptModel();
         imgSyncDecryptWaitState();
+        imgRenderDefaults();
+        imgRenderBotRoutes();
+        imgApplyImageConfigured();
         imgChanged();
       };
     }
@@ -16080,7 +16392,7 @@
 
     window.__imgTabEnsureLoaded = function () {
       if (!imgState.loaded && !imgState.busy) { imgLoad(); return; }
-      if (imgState.loaded) { imgRefreshHistory(false, true); }
+      if (imgState.loaded) { imgRefreshHistory(false, true); imgLoadBotRoutes(); }
     };
     imgSyncTrialControls();
   }());
@@ -18383,6 +18695,7 @@
       state.peers = data.peers || [];
       state.managedBots = data.managed_bots || [];
       state.voiceConfigured = data.bot_voice_configured || {};
+      state.imageConfigured = data.bot_image_configured || {};
       // 2026-12-05：拖拽过私聊对象后按后端顺序排（跨重载），否则按聊天时间
       state.peerOrder = data.peer_order_custom ? (data.peer_order || []) : [];
       state.errors = data.errors || [];

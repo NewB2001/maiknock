@@ -312,6 +312,7 @@ class TrialManager:
             image_base64=image_base64, mime=str(result.get("mime") or ""),
             kind=str(result.get("artifact_type") or "image"),
             filename=str(result.get("filename") or ""), saved_path=str(result.get("saved_path") or ""),
+            output_path=str(result.get("plain_image_path") or result.get("saved_path") or ""),
             error="", finished_at=time.monotonic(),
         )
         try:
@@ -407,7 +408,8 @@ class TrialManager:
                 job.kind = kind
                 job.filename = str(result.get("filename") or "")
                 job.saved_path = str(result.get("saved_path") or "")
-                job.output_path = job.saved_path
+                # 解密图片的明文副本路径优先（删除图片时据此同步删 data/images 下的副本）
+                job.output_path = str(result.get("plain_image_path") or job.saved_path or "")
                 latent_path = str(result.get("latent_path") or "")
                 job.model_id = str(result.get("model_id") or job.request.model_id or "")
                 job.size = str(result.get("size") or job.request.size or "")
@@ -581,17 +583,41 @@ class TrialManager:
             return {"success": False, "error": "绘图历史编号无效。"}
         self._ensure_history()
         with sqlite3.connect(self.history_path, timeout=5) as conn:
-            cursor = conn.execute(
+            row = conn.execute(
+                "SELECT output_path, kind FROM trial_history WHERE job_id = ? AND length(image_data) > 0",
+                (job_id,),
+            ).fetchone()
+            if row is None:
+                return {"success": False, "error": "这条记录没有可删除的图片。"}
+            conn.execute(
                 "DELETE FROM trial_history WHERE job_id = ? AND length(image_data) > 0",
                 (job_id,),
             )
-        if not cursor.rowcount:
-            return {"success": False, "error": "这条记录没有可删除的图片。"}
         if self.job and self.job.id == job_id:
             self.job.image_base64 = ""
             self.job.mime = ""
             self.job.size_bytes = 0
+        # 2026-12-20：顺带删除 data/images 下的明文副本（按文件名匹配；找不到就跳过）
+        if str(row[1] or "image") == "image":
+            self._remove_plain_image_copy(str(row[0] or ""))
         return {"success": True}
+
+    def _remove_plain_image_copy(self, output_path: str) -> None:
+        """按文件名删除生图数据目录 data/images 下的明文副本。
+
+        找不到（用户手动删过）直接跳过；删除失败只记日志，不影响记录本身已删除。
+        """
+        name = str(output_path or "").strip().replace("\\", "/").rsplit("/", 1)[-1].strip()
+        if not name or name in (".", ".."):
+            return
+        target = Path(self.plugin.data_dir) / "data" / "images" / name
+        try:
+            target.unlink()
+            logger.info("已删除解密图片明文副本: %s", target)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            logger.warning("删除解密图片明文副本失败（不影响记录删除）: %s: %s", target, exc)
 
     def history_item(self, job_id: str) -> Dict[str, Any]:
         if not job_id or len(job_id) > 40 or any(char not in "abcdefghijklmnopqrstuvwxyz0123456789-" for char in job_id):

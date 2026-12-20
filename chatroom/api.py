@@ -588,6 +588,10 @@ class ChatroomApiMixin:
     async def shell_bot_voice_routes(self) -> Dict[str, Any]:
         return await self._svc_call("shell_bot_voice_routes")
 
+    @API("shell_bot_image_routes", description="读取 Bot 名单供生图模型分流配置", version="1")
+    async def shell_bot_image_routes(self) -> Dict[str, Any]:
+        return await self._svc_call("shell_bot_image_routes")
+
     @API("shell_general_config_get", description="读取聊天室通用与语音配置", version="1")
     async def shell_general_config_get(self) -> Dict[str, Any]:
         return await self._svc_call("shell_general_config_get")
@@ -864,6 +868,28 @@ class ChatroomApiMixin:
         return await self._svc_call(
             "shell_submit_narrator", room_id, lines or [], number, unit,
             anchor_ts, direction, images or [],
+        )
+
+    @API(
+        "shell_narrator_optimize",
+        description="注入旁白「优化旁白」：用宿主辅助 LLM 按模板润色旁白文本（不写账本）",
+        version="1",
+    )
+    async def shell_narrator_optimize(
+        self,
+        text: str = "",
+        style: str = "sfw",
+        number: int = 0,
+        unit: str = "",
+        direction: str = "forward",
+        recent: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
+        """按旁白模板优化用户写的剧情旁白（SFW / NSFW 两套模板）。
+
+        只做文本改写，不投递旁白、不改剧情时间、不写账本。
+        """
+        return await self._svc_call(
+            "shell_narrator_optimize", text, style, number, unit, direction, recent or []
         )
 
     @API(

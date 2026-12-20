@@ -151,6 +151,9 @@
         "bot_voice_routes": {
           "api": "shell_bot_voice_routes"
         },
+        "bot_image_routes": {
+          "api": "shell_bot_image_routes"
+        },
         "media_prefs": {
           "api": "shell_media_prefs"
         },
@@ -1233,6 +1236,44 @@
               "type": "string",
               "required": true,
               "max_length": 65536
+            }
+          }
+        },
+        "narrator_optimize": {
+          "api": "shell_narrator_optimize",
+          "parameters": {
+            "text": {
+              "type": "string",
+              "required": true,
+              "max_length": 8000
+            },
+            "style": {
+              "type": "string",
+              "required": false,
+              "max_length": 16
+            },
+            "number": {
+              "type": "integer",
+              "required": false
+            },
+            "unit": {
+              "type": "string",
+              "required": false,
+              "max_length": 8
+            },
+            "direction": {
+              "type": "string",
+              "required": false,
+              "max_length": 16
+            },
+            "recent": {
+              "type": "array",
+              "required": false,
+              "max_items": 3,
+              "items": {
+                "type": "string",
+                "max_length": 2000
+              }
             }
           }
         }

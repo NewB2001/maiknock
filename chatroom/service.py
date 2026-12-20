@@ -31,7 +31,7 @@ from .mediaref import (
 )
 from . import imageapi  # 内置生图后端注入（set_local_imagegen）与历史读取
 from .imageapi import call_image_api, fetch_image_history, _unwrap_api_payload  # 生图 API + 由绘图插件总账读取图片
-from .media_gate import MediaGate  # 2026-12-15 跨 Bot 媒体生成闸门（共享账本排队）
+from .media_gate import MediaGate, image_gate_key  # 2026-12-15 跨 Bot 媒体生成闸门（共享账本排队）
 from .mock_data import (
     DELAY_MAX_SECONDS,
     DELAY_MIN_SECONDS,
@@ -52,7 +52,10 @@ from . import botavatar
 from . import medianotice as medianotice_mod
 from . import warmup as warmup_mod
 from .errorscan import describe_report
-from .hostinfo import bot_working_dir, default_ledger_path, read_bot_config, read_bots
+from .hostinfo import (
+    bot_working_dir, default_imagegen_data_dir, default_ledger_path,
+    find_workspace_root, read_bot_config, read_bots,
+)
 from .identity import (
     DEFAULT_PLATFORM, account_of, session_id_for_group,
     session_id_for_private, virtual_group_id,
@@ -162,13 +165,28 @@ class ChatroomService:
 
     # ── 内置生图（2026-12-20 合并自画图插件）────────────────────
 
+    def _imagegen_data_dir(self) -> Path:
+        """内置生图数据目录：工作区根 ``maichat/artjournal_data``（多 Bot 共用一份）。
+
+        2026-12-20：原来在插件目录 ``plugins/maiknock/artjournal_data``，
+        多 Bot 各有一份插件副本时会各揣一套 ⇒ 挪到宿主侧共享位置（与账本同目录）。
+        定位不到工作区时退回插件目录旧路径，保证生图功能不中断。
+        """
+        workspace = self._workspace()
+        if workspace is None:
+            workspace = find_workspace_root(Path(__file__).resolve().parent)
+        if workspace is not None:
+            return default_imagegen_data_dir(Path(workspace))
+        _log.warning("[聊天室][内置生图] 找不到工作区根，生图数据退回插件目录旧路径")
+        return Path(__file__).resolve().parent.parent / "artjournal_data"
+
     def _imagegen(self):
-        """拿内置生图服务实例（懒建；配置/工作流/历史在插件目录的 artjournal_data/）。"""
+        """拿内置生图服务实例（懒建；配置/工作流/历史在工作区 maichat/artjournal_data/）。"""
         if getattr(self, "_imagegen_service", None) is None:
             from .imagegen.host import ImageGenHost
             from .imagegen.service import ImageGenService
 
-            data_dir = Path(__file__).resolve().parent.parent / "artjournal_data"
+            data_dir = self._imagegen_data_dir()
             self._imagegen_service = ImageGenService(ImageGenHost(self._plugin, data_dir))
             # 聊天室生图链路（imageapi.call_image_api / fetch_image_history）改为本地直调
             try:
@@ -3185,6 +3203,7 @@ class ChatroomService:
             "peers": self._peer_list(),
             "managed_bots": await self._managed_bot_list(),
             "bot_voice_configured": await self._bot_voice_routes_status(),
+            "bot_image_configured": await self._bot_image_routes_status(),
             "peer_order": list(self._peer_order),
             "peer_order_custom": self._peer_order_custom,
             "narrator": NARRATOR,
@@ -3429,6 +3448,90 @@ class ChatroomService:
     async def shell_bot_voice_routes(self) -> Dict[str, Any]:
         """供语音设置页编辑的受管 Bot 名称和 ID。"""
         return {"ok": True, "bots": await self._managed_bot_list()}
+
+    async def _image_bot_roster(self) -> List[Dict[str, Any]]:
+        """生图模型分流用的 Bot 名单（含傀儡 Bot —— 它们也有「替我想配图」）。
+
+        ⚠️ 不能直接用 `_managed_bot_list()`：它把傀儡 Bot 过滤掉了，而傀儡 Bot
+          仍有 bot_id、也要在图片页配自己的生图模型，否则它的「图片」按钮永远被锁。
+        """
+        try:
+            roster = await self._real_roster()
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[聊天室][Bot生图] 读取 Bot 名单失败：%r", exc)
+            return []
+        pool = self._member_map() or {}
+        by_bot: Dict[str, Dict[str, Any]] = {}
+        for member in pool.values():
+            bid = str(member.get("bot_id") or "")
+            if bid and (member.get("puppet") or member.get("kind") == "bot"):
+                by_bot[bid] = member
+        bots: List[Dict[str, Any]] = []
+        for entry in roster:
+            bid = str(entry.get("bot_id") or "")
+            if not bid:
+                continue
+            member = by_bot.get(bid) or {}
+            name = str(member.get("display_name") or entry.get("bot_name") or bid)
+            bots.append({
+                "bot_id": bid,
+                "bot_name": name,
+                "peer_name": name,
+                "status": entry.get("status", ""),
+                "status_label": entry.get("status_label", ""),
+                "selectable": entry.get("selectable", True) is not False,
+                "puppet": bool(member.get("puppet")),
+            })
+        return bots
+
+    async def _bot_image_routes_map(self) -> Dict[str, str]:
+        """读 [chatroom].bot_image_models_json → {bot_id: model_id}（原始配置，不校验卡片是否存在）。"""
+        plugin = getattr(self, "_plugin", None)
+        if plugin is None:
+            return {}
+        try:
+            cfg = await plugin._plugin_config()
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[聊天室][Bot生图] 读取 Bot 生图模型配置失败：%r", exc)
+            return {}
+        chat = cfg.get("chatroom") if isinstance(cfg, dict) else {}
+        raw = (chat or {}).get("bot_image_models_json", "{}")
+        if isinstance(raw, str):
+            try:
+                raw = json.loads(raw or "{}")
+            except (TypeError, ValueError):
+                raw = {}
+        if not isinstance(raw, dict):
+            return {}
+        return {
+            str(k): str(v or "").strip()
+            for k, v in raw.items()
+            if str(k or "").strip() and str(v or "").strip()
+        }
+
+    async def _bot_image_routes_status(self) -> Dict[str, bool]:
+        """每个 Bot 是否已配置可用的生图模型（模型卡片存在才算配置完成）。"""
+        routes = await self._bot_image_routes_map()
+        try:
+            host = self._imagegen().host
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[聊天室][Bot生图] 读取生图模型列表失败：%r", exc)
+            return {}
+        from .imagegen.config.model_registry import resolve_bot_image_model
+        result: Dict[str, bool] = {}
+        for bot in await self._image_bot_roster():
+            bot_id = str(bot.get("bot_id") or "")
+            if not bot_id:
+                continue
+            try:
+                result[bot_id] = bool(resolve_bot_image_model(host, routes, bot_id))
+            except Exception:  # noqa: BLE001
+                result[bot_id] = False
+        return result
+
+    async def shell_bot_image_routes(self) -> Dict[str, Any]:
+        """供图片设置页编辑的 Bot 名单（含傀儡 Bot）。"""
+        return {"ok": True, "bots": await self._image_bot_roster()}
 
     async def shell_general_config_get(self) -> Dict[str, Any]:
         """读取「使用页 → 通用」四个模块与语音标签页的当前值（宿主插件配置原始段）。"""
@@ -4839,8 +4942,14 @@ class ChatroomService:
                 "voice_on": mp.display_state(voice_p, bool(rec.get("voice_on")), 0.2),
             })
         route_status = await self._bot_voice_routes_status()
+        image_status = await self._bot_image_routes_status()
         for item in out:
-            item["voice_configured"] = bool(route_status.get(str(item.get("bot_id") or "")))
+            bid = str(item.get("bot_id") or "")
+            item["voice_configured"] = bool(route_status.get(bid))
+            # ★ 2026-12-20 按 Bot 分流生图模型：未配置（或模型卡片已删）⇒ 图片固定为关
+            item["image_configured"] = bool(image_status.get(bid))
+            if not item["image_configured"]:
+                item["image_on"] = False
         # 2026-12-14：傀儡 Bot 的「替我想配图」开关用 selfimg_<member> 独立 scope，
         #   它不属于 _media_pref_targets（那套是对方Bot回复配图），但前端按钮渲染
         #   需要读到它的状态 ⇒ 把账本里所有 selfimg_ 记录原样并入返回。
@@ -4853,11 +4962,14 @@ class ChatroomService:
             _scope_id = _key.split("::", 1)[0]
             if not _scope_id.startswith("selfimg_"):
                 continue
+            _bid = str(_rec.get("bot_id") or _key.split("::", 1)[1])
+            _img_ok = bool(image_status.get(_bid))
             out.append({
                 "scope": "selfimg",
                 "scope_id": _scope_id,
-                "bot_id": _rec.get("bot_id") or _key.split("::", 1)[1],
-                "image_on": mp.display_state(image_p, bool(_rec.get("image_on")), 0.1),
+                "bot_id": _bid,
+                "image_configured": _img_ok,
+                "image_on": mp.display_state(image_p, bool(_rec.get("image_on")), 0.1) if _img_ok else False,
                 "voice_on": False,   # 傀儡无语音开关
             })
         return {
@@ -8681,6 +8793,30 @@ class ChatroomService:
             room_id, lines, number, unit, anchor_ts, direction, images
         )
 
+    async def shell_narrator_optimize(
+        self,
+        text: str = "",
+        style: str = "sfw",
+        number: int = 0,
+        unit: str = "",
+        direction: str = "forward",
+        recent: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
+        """注入旁白「优化旁白」：调宿主辅助 LLM 按模板润色用户写的旁白。
+
+        纯文本改写：不经过 Bot 对话轮次、不写账本、不动剧情时间；
+        结果由前端直接回填到输入框（覆盖原文）。失败返回 ``{ok: False, error}``。
+        """
+        from .narrator_optimizer import optimize_narrator
+
+        ok, payload = await optimize_narrator(
+            self._plugin, text, style=style, number=number, unit=unit,
+            direction=direction, recent=recent or [],
+        )
+        if not ok:
+            return {"ok": False, "error": payload}
+        return {"ok": True, "text": payload}
+
     @staticmethod
     def _split_mk_for_direct(cmd: str, keep_narrative: bool = False) -> Tuple[str, str]:
         """把 build_mk_lines 产出的命令文本拆成 (sub, rest)。
@@ -9544,48 +9680,63 @@ class ChatroomService:
                 img_prompt = text[:120] or "角色回应"
                 preferred = str(task.get("image_api_name") or "")
                 data_uri = None
-                # ★ 2026-12-15 跨 Bot 生图闸门：替我想配图与「回复配图」走同一个
-                #   共享账本队列（多 Bot 共用同一 RunningHub 账号/API Key 时排队）。
-                ledger = self._ledger()
-                gate_mgr = None
-                if ledger is not None:
-                    gate_mgr = getattr(self, "_media_gate_mgr", None)
-                    if gate_mgr is None or getattr(gate_mgr, "ledger", None) is not ledger:
-                        gate_mgr = MediaGate(
-                            ledger,
-                            bot_id=str(getattr(plugin, "_chatroom_bot_id", "") or ""),
-                            log=_log,
-                        )
-                        self._media_gate_mgr = gate_mgr
-                if gate_mgr is not None:
-                    g_limit, g_wait = 1, 60.0
-                    settings_fn = getattr(plugin, "_chatroom_media_gate_settings", None)
-                    if callable(settings_fn):
-                        try:
-                            g_limit, g_wait = settings_fn("image")
-                        except Exception:  # noqa: BLE001
-                            pass
-                    # 前端「替我想」轮询兜底 180s ⇒ 排队最多等 60s，排不到就不带图（台词照常）
-                    g_wait = min(float(g_wait), 60.0)
-                    gate_label = "替我想配图 台词=%s" % (str(text or "")[:40])
-                    async with gate_mgr.slot(
-                        "image", limit=g_limit, label=gate_label, wait_timeout=g_wait
-                    ) as gate_ok:
-                        if gate_ok:
-                            data_uri = await call_image_api(
-                                ctx, img_prompt, preferred=preferred, timeout_ms=300000,
-                                prompt_context="roleplay", prompt_language="",
-                            )
-                        else:
-                            _log.info(
-                                "[替我想] 生图排队超时（等了 %.0fs），本次不带图（台词照常返回）",
-                                g_wait,
-                            )
+                # ★ 2026-12-20 按 Bot 分流生图模型：当前 Bot 没配生图模型 ⇒ 不带图（台词照常）。
+                bot_id = str(task.get("bot_id") or getattr(plugin, "_chatroom_bot_id", "") or "")
+                model_id = ""
+                resolve_fn = getattr(plugin, "_resolve_bot_image_model", None)
+                if callable(resolve_fn):
+                    try:
+                        model_id = await resolve_fn(bot_id)
+                    except Exception:  # noqa: BLE001
+                        model_id = ""
+                if not model_id:
+                    _log.info("[替我想] 当前 Bot 未配置生图模型，本次不带图（台词照常返回）")
                 else:
-                    data_uri = await call_image_api(
-                        ctx, img_prompt, preferred=preferred, timeout_ms=300000,
-                        prompt_context="roleplay", prompt_language="",
-                    )
+                    # ★ 2026-12-15 跨 Bot 生图闸门：按模型卡片分流（image:<模型id>），
+                    #   同一模型卡片下的任务共用配置的并发槽数，不同卡片互不排队。
+                    ledger = self._ledger()
+                    gate_mgr = None
+                    if ledger is not None:
+                        gate_mgr = getattr(self, "_media_gate_mgr", None)
+                        if gate_mgr is None or getattr(gate_mgr, "ledger", None) is not ledger:
+                            gate_mgr = MediaGate(
+                                ledger,
+                                bot_id=str(getattr(plugin, "_chatroom_bot_id", "") or ""),
+                                log=_log,
+                            )
+                            self._media_gate_mgr = gate_mgr
+                    gate_key = image_gate_key(model_id)
+                    if gate_mgr is not None:
+                        g_limit, g_wait = 1, 60.0
+                        settings_fn = getattr(plugin, "_chatroom_media_gate_settings", None)
+                        if callable(settings_fn):
+                            try:
+                                g_limit, g_wait = settings_fn("image")
+                            except Exception:  # noqa: BLE001
+                                pass
+                        # 前端「替我想」轮询兜底 180s ⇒ 排队最多等 60s，排不到就不带图（台词照常）
+                        g_wait = min(float(g_wait), 60.0)
+                        gate_label = "替我想配图 模型=%s 台词=%s" % (model_id, str(text or "")[:40])
+                        async with gate_mgr.slot(
+                            gate_key, limit=g_limit, label=gate_label, wait_timeout=g_wait
+                        ) as gate_ok:
+                            if gate_ok:
+                                data_uri = await call_image_api(
+                                    ctx, img_prompt, preferred=preferred, timeout_ms=300000,
+                                    prompt_context="roleplay", prompt_language="",
+                                    model_id=model_id,
+                                )
+                            else:
+                                _log.info(
+                                    "[替我想] 生图排队超时（等了 %.0fs），本次不带图（台词照常返回）",
+                                    g_wait,
+                                )
+                    else:
+                        data_uri = await call_image_api(
+                            ctx, img_prompt, preferred=preferred, timeout_ms=300000,
+                            prompt_context="roleplay", prompt_language="",
+                            model_id=model_id,
+                        )
                 if data_uri:
                     task["__image_history_id"] = str(data_uri["history_job_id"])
             except Exception as exc:  # noqa: BLE001

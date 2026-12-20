@@ -29,3 +29,18 @@ def get_model_config(plugin: "ImageGenHost", model_id: Optional[str] = None) -> 
 
 def model_exists(plugin: "ImageGenHost", model_id: str) -> bool:
     return bool(model_id) and model_id in list_models(plugin)
+
+
+def resolve_bot_image_model(
+    plugin: "ImageGenHost",
+    routes: Optional[Dict[str, Any]],
+    bot_id: str,
+) -> str:
+    """解析某个 Bot 专属的生图模型卡片 ID。
+
+    没配路由或卡片已被删除 ⇒ 返回空串（= 未配置，调用方应禁用该 Bot 的图片功能）。
+    """
+    mid = str((routes or {}).get(str(bot_id or "")) or "").strip()
+    if not mid:
+        return ""
+    return mid if model_exists(plugin, mid) else ""

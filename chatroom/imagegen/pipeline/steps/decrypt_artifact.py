@@ -106,7 +106,7 @@ class DecryptArtifact(BaseStep):
         # 加密文件留到「写入总账成功」后再删除（plugin.py / trial.py 负责）；这里转交路径并清空对外保存路径
         req.extras["decrypted_latent_path"] = saved_path
         req.artifact_saved_path = ""
-        # 解密后的图片在插件目录 data/images 下单独留一份明文副本（失败只记日志，不影响本次交付）
+        # 解密后的图片在生图数据目录 data/images 下单独留一份明文副本（失败只记日志，不影响本次交付）
         self._save_image_copy(req, result, str(getattr(ctx.plugin, "plugin_dir", "") or ""))
         logger.info(
             f"{req.log_prefix} 解密环节完成: 输出图片 {req.artifact_filename or '(未知文件名)'}"
@@ -133,6 +133,8 @@ class DecryptArtifact(BaseStep):
                 stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
                 target = directory / f"{target.stem}_{stamp}{target.suffix}"
             target.write_bytes(data)
+            # 记下明文副本路径：生图记录入账时写入 output_path，删除图片时按文件名同步删掉副本
+            req.extras["plain_image_path"] = str(target)
             logger.info(f"{req.log_prefix} 解密图片已保存副本: {target}（{len(data)} 字节）")
         except OSError as exc:
             logger.warning(f"{req.log_prefix} 解密图片保存副本失败（不影响本次交付）: {exc}")

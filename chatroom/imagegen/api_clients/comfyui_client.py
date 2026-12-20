@@ -102,7 +102,7 @@ class ComfyUIClient(BaseApiClient):
     def _resolve_workflow_file(self, workflow_name: str) -> str:
         """定位工作流 JSON：绝对路径原样用；相对路径相对生图数据目录的 workflow/。
 
-        2026-12-20：移植到聊天室后 workflow/ 在 artjournal_data 下（不再是插件根），
+        2026-12-20：workflow/ 在工作区共享目录 maichat/artjournal_data 下，
         优先用 ClientContext 传入的 plugin_dir（= ImageGenHost.plugin_dir）。
         """
         name = str(workflow_name or "").strip()
@@ -110,11 +110,21 @@ class ComfyUIClient(BaseApiClient):
             return name
         plugin_dir = str(getattr(self.ctx, "plugin_dir", "") or "").strip()
         if not plugin_dir:
-            # 兜底：chatroom/imagegen/api_clients/comfyui_client.py 向上四层 = 插件根
-            plugin_root = os.path.dirname(
-                os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-            )
-            plugin_dir = os.path.join(plugin_root, "artjournal_data")
+            # 兜底：从本文件往上找含 host/registry.sqlite3 的工作区根 ⇒ maichat/artjournal_data
+            workspace = None
+            try:
+                from ...hostinfo import default_imagegen_data_dir, find_workspace_root
+
+                workspace = find_workspace_root(os.path.dirname(os.path.abspath(__file__)))
+            except Exception:  # noqa: BLE001
+                workspace = None
+            if workspace is not None:
+                plugin_dir = str(default_imagegen_data_dir(workspace))
+            else:
+                plugin_root = os.path.dirname(
+                    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+                )
+                plugin_dir = os.path.join(plugin_root, "artjournal_data")
         return os.path.join(plugin_dir, "workflow", name)
 
     def _build_opener(

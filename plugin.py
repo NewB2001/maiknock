@@ -624,8 +624,8 @@ class ChatroomConfig(PluginConfigBase):
         json_schema_extra={"label": "生图片概率", "step": 0.05})
     media_gate_image_limit: int = Field(
         default=1, ge=1, le=8,
-        description="生图并发槽数（同一账号同时允许几个生图请求）。多 Bot 共用一个下游账号时，"
-        "超出并发上限会报 421/1520，排队可避开。",
+        description="生图并发槽数（基于同一生图 API Key 的前提：同一模型卡片下的生图任务共用此并发数，"
+        "超出会排队；不同模型卡片各自独立）。多 Bot 共用一个下游账号时，超出并发上限会报 421/1520，排队可避开。",
         json_schema_extra={"label": "生图并发数"})
     media_gate_image_wait_seconds: int = Field(
         default=150, ge=1,
@@ -842,6 +842,7 @@ _GENERAL_CONFIG_FIELDS: Dict[str, Dict[str, tuple]] = {
         "media_gate_image_wait_seconds": ("int", 1, None, None),
         "media_gate_voice_limit": ("int", 1, 64, None),
         "media_gate_voice_wait_seconds": ("int", 1, None, None),
+        "bot_image_models_json": ("json", None, None, None),
     },
     "voice": {
         "provider": ("str", None, None, None),
@@ -1116,6 +1117,8 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         #    （新的一幕，segment 变了）⇒ 自动解封。
         self._chatroom_media_failed: Dict[str, str] = {}
         self._chatroom_voice_configured: Dict[str, bool] = {}
+        # ★ 2026-12-20：每个 Bot 是否已配置可用的生图模型（未配置 ⇒ 图片按钮禁用、概率固定 0%）
+        self._chatroom_image_configured: Dict[str, bool] = {}
         self._chatroom_voice_pending: Dict[str, Dict[str, Any]] = {}
         # ★ 2026-12-17：每幕固定一组生图/生语音的抽样随机数 ——
         #   voice/after_response 两个 Hook 对同一幕必须得到同一个判定，
@@ -1185,9 +1188,32 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             req = await build_request_from_tool_kwargs(host, kwargs)
             if req is None:
                 return False, "已跳过"
+            # ★ 2026-12-20 按 Bot 分流生图模型：Bot 配了专属模型 ⇒ 工具图也用它；
+            #   生图闸门按模型卡片分流（image:<模型id>），同一模型卡片共用并发槽数。
+            bot_id = str(getattr(self, "_chatroom_bot_id", "") or "")
+            routed_model = await self._resolve_bot_image_model(bot_id) if bot_id else ""
+            if routed_model:
+                req.model_id = routed_model
+            from maichat_chatroom.imagegen.config.model_registry import resolve_txt2img_model
+            gate_model = str(req.model_id or "").strip() or resolve_txt2img_model(host)
             pipeline = host._get_pipeline()
             pipeline_ctx = make_pipeline_context(host, req)
-            out = await pipeline.run(req, pipeline_ctx)
+            gate_mgr = self._chatroom_media_gate_mgr()
+            if gate_mgr is not None:
+                g_limit, g_wait = self._chatroom_media_gate_settings("image")
+                gate_label = "智能生图 模型=%s 提示词=%s" % (
+                    gate_model, (req.description or "")[:40]
+                )
+                async with gate_mgr.slot(
+                    f"image:{gate_model}", limit=g_limit, label=gate_label, wait_timeout=g_wait
+                ) as gate_ok:
+                    if not gate_ok:
+                        return False, f"生图排队超时（等了 {g_wait:.0f}s 仍未轮到）"
+                    if not await self._chatroom_media_lease_guard(gate_ok, "生图"):
+                        return False, "生图闸门租约失效，已放弃生成"
+                    out = await pipeline.run(req, pipeline_ctx)
+            else:
+                out = await pipeline.run(req, pipeline_ctx)
             if out.success:
                 _remove_decrypted_latent(str(req.extras.get("decrypted_latent_path") or ""), req.log_prefix)
             return out.success, out.user_message or out.error or ("生成成功" if out.success else "生成失败")
@@ -3474,6 +3500,19 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                     return None, f"{section}.{key} 不是合法 JSON"
             if not isinstance(raw, dict):
                 return None, f"{section}.{key} 应为 JSON 对象"
+            if key == "bot_image_models_json":
+                routes = {}
+                for bot_id, raw_model in raw.items():
+                    if not isinstance(bot_id, str) or not bot_id.strip():
+                        return None, f"{section}.{key} 的 Bot 路由格式不正确"
+                    if isinstance(raw_model, dict):
+                        mid = str(raw_model.get("model_id") or raw_model.get("model") or "").strip()
+                    else:
+                        mid = str(raw_model or "").strip()
+                    if not mid:
+                        continue
+                    routes[bot_id.strip()] = mid
+                return json.dumps(routes, ensure_ascii=False), None
             if key == "bot_routes_json":
                 routes = {}
                 for bot_id, route in raw.items():
@@ -7005,6 +7044,10 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                     self._chatroom_media_probability(key, default),
                     bool(pref.get(field)), entry.get(roll_field), default,
                 ))
+        # ★ 2026-12-20：没配生图模型的 Bot，图片概率固定为 0%（行内按钮也被前端禁用）
+        image_configured = getattr(self, "_chatroom_image_configured", None) or {}
+        if not image_configured.get(str(bot_id), False):
+            pref["image_on"] = False
         return pref
 
     # ── 跨 Bot 媒体生成闸门（2026-12-15）────────────────────────────────
@@ -7062,6 +7105,42 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             wait = default_wait
         wait = max(1.0, min(600.0, wait))
         return limit, wait
+
+    async def _resolve_bot_image_model(self, bot_id: str) -> str:
+        """解析某 Bot 专属的生图模型卡片 ID；未配置 / 卡片已删 / 读取失败 ⇒ 空串。
+
+        ★ 2026-12-20 按 Bot 分流生图模型：配置存于 [chatroom].bot_image_models_json
+          （{bot_id: model_id}）。没有配置的 Bot 不参与生图（图片按钮禁用、概率固定 0%）。
+        """
+        bid = str(bot_id or "").strip()
+        if not bid:
+            return ""
+        try:
+            raw_cfg = await self._plugin_config()
+            chat = raw_cfg.get("chatroom") if isinstance(raw_cfg, dict) else {}
+            raw = (chat or {}).get("bot_image_models_json", "{}")
+            routes = json.loads(raw or "{}") if isinstance(raw, str) else (raw or {})
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MaiKnock][图片分流] 读取 Bot 生图模型配置失败：%r", exc)
+            return ""
+        if not isinstance(routes, dict):
+            return ""
+        mid = str(routes.get(bid) or "").strip()
+        if not mid:
+            return ""
+        try:
+            host = self._svc()._imagegen().host
+            from maichat_chatroom.imagegen.config.model_registry import model_exists
+            if not model_exists(host, mid):
+                logger.warning(
+                    "[MaiKnock][图片分流] Bot %s 的生图模型 %r 已不存在，按未配置处理",
+                    bid[-6:], mid,
+                )
+                return ""
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MaiKnock][图片分流] 校验生图模型失败：%r", exc)
+            return ""
+        return mid
 
     async def _chatroom_media_lease_guard(self, lease: Any, media: str) -> bool:
         """F-11：调下游 API 前确认闸门租约还在；失效就回退，别撞 421。"""
@@ -7276,6 +7355,13 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             }
         except Exception as exc:  # noqa: BLE001
             logger.warning("[MaiKnock][媒体开关] 刷新 Bot 音色状态失败，保留上一版：%r", exc)
+        try:
+            self._chatroom_image_configured = {
+                str(bot_id): bool(configured)
+                for bot_id, configured in (await svc._bot_image_routes_status()).items()
+            }
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MaiKnock][媒体开关] 刷新 Bot 生图模型状态失败，保留上一版：%r", exc)
         self._chatroom_media_cache = cache
 
     @HookHandler(
@@ -7630,6 +7716,10 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         )
         if not pref.get("image_on"):
             return {"action": "continue"}
+        image_configured = getattr(self, "_chatroom_image_configured", None) or {}
+        if not image_configured.get(bot_id, False):
+            logger.warning("[MaiKnock][图片] 当前 Bot 未完成生图模型配置，本轮仅发送文字")
+            return {"action": "continue"}
         scene = self._chatroom_scene_id(session_id)
         # ★ 2026-12-14「她画了就不补」（用户拍板）：这一轮她已经自己甩过
         #   工具裸图（draw_picture）⇒ 图片开关不再补第二张。
@@ -7979,11 +8069,22 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         #   limit 个生图请求，其余按 FIFO 排队（闸门在共享账本里，跨进程生效）。
         #   ⚠️ 排队发生在「延迟 5 秒 + 闸门检查」之后、真调内置生图之前；
         #      拿到图/失败后立刻释放槽位（finally 由 slot 负责）。
+        # ★ 2026-12-20 按 Bot 分流生图模型：没配生图模型 ⇒ 不补图（正常由上面钩子拦截，
+        #   这里兜底防止配置在生图任务起跑后被删除）。
+        bot_id = str(getattr(self, "_chatroom_bot_id", "") or "")
+        model_id = await self._resolve_bot_image_model(bot_id)
+        if not model_id:
+            logger.warning(
+                "[MaiKnock][媒体开关] 当前 Bot 未配置生图模型，跳过补图（session=%s bot=%s）",
+                session_id[:12], bot_id[-6:],
+            )
+            return
+
         async def _call_image_cap():
             try:
                 svc = self._svc()
                 res = await svc._imagegen().generate_image(
-                    prompt, prompt_context="roleplay", optimize_prompt=True,
+                    prompt, model_id=model_id, prompt_context="roleplay", optimize_prompt=True,
                     prompt_language="", include_image=False,
                 )
                 return res, None
@@ -7995,11 +8096,12 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         call_exc = None
         if gate_mgr is not None:
             g_limit, g_wait = self._chatroom_media_gate_settings("image")
-            gate_label = "生图 session=%s 幕=%s 提示词=%s" % (
-                session_id[:12], scene or "?", (prompt or "")[:40]
+            gate_key = f"image:{model_id}"
+            gate_label = "生图 session=%s 幕=%s 模型=%s 提示词=%s" % (
+                session_id[:12], scene or "?", model_id, (prompt or "")[:40]
             )
             async with gate_mgr.slot(
-                "image", limit=g_limit, label=gate_label, wait_timeout=g_wait
+                gate_key, limit=g_limit, label=gate_label, wait_timeout=g_wait
             ) as gate_ok:
                 if not gate_ok:
                     logger.warning(

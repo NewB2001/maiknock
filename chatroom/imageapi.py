@@ -36,11 +36,12 @@ def set_local_imagegen(service: Any) -> None:
 
 async def _call_local_image_api(
     local: Any, prompt: str, *, prompt_context: str = "roleplay", prompt_language: str = "",
+    model_id: str = "",
 ) -> Optional[Dict[str, Any]]:
     """本地直调内置生图（逻辑同原外部 API 返回契约）。"""
     try:
         payload = await local.generate_image(
-            prompt, prompt_context=prompt_context, optimize_prompt=True,
+            prompt, model_id=model_id, prompt_context=prompt_context, optimize_prompt=True,
             prompt_language=prompt_language, include_image=False,
         )
     except Exception as exc:  # noqa: BLE001
@@ -228,7 +229,7 @@ async def discover_image_api(
 
 async def call_image_api(
     ctx: Any, prompt: str, *, preferred: str = "", timeout_ms: int = 300000,
-    prompt_context: str = "roleplay", prompt_language: str = "",
+    prompt_context: str = "roleplay", prompt_language: str = "", model_id: str = "",
 ) -> Optional[Dict[str, Any]]:
     """发现 + 调用生图 API，仅返回绘图历史 ID 与提示词元数据。"""
     if _LOCAL_IMAGEGEN is not None:
@@ -237,7 +238,8 @@ async def call_image_api(
             _log.warning("[聊天室][内置生图] 忽略不支持的提示词语言：%r", prompt_language)
             prompt_language = ""
         return await _call_local_image_api(
-            _LOCAL_IMAGEGEN, prompt, prompt_context=prompt_context, prompt_language=prompt_language,
+            _LOCAL_IMAGEGEN, prompt, prompt_context=prompt_context,
+            prompt_language=prompt_language, model_id=str(model_id or "").strip(),
         )
     api = await discover_image_api(ctx, preferred)
     if not api or not api.get("api_name"):
@@ -248,16 +250,19 @@ async def call_image_api(
         _log.warning("[聊天室][生图解耦] 忽略不支持的提示词语言：%r", prompt_language)
         prompt_language = ""
     try:
+        api_args = {
+            "prompt": prompt, "prompt_context": prompt_context,
+            "optimize_prompt": True, "prompt_language": prompt_language,
+            "include_image": False,
+        }
+        if str(model_id or "").strip():
+            api_args["model_id"] = str(model_id).strip()
         result = await ctx.call_capability(
             "api.call",
             timeout_ms=timeout_ms,
             api_name=api["api_name"],
             version=api.get("version") or "1",
-            args={
-                "prompt": prompt, "prompt_context": prompt_context,
-                "optimize_prompt": True, "prompt_language": prompt_language,
-                "include_image": False,
-            },
+            args=api_args,
         )
     except Exception as exc:  # noqa: BLE001
         _log.warning("[聊天室][生图解耦] 调生图 API %s 失败：%r", api["api_name"], exc)

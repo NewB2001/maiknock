@@ -175,6 +175,16 @@ def default_ledger_path(workspace_root: Path) -> str:
     return str(Path(workspace_root) / "maichat" / "chatroom.db")
 
 
+def default_imagegen_data_dir(workspace_root: Path) -> Path:
+    """内置生图的数据目录：工作区根下的 ``maichat/artjournal_data``。
+
+    与账本同理，**放在所有 Bot 的插件目录之外**（按工作区根算）⇒
+    多 Bot 各有一份聊天室插件副本时，生图配置 / 工作流 / 生图记录 / 明文图片
+    仍是**同一份**，不会每个 Bot 各揣一套。
+    """
+    return Path(workspace_root) / "maichat" / "artjournal_data"
+
+
 def read_webui_port(workspace_root: Path, default: int = 8001) -> int:
     """读宿主 WebUI 的端口（maim 网关挂在同一个端口上）。
 
