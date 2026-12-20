@@ -2442,6 +2442,14 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 #   （第一道在 planner 钩子里：本轮一开始就关 —— 那一道才拦得住
                 #    「她刚说完话、宿主 0.017 秒后就放行新一轮」这种。）
                 replied = collector.take_reply_sessions()
+                planning_table = getattr(self, "_chatroom_planning", None)
+                if isinstance(planning_table, dict):
+                    for sid in replied:
+                        rec = planning_table.get(str(sid))
+                        if isinstance(rec, dict):
+                            rec["arrival_at"] = 0.0
+                            rec["arrival_message_id"] = ""
+                            rec["slow_log_marks"] = set()
                 if valve is not None:
                     # ⚠️⚠️ **只关「虚拟群流」的阀**（2026-12-09 修正）：
                     #    回读同时收**私聊流**的回复（私聊线程也走同一个 collector）
