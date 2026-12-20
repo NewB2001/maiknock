@@ -1861,36 +1861,36 @@
     z-index: 0;
     top: 3px;
     left: 3px;
-    /* 正常 Bot 三档；傀儡 Bot 隐藏「主动私聊」后由 .is-puppet 覆盖成二档。 */
-    width: calc((100% - 18px) / 3);
+    /* 档数与当前档位由 JS 写 --tab-count / --tab-index（2026-12-20 加「人物造型」标签后
+       档数会变，傀儡 Bot 还会隐藏「主动私聊」⇒ 写死三档/二档必错位）。
+       公式与旧写法等价：每档宽 = (100% - 6px×(档数-1) - 6px) / 档数，
+       第 n 档 = translateX(n × (100% + 6px))。 */
+    width: calc((100% - 6px * (var(--tab-count, 3) - 1) - 6px) / var(--tab-count, 3));
     height: calc(100% - 6px);
     background: var(--primary);
+    transform: translateX(calc(var(--tab-index, 0) * (100% + 6px)));
     transition: transform 280ms cubic-bezier(.4, 0, .2, 1);
     pointer-events: none;
   }
-  #role-detail-overlay .role-detail-tabs.is-puppet::before {
-    width: calc((100% - 12px) / 2);
-  }
-  #role-detail-overlay .role-detail-tabs:has(.viewtab.is-active[data-tab="proactive"])::before {
-    transform: translateX(calc(100% + 6px));
-  }
-  #role-detail-overlay .role-detail-tabs:has(.viewtab.is-active[data-tab="reset"])::before {
-    transform: translateX(calc(200% + 12px));
-  }
-  #role-detail-overlay .role-detail-tabs.is-puppet:has(.viewtab.is-active[data-tab="reset"])::before {
-    transform: translateX(calc(100% + 6px));
-  }
   #role-detail-overlay .role-detail-tabs .viewtab {
     flex: 1 1 0;
+    /* ⚠️ min-width:0 必须有：nowrap 的文字会把 flex 项撑到内容宽度，四个拨片就挤不下、
+       滑动高亮（按等宽算的）也跟着错位 —— 2026-12-20 用户反馈「字都顶歪了」。 */
+    min-width: 0;
     justify-content: center;
     white-space: nowrap;
-    padding: 5px 10px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    padding: 5px 4px;
     font-size: 12px;
+    letter-spacing: 0;
     position: relative;
     z-index: 1;
     background: transparent !important;
     transition: color 280ms ease;
   }
+  /* 标题行两列都要允许收缩，否则拨片栏被内容顶出卡片右边 */
+  #role-detail-overlay .role-detail-head > * { min-width: 0; }
   #role-detail-overlay .role-detail-tabs .viewtab.is-active { color: #fff !important; }
   .role-detail-body {
     flex: 1 1 auto;
@@ -1924,6 +1924,31 @@
     background: transparent !important;
     padding: 0 !important;
   }
+  /* ── 人物造型窗口（2026-12-20）：性别+年龄一行下拉，其余三项双击开详情框 ── */
+  #role-detail-overlay .appearance-form { display: flex; flex-direction: column; gap: 10px; }
+  #role-detail-overlay .appearance-hint {
+    margin: 0; padding: 0; line-height: 1.5;
+    color: #e8b84b !important;
+  }
+  #role-detail-overlay .appearance-field { display: flex; flex-direction: column; gap: 4px; }
+  #role-detail-overlay .appearance-label { color: var(--fg); font-size: 12px; white-space: nowrap; }
+  /* 性别 + 年龄共用一行：标题在左、下拉在右 */
+  #role-detail-overlay .appearance-row {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto minmax(0, 1fr);
+    align-items: center;
+    gap: 6px 8px;
+  }
+  #role-detail-overlay .appearance-row select,
+  #role-detail-overlay .appearance-field select,
+  #role-detail-overlay .appearance-field textarea {
+    width: 100%; box-sizing: border-box; font: inherit; font-size: 12px; line-height: 1.5;
+    padding: 6px 8px; border: 1px solid var(--border); border-radius: 4px;
+    background: var(--bg); color: var(--fg); resize: vertical;
+  }
+  #role-detail-overlay .appearance-field textarea { cursor: text; }
+  #role-detail-overlay .appearance-status { color: var(--muted); font-size: 12px; min-height: 16px; }
+  #role-detail-overlay .appearance-status.is-error { color: #e66; }
   /* 私聊 Bot 行：头像 + 名字合并成一个块，双击开角色弹窗 */
   #private-peers > li > .peer-identity {
     flex: 1 1 auto;
@@ -2020,6 +2045,12 @@
   .tm-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   /* 2026-12-20：两个「优化旁白」按钮改直角（与「生成剧情」同口径），保持灰底不变 */
   #tm-optimize-sfw, #tm-optimize-nsfw { border-radius: 0 !important; }
+  /* 2026-12-20：无米之炊门禁——输入框没有超过 5 字的旁白时两按钮置灰禁用 */
+  #tm-optimize-sfw:disabled, #tm-optimize-nsfw:disabled {
+    opacity: .45 !important;
+    cursor: not-allowed !important;
+    pointer-events: none !important;
+  }
   .tm-opt-status { margin: 6px 0 0; }
   .tm-opt-status.is-error { color: var(--danger, #e05c5c); }
 
@@ -4091,6 +4122,8 @@
       </div>
       <div class="viewtabs role-detail-tabs" id="role-detail-tabs">
         <button class="viewtab is-active" type="button" data-tab="sync">同步剧情时间</button>
+        <!-- 2026-12-20：人物造型窗口（五要素），只给 Bot 行；群聊没有这个弹窗入口。 -->
+        <button class="viewtab" type="button" data-tab="appearance">人物造型</button>
         <button class="viewtab" type="button" data-tab="proactive">主动私聊</button>
         <button class="viewtab" type="button" data-tab="reset">重置插件数据</button>
       </div>
@@ -4101,6 +4134,31 @@
       <div class="role-detail-pane" id="role-detail-reset-pane" hidden></div>
       <!-- 2026-12-16：主动私聊页对正常 Bot 恢复显示；傀儡 Bot 由 openRoleDetail 隐藏标签与面板。 -->
       <div class="role-detail-pane" id="role-detail-proactive-pane" hidden></div>
+      <!-- 2026-12-20：人物造型窗口 —— 五个字段默认为空，有值就套用，留空则生图时自动生成。 -->
+      <div class="role-detail-pane" id="role-detail-appearance-pane" hidden>
+        <div class="appearance-form">
+          <p class="appearance-hint">会影响到文生图功能</p>
+          <div class="appearance-row">
+            <span class="appearance-label">性别</span>
+            <select id="appearance-gender"></select>
+            <span class="appearance-label">年龄</span>
+            <select id="appearance-age"></select>
+          </div>
+          <label class="appearance-field">
+            <span class="appearance-label">身材</span>
+            <textarea id="appearance-body" rows="2" placeholder="生图时自动生成" title="双击查看详情"></textarea>
+          </label>
+          <label class="appearance-field">
+            <span class="appearance-label">发型</span>
+            <textarea id="appearance-hair" rows="2" placeholder="生图时自动生成" title="双击查看详情"></textarea>
+          </label>
+          <label class="appearance-field">
+            <span class="appearance-label">服装</span>
+            <textarea id="appearance-clothing" rows="2" placeholder="生图时自动生成" title="双击查看详情"></textarea>
+          </label>
+          <div class="appearance-status" id="appearance-status"></div>
+        </div>
+      </div>
     </div>
   </div>
 </div>
@@ -9392,7 +9450,22 @@
       event.preventDefault();
       generate.click();
     };
+    // 2026-12-20：无米之炊门禁——旁白内容变化实时刷新两个优化按钮的禁用态
+    plot.oninput = function () { syncNarratorOptButtons(); };
     panel.appendChild(plot);
+
+    // 2026-12-20：与精简版替我想/傀儡 Bot 同一套「无米之炊」门禁（hasNarrativeMaterial）
+    // 有正常幕 或 输入框 >5 字参考内容 ⇒ 解禁；两者皆无才禁用
+    function syncNarratorOptButtons() {
+      var ready = hasNarrativeMaterial(scope, plot.value);
+      optButtons.forEach(function (btn) {
+        if (!btn) { return; }
+        if (btn.dataset.busy === "1") { btn.disabled = true; return; }
+        btn.disabled = !ready;
+      });
+    }
+    plot.__syncNarratorOpt = syncNarratorOptButtons;
+    panel.syncNarratorOptButtons = syncNarratorOptButtons;
 
     var hint = document.createElement("div");
     hint.className = "tm-hint";
@@ -9431,6 +9504,7 @@
       };
       optButtons.push(btn);
     });
+    syncNarratorOptButtons();   // 初始空输入 ⇒ 两按钮禁用
     var actionsRow = document.createElement("div");
     actionsRow.className = "tm-actions";
     actionsRow.append(generate, optButtons[0], optButtons[1]);
@@ -9620,7 +9694,12 @@
     var segs = (typeof segmentsOf === "function" ? segmentsOf(scope) : null) || [];
     return segs.some(function (s) { return s && !s.voided; });
   }
-  // 2026-12-20：精简版替我想的启用前提 = 有正常幕 **或** 输入框有参考内容（两者皆无才禁用）
+  // 2026-12-20：统一的「无米之炊」门禁 = 有正常幕 **或** 输入框有 >5 字可用参考内容
+  // 三处共用：优化旁白、精简版替我想、傀儡 Bot 替我想；两者皆无才禁用
+  function hasNarrativeMaterial(scope, text) {
+    var compact = String(text || "").replace(/\s+/g, "");
+    return hasNormalBeat(scope) || compact.length > 5;
+  }
   function simpleSuggestHasRef(scope, rowIndex) {
     var text = "";
     if (scope === "private") {
@@ -9633,7 +9712,7 @@
       var g = $("group-simple-text");
       text = String(g && g.value || "");
     }
-    return hasNormalBeat(scope) || !!text.trim();
+    return hasNarrativeMaterial(scope, text);
   }
 
   // 2026-12-20：当前聊天流的角色名单（名字+身份：Bot / 傀儡Bot / 我的角色），
@@ -9707,7 +9786,9 @@
       if (list[i] && list[i].dataset && list[i].dataset.style === style) { clicked = list[i]; break; }
     }
     var oldText = clicked ? clicked.textContent : "";
-    list.forEach(function (btn) { if (btn) { btn.disabled = true; } });
+    list.forEach(function (btn) {
+      if (btn) { btn.dataset.busy = "1"; btn.disabled = true; }
+    });
     if (clicked) { clicked.textContent = "优化中…"; }
     setNarratorOptMessage(statusEl, "", false);
     try {
@@ -9729,7 +9810,13 @@
     } catch (error) {
       setNarratorOptMessage(statusEl, "旁白优化失败：" + (error && error.message ? error.message : error), true);
     } finally {
-      list.forEach(function (btn) { if (btn) { btn.disabled = false; } });
+      list.forEach(function (btn) { if (btn) { delete btn.dataset.busy; } });
+      // 按当前输入框内容重算门禁，而不是无条件解禁（避免优化后内容被清空仍亮着按钮）
+      if (plotEl && typeof plotEl.__syncNarratorOpt === "function") {
+        plotEl.__syncNarratorOpt();
+      } else {
+        list.forEach(function (btn) { if (btn) { btn.disabled = false; } });
+      }
       if (clicked) { clicked.textContent = oldText; }
     }
   }
@@ -9831,6 +9918,7 @@
       closeTimeMachine();
       panel.hidden = false;
       if (panel.optHint) { panel.optHint.hidden = true; panel.optHint.textContent = ""; }
+      if (typeof panel.syncNarratorOptButtons === "function") { panel.syncNarratorOptButtons(); }
       var backdrop = $("tm-backdrop");
       if (backdrop) { backdrop.hidden = false; }
       sfx.play("tick", .4);   // 2026-12-06：时光机弹窗出现音效（动态面板，observer 抓不到）
@@ -10675,15 +10763,37 @@
       pic.src = cache[ref];
       return;
     }
+    // 2026-12-20：开屏即出图 —— 账本随消息带一张小图（285×525 WebP），气泡直接用它，
+    // 原图等点开放大时才按片取（QQ / 微信同款：先看小图，点开再变清晰）。
+    // 没有小图（超预算 / 老数据）才走下面的旧按片路径。
+    var thumb = String((message && message.emoji_thumb) || "");
+    if (thumb.indexOf("data:image/") === 0) {
+      pic.src = thumb;
+      pic.__fullUri = thumb;          // 查看器先用小图秒开，随后异步补原图
+      pic.__thumbOnly = true;
+      pic.__fullRef = ref;
+      pic.__fullChunks = chunks;
+      // 2026-12-20：滚到可见才自动补原图，不一口气全拉。
+      // 此刻 img 还没插进时间线，closest() 找不到容器 ⇒ 等下一帧再注册观察器。
+      setTimeout(function () { observeThumb(pic); }, 0);
+      return;                          // 首屏不发任何 media_chunk 请求
+    }
     var attempt = 0;
     var hint = null;
+    var hintTimer = null;
+    pic.style.visibility = "hidden";   // 没小图也别闪破图图标 + alt 文字
 
     function ensureHint() {
-      if (hint) { return; }
-      hint = document.createElement("span");
-      hint.className = "media-hint";
-      hint.textContent = "图片加载中…";
-      bubble.appendChild(hint);
+      if (hint || hintTimer) { return; }
+      // 延迟出提示：按片取很快时压根不用看见「加载中」
+      hintTimer = setTimeout(function () {
+        hintTimer = null;
+        if (hint || !pic.isConnected) { return; }
+        hint = document.createElement("span");
+        hint.className = "media-hint";
+        hint.textContent = "图片加载中…";
+        bubble.appendChild(hint);
+      }, 600);
     }
 
     function showRetry() {
@@ -10706,7 +10816,9 @@
         if (!pic.isConnected) { return; }
         pic.__fullUri = uri;
         pic.src = uri;
+        pic.style.visibility = "";
         pic.alt = isEmojiPic ? "表情包" : "图片";
+        if (hintTimer) { clearTimeout(hintTimer); hintTimer = null; }
         if (hint) { hint.remove(); hint = null; }
       }, function () {
         if (!pic.isConnected) { return; }
@@ -10716,6 +10828,96 @@
     }
 
     tryLoad();
+  }
+
+  // 2026-12-20：可见即加载 —— 只对滚到的图片发分片请求，避免聊天记录变多时被
+  // 一堆原图请求堵死。观察器分别挂在群聊 #timeline / 私聊 #private-timeline 这两个
+  // 真正滚动的容器上（不是整页），rootMargin 80px 只预加载上下一点点。
+  // 失败静默（小图继续显示），加载成功就取消观察，之后翻页/重开直接命中缓存。
+  var __thumbObservers = null;
+  var __thumbObserved = [];
+  function unobserveThumb(pic) {
+    if (!pic) { return; }
+    var at = __thumbObserved.indexOf(pic);
+    if (at >= 0) { __thumbObserved.splice(at, 1); }
+    if (!__thumbObservers) { return; }
+    for (var i = 0; i < __thumbObservers.length; i += 1) {
+      if (!__thumbObservers[i]) { continue; }
+      try { __thumbObservers[i].unobserve(pic); } catch (e) {}
+    }
+  }
+  function observeThumb(pic) {
+    if (!pic || !pic.__thumbOnly || typeof IntersectionObserver === "undefined") { return; }
+    var host = pic.closest("#timeline, #private-timeline");
+    if (!host) { return; }
+    if (!__thumbObservers) {
+      __thumbObservers = ["timeline", "private-timeline"].map(function (id) {
+        var box = $(id);
+        if (!box) { return null; }
+        var obs = new IntersectionObserver(function (entries) {
+          var ready = [];
+          for (var i = 0; i < entries.length; i += 1) {
+            if (entries[i].isIntersecting) { ready.push(entries[i].target); }
+          }
+          // 错开 200ms 入队：快速划过多张图时不会一口气把分片请求全塞进串行队列
+          for (var j = 0; j < ready.length; j += 1) {
+            (function (target, delay) {
+              setTimeout(function () {
+                if (!target.isConnected || !target.__thumbOnly) { return; }
+                // 复查：延迟期间已经滚出去的图不再加载，继续留小图
+                var r = target.getBoundingClientRect();
+                var br = box.getBoundingClientRect();
+                if (r.bottom < br.top - 80 || r.top > br.bottom + 80) { return; }
+                try { obs.unobserve(target); } catch (e) {}
+                ensureFullImage(target);
+              }, delay);
+            })(ready[j], j * 200);
+          }
+        }, { root: box, rootMargin: "80px 0px", threshold: 0.01 });
+        return obs;
+      });
+    }
+    var obs = host.id === "private-timeline" ? __thumbObservers[1] : __thumbObservers[0];
+    if (!obs) { return; }
+    // 重绘后旧 img 节点已脱离 DOM，但观察器仍持有它们 ⇒ 顺手清掉，避免长会话累积
+    for (var k = __thumbObserved.length - 1; k >= 0; k -= 1) {
+      var stale = __thumbObserved[k];
+      if (stale.isConnected) { continue; }
+      for (var m = 0; m < __thumbObservers.length; m += 1) {
+        if (!__thumbObservers[m]) { continue; }
+        try { __thumbObservers[m].unobserve(stale); } catch (e) {}
+      }
+      __thumbObserved.splice(k, 1);
+    }
+    if (__thumbObserved.indexOf(pic) < 0) {
+      obs.observe(pic);
+      __thumbObserved.push(pic);
+    }
+  }
+
+  // 2026-12-20：气泡是小图时，点开放大后才按片取原图；取回后：
+  // ① 换掉查看器大图（不打断缩放/拖动）；② 把气泡也换成原图并清掉小图标记，
+  // 后续翻页/重复打开直接命中缓存，不再走桥。失败静默（小图仍可看）。
+  function ensureFullImage(pic) {
+    if (!pic || !pic.__thumbOnly) { return Promise.resolve(); }
+    var ref = pic.__fullRef || "";
+    var chunks = pic.__fullChunks || 1;
+    var cache = window.__maiknockMediaCache || (window.__maiknockMediaCache = {});
+    if (cache[ref]) {
+      pic.src = cache[ref];
+      pic.__fullUri = cache[ref];
+      delete pic.__thumbOnly;
+      unobserveThumb(pic);
+      return Promise.resolve();
+    }
+    return resolveMedia(ref, chunks).then(function (uri) {
+      pic.src = uri;
+      pic.__fullUri = uri;
+      delete pic.__thumbOnly;
+      unobserveThumb(pic);
+      var v = __imgViewer;
+      if (v && !v.hidden && v.__currentPic === pic && v.__big) { v.__big.src = uri; }
+    }, function () {});
   }
 
   // ⚠️ 图片查看器（2026-11-29）：对齐宿主私聊的点图放大。单例 DOM，首次
@@ -10911,6 +11113,12 @@
       // <a download> 被静默拦掉；args JSON 上限 65536 ⇒ 按 60000 字符分片
       // （同发图 pushUpload），最后一片后端落盘。target_dir 跟随导出弹窗全局路径。
       saveBtn.addEventListener("click", async function () {
+        // 2026-12-20：小图查看器里点保存 —— 先等原图拼回，别把缩略图存下去
+        if (v.__currentPic && v.__currentPic.__thumbOnly) {
+          saveBtn.disabled = true;
+          await ensureFullImage(v.__currentPic);
+          saveBtn.disabled = false;
+        }
         var uri = String(big.src || "");
         if (uri.indexOf("data:image/") !== 0) { return; }
         var CHUNK = 60000;
@@ -10966,6 +11174,8 @@
         if (!target) { return; }
         v.__currentPic = target;
         big.src = target.__fullUri;
+        // 2026-12-20：翻到小图时后台补原图，取回后 ensureFullImage 自动换大图
+        if (target.__thumbOnly) { ensureFullImage(target); }
         if (v.__copyPromptBtn) {
           v.__copyPromptBtn.hidden = !target.__prompt;
           v.__copyPromptBtn.textContent = "复制提示词";
@@ -11017,6 +11227,8 @@
     v.__noNav = !!opts.noNav;
     v.__currentPic = pic;
     v.__big.src = pic.__fullUri;
+    // 2026-12-20：小图秒开 → 后台按片取原图，取回后自动替换大图
+    if (pic.__thumbOnly) { ensureFullImage(pic); }
     // 2026-12-07：我的角色发的图 = 本来就在本地 ⇒ 不显示「保存图片」
     if (v.__saveBtn) { v.__saveBtn.hidden = hideActions || !!pic.__isMine; }
     if (v.__copyPromptBtn) {
@@ -11665,6 +11877,22 @@
     if (!m || (!m.emoji_data && !m.emoji_ref && !m.emoji_chunks)) { return false; }
     var body = stripImageCaption(m.content);
     return !body || /^（图\d+）$/.test(body);
+  }
+
+  // ★ 2026-12-21：等待收尾专用 —— 这条回复带的是不是「生图出来的那张图」。
+  //   表情包不算数（实测 Bot1 × 爸爸 第 38 幕私聊：文字+表情包 00:01:18 入账，
+  //   真图 00:02:30 才入账；老判据用「剥掉图注后正文变了」当图片到，被
+  //   [表情包: …] 触发 ⇒ 「等待中」提前 72 秒解除，图还没出来）。
+  //   只认两样：生图留档 image_prompt，或正文里的图片图注（[图片] / [图片：…] / [图片×N] / （图N））。
+  function isGeneratedImageReply(m) {
+    if (!m || m.kind !== "reply") { return false; }
+    if (!m.emoji_data && !m.emoji_ref && !m.emoji_chunks) { return false; }
+    if (m.image_prompt) { return true; }
+    var raw = String(m.content || "");
+    if (/\[图片(?:[：:][^\]]*|[ ×xX]\d*)?\]|（图\d+）/.test(raw)) { return true; }
+    if (/\[表情包(?:[:：][^\]]*)?\]/.test(raw)) { return false; }
+    // 没图注也没留档：只剩「纯媒体行」这一种可能（正文剥掉图注后没字）
+    return isImageOnlyMessage(m);
   }
 
   function isMediaFailureMessage(m) {
@@ -13936,12 +14164,7 @@
       return m.kind === "reply" && !isImageOnlyMessage(m)
         && m.content !== "（剧情时间已更新）";
     });
-    var hasImageReply = messages.some(function (m) {
-      if (m.kind !== "reply") { return false; }
-      if (isImageOnlyMessage(m)) { return true; }
-      if (!m.emoji_data && !m.emoji_ref && !m.emoji_chunks) { return false; }
-      return stripImageCaption(m.content) !== String(m.content || "").trim();
-    });
+    var hasImageReply = messages.some(isGeneratedImageReply);
     var hasMediaFailure = messages.some(function (m) {
       return m.kind === "reply" && isMediaFailureMessage(m);
     });
@@ -15113,22 +15336,38 @@
     }
   }
 
+  function updateRoleDetailTabIndicator(which) {
+    var tabs = $("role-detail-tabs");
+    if (!tabs) { return; }
+    // 只数**没被隐藏**的标签：傀儡 Bot 藏了「主动私聊」，非 Bot 行藏了「人物造型」。
+    var visible = Array.prototype.filter.call(
+      tabs.querySelectorAll(".viewtab"), function (t) { return !t.hidden; });
+    var index = 0;
+    visible.forEach(function (t, i) {
+      if (t.getAttribute("data-tab") === which) { index = i; }
+    });
+    tabs.style.setProperty("--tab-count", String(Math.max(1, visible.length)));
+    tabs.style.setProperty("--tab-index", String(index));
+  }
+
   function showRoleDetailTab(which) {
     var tabs = $("role-detail-tabs");
     var proactiveTab = tabs && tabs.querySelector('.viewtab[data-tab="proactive"]');
+    var appearanceTab = tabs && tabs.querySelector('.viewtab[data-tab="appearance"]');
     which = which || "sync";
     // 傀儡 Bot 没有这个页：即使旧入口仍传 proactive，也退回同步页。
     if (which === "proactive" && (!proactiveTab || proactiveTab.hidden)) { which = "sync"; }
-    var sync = which === "sync";
-    var reset = which === "reset";
-    var proactive = which === "proactive";
-    $("role-detail-sync-pane").hidden = !sync;
-    $("role-detail-reset-pane").hidden = !reset;
-    $("role-detail-proactive-pane").hidden = !proactive;
+    // 非 Bot 行没有人物造型窗口（造型是 Bot 的私人信息）。
+    if (which === "appearance" && (!appearanceTab || appearanceTab.hidden)) { which = "sync"; }
+    $("role-detail-sync-pane").hidden = which !== "sync";
+    $("role-detail-reset-pane").hidden = which !== "reset";
+    $("role-detail-proactive-pane").hidden = which !== "proactive";
+    $("role-detail-appearance-pane").hidden = which !== "appearance";
     Array.prototype.forEach.call($("role-detail-tabs").querySelectorAll(".viewtab"), function (t) {
       t.classList.toggle("is-active", t.getAttribute("data-tab") === which);
     });
-    if (reset) { updateCleanupLock(); }
+    updateRoleDetailTabIndicator(which);
+    if (which === "reset") { updateCleanupLock(); }
   }
 
   function loadRoleDetailTab(which) {
@@ -15138,13 +15377,21 @@
       proactiveViewIndex = 0;   // 每次切进这个标签都从第一对开始，只显示一栏
       loadProactiveDraft();     // 第三个标签：麦麦找你表单
     }
+    else if (which === "appearance") { loadAppearance(); }
     else { openBotEdit(roleDetailMemberId, roleDetailDisplayName); }
   }
 
   function closeRoleDetail() {
     if (!$("role-detail-reset-pane").hidden) { closeCleanup(); }
+    // 人物造型：还有没落盘的改动（防抖中）就立刻存掉，别丢
+    if (appearanceSaveTimer) {
+      clearTimeout(appearanceSaveTimer);
+      appearanceSaveTimer = null;
+      saveAppearance();
+    }
     roleDetailMemberId = "";
     roleDetailDisplayName = "";
+    setAppearanceStatus("", false);
     var overlay = $("role-detail-overlay");
     if (overlay) { overlay.hidden = true; }
   }
@@ -15156,13 +15403,19 @@
     //   之前 12-12 的改动把整页删掉了，连带正常 Bot 也一起没了。
     var member = memberById(memberId) || {};
     var isPuppet = !!member.puppet;
+    // 2026-12-20：人物造型窗口只给 Bot 行（造型是 Bot 的私人信息）。
+    // 成员池里 Bot 行带 bot_id；拿不到完整成员时用「有 Bot 本名」兜底，后端再把关。
+    var isBot = !!(member.bot_id || member.kind === "bot" || botName);
     var tabs = $("role-detail-tabs");
     if (tabs) {
       tabs.classList.toggle("is-puppet", isPuppet);
       var proactiveTab = tabs.querySelector('.viewtab[data-tab="proactive"]');
       if (proactiveTab) { proactiveTab.hidden = isPuppet; }
+      var appearanceTab = tabs.querySelector('.viewtab[data-tab="appearance"]');
+      if (appearanceTab) { appearanceTab.hidden = !isBot; }
     }
     if (isPuppet && which === "proactive") { which = "sync"; }
+    if (!isBot && which === "appearance") { which = "sync"; }
     roleDetailMemberId = memberId || "";
     roleDetailDisplayName = displayName || "Bot";
     // 人设名（前端展示名）在上，Bot 本名（宿主侧 bot_name）在下
@@ -15171,6 +15424,189 @@
     showRoleDetailTab(which);
     overlay.hidden = false;
     loadRoleDetailTab(which);
+  }
+
+  /* ── 人物造型窗口（2026-12-20）：五个字段；改完自动保存，不设保存按钮 ── */
+  var APPEARANCE_FIELDS = ["gender", "age", "body", "hair", "clothing"];
+  // 身材 / 发型发色 / 服装：双击开详情编辑框（照抄「台词」的双击弹窗）
+  var APPEARANCE_TEXT_FIELDS = ["body", "hair", "clothing"];
+  var APPEARANCE_LABELS = { gender: "性别", age: "年龄", body: "身材", hair: "发型", clothing: "服装" };
+  var APPEARANCE_AUTO = "生图时自动生成";
+  // 性别只有两项、默认女（2026-12-20 用户拍板）：下拉里**不设**「生图时自动生成」
+  var APPEARANCE_GENDERS = ["女性", "男性"];
+  // 年龄下拉是 6–40 的纯数字，**不显示「岁」**；「岁」由代码在保存时悄悄补上
+  var APPEARANCE_AGE_MIN = 6;
+  var APPEARANCE_AGE_MAX = 40;
+  var appearanceSaveTimer = null;
+
+  function appearanceField(field) { return $("appearance-" + field); }
+
+  function setAppearanceStatus(text, isError) {
+    var status = $("appearance-status");
+    if (!status) { return; }
+    status.textContent = text || "";
+    status.classList.toggle("is-error", !!isError);
+  }
+
+  // 性别下拉：只有「女性 / 男性」两项；窗口里的值认不出来（旧数据）就按默认「女性」显示
+  function fillAppearanceGender(select, current) {
+    if (!select) { return; }
+    select.innerHTML = "";
+    APPEARANCE_GENDERS.forEach(function (value) {
+      var opt = document.createElement("option");
+      opt.value = value;
+      opt.textContent = value;
+      select.appendChild(opt);
+    });
+    select.value = APPEARANCE_GENDERS.indexOf(current) >= 0 ? current : APPEARANCE_GENDERS[0];
+  }
+
+  // 年龄下拉：生图时自动生成 + 6…40 的纯数字（界面上不写「岁」）。
+  // 窗口里已有的写法（词表随机出来的「二十出头」之类）不在 6–40 里 ⇒ 原样作为**唯一一个**特殊选项显示
+  function fillAppearanceAge(select, current) {
+    if (!select) { return; }
+    select.innerHTML = "";
+    var auto = document.createElement("option");
+    auto.value = "";
+    auto.textContent = APPEARANCE_AUTO;
+    select.appendChild(auto);
+
+    var raw = String(current || "").trim();
+    // 只有「N」或「N岁」且 N 在 6–40 里才落到数字选项上；其余写法一律走特殊选项
+    var match = raw.match(/^(\d{1,3})岁?$/);
+    var picked = match ? String(parseInt(match[1], 10)) : "";
+    if (picked && (Number(picked) < APPEARANCE_AGE_MIN || Number(picked) > APPEARANCE_AGE_MAX)) { picked = ""; }
+
+    if (raw && !picked) {
+      var special = document.createElement("option");
+      special.value = raw;
+      special.textContent = raw;
+      special.setAttribute("data-special", "1");
+      select.appendChild(special);
+    }
+
+    for (var n = APPEARANCE_AGE_MIN; n <= APPEARANCE_AGE_MAX; n++) {
+      var opt = document.createElement("option");
+      opt.value = String(n);
+      opt.textContent = String(n);
+      select.appendChild(opt);
+    }
+    select.value = raw ? (picked || raw) : "";
+  }
+
+  function readAppearanceForm() {
+    var payload = {};
+    APPEARANCE_FIELDS.forEach(function (field) {
+      var el = appearanceField(field);
+      payload[field] = el ? String(el.value || "").trim() : "";
+    });
+    // 「岁」界面上不显示，保存时悄悄补上；特殊选项（窗口里原有的写法）原样存回去
+    var ageEl = appearanceField("age");
+    var ageOpt = ageEl && ageEl.options ? ageEl.options[ageEl.selectedIndex] : null;
+    if (ageOpt && ageOpt.getAttribute("data-special") === "1") {
+      payload.age = String(ageOpt.value || "").trim();
+    } else {
+      payload.age = payload.age ? payload.age + "岁" : "";
+    }
+    return payload;
+  }
+
+  function loadAppearance() {
+    var memberId = roleDetailMemberId;
+    if (!memberId) { return; }
+    setAppearanceStatus("读取中…", false);
+    enqueueQuery("bot_appearance_get", { member_id: memberId }).then(function (res) {
+      if (!res || !res.ok) { throw new Error((res && res.error) || "读取失败"); }
+      var data = res.appearance || {};
+      fillAppearanceGender(appearanceField("gender"), String(data.gender || ""));
+      fillAppearanceAge(appearanceField("age"), String(data.age || ""));
+      APPEARANCE_TEXT_FIELDS.forEach(function (field) {
+        var el = appearanceField(field);
+        if (el) { el.value = String(data[field] || ""); }
+      });
+      setAppearanceStatus("", false);
+    }).catch(function (error) {
+      setAppearanceStatus("读取失败：" + (error && error.message ? error.message : error), true);
+    });
+  }
+
+  function saveAppearance() {
+    var memberId = roleDetailMemberId;
+    if (!memberId) { return; }
+    // 五个字段整体存：用户删空某一项 = 「这项交给你了」，后端按空串清空。
+    // 2026-12-21：自动保存是默认行为，成功 / 进行中都不提示（只留失败提示）。
+    enqueueAction("bot_appearance_save", {
+      member_id: memberId,
+      appearance_json: JSON.stringify(readAppearanceForm())
+    }).then(function (res) {
+      if (!res || !res.ok) { throw new Error((res && res.error) || "保存失败"); }
+      setAppearanceStatus("", false);
+    }).catch(function (error) {
+      setAppearanceStatus("保存失败：" + (error && error.message ? error.message : error), true);
+    });
+  }
+
+  function scheduleAppearanceSave(delayMs) {
+    if (appearanceSaveTimer) { clearTimeout(appearanceSaveTimer); }
+    appearanceSaveTimer = setTimeout(function () {
+      appearanceSaveTimer = null;
+      saveAppearance();
+    }, delayMs);
+  }
+
+  // 双击详情编辑框（2026-12-20）：与「台词」双击弹窗同一套（遮罩 + 深色卡片 + 大 textarea）
+  function showAppearanceEditor(field) {
+    var input = appearanceField(field);
+    if (!input) { return; }
+    var overlay = document.createElement("div");
+    overlay.className = "confirm-overlay";
+    var panel = document.createElement("div");
+    panel.className = "confirm-card line-editor-card";
+    panel.setAttribute("role", "dialog");
+    panel.setAttribute("aria-modal", "true");
+
+    var title = document.createElement("div");
+    title.className = "cf-title";
+    title.textContent = (roleDetailDisplayName || "Bot") + "的" + (APPEARANCE_LABELS[field] || field);
+    var area = document.createElement("textarea");
+    area.className = "line-editor-text";
+    area.value = input.value || "";
+    area.placeholder = APPEARANCE_AUTO;
+    area.oninput = function () {
+      input.value = area.value;
+      scheduleAppearanceSave(600);   // 详情框里改也走同一套自动保存
+    };
+    // 回车关闭弹窗；Shift+回车仍可换行（同台词弹窗口径）
+    area.onkeydown = function (event) {
+      if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
+        event.preventDefault();
+        closeEditor();
+      }
+    };
+    panel.appendChild(title);
+    panel.appendChild(area);
+
+    function closeEditor() {
+      if (overlay.parentNode) { overlay.parentNode.removeChild(overlay); }
+      document.removeEventListener("keydown", onEditorKey);
+    }
+    function onEditorKey(event) { if (event.key === "Escape") { closeEditor(); } }
+    // ★ 2026-12-21：同详情弹窗 —— 选中文字拖到框外再松开不能关（按下和松开都在遮罩上才关）
+    var downOnMask = false;
+    var upOnMask = false;
+    overlay.onmousedown = function (event) { downOnMask = event.target === overlay; upOnMask = false; };
+    overlay.onmouseup = function (event) { upOnMask = event.target === overlay; };
+    overlay.onclick = function (event) {
+      if (event.target === overlay && downOnMask && upOnMask) { closeEditor(); }
+      downOnMask = false;
+      upOnMask = false;
+    };
+    document.addEventListener("keydown", onEditorKey);
+
+    overlay.appendChild(panel);
+    document.body.appendChild(overlay);
+    if (typeof sfx !== "undefined" && sfx && sfx.play) { sfx.play("tick", .4); }
+    area.focus();
   }
 
   function initRoleDetail() {
@@ -15183,8 +15619,24 @@
     var proPop = $("proactive-pop");
     if (proPop) { $("role-detail-proactive-pane").appendChild(proPop); proPop.hidden = false; }
     // 2026-12-08：不再放关闭按钮 —— 点遮罩（或 Esc）即可关
+    // ★ 2026-12-21：在弹窗里选中文字、拖到窗口外再松开 ⇒ click 的 target 会是遮罩
+    //   （mousedown / mouseup 的公共祖先），四个标签页都会因此误关。
+    //   改成「按下和松开都在遮罩上」才关。
+    var roleDetailDownOnMask = false;
+    var roleDetailUpOnMask = false;
+    $("role-detail-overlay").onmousedown = function (event) {
+      roleDetailDownOnMask = event.target === $("role-detail-overlay");
+      roleDetailUpOnMask = false;
+    };
+    $("role-detail-overlay").onmouseup = function (event) {
+      roleDetailUpOnMask = event.target === $("role-detail-overlay");
+    };
     $("role-detail-overlay").onclick = function (event) {
-      if (event.target === $("role-detail-overlay")) { closeRoleDetail(); }
+      if (event.target === $("role-detail-overlay") && roleDetailDownOnMask && roleDetailUpOnMask) {
+        closeRoleDetail();
+      }
+      roleDetailDownOnMask = false;
+      roleDetailUpOnMask = false;
     };
     document.addEventListener("keydown", function (event) {
       if (event.key === "Escape" && !$("role-detail-overlay").hidden) { closeRoleDetail(); }
@@ -15195,6 +15647,17 @@
       var which = tab.getAttribute("data-tab") || "sync";
       showRoleDetailTab(which);
       loadRoleDetailTab(which);
+    });
+    // 人物造型：改完自动保存（跟另外三个标签页一样，不设保存按钮）
+    ["gender", "age"].forEach(function (field) {
+      var el = appearanceField(field);
+      if (el) { el.onchange = function () { saveAppearance(); }; }
+    });
+    APPEARANCE_TEXT_FIELDS.forEach(function (field) {
+      var el = appearanceField(field);
+      if (!el) { return; }
+      el.oninput = function () { scheduleAppearanceSave(600); };
+      el.ondblclick = function () { showAppearanceEditor(field); };
     });
   }
 

@@ -27,6 +27,10 @@ class GenerationRequest:
     prompt_language: Literal["zh", "en"] = "en"
     # 提示词优化模板风格：sfw → templates，nsfw → templates/NSFW（2026-12-20）
     prompt_style: Literal["sfw", "nsfw"] = "sfw"
+    # 人物造型窗口（2026-12-20）：只有**聊天里的生图**才置 True —— 那条链路里
+    # Bot 有可能是在画自己，需要 LLM 判断后套用 / 写回造型窗口。
+    # 控制台、试生成、外部 API 调用保持 False（那边连 Bot 的概念都没有）。
+    apply_appearance: bool = False
     model_id: str = ""
     size: str = ""
 

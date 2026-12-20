@@ -154,6 +154,16 @@
         "bot_image_routes": {
           "api": "shell_bot_image_routes"
         },
+        "bot_appearance_get": {
+          "api": "shell_bot_appearance_get",
+          "parameters": {
+            "member_id": {
+              "type": "string",
+              "required": true,
+              "max_length": 64
+            }
+          }
+        },
         "media_prefs": {
           "api": "shell_media_prefs"
         },
@@ -289,6 +299,21 @@
               "type": "string",
               "required": true,
               "max_length": 65536
+            }
+          }
+        },
+        "bot_appearance_save": {
+          "api": "shell_bot_appearance_save",
+          "parameters": {
+            "member_id": {
+              "type": "string",
+              "required": true,
+              "max_length": 64
+            },
+            "appearance_json": {
+              "type": "string",
+              "required": true,
+              "max_length": 8192
             }
           }
         },

@@ -62,7 +62,7 @@ from .identity import (
 )
 from .puppet import can_speak_as, drop_ids, is_puppet_member, puppet_member_ids
 from .ledger import (
-    PROACTIVE_CONFIG_KEY, VOIDED_FOLD_KEY, default_proactive_config,
+    APPEARANCE_FIELDS, PROACTIVE_CONFIG_KEY, VOIDED_FOLD_KEY, default_proactive_config,
     parse_proactive_config, serialize_proactive_config,
 )
 
@@ -3532,6 +3532,65 @@ class ChatroomService:
     async def shell_bot_image_routes(self) -> Dict[str, Any]:
         """供图片设置页编辑的 Bot 名单（含傀儡 Bot）。"""
         return {"ok": True, "bots": await self._image_bot_roster()}
+
+    # ── 人物造型窗口（2026-12-20）：五要素按 Bot 一套 ──────────────────
+    # 需求文档《人物造型窗口》：作用域**按 Bot**，跨房间 / 跨聊天流共用一份，
+    # 存共享账本 bot_appearance 表。详情弹窗给的是 member_id，这里换算成 bot_id。
+    # ⚠️ 写进去的值只是「对下一次生图的建议」—— 本层不做任何在途拦截，
+    #    也不区分「谁写的」：用户在窗口里改 / 删空，只影响下一次生图。
+
+    def _appearance_bot_id(self, member_id: str) -> str:
+        """详情弹窗的 member_id → 这只 Bot 的 bot_id；不是 Bot 行 ⇒ 空串。"""
+        member = (self._member_map() or {}).get(str(member_id or "").strip()) or {}
+        return str(member.get("bot_id") or "").strip()
+
+    async def shell_bot_appearance_get(self, member_id: str = "") -> Dict[str, Any]:
+        """读这只 Bot 的「人物造型窗口」（五个字段，从没写过就全空）。"""
+        bid = self._appearance_bot_id(member_id)
+        if not bid:
+            return {"ok": False, "error": "这一行不是 Bot，没有人物造型窗口"}
+        ledger = self._ledger()
+        if ledger is None:
+            return {"ok": False, "error": "共享账本没开，读不到人物造型窗口"}
+        window = await self._alread(ledger.get_bot_appearance, bid)
+        if not isinstance(window, dict):
+            return {"ok": False, "error": "读取人物造型窗口失败"}
+        return {"ok": True, "bot_id": bid, "appearance": window}
+
+    async def shell_bot_appearance_save(
+        self, member_id: str = "", appearance_json: str = ""
+    ) -> Dict[str, Any]:
+        """保存这只 Bot 的造型窗口：只写传进来的字段，空串 = 清空（交回系统）。"""
+        bid = self._appearance_bot_id(member_id)
+        if not bid:
+            return {"ok": False, "error": "这一行不是 Bot，没有人物造型窗口"}
+        ledger = self._ledger()
+        if ledger is None:
+            return {"ok": False, "error": "共享账本没开，写不了人物造型窗口"}
+        try:
+            payload = json.loads(appearance_json or "{}")
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": f"造型内容不是合法 JSON：{exc}"}
+        if not isinstance(payload, dict):
+            return {"ok": False, "error": "造型内容格式不对（应为字段字典）"}
+        patch: Dict[str, str] = {}
+        unknown: List[str] = []
+        for key, value in payload.items():
+            name = str(key or "").strip()
+            if name in APPEARANCE_FIELDS:
+                patch[name] = str(value or "").strip()
+            else:
+                unknown.append(name)
+        if unknown:
+            _log.warning("[聊天室][人物造型] 忽略未知字段：%s", "、".join(sorted(unknown))[:120])
+        if not patch:
+            return {"ok": False, "error": "没有可写入的造型字段"}
+        try:
+            window = await self._alwrite(ledger.set_bot_appearance, bid, patch)
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[聊天室][人物造型] 写入失败（bot=%s）：%r", bid[:12], exc)
+            return {"ok": False, "error": f"写入人物造型窗口失败：{exc}"}
+        return {"ok": True, "bot_id": bid, "appearance": window}
 
     async def shell_general_config_get(self) -> Dict[str, Any]:
         """读取「使用页 → 通用」四个模块与语音标签页的当前值（宿主插件配置原始段）。"""

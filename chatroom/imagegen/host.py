@@ -1,7 +1,7 @@
 """聊天室内置生图 · 宿主适配层。
 
 画图插件的 core 代码以「plugin 对象」为宿主入口（读取 config / ctx / plugin_dir /
-get_config / api_generate_image / get_character_age|gender）。移植到聊天室后，
+get_config / api_generate_image / resolve_appearance）。移植到聊天室后，
 由本文件构造 ImageGenHost 作为这个 plugin 对象：配置独立存在
 maichat/artjournal_data/（工作区共享目录，多 Bot 共用一份），
 宿主能力沿用聊天室插件自己的 ctx（同一套 SDK PluginContext）。
@@ -18,7 +18,10 @@ import tomlkit
 from .config.migration import normalize_config_for_upgrade
 from .config.models import MaisArtConfig
 from .config.ui_schema import build_config_ui
-from .utils.prompt_optimizer import extract_persona_profile, persona_keywords_mtime
+from .utils.appearance import FIELDS as APPEARANCE_FIELDS
+from .utils.appearance import decide as decide_appearance
+from .utils.appearance import merge_values, regex_candidates
+from .utils.prompt_optimizer import extract_persona_bracket
 from .webui.trial import TrialManager
 
 if TYPE_CHECKING:
@@ -62,13 +65,9 @@ class ImageGenHost:
         self._config: Optional[MaisArtConfig] = None
         self._pipeline = None
         self._trial_manager = TrialManager(self)
-        self._persona_age = ""
-        self._persona_gender = ""
-        self._persona_body = ""
-        self._persona_text = ""
-        self._persona_keywords_mtime: Optional[float] = None
-        self._persona_loaded = False
-        self._persona_lock = asyncio.Lock()
+        # 人物造型窗口（2026-12-20）：按 Bot 存在共享账本里，这里不缓存 ——
+        # 窗口随时可能被用户在别的聊天室里改，生图时现读现用。
+        self._appearance_lock = asyncio.Lock()
 
     # ── 画图 core 期望的 plugin 接口 ─────────────────────────────
 
@@ -140,51 +139,87 @@ class ImageGenHost:
         )
         return build_config_ui(schema)
 
-    # ── 人设年龄/性别/身材缓存（提示词优化用；词表改动自动重新识别） ──
+    # ── 人物造型窗口（2026-12-20）：五要素按 Bot 一套 ──────────────
 
-    async def _load_persona_profile(self) -> None:
-        """首次生图读一次「人格设定」并缓存年龄/性别/身材；词表文件改动后自动重算。"""
-        mtime = persona_keywords_mtime()
-        if self._persona_loaded and self._persona_keywords_mtime == mtime:
-            return
-        async with self._persona_lock:
-            mtime = persona_keywords_mtime()
-            if self._persona_loaded and self._persona_keywords_mtime == mtime:
-                return
-            if not self._persona_loaded:
-                self._persona_text = ""
-                try:
-                    profile = await self.ctx.personality.get_current()
-                    if isinstance(profile, Mapping):
-                        # 只取 personality 字段，不扫其他字段
-                        self._persona_text = str(profile.get("personality") or "")
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("读取当前人设失败，本次不写入年龄、性别和身材：%s", exc)
-            result = extract_persona_profile(self._persona_text)
-            self._persona_age = result["age"]
-            self._persona_gender = result["gender"]
-            self._persona_body = result["body"]
-            self._persona_keywords_mtime = mtime
-            self._persona_loaded = True
-            if self._persona_age or self._persona_gender or self._persona_body:
-                logger.info(
-                    "已从当前人设识别年龄=%s、性别=%s、身材=%s（已缓存，词表改动会自动重算）",
-                    self._persona_age or "无", self._persona_gender or "无", self._persona_body or "无",
-                )
-            else:
-                logger.info("当前人设未提到年龄、性别和身材（已缓存，词表改动会自动重算）")
+    async def _read_persona_text(self) -> str:
+        """读宿主「人格设定」的 personality 字段（只取这一个字段，不扫别的）。"""
+        try:
+            profile = await self.ctx.personality.get_current()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("读取当前人设失败，本次只能靠造型窗口里的值：%s", exc)
+            return ""
+        if isinstance(profile, Mapping):
+            return str(profile.get("personality") or "")
+        return ""
 
-    async def get_character_age(self) -> str:
-        await self._load_persona_profile()
-        return self._persona_age
+    async def resolve_appearance(self, description: str) -> Optional[Dict[str, str]]:
+        """这次生图若在画 Bot 自己 ⇒ 返回要套用的五要素（并已写回窗口）；否则 None。
 
-    async def get_character_gender(self) -> str:
-        await self._load_persona_profile()
-        return self._persona_gender
+        口径（需求文档《人物造型窗口》）：
+        - 是不是画自己交给 LLM 判断（§10）；不是 / 判断失败 ⇒ 完全不碰窗口。
+        - 窗口有值就沿用，剧情明确变了才换新值；窗口为空的字段**只在第一对【】里找**（§6.1）。
+        - 凑齐后、调用生图 API 之前写回窗口（§6）；写回只影响下一次生图（§5.1）。
+        """
+        ledger = getattr(self._plugin, "_chatroom_ledger", None)
+        bot_id = str(getattr(self._plugin, "_chatroom_bot_id", "") or "").strip()
+        if ledger is None or not bot_id or not hasattr(ledger, "run"):
+            logger.info("人物造型窗口不可用（共享账本或 Bot ID 未就绪），本次不套用")
+            return None
 
-    async def get_character_body(self) -> str:
-        await self._load_persona_profile()
-        return self._persona_body
+        window = await ledger.run(ledger.get_bot_appearance, bot_id)
+        if not isinstance(window, dict):
+            window = {field: "" for field in APPEARANCE_FIELDS}
+
+        # 窗口五个字段都有值 ⇒ 根本不用读人设（省一次宿主调用）。
+        need_persona = any(not str(window.get(field) or "").strip() for field in APPEARANCE_FIELDS)
+        persona_text = await self._read_persona_text() if need_persona else ""
+        bracket = extract_persona_bracket(persona_text)
+        regex = regex_candidates(persona_text) if need_persona else {
+            field: "" for field in APPEARANCE_FIELDS
+        }
+
+        basic = getattr(self.config, "basic", None)
+        llm_task = str(getattr(basic, "llm_task_name", "") or "utils")
+        try:
+            timeout_seconds = float(getattr(basic, "llm_timeout_seconds", 45) or 45)
+        except (TypeError, ValueError):
+            timeout_seconds = 45.0
+
+        async with self._appearance_lock:
+            decision = await decide_appearance(
+                self.ctx,
+                description=description,
+                bracket=bracket,
+                window=window,
+                llm_task=llm_task,
+                timeout_seconds=timeout_seconds,
+                log_prefix="[人物造型]",
+            )
+        if decision is None:
+            # 判不出来就保守不套用：造型是 Bot 的私人信息，不能套到别人的画像上。
+            logger.warning("造型判断失败，本次不套用人物造型窗口（也不写回）")
+            return None
+        if not decision.get("is_self"):
+            logger.info("本次生图不是在画 Bot 自己，不套用人物造型窗口")
+            return None
+
+        values = merge_values(
+            window=window,
+            regex=regex,
+            llm=decision.get("values") or {},
+            seed_text=persona_text or bracket,
+        )
+        try:
+            await ledger.run(ledger.set_bot_appearance, bot_id, values)
+        except Exception:  # noqa: BLE001
+            # 写回失败只影响「下次要不要重新凑」；本次仍按上面的值套用。
+            logger.exception("写回人物造型窗口失败（本次仍按已算出的值套用）")
+        logger.info(
+            "本次画的是 Bot 自己，套用人物造型：性别=%s、年龄=%s、身材=%s、发型发色=%s、服装=%s",
+            values.get("gender") or "无", values.get("age") or "无", values.get("body") or "无",
+            values.get("hair") or "无", values.get("clothing") or "无",
+        )
+        return values
 
     # ── 生图主入口（逻辑同画图插件 api_generate_image） ─────────────
 
@@ -205,9 +240,14 @@ class ImageGenHost:
         prompt_style: str = "",
         record_history: bool = True,
         include_image: bool = True,
+        apply_appearance: bool = False,
         **kwargs: Any,
     ) -> Dict[str, Any]:
-        """生成图片并返回 base64，不发送到聊天流。"""
+        """生成图片并返回 base64，不发送到聊天流。
+
+        ``apply_appearance``：只有**聊天里的生图**（Bot 有可能是在画自己）才传 True；
+        控制台 / 试生成 / 外部调用默认 False —— 那边连 Bot 的概念都没有，不套人物造型窗口。
+        """
         if kwargs:
             raise TypeError(f"未支持的生图参数: {', '.join(sorted(kwargs))}")
         prompt_context = str(prompt_context or "general").strip().lower()
@@ -241,6 +281,7 @@ class ImageGenHost:
             optimize_prompt=bool(optimize_prompt),
             prompt_language=prompt_language,
             prompt_style=prompt_style,
+            apply_appearance=bool(apply_appearance),
         )
 
         pipeline = self._get_pipeline()

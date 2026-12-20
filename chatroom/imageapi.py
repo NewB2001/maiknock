@@ -43,6 +43,9 @@ async def _call_local_image_api(
         payload = await local.generate_image(
             prompt, model_id=model_id, prompt_context=prompt_context, optimize_prompt=True,
             prompt_language=prompt_language, include_image=False,
+            # 聊天里的生图：这条链路上 Bot 有可能是在画自己 ⇒ 交给人物造型窗口判断
+            # （2026-12-20）。控制台 / 试生成走别的入口，不传这个开关。
+            apply_appearance=True,
         )
     except Exception as exc:  # noqa: BLE001
         _log.warning("[聊天室][内置生图] 调内置生图失败：%r", exc)

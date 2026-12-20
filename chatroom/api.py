@@ -592,6 +592,21 @@ class ChatroomApiMixin:
     async def shell_bot_image_routes(self) -> Dict[str, Any]:
         return await self._svc_call("shell_bot_image_routes")
 
+    # 人物造型窗口（2026-12-20）：五要素按 Bot 一套，跨房间 / 跨聊天流共用。
+    # ⚠️ 不进 _MUTATING —— 它们只写账本自己的 bot_appearance 表，不碰房间 / 群员，
+    #    不该触发「写前刷新 + 整份落盘」那条重路径。
+    @API("shell_bot_appearance_get", description="读取某只 Bot 的人物造型窗口（五要素，默认空）", version="1")
+    async def shell_bot_appearance_get(self, member_id: str = "") -> Dict[str, Any]:
+        return await self._svc_call("shell_bot_appearance_get", member_id=member_id)
+
+    @API("shell_bot_appearance_save", description="保存某只 Bot 的人物造型窗口（只影响下一次生图）", version="1")
+    async def shell_bot_appearance_save(
+        self, member_id: str = "", appearance_json: str = ""
+    ) -> Dict[str, Any]:
+        return await self._svc_call(
+            "shell_bot_appearance_save", member_id=member_id, appearance_json=appearance_json
+        )
+
     @API("shell_general_config_get", description="读取聊天室通用与语音配置", version="1")
     async def shell_general_config_get(self) -> Dict[str, Any]:
         return await self._svc_call("shell_general_config_get")

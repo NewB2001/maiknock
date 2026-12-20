@@ -58,6 +58,73 @@ ERROR_NOTICE_OVERFLOW_ID = "__error_notice_overflow__"
 #: 旁白成员的固定 member_id（与 `mock_data.NARRATOR` 同一份真源，别抄字面量）
 NARRATOR_MEMBER_ID = str(NARRATOR["member_id"])
 
+#: 「人物造型窗口」的五个字段（2026-12-20，顺序即需求文档里的顺序）。
+#: ⚠️ 这张表是**按 Bot** 的：同一只 Bot 跨房间 / 跨聊天流共用一份。
+APPEARANCE_FIELDS = ("gender", "age", "body", "hair", "clothing")
+
+# ---------------------------------------------------------------------------
+# 2026-12-20：聊天气泡「开屏即出图」的小图。
+#
+# 病根：大图（> MEDIA_INLINE_MAX_CHARS）在 _page_message 里只带 ref + 分片数，
+#      气泡先显示空 <img> + "图片加载中…"，要等前端按片取回拼好才显图 ⇒
+#      页面刚打开就闪一堆破图图标 + 加载提示。
+# 解法：账本行本来就有完整 base64，这里顺手缩一张 WebP 随时间线一起下发
+#      ⇒ 气泡开屏就有图；点开放大时才去拉原图。
+# 尺寸：气泡最大显示 228×420px（见 index.html）；小图按 1.25 倍超采样
+#      285×525 / quality 75 生成，避免竖图被拉宽后发糊。
+# 体积：宿主单条 JSON 上限 512 KiB，bootstrap 预算 380 KiB ⇒ 这里做两层闸：
+#      单张 ≤ 24000 字符（超了降规格重做），整条时间线累计 ≤ 150000 字符
+#      （超了后续消息不带小图，前端退回旧的按片取路径）。
+# 缓存：按 data URI 的 sha256 缓存，最多 128 张（LRU 近似），避免每次重绘重算。
+# ---------------------------------------------------------------------------
+THUMB_MAX_CHARS = 24_000
+THUMB_TOTAL_BUDGET = 150_000
+THUMB_CACHE_LIMIT = 128
+_thumb_cache: Dict[str, str] = {}
+_thumb_lock = threading.Lock()
+
+
+def _thumb_uri(data_uri: str) -> str:
+    """把一张图片的 data URI 缩成气泡能直接显示的小图 data URI；失败返回空串。"""
+    raw_uri = str(data_uri or "")
+    if not raw_uri.startswith("data:image/") or "," not in raw_uri:
+        return ""
+    key = hashlib.sha256(raw_uri.encode("utf-8", "ignore")).hexdigest()
+    with _thumb_lock:
+        hit = _thumb_cache.get(key)
+        if hit is not None:
+            return hit
+    try:
+        from io import BytesIO
+
+        from PIL import Image  # 宿主 Python 自带 Pillow；缺失时走旧路径，不影响启动
+
+        encoded = raw_uri.split(",", 1)[1]
+        with Image.open(BytesIO(base64.b64decode(encoded))) as image:
+            image.load()
+            image = image.convert("RGB") if image.mode not in ("RGB", "RGBA", "L") else image
+            image.thumbnail((285, 525))
+            payload = ""
+            for size, quality in (((285, 525), 75), ((228, 420), 68), ((160, 280), 58)):
+                image.thumbnail(size)
+                buf = BytesIO()
+                image.save(buf, format="WEBP", quality=quality)
+                candidate = base64.b64encode(buf.getvalue()).decode("ascii")
+                if len(candidate) <= THUMB_MAX_CHARS:
+                    payload = candidate
+                    break
+            if not payload:
+                return ""
+        result = "data:image/webp;base64," + payload
+    except Exception:
+        return ""
+    with _thumb_lock:
+        if key not in _thumb_cache:
+            if len(_thumb_cache) >= THUMB_CACHE_LIMIT:
+                _thumb_cache.pop(next(iter(_thumb_cache)))
+            _thumb_cache[key] = result
+    return result
+
 #: **只读单 / 静默回退命令单** —— 递出去之后**不期待任何回复**，永远不会让 Bot 开口。
 #: ★ 2026-12-06 用户拍板：它们**不算「在途」**（「回到此处」不该被它们挡住）。
 #:   实测根因：全项目唯一会把投递标 collected 的地方是「有回复归属到这条投递」，
@@ -487,7 +554,8 @@ SCHEMA: Tuple[str, ...] = (
         until_ts     REAL NOT NULL DEFAULT 0,
         updated_at   TEXT NOT NULL DEFAULT ''
     )
-    """,    # ── 替我想（2026-12-13）：傀儡「想话阶段」跨进程任务单 ──────────────
+    """,
+    # ── 替我想（2026-12-13）：傀儡「想话阶段」跨进程任务单 ──────────────
     # 一号写任务 → 傀儡自己进程领单生成 → 写回文本；只回输入框，不进聊天流。
     """
     CREATE TABLE IF NOT EXISTS puppet_think_task (
@@ -540,6 +608,25 @@ SCHEMA: Tuple[str, ...] = (
     """,
     "CREATE INDEX IF NOT EXISTS idx_media_gate_holder_gate ON media_gate_holder(gate, lease_until)",
     "CREATE INDEX IF NOT EXISTS idx_media_gate_wait_gate ON media_gate_wait(gate, wait_id)",
+    # ── 人物造型窗口（2026-12-20）：五要素按 **Bot** 一套 ─────────────────
+    # 需求文档《人物造型窗口》：作用域按 Bot，不按房间 / 聊天流 —— 同一只 Bot 的
+    # 所有聊天室、所有聊天流共用这一份，不同 Bot 各自独立。
+    # 为什么放共享账本而不是本进程数据目录：每只 Bot 是独立进程 + 独立数据目录，
+    # 而「人物造型」在**任意一只 Bot 的聊天室**的私聊详情弹窗里都要看得见、改得动；
+    # 账本里已有同形态的 per-Bot 表（timeline_clock / hidden_window），跨进程读写
+    # 不需要投递、也没有「谁先谁后」的问题。
+    # 五个字段默认空串 ⇒ 从没写过的 Bot 就是「五要素默认为空」。
+    """
+    CREATE TABLE IF NOT EXISTS bot_appearance (
+        bot_id      TEXT PRIMARY KEY,
+        gender      TEXT NOT NULL DEFAULT '',
+        age         TEXT NOT NULL DEFAULT '',
+        body        TEXT NOT NULL DEFAULT '',
+        hair        TEXT NOT NULL DEFAULT '',
+        clothing    TEXT NOT NULL DEFAULT '',
+        updated_at  TEXT NOT NULL DEFAULT ''
+    )
+    """,
 )
 
 #: 需要在**已存在的表**上补的列（`CREATE TABLE IF NOT EXISTS` 不会加列）。
@@ -1272,6 +1359,54 @@ class ChatroomLedger:
                 "SELECT * FROM hidden_window WHERE bot_id = ?", (bid,)
             ).fetchone()
         return dict(row) if row else None
+
+    # ── 人物造型窗口（2026-12-20）：五要素按 Bot 一套 ──────────────────
+
+    def get_bot_appearance(self, bot_id: str) -> Dict[str, str]:
+        """读该 Bot 的「人物造型窗口」；从没写过 ⇒ 五个字段全空。
+
+        返回值永远五个键齐全（缺失补空串），调用方不用再判 None。
+        """
+        bid = str(bot_id or "").strip()
+        out: Dict[str, str] = {field: "" for field in APPEARANCE_FIELDS}
+        if not bid:
+            return out
+        with self.read() as conn:
+            row = conn.execute(
+                "SELECT * FROM bot_appearance WHERE bot_id = ?", (bid,)
+            ).fetchone()
+        if row is not None:
+            for field in APPEARANCE_FIELDS:
+                out[field] = str(row[field] or "").strip()
+        return out
+
+    def set_bot_appearance(self, bot_id: str, fields: Dict[str, Any]) -> Dict[str, str]:
+        """部分写入造型窗口：只动 ``fields`` 里**出现过的键**。
+
+        ⚠️ 必须区分「没传这个键」和「传了空串」：前者一个字节都不动，后者是
+        用户手动删空 ⇒ 该字段交回系统，下次生图重新填。所以这里不做整行覆盖。
+        """
+        bid = str(bot_id or "").strip()
+        if not bid:
+            raise ValueError("bot_id 不能为空")
+        patch = {
+            field: str((fields or {}).get(field) or "").strip()
+            for field in APPEARANCE_FIELDS
+            if field in (fields or {})
+        }
+        with self.write() as conn:
+            conn.execute(
+                "INSERT INTO bot_appearance(bot_id, updated_at) VALUES(?, ?)"
+                " ON CONFLICT(bot_id) DO UPDATE SET updated_at=excluded.updated_at",
+                (bid, _now()),
+            )
+            for field, value in patch.items():
+                # 列名只来自 APPEARANCE_FIELDS 常量，不吃外部字符串。
+                conn.execute(
+                    f"UPDATE bot_appearance SET {field} = ?, updated_at = ? WHERE bot_id = ?",
+                    (value, _now(), bid),
+                )
+        return self.get_bot_appearance(bid)
 
     def list_timeline_clocks(self, bot_ids: List[str]) -> Dict[str, Dict[str, Any]]:
         ids = list(dict.fromkeys(str(x) for x in (bot_ids or []) if str(x)))
@@ -4279,7 +4414,7 @@ class ChatroomLedger:
             return ""
 
     @staticmethod
-    def _page_message(m: Dict[str, Any]) -> Dict[str, Any]:
+    def _page_message(m: Dict[str, Any], with_thumb: bool = True) -> Dict[str, Any]:
         """一条消息的页面形状；附带按图片哈希找到的提示词记录。"""
         mid = m.get("message_id")
         emoji = str(m.get("emoji_data") or "")
@@ -4306,6 +4441,11 @@ class ChatroomLedger:
         }
         if emoji and not is_inline(emoji):
             row.update(pack_media(emoji, f"msg:{mid}", prefix="emoji_"))
+            # 2026-12-20：开屏即出图的小图（体积超预算则不带，前端走旧的分片路径）
+            if with_thumb:
+                thumb = _thumb_uri(emoji)
+                if thumb:
+                    row["emoji_thumb"] = thumb
         return row
 
     def list_timeline(self, room_id: str, include_voided: bool = True) -> List[Dict[str, Any]]:
@@ -4322,8 +4462,16 @@ class ChatroomLedger:
         for msg in messages:
             grouped.setdefault(str(msg.get("segment_id") or ""), []).append(msg)
         timeline: List[Dict[str, Any]] = []
+        thumb_budget = [THUMB_TOTAL_BUDGET]   # 整条时间线小图总字符预算，超了就不带
         for segment in segments:
             segment_id = str(segment.get("segment_id") or "")
+            page_messages: List[Dict[str, Any]] = []
+            for m in grouped.get(segment_id, []):
+                row = self._page_message(m, with_thumb=thumb_budget[0] > 0)
+                thumb = row.get("emoji_thumb") or ""
+                if thumb:
+                    thumb_budget[0] -= len(thumb)
+                page_messages.append(row)
             timeline.append(
                 {
                     "segment_id": segment_id,
@@ -4333,9 +4481,7 @@ class ChatroomLedger:
                     "created_at": segment.get("created_at") or "",
                     # ★ 2026-12-04：每幕冻结的剧情偏移（None = 老数据没存 ⇒ 前端退回现算）
                     "story_offset_sec": segment.get("story_offset_sec"),
-                    "messages": [
-                        self._page_message(m) for m in grouped.get(segment_id, [])
-                    ],
+                    "messages": page_messages,
                 }
             )
         return timeline

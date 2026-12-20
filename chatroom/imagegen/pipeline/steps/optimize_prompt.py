@@ -49,28 +49,29 @@ class OptimizePrompt(BaseStep):
         character_age = ""
         character_gender = ""
         character_body = ""
-        get_character_age = getattr(ctx.plugin, "get_character_age", None)
-        if callable(get_character_age):
+        character_hair = ""
+        character_clothing = ""
+        # 人物造型窗口（2026-12-20）：只在聊天生图链路上跑；控制台 / 试生成不碰。
+        # resolve_appearance 内部已经做完「是不是画自己」的判断、补齐与写回：
+        #   返回 None ⇒ 不是画自己（或判断失败）⇒ 本次一个要素都不注入。
+        resolve_appearance = getattr(ctx.plugin, "resolve_appearance", None)
+        if req.apply_appearance and callable(resolve_appearance):
             try:
-                character_age = str(await get_character_age() or "")
+                appearance = await resolve_appearance(req.description)
             except Exception:
-                logger.exception("%s 读取人设年龄失败，本次不写入年龄", req.log_prefix)
-        get_character_gender = getattr(ctx.plugin, "get_character_gender", None)
-        if callable(get_character_gender):
-            try:
-                character_gender = str(await get_character_gender() or "")
-            except Exception:
-                logger.exception("%s 读取人设性别失败，本次不写入性别", req.log_prefix)
-        get_character_body = getattr(ctx.plugin, "get_character_body", None)
-        if callable(get_character_body):
-            try:
-                character_body = str(await get_character_body() or "")
-            except Exception:
-                logger.exception("%s 读取人设身材失败，本次不写入身材", req.log_prefix)
-        if character_age or character_gender or character_body:
+                logger.exception("%s 人物造型窗口处理失败，本次不注入任何要素", req.log_prefix)
+                appearance = None
+            if isinstance(appearance, dict):
+                character_age = str(appearance.get("age") or "")
+                character_gender = str(appearance.get("gender") or "")
+                character_body = str(appearance.get("body") or "")
+                character_hair = str(appearance.get("hair") or "")
+                character_clothing = str(appearance.get("clothing") or "")
+        if character_age or character_gender or character_body or character_hair or character_clothing:
             logger.info(
-                "%s 本次提示词优化沿用角色年龄=%s、性别=%s、身材=%s",
-                req.log_prefix, character_age or "无", character_gender or "无", character_body or "无",
+                "%s 本次提示词优化沿用角色年龄=%s、性别=%s、身材=%s、发型发色=%s、服装=%s",
+                req.log_prefix, character_age or "无", character_gender or "无",
+                character_body or "无", character_hair or "无", character_clothing or "无",
             )
         logger.info(f"{req.log_prefix} 开始优化提示词: {req.description[:50]}...")
         ok, optimized = await optimize_prompt(
@@ -95,6 +96,8 @@ class OptimizePrompt(BaseStep):
             character_age=character_age,
             character_gender=character_gender,
             character_body=character_body,
+            character_hair=character_hair,
+            character_clothing=character_clothing,
         )
         if ok and optimized:
             logger.info(f"{req.log_prefix} 提示词优化完成: {optimized[:80]}...")

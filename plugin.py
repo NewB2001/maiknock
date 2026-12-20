@@ -8086,6 +8086,8 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 res = await svc._imagegen().generate_image(
                     prompt, model_id=model_id, prompt_context="roleplay", optimize_prompt=True,
                     prompt_language="", include_image=False,
+                    # 2026-12-20：聊天里的补图 ⇒ 可能是在画 Bot 自己，走人物造型窗口判断。
+                    apply_appearance=True,
                 )
                 return res, None
             except Exception as exc:  # noqa: BLE001

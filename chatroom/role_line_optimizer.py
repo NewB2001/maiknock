@@ -88,8 +88,9 @@ async def optimize_role_line(
         return False, template_error
 
     recent_beats = _normalize_recent_beats(recent)
-    if not raw and not recent_beats:
-        return False, "既没有正常幕，输入框也没有参考内容，没法帮你想台词；先写一句或先聊几句再试。"
+    compact = "".join(raw.split())
+    if not recent_beats and len(compact) <= 5:
+        return False, "既没有正常幕，输入框也没有超过 5 个字的参考内容，替我想无从下手；先写一句或先聊几句再试。"
     payload = {
         "input": raw,
         "role": str(role_name or "").strip(),
