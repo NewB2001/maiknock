@@ -229,6 +229,8 @@
     border-color: var(--primary) !important;
   }
   .settings-back { margin-top: auto; width: 100%; }
+  /* 2026-12-20：ID 选择器压过后面的 button.maibot-button { font: inherit }，确保加粗 */
+  #settings-back { font-weight: 700 !important; }
   .settings-content { padding: 18px; }
   .settings-placeholder-title { font-size: 18px; font-weight: 600; margin-bottom: 8px; }
   .settings-placeholder-hint { color: var(--muted); font-size: 13px; }
@@ -2016,6 +2018,8 @@
   }
   /* 2026-12-20：注入旁白操作行（生成剧情 + 优化旁白·SFW + 优化旁白·NSFW）与优化提示 */
   .tm-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  /* 2026-12-20：两个「优化旁白」按钮改直角（与「生成剧情」同口径），保持灰底不变 */
+  #tm-optimize-sfw, #tm-optimize-nsfw { border-radius: 0 !important; }
   .tm-opt-status { margin: 6px 0 0; }
   .tm-opt-status.is-error { color: var(--danger, #e05c5c); }
 
@@ -2103,20 +2107,25 @@
     height: 30px;
     border-radius: 0 !important;
   }
-  /* 2026-12-12 傀儡Bot：台词行选中傀儡 Bot ⇒ 输入框缩短，右边让位给「替我想」。
-     按钮照搬「注入旁白」= 灰底 maibot-button + 无圆角。 */
-  .script-row-top.has-suggest .script-text { flex: 1 1 55%; }
-  .script-row-top .script-suggest {
+  /* 2026-12-12 傀儡Bot：台词行选中傀儡 Bot ⇒ 灰底无圆角「替我想」按钮。
+     2026-12-20：按钮已挪到 .script-row-actions（「右移」旁边），纯我的角色精简版共用同款样式。 */
+  .script-row-actions .script-suggest,
+  .script-row-actions .script-simple-suggest {
     flex: 0 0 auto;
-    margin-left: 6px;
     border-radius: 0 !important;
-    padding: 5px 10px;
-    font-size: 12px;
+    padding: 3px 7px;
+    font-size: 11px;
     font-weight: 400 !important;
   }
+  .script-row-actions .script-simple-suggest[data-gate="0"] {
+    opacity: .45 !important;
+    pointer-events: none !important;
+  }
   /* 2026-12-13：等待中时这颗按钮必须真禁用 —— 不响应 hover/点击，也不再变绿框。 */
-  .script-row-top .script-suggest:disabled,
-  .script-row-top .script-suggest:disabled:hover {
+  .script-row-actions .script-suggest:disabled,
+  .script-row-actions .script-suggest:disabled:hover,
+  .script-row-actions .script-simple-suggest:disabled,
+  .script-row-actions .script-simple-suggest:disabled:hover {
     opacity: .45 !important;
     cursor: not-allowed !important;
     border-color: var(--border) !important;
@@ -2143,7 +2152,8 @@
     transform: translateY(-30%) rotate(225deg);
   }
   /* 第二行按钮：flex 横排，不用 grid 列（2026-12-07：顶部留 5px 间距） */
-  .script-row-actions { display: flex; align-items: center; gap: 4px; padding-top: 5px; }
+  /* 2026-12-20：新增「替我想-SFW / NSFW」后按钮变多，允许换行避免溢出 */
+  .script-row-actions { display: flex; align-items: center; gap: 4px; padding-top: 5px; flex-wrap: wrap; }
   /* 2026-12-08：删除按钮推到按钮行最右（选择图片/上移/下移留在左边） */
   .script-row-actions .icon-btn.is-danger { margin-left: auto; }
   /* 2026-12-14：等待中只在「标签式」的每个 .script-row 内部显示。
@@ -3115,6 +3125,10 @@
     border-color: #4a4a4a !important;
     color: #9a9a9a !important;
   }
+  /* 2026-12-20：纯我的角色「精简版替我想」= 灰底直角（仿「优化旁白」按钮） */
+  #suggest-sfw, #suggest-nsfw, #suggest-private-sfw, #suggest-private-nsfw {
+    border-radius: 0 !important;
+  }
 
   /* ── 39. 列表行拖拽换位置（2026-12-05） ─────────────────────────── */
   /* 2026-12-08：拖拽把手缩到名字标签，只有它显示抓手光标 */
@@ -3621,6 +3635,9 @@
           <button class="maibot-button maibot-button-primary" type="button" id="submit-beat">发送消息</button>
           <!-- 2026-12-12 傀儡Bot：「替我想」壳，当前角色是傀儡Bot 时显示（后端逻辑未接） -->
           <button class="maibot-button maibot-button-primary" type="button" id="suggest-beat" hidden>替我想</button>
+          <!-- 2026-12-20：纯我的角色「精简版替我想」—— 仿「优化旁白」，SFW / NSFW 两套模板 -->
+          <button class="maibot-button" type="button" id="suggest-sfw" hidden>替我想-SFW</button>
+          <button class="maibot-button" type="button" id="suggest-nsfw" hidden>替我想-NSFW</button>
           <!-- 2026-12-08：停止本轮移到注入旁白左边；注入旁白隐藏时它自动往左一位 -->
           <button class="maibot-button maibot-button-plain stop-turn-btn" type="button" id="stop-turn" hidden>停止本轮</button>
           <button class="maibot-button maibot-button-secondary" type="button" id="time-machine-btn" disabled
@@ -3661,6 +3678,9 @@
           <button class="maibot-button maibot-button-primary" type="button" id="submit-private">发送消息</button>
           <!-- 2026-12-12 傀儡Bot：「替我想」壳，当前角色是傀儡Bot 时显示（后端逻辑未接） -->
           <button class="maibot-button maibot-button-primary" type="button" id="suggest-private" hidden>替我想</button>
+          <!-- 2026-12-20：纯我的角色「精简版替我想」—— 仿「优化旁白」，SFW / NSFW 两套模板 -->
+          <button class="maibot-button" type="button" id="suggest-private-sfw" hidden>替我想-SFW</button>
+          <button class="maibot-button" type="button" id="suggest-private-nsfw" hidden>替我想-NSFW</button>
           <!-- 2026-12-08：停止本轮移到注入旁白左边；注入旁白隐藏时它自动往左一位 -->
           <button class="maibot-button maibot-button-plain stop-turn-btn" type="button" id="stop-private-turn" hidden>停止本轮</button>
           <button class="maibot-button maibot-button-secondary" type="button" id="time-machine-private-btn"
@@ -3684,7 +3704,7 @@
     </main>
   </div>
     <button class="settings-gear" type="button" id="settings-entry"
-            aria-label="聊天室设置" title="打开聊天室配置">
+            aria-label="聊天室设置" title="打开配置">
       <!-- 2026-12-20：原字符 ⚙ 太细像小太阳/主题切换键 ⇒ 换成实心粗齿齿轮 -->
       <svg viewBox="0 0 24 24" width="19" height="19" fill="currentColor" fill-rule="evenodd" aria-hidden="true">
         <path d="M19.4 13a7.8 7.8 0 0 0 0-2l2.1-1.7a.5.5 0 0 0 .1-.6l-2-3.4a.5.5 0 0 0-.6-.2l-2.5 1a7.6 7.6 0 0 0-1.7-1L14.5 2.4a.5.5 0 0 0-.5-.4h-4a.5.5 0 0 0-.5.4L9.2 5.1a7.6 7.6 0 0 0-1.7 1l-2.5-1a.5.5 0 0 0-.6.2l-2 3.4a.5.5 0 0 0 .1.6L4.6 11a7.8 7.8 0 0 0 0 2l-2.1 1.7a.5.5 0 0 0-.1.6l2 3.4a.5.5 0 0 0 .6.2l2.5-1a7.6 7.6 0 0 0 1.7 1l.3 2.7a.5.5 0 0 0 .5.4h4a.5.5 0 0 0 .5-.4l.3-2.7a7.6 7.6 0 0 0 1.7-1l2.5 1a.5.5 0 0 0 .6-.2l2-3.4a.5.5 0 0 0-.1-.6L19.4 13zM12 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z"/>
@@ -3705,7 +3725,7 @@
                 data-title="图片" data-hint="这里先占位，具体内容还没定。" id="settings-tab-image">图片</button>
         <button class="settings-tab" type="button" data-setting-tab="look"
                 data-title="外观与提示" data-hint="这里先占位，具体内容还没定。">外观与提示</button>
-        <button class="maibot-button settings-back" type="button" id="settings-back">← 返回聊天室</button>
+        <button class="maibot-button settings-back" type="button" id="settings-back">返回聊天页面</button>
       </aside>
       <section class="settings-content">
         <div id="settings-modules">
@@ -4759,7 +4779,8 @@
       var inPrivateMode = !!(pvEl0 && !pvEl0.hidden);
       var mainBlocked = !inPrivateMode && s.groupBlocked;
       mainEl.classList.toggle("is-unavailable", mainBlocked);
-      mainEl.title = mainBlocked ? "请让房间内 我的角色 与 麦麦Bot 的数量同时>=1" : "";
+      mainEl.title = !mainBlocked ? ""
+        : (!s.hasRoom ? "请先创建房间" : "请让房间内 我的角色 与 麦麦Bot 的数量同时>=1");
     }
     ["private-view", "composer-private"].forEach(function (id) {
       var el = $(id);
@@ -5239,6 +5260,10 @@
 
   function renderRooms() {
     var list = $("roomlist");
+    // 2026-12-20：只有一个房间时永远选中它；当前选中失效也回退第一个（不空着）
+    if (state.rooms.length && !state.rooms.some(function (r) { return r.room_id === state.currentRoomId; })) {
+      state.currentRoomId = state.rooms[0].room_id;
+    }
     list.innerHTML = "";
     $("room-count").textContent = state.rooms.length + " 个";
     updateComposerDisabled();
@@ -7293,6 +7318,8 @@
       box.appendChild(scriptRowEl(row, index, roles, rows, imgBase));
       imgBase += (row.images || []).length;
     });
+    // 2026-12-20：行内「替我想」按钮按角色/正常幕重新判显隐与禁用
+    if (typeof syncSuggestExclusive === "function") { syncSuggestExclusive(); }
   }
 
   function scriptRowEl(row, index, roles, list, imgBase) {
@@ -7331,7 +7358,7 @@
     input.className = "script-text";
     input.value = row.text;
     input.placeholder = "台词…";
-    input.oninput = function () { row.text = input.value; updateSubmitButtons(); };
+    input.oninput = function () { row.text = input.value; updateSubmitButtons(); if (typeof syncSuggestExclusive === "function") { syncSuggestExclusive(); } };
     input.ondblclick = function () { showLineEditor(input, row); };
     input.title = "双击查看详情";
     // 2026-12-15 用户改口径：回车=发送消息，Shift+回车=添加消息（原来反过来）。
@@ -7347,22 +7374,8 @@
     input.style.height = "30px";
     top.appendChild(input);
 
-    // 2026-12-12 傀儡Bot：台词行选中「傀儡 Bot」⇒ 右边加灰底无圆角「替我想」按钮。
-    // 判定跟私聊侧同一口径：member.puppet（本体 kind 仍是 bot，但已剪切进我的角色）。
-    // 纯前端壳，点击暂不接后台（跟私聊/群聊底栏那两个「替我想」一致）。
+    // 2026-12-20：「替我想」按钮已从台词输入框挪到下方 actions（「右移」旁边），见下。
     var speakerMember = memberById(row.member_id) || {};
-    if (speakerMember.puppet) {
-      top.classList.add("has-suggest");
-      var rowSuggest = document.createElement("button");
-      rowSuggest.type = "button";
-      rowSuggest.className = "maibot-button script-suggest";
-      rowSuggest.textContent = "替我想";
-      rowSuggest.title = "让这个傀儡 Bot 替我想一句台词";
-      rowSuggest.onclick = function () {
-        suggestThink({ rowIndex: index, memberId: row.member_id, btn: rowSuggest, rowEl: el });
-      };
-      top.appendChild(rowSuggest);
-    }
 
     // 2026-12-07：四个按钮包一层 .script-row-actions（flex 横排）
     var actions = document.createElement("div");
@@ -7416,6 +7429,41 @@
     down.disabled = index === list.length - 1;
     down.onclick = function () { moveRow(list, index, 1); };
     actions.appendChild(down);
+
+    // 2026-12-20：「替我想」按钮统一放在「右移」旁边（输入框位置不够）。
+    // 傀儡 Bot 用原来的整轮任务；纯我的角色用精简版（辅助 LLM + SFW/NSFW 模板）。
+    if (speakerMember.puppet) {
+      var rowSuggest = document.createElement("button");
+      rowSuggest.type = "button";
+      rowSuggest.className = "maibot-button script-suggest";
+      rowSuggest.textContent = "替我想";
+      rowSuggest.title = "让这个傀儡 Bot 替我想一句台词";
+      rowSuggest.disabled = !simpleSuggestHasRef("group", index);
+      rowSuggest.onclick = function () {
+        suggestThink({ rowIndex: index, memberId: row.member_id, btn: rowSuggest, rowEl: el });
+      };
+      actions.appendChild(rowSuggest);
+    } else if (isPureMyRole(speakerMember)) {
+      [["sfw", "替我想-SFW"], ["nsfw", "替我想-NSFW"]].forEach(function (spec) {
+        var btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "maibot-button script-simple-suggest";
+        btn.dataset.style = spec[0];
+        btn.textContent = spec[1];
+        btn.title = "按" + spec[0].toUpperCase() + "模板帮「" + (speakerMember.display_name || "我的角色") + "」想一句台词";
+        // 先按当前幕状态/输入内容定初值；按钮始终显示（禁用置灰），不隐藏
+        var gateReady = simpleSuggestHasRef("group", index);
+        btn.hidden = false;
+        btn.disabled = !gateReady;
+        btn.dataset.gate = gateReady ? "1" : "0";
+        btn.onclick = function () {
+          simpleSuggestThink({ style: spec[0], rowIndex: index, memberId: row.member_id, btn: btn });
+        };
+        actions.appendChild(btn);
+        // 行重绘期间其它 UI 同步可能把 disabled 抹掉 ⇒ 下一帧再兜一次
+        if (!gateReady) { setTimeout(function () { btn.disabled = true; }, 0); }
+      });
+    }
 
     var del = document.createElement("button");
     del.type = "button";
@@ -7580,8 +7628,12 @@
 
   function renderMyRoles() {
     var box = $("my-roles");
-    box.innerHTML = "";
     var roles = allMyRoles();
+    // 2026-12-20：只有一个角色时永远选中它；当前选中失效也回退第一个（不空着）
+    if (roles.length && !roles.some(function (m) { return m.member_id === state.privateSpeaker; })) {
+      state.privateSpeaker = roles[0].member_id;
+    }
+    box.innerHTML = "";
     $("my-role-count").textContent = roles.length + " 个";
     if (!roles.length) {
       var empty = document.createElement("li");
@@ -7855,9 +7907,56 @@
     // 只有单角色输入框式才需要底部按钮。
     var composerEl = $("composer");
     var tagStyle = !!composerEl && !composerEl.classList.contains("is-single-role");
-    if (beat) { beat.hidden = tagStyle || grpWaiting || !grpIsPuppet; beat.disabled = false; }
+    if (beat) {
+      beat.hidden = tagStyle || grpWaiting || !grpIsPuppet;
+      beat.disabled = !simpleSuggestHasRef("group");
+    }
     var priv = $("suggest-private");
-    if (priv) { priv.hidden = privWaiting || !privIsPuppet; priv.disabled = false; }
+    if (priv) {
+      priv.hidden = privWaiting || !privIsPuppet;
+      priv.disabled = !simpleSuggestHasRef("private");
+    }
+    // 2026-12-20：傀儡 Bot「替我想」同样禁止「无米之炊」（无正常幕且输入框无参考内容）
+    Array.prototype.forEach.call(document.querySelectorAll(".script-suggest"), function (b) {
+      var rowEl = b.closest(".script-row");
+      var idx = rowEl ? parseInt(rowEl.dataset.suggestIndex, 10) : -1;
+      b.disabled = thinking || !simpleSuggestHasRef("group", idx);
+    });
+    // 2026-12-20：纯我的角色「精简版替我想」——SFW / NSFW 两套按钮。
+    // 必须先有至少一个正常幕（置灰幕不算）才允许起草/润色。
+    // 2026-12-20：纯我的角色「精简版替我想」——必须先有正常幕 + 输入框有参考内容。
+    // 按钮始终显示（不满足条件时禁用置灰），只有角色类型不符/在途轮/标签式才隐藏。
+    var grpPure = myRoleMembers(currentRoom()).some(isPureMyRole);
+    var privPure = isPureMyRole(privRole);
+    var grpHide = tagStyle || grpWaiting || !grpPure;
+    var privHide = privWaiting || !privPure;
+    var grpRef = simpleSuggestHasRef("group");
+    var privRef = simpleSuggestHasRef("private");
+    ["suggest-sfw", "suggest-nsfw"].forEach(function (id) {
+      var b = $(id);
+      if (b) {
+        if (b.dataset.busy === "1") { b.hidden = false; b.disabled = true; return; }
+        b.hidden = grpHide; b.disabled = !grpRef;
+      }
+    });
+    ["suggest-private-sfw", "suggest-private-nsfw"].forEach(function (id) {
+      var b = $(id);
+      if (b) {
+        if (b.dataset.busy === "1") { b.hidden = false; b.disabled = true; return; }
+        b.hidden = privHide; b.disabled = !privRef;
+      }
+    });
+    Array.prototype.forEach.call(document.querySelectorAll(".script-simple-suggest"), function (b) {
+      if (b.dataset.busy === "1") { b.disabled = true; return; }
+      var rowEl = b.closest(".script-row");
+      var idx = rowEl ? parseInt(rowEl.dataset.suggestIndex, 10) : -1;
+      var row = state.scriptRows[idx] || {};
+      var m = memberById(row.member_id) || {};
+      var ref = simpleSuggestHasRef("group", idx);
+      b.hidden = !isPureMyRole(m);
+      b.disabled = !ref;
+      b.dataset.gate = ref ? "1" : "0";
+    });
     // 行内按钮状态（文案/禁用/放弃想↔删除）已由 syncSuggestUi 按活动行精确管理，
     // 这里不再统一刷——否则会把别的行也禁用/显示放弃想（2026-12-13 修复）。
   }
@@ -7918,6 +8017,12 @@
   // ── 点击「替我想」/「再想想」的入口 ──────────────────────────────
   async function suggestThink(ctx) {
     ctx = ctx || {};
+    // 2026-12-20：傀儡 Bot 也不做「无米之炊」——没有正常幕且输入框没参考内容就不发起
+    var refScope0 = suggestIsPrivate() ? "private" : "group";
+    if (!simpleSuggestHasRef(refScope0, ctx.rowIndex)) {
+      showError("既没有正常幕，输入框也没有参考内容，替我想无从下手。");
+      return;
+    }
     // ★ 2026-12-13 窜台根因：群聊视图下 currentPeerId 仍残留着上一次私聊对象。
     //   这里一次性定死 scope，后续所有 payload 只认它；绝不按 peerId 反推私聊。
     var privateMode = suggestIsPrivate();
@@ -8115,12 +8220,14 @@
       var rowEl = b.closest(".script-row");
       var isActive = ar && rowEl && String(ar.roomId) === String(state.currentRoomId || "")
         && rowEl.dataset.suggestIndex === String(ar.index);
+      var rowIdx = rowEl ? parseInt(rowEl.dataset.suggestIndex, 10) : -1;
+      var gate = simpleSuggestHasRef("group", rowIdx);
       if (isActive) {
         b.textContent = label;
-        b.disabled = thinking;
+        b.disabled = thinking || !gate;
       } else {
         b.textContent = "替我想";
-        b.disabled = false;
+        b.disabled = !gate;
       }
     });
     // 行内「放弃想」/「删除」：只活动行在 thinking 时互换
@@ -9289,7 +9396,7 @@
 
     var hint = document.createElement("div");
     hint.className = "tm-hint";
-    hint.textContent = "不指定时间=默认使用当前时间；不指定剧情=让麦麦自由发挥；";
+    hint.textContent = "不指定时间=默认使用当前时间；剧情内容必填（不能为空）；";
     panel.appendChild(hint);
 
     // 2026-12-20：优化旁白的结果/错误提示（显示在弹窗内，弹窗打开时错误栏被遮罩挡住看不到）
@@ -9335,6 +9442,14 @@
   }
 
   async function generatePlot(scope, numberText, unit, plotText, panel, direction, plotEl) {
+    // 2026-12-20：剧情旁白不能为空 —— 空白/纯换行一律拦下，不投递空旁白气泡
+    var lines = (plotText || "").split(/\r?\n/).map(function (line) { return line.trim(); })
+      .filter(function (line) { return line.length > 0; });
+    if (!lines.length) {
+      showError("剧情旁白不能为空：请先在输入框写入剧情内容，再点「生成剧情」。");
+      if (plotEl) { plotEl.focus(); }
+      return;
+    }
     // 2026-12-08：锁定 Bot 的时间调节已禁用 —— 即使框里还留着旧值也不带时间参数
     if (scope === "private" && peerInGroup(state.currentPeerId)) { numberText = ""; unit = ""; }
     // 2026-12-07：生成成功后清空剧情编辑框（失败/校验不过时保留用户写的内容）
@@ -9351,8 +9466,6 @@
       showError("时间数字要填大于 0 的整数；留空就是不指定时间。");
       return;
     }
-    var lines = (plotText || "").split(/\r?\n/).map(function (line) { return line.trim(); })
-      .filter(function (line) { return line.length > 0; });
     // ⚠️ 私聊时光机（2026-11-27）：私聊不是真一对一，是「我 + Bot + 旁白」三人小群。
     //    后端把剧情作为旁白投进这条私聊流，Bot 就着剧情说台词 ⇒
     //    跟私聊「发送消息」一样走 pollPrivateReal 轮询回传，不再本地插假段。
@@ -9498,6 +9611,71 @@
     return beats;
   }
 
+  // 2026-12-20：纯我的角色（能接话的「我」，但不是傀儡 Bot）判定
+  function isPureMyRole(member) {
+    return !!(member && member.kind === "user_role" && !member.puppet && !member.bot_id);
+  }
+  // 2026-12-20：当前流是否已有「正常幕」（置灰幕不算）——精简版替我想的起草前提
+  function hasNormalBeat(scope) {
+    var segs = (typeof segmentsOf === "function" ? segmentsOf(scope) : null) || [];
+    return segs.some(function (s) { return s && !s.voided; });
+  }
+  // 2026-12-20：精简版替我想的启用前提 = 有正常幕 **或** 输入框有参考内容（两者皆无才禁用）
+  function simpleSuggestHasRef(scope, rowIndex) {
+    var text = "";
+    if (scope === "private") {
+      var p = $("private-text");
+      text = String(p && p.value || "");
+    } else if (typeof rowIndex === "number") {
+      var row = state.scriptRows[rowIndex] || {};
+      text = String(row.text || "");
+    } else {
+      var g = $("group-simple-text");
+      text = String(g && g.value || "");
+    }
+    return hasNormalBeat(scope) || !!text.trim();
+  }
+
+  // 2026-12-20：当前聊天流的角色名单（名字+身份：Bot / 傀儡Bot / 我的角色），
+  // 从角色行读取（群聊=当前房间的群员；私聊=对方 Bot + 我方角色），供模板要求「用角色名而不是她/他」
+  function collectCharactersForNarrator(scope) {
+    var out = [];
+    var seen = {};
+    function add(name, kind) {
+      var text = String(name || "").trim();
+      if (!text || seen[text]) { return; }
+      seen[text] = true;
+      out.push(kind ? (text + "（" + kind + "）") : text);
+    }
+    if (scope === "private") {
+      var names = privatePairNames();
+      var mineRole = null;
+      (state.myRoles || []).some(function (item) {
+        if (item && item.member_id === state.privateSpeaker) { mineRole = item; return true; }
+        return false;
+      });
+      var mineKind = mineRole && mineRole.puppet ? "傀儡Bot" : "我的角色";
+      add(names.peer, "Bot");
+      add(names.mine, mineKind);
+      if (!out.length) {
+        var peer = memberById(state.currentPeerId);
+        if (peer) { add(peer.display_name || peer.bot_name, "Bot"); }
+        if (mineRole) { add(mineRole.display_name, mineKind); }
+      }
+      return out;
+    }
+    var members = (typeof roomMembers === "function" ? roomMembers(currentRoom()) : []) || [];
+    members.forEach(function (m) {
+      if (!m) { return; }
+      var kind = "";
+      if (m.kind === "bot") { kind = m.puppet ? "傀儡Bot" : "Bot"; }
+      else if (m.kind === "user_role") { kind = "我的角色"; }
+      if (!kind) { return; }
+      add(m.display_name || m.bot_name || m.name || m.member_id, kind);
+    });
+    return out;
+  }
+
   function setNarratorOptMessage(el, text, isError) {
     if (!el) { return; }
     el.textContent = text || "";
@@ -9539,7 +9717,8 @@
         number: amount || 0,
         unit: amount ? (unit || "") : "",
         direction: direction || "forward",
-        recent: collectRecentBeatsForNarrator(scope)
+        recent: collectRecentBeatsForNarrator(scope),
+        characters: collectCharactersForNarrator(scope)
       });
       var failure = businessError(result);
       if (failure) { setNarratorOptMessage(statusEl, failure, true); return; }
@@ -9552,6 +9731,84 @@
     } finally {
       list.forEach(function (btn) { if (btn) { btn.disabled = false; } });
       if (clicked) { clicked.textContent = oldText; }
+    }
+  }
+
+  // ── 2026-12-20：纯我的角色「精简版替我想」──
+  // 与傀儡 Bot 的整轮「替我想」不同：不建轮、不冻结、不轮询，只调辅助 LLM 回填输入框。
+  function simpleSuggestTarget(ctx, privateMode) {
+    if (privateMode) { return { el: $("private-text"), rowEl: null }; }
+    if (ctx && typeof ctx.rowIndex === "number") {
+      var rowEl = document.querySelector('#script-rows .script-row[data-suggest-index="' + ctx.rowIndex + '"]');
+      return { el: rowEl ? rowEl.querySelector(".script-text") : null, rowEl: rowEl };
+    }
+    return { el: $("group-simple-text"), rowEl: null };
+  }
+
+  function simpleSuggestButtons(scope, btn) {
+    var list = [];
+    if (btn && btn.parentElement) {
+      list = Array.prototype.slice.call(btn.parentElement.querySelectorAll(".script-simple-suggest"));
+    }
+    if (!list.length) {
+      // 底栏按钮没有 script-simple-suggest 类 ⇒ 按 scope 找那一对
+      var ids = scope === "private"
+        ? ["suggest-private-sfw", "suggest-private-nsfw"]
+        : ["suggest-sfw", "suggest-nsfw"];
+      list = ids.map(function (id) { return $(id); }).filter(Boolean);
+    }
+    return list;
+  }
+
+  async function simpleSuggestThink(ctx) {
+    ctx = ctx || {};
+    var privateMode = suggestIsPrivate();
+    var scope = privateMode ? "private" : "group";
+    var target = simpleSuggestTarget(ctx, privateMode);
+    var input = target.el;
+    if (!input) { showError("找不到台词输入框，无法帮你想。"); return; }
+    if (!simpleSuggestHasRef(scope, ctx.rowIndex)) {
+      showError("请先写入参考台词，并确保前面至少有一个正常幕。");
+      return;
+    }
+    var memberId = ctx.memberId || (privateMode ? state.privateSpeaker
+      : (target.rowEl ? ((state.scriptRows[ctx.rowIndex] || {}).member_id || "") : ""));
+    var member = memberById(memberId) || {};
+    var style = ctx.style === "nsfw" ? "nsfw" : "sfw";
+    var buttons = simpleSuggestButtons(scope, ctx.btn);
+    var oldTexts = buttons.map(function (b) { return b.textContent; });
+    buttons.forEach(function (b) { b.dataset.busy = "1"; b.disabled = true; });
+    if (ctx.btn) { ctx.btn.textContent = "思考中…"; }
+    try {
+      var result = await enqueueAction("role_line_optimize", {
+        text: String(input.value || ""),
+        role_name: member.display_name || "我的角色",
+        persona_label: member.persona_label || "",
+        style: style,
+        scope: scope,
+        recent: collectRecentBeatsForNarrator(scope),
+        characters: collectCharactersForNarrator(scope)
+      });
+      var failure = businessError(result);
+      if (failure) { showError(failure); return; }
+      var line = result && typeof result.text === "string" ? result.text : "";
+      if (!line) { showError("帮你想台词失败：没有返回内容"); return; }
+      input.value = line;
+      if (typeof Event === "function") { input.dispatchEvent(new Event("input", { bubbles: true })); }
+      else if (input.oninput) { input.oninput(); }
+      if (target.rowEl && state.lineEditorArea
+          && state.lineEditorArea.__suggestRow === state.scriptRows[ctx.rowIndex]) {
+        state.lineEditorArea.value = line;
+      }
+    } catch (error) {
+      showError("帮你想台词失败：" + (error && error.message ? error.message : error));
+    } finally {
+      var gateReady = simpleSuggestHasRef(scope, ctx.rowIndex);
+      buttons.forEach(function (b, i) {
+        delete b.dataset.busy;
+        b.disabled = !gateReady;
+        b.textContent = oldTexts[i];
+      });
     }
   }
 
@@ -17315,6 +17572,14 @@
     $("panel-members").hidden = isPrivate;
     $("panel-private").hidden = !isPrivate;
     $("panel-my-roles").hidden = !isPrivate;
+    // 2026-12-20：隐藏期间渲染的列表，选中绿块 opacity=0；切回可见时重放一次，
+    // 保证只有一个选项时那一行永远有选中态，不再空着。
+    requestAnimationFrame(function () {
+      ["roomlist", "private-peers", "my-roles"].forEach(function (id) {
+        var list = $(id);
+        if (list && typeof list.__selectionSlidePlace === "function") { list.__selectionSlidePlace(); }
+      });
+    });
     if (isPrivate) {
       renderPrivate();
       renderPrivatePeers();
@@ -17979,6 +18244,8 @@
     }
     obs = new MutationObserver(function () { setTimeout(place, 0); });
     obs.observe(list, { childList: true, attributes: true, subtree: false, attributeFilter: ["class"] });
+    // 2026-12-20：列表隐藏时渲染的绿块是 opacity=0；切到可见视图后要能手动重放
+    list.__selectionSlidePlace = place;
     place();
   }
 
@@ -18424,6 +18691,7 @@
     $("private-text").oninput = function () {
       resizePrivateText();
       updateSubmitButtons();
+      if (typeof syncSuggestExclusive === "function") { syncSuggestExclusive(); }
     };
     // 私聊文本框按键（2026-11-29）：**回车=发送，Shift+回车=换行**。
     //   ·拦掉非 Shift 的 Enter（textarea 默认插换行）⇒ 触发 submitPrivate()，
@@ -18450,6 +18718,7 @@
     $("group-simple-text").oninput = function () {
       resizeGroupText();
       updateSubmitButtons();
+      if (typeof syncSuggestExclusive === "function") { syncSuggestExclusive(); }
     };
     $("group-simple-text").onkeydown = function (event) {
       if (event.key !== "Enter" || event.shiftKey) { return; }
@@ -18461,6 +18730,11 @@
     $("submit-beat").onclick = submitBeat;
     // 2026-12-12 傀儡Bot：「替我想」两个底栏按钮接骨架（台词行按钮在渲染时单独绑）
     var suggestBeat = $("suggest-beat"); if (suggestBeat) { suggestBeat.onclick = function () { suggestThink(); }; }
+    // 2026-12-20：纯我的角色精简版替我想（群聊底栏）
+    [["suggest-sfw", "sfw"], ["suggest-nsfw", "nsfw"]].forEach(function (spec) {
+      var b = $(spec[0]);
+      if (b) { b.onclick = function () { simpleSuggestThink({ style: spec[1], btn: b }); }; }
+    });
     bindAttachPicker();        // 私聊：「发送图片」按钮 + 多选文件
     bindAttachPicker("group"); // 2026-12-08：群聊单角色样式同款图片按钮
     bindScriptAttachPicker();   // 剧行发图（2026-11-29）：行「插入图片」图标按钮
@@ -18529,6 +18803,11 @@
     // 2026-12-05：遮罩关闭由已有的「面板外 mousedown」统一处理，这里不重复绑 click
     $("submit-private").onclick = submitPrivate;
     var suggestPrivate = $("suggest-private"); if (suggestPrivate) { suggestPrivate.onclick = function () { suggestThink(); }; }
+    // 2026-12-20：纯我的角色精简版替我想（私聊底栏）
+    [["suggest-private-sfw", "sfw"], ["suggest-private-nsfw", "nsfw"]].forEach(function (spec) {
+      var b = $(spec[0]);
+      if (b) { b.onclick = function () { simpleSuggestThink({ style: spec[1], btn: b }); }; }
+    });
     $("stop-private-turn").onclick = stopPrivateTurn;
     // 标题行提示：2026-12-05 起统一双击隐藏（见上方绑定），单击不收，方便选中复制。
     // 一开始输入名字就收掉「请先输入房间名」——提示已经没意义了（输入触发，非点击）

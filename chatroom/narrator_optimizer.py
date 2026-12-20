@@ -91,8 +91,20 @@ def _normalize_recent_beats(recent: Any) -> List[str]:
     return beats
 
 
+def _normalize_characters(characters: Any) -> List[str]:
+    """当前聊天流的角色名单（「名字（身份）」，Bot / 傀儡Bot / 我的角色），最多 20 个。"""
+    if not isinstance(characters, (list, tuple)):
+        return []
+    names: List[str] = []
+    for item in list(characters)[:20]:
+        text = str(item or "").strip()
+        if text and text not in names:
+            names.append(text[:64])
+    return names
+
+
 _PREFIXES = (
-    "旁白：", "旁白:", "优化后：", "优化后:", "改写后：", "改写后:",
+    "旁白：", "旁白:", "台词：", "台词:", "优化后：", "优化后:", "改写后：", "改写后:",
     "Output:", "output:", "Narration:", "narration:", "Prompt:", "prompt:",
 )
 
@@ -144,6 +156,7 @@ async def optimize_narrator(
     unit: Any = "",
     direction: Any = "forward",
     recent: Any = None,
+    characters: Any = None,
     log_prefix: str = "[旁白优化]",
     timeout_seconds: float = LLM_TIMEOUT_SECONDS,
 ) -> Tuple[bool, str]:
@@ -163,6 +176,7 @@ async def optimize_narrator(
     payload = {
         "narration": raw,
         "time_skip": _time_skip_payload(number, unit, direction),
+        "characters": _normalize_characters(characters),
         "recent_beats": _normalize_recent_beats(recent),
     }
     messages = [

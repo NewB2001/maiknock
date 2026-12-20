@@ -1274,6 +1274,63 @@
                 "type": "string",
                 "max_length": 2000
               }
+            },
+            "characters": {
+              "type": "array",
+              "required": false,
+              "max_items": 20,
+              "items": {
+                "type": "string",
+                "max_length": 64
+              }
+            }
+          }
+        },
+        "role_line_optimize": {
+          "api": "shell_role_line_optimize",
+          "parameters": {
+            "text": {
+              "type": "string",
+              "required": false,
+              "max_length": 2000
+            },
+            "role_name": {
+              "type": "string",
+              "required": false,
+              "max_length": 64
+            },
+            "persona_label": {
+              "type": "string",
+              "required": false,
+              "max_length": 64
+            },
+            "style": {
+              "type": "string",
+              "required": false,
+              "max_length": 16
+            },
+            "scope": {
+              "type": "string",
+              "required": false,
+              "max_length": 16
+            },
+            "recent": {
+              "type": "array",
+              "required": false,
+              "max_items": 3,
+              "items": {
+                "type": "string",
+                "max_length": 2000
+              }
+            },
+            "characters": {
+              "type": "array",
+              "required": false,
+              "max_items": 20,
+              "items": {
+                "type": "string",
+                "max_length": 64
+              }
             }
           }
         }

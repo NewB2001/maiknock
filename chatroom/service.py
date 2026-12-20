@@ -8756,7 +8756,13 @@ class ChatroomService:
         ⚠️ ``trigger_proactive``（2026-12-05）：「重放剧情」遇到「这一幕只有
         Bot 发言」时用 —— 复用「麦麦找你」手动路径（不设冷却、不受免打扰/
         每日上限限制）让 Bot 重新开口；不投任何剧情原文、不改时间线。
+        ⚠️ 2026-12-20：剧情旁白不能为空（``trigger_proactive`` 的「让麦麦重新
+        开口」例外，那条路径本来就不带旁白文本）。
         """
+        if not trigger_proactive:
+            clean_lines = [str(x).strip() for x in (lines or []) if str(x or "").strip()]
+            if not clean_lines:
+                return {"ok": False, "error": "剧情旁白不能为空：请先写入剧情内容，再点「生成剧情」"}
         return await self._real_submit_narrator_private(
             peer_member_id, my_member_id, lines, number, unit, anchor_ts, direction,
             images, trigger_proactive,
@@ -8788,7 +8794,11 @@ class ChatroomService:
         选时间 ⇒ set <锚点+相对时长算出时刻> <剧情>；不选 ⇒ hi <剧情>。
         命令会被宿主真实执行（改剧情时间），回执由插件侧按旁白身份静默；
         Bot 照常接话。接话机制与「发送消息」完全同一套。
+        ⚠️ 2026-12-20：剧情旁白不能为空（空白/纯换行一律拒绝，不投空旁白气泡）。
         """
+        clean_lines = [str(x).strip() for x in (lines or []) if str(x or "").strip()]
+        if not clean_lines:
+            return {"ok": False, "error": "剧情旁白不能为空：请先写入剧情内容，再点「生成剧情」"}
         return await self._real_submit_narrator(
             room_id, lines, number, unit, anchor_ts, direction, images
         )
@@ -8801,21 +8811,57 @@ class ChatroomService:
         unit: str = "",
         direction: str = "forward",
         recent: Optional[List[str]] = None,
+        characters: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         """注入旁白「优化旁白」：调宿主辅助 LLM 按模板润色用户写的旁白。
 
         纯文本改写：不经过 Bot 对话轮次、不写账本、不动剧情时间；
         结果由前端直接回填到输入框（覆盖原文）。失败返回 ``{ok: False, error}``。
+        ``characters`` = 当前聊天流的角色名单（名字+身份），模板据此要求用角色名而非「她/他」。
         """
         from .narrator_optimizer import optimize_narrator
 
         ok, payload = await optimize_narrator(
             self._plugin, text, style=style, number=number, unit=unit,
-            direction=direction, recent=recent or [],
+            direction=direction, recent=recent or [], characters=characters or [],
         )
         if not ok:
             return {"ok": False, "error": payload}
         return {"ok": True, "text": payload}
+
+    async def shell_role_line_optimize(
+        self,
+        text: str = "",
+        role_name: str = "",
+        persona_label: str = "",
+        style: str = "sfw",
+        scope: str = "",
+        recent: Optional[List[str]] = None,
+        characters: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
+        """纯我的角色「精简版替我想」：调宿主辅助 LLM 起草/润色一句台词。
+
+        纯文本改写：不经过 Bot、不写账本、不改时间；小说体格式受
+        ``[reply_format].enabled`` 约束（关掉时只输出裸台词）。
+        """
+        from .role_line_optimizer import optimize_role_line
+
+        novel_style = True
+        try:
+            raw_cfg = await self._plugin._plugin_config()
+            section = raw_cfg.get("reply_format") if isinstance(raw_cfg, dict) else None
+            if isinstance(section, dict) and "enabled" in section:
+                novel_style = bool(section.get("enabled"))
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[聊天室][精简替我想] 读取回复格式配置失败，按小说体开启处理：%r", exc)
+        ok, payload = await optimize_role_line(
+            self._plugin, text, role_name=role_name, persona_label=persona_label,
+            style=style, scope=scope, novel_style=novel_style,
+            recent=recent or [], characters=characters or [],
+        )
+        if not ok:
+            return {"ok": False, "error": payload}
+        return {"ok": True, "text": payload, "novel_style": novel_style}
 
     @staticmethod
     def _split_mk_for_direct(cmd: str, keep_narrative: bool = False) -> Tuple[str, str]:

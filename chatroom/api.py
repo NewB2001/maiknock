@@ -883,13 +883,37 @@ class ChatroomApiMixin:
         unit: str = "",
         direction: str = "forward",
         recent: Optional[List[str]] = None,
+        characters: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         """按旁白模板优化用户写的剧情旁白（SFW / NSFW 两套模板）。
 
         只做文本改写，不投递旁白、不改剧情时间、不写账本。
+        ``characters`` = 当前聊天流的角色名单（名字+身份），供模板约束用角色名。
         """
         return await self._svc_call(
-            "shell_narrator_optimize", text, style, number, unit, direction, recent or []
+            "shell_narrator_optimize", text, style, number, unit, direction,
+            recent or [], characters or [],
+        )
+
+    @API(
+        "shell_role_line_optimize",
+        description="纯我的角色「替我想」：按模板起草/润色一句台词（不写账本）",
+        version="1",
+    )
+    async def shell_role_line_optimize(
+        self,
+        text: str = "",
+        role_name: str = "",
+        persona_label: str = "",
+        style: str = "sfw",
+        scope: str = "",
+        recent: Optional[List[str]] = None,
+        characters: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
+        """纯我的角色的精简版「替我想」：走辅助 LLM + 模板，结果回填输入框。"""
+        return await self._svc_call(
+            "shell_role_line_optimize", text, role_name, persona_label,
+            style, scope, recent or [], characters or [],
         )
 
     @API(
