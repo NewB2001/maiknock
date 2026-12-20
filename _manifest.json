@@ -48,7 +48,9 @@
     "frequency.set_adjust",
     "frequency.get_adjust",
     "config.get_plugin",
-    "emoji.get_by_description"
+    "emoji.get_by_description",
+    "llm.generate",
+    "personality.get_current"
   ],
   "i18n": {
     "default_locale": "zh-CN",

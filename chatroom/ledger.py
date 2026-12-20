@@ -1695,6 +1695,36 @@ class ChatroomLedger:
             row = conn.execute("SELECT value FROM meta WHERE key = ?", (str(key),)).fetchone()
         return str(row["value"]) if row else ""
 
+    # ── 已忽略故障指纹（点「忽略」后永久不再提示，2026-12-20）────────────
+    # 稳定指纹 report_id 存在 meta 里；故障复发只推 last_seen、指纹不变 ⇒
+    # 按指纹过滤能真正「再也不冒」，不像旧的时间戳截止会被复发绕过。
+    DISMISSED_ERRORS_KEY = "dismissed_error_report_ids"
+
+    def list_dismissed_errors(self) -> set:
+        """返回已忽略的故障指纹集合（坏数据当空集，绝不误伤）。"""
+        raw = self.get_meta(self.DISMISSED_ERRORS_KEY)
+        if not raw:
+            return set()
+        try:
+            data = json.loads(raw)
+        except (TypeError, ValueError):
+            return set()
+        if not isinstance(data, list):
+            return set()
+        return {str(x) for x in data if str(x)}
+
+    def dismiss_errors(self, report_ids: list) -> int:
+        """把若干故障指纹标记为永久忽略；返回本次新增条数。"""
+        known = self.list_dismissed_errors()
+        added = 0
+        for rid in report_ids or []:
+            rid = str(rid or "").strip()
+            if rid and rid not in known:
+                known.add(rid)
+                added += 1
+        self.set_meta(self.DISMISSED_ERRORS_KEY, json.dumps(sorted(known), ensure_ascii=False))
+        return added
+
     def get_collect_floor(self, room_id: str) -> str:
         """该房间的回读收集下限（本地时刻字符串；空串=无下限）。
 

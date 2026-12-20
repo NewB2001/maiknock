@@ -23,6 +23,90 @@ from typing import Any, Dict, List, Optional
 
 _log = logging.getLogger(__name__)
 
+#: 内置生图后端（2026-12-20 合并画图插件后，聊天室生图直接本地调用，不再依赖外部插件）。
+#: 由 ChatroomService._imagegen() 创建 ImageGenService 后注入。
+_LOCAL_IMAGEGEN: Any = None
+
+
+def set_local_imagegen(service: Any) -> None:
+    """注入聊天室内置生图服务（ChatroomService._imagegen 创建后调用）。"""
+    global _LOCAL_IMAGEGEN
+    _LOCAL_IMAGEGEN = service
+
+
+async def _call_local_image_api(
+    local: Any, prompt: str, *, prompt_context: str = "roleplay", prompt_language: str = "",
+) -> Optional[Dict[str, Any]]:
+    """本地直调内置生图（逻辑同原外部 API 返回契约）。"""
+    try:
+        payload = await local.generate_image(
+            prompt, prompt_context=prompt_context, optimize_prompt=True,
+            prompt_language=prompt_language, include_image=False,
+        )
+    except Exception as exc:  # noqa: BLE001
+        _log.warning("[聊天室][内置生图] 调内置生图失败：%r", exc)
+        return None
+    if not isinstance(payload, dict) or not payload.get("success"):
+        err = payload.get("error") if isinstance(payload, dict) else ""
+        if err:
+            _log.warning("[聊天室][内置生图] 生图失败：%s", str(err)[:200])
+        return None
+    history_job_id = str(payload.get("history_job_id") or "")
+    if not history_job_id:
+        _log.warning("[聊天室][内置生图] 生图未返回历史任务 ID，放弃保存/展示图片")
+        return None
+    return {
+        "original_prompt": payload.get("original_prompt") or prompt,
+        "final_prompt": payload.get("final_prompt") or prompt,
+        "prompt_context": payload.get("prompt_context") or prompt_context,
+        "prompt_language": payload.get("prompt_language") or prompt_language,
+        "history_job_id": history_job_id,
+    }
+
+
+async def _fetch_local_history(local: Any, history_job_id: str) -> Optional[str]:
+    """从内置生图的历史总账读图（分片口径同 trial.history_result）。"""
+    try:
+        meta = await asyncio.to_thread(local.trial_history_item, history_job_id)
+        item = meta.get("item") if isinstance(meta, dict) else None
+        if not isinstance(item, dict):
+            _log.warning(
+                "[聊天室][内置生图] 历史元数据无 item，job_id=%s error=%s",
+                history_job_id, _safe_api_error(meta),
+            )
+            return None
+        size = int(item.get("image_size") or 0)
+        mime = str(item.get("image_mime") or "image/png")
+        if size <= 0 or mime not in {"image/png", "image/jpeg", "image/webp", "image/gif"}:
+            _log.warning(
+                "[聊天室][内置生图] 历史元数据不含可读图片，job_id=%s size=%d mime=%s",
+                history_job_id, size, mime[:80],
+            )
+            return None
+        chunk_bytes = 180000
+        chunk_count = (size + chunk_bytes - 1) // chunk_bytes
+        if chunk_count > 200:
+            _log.warning("[聊天室][内置生图] 历史图片分片超限，job_id=%s", history_job_id)
+            return None
+        chunks = []
+        for index in range(chunk_count):
+            part = await asyncio.to_thread(local.trial_history_result, history_job_id, index)
+            data = str(part.get("data") or "") if isinstance(part, dict) else ""
+            if not data or len(data) > 240000:
+                _log.warning(
+                    "[聊天室][内置生图] 历史图片分片无效，job_id=%s index=%d error=%s",
+                    history_job_id, index, _safe_api_error(part),
+                )
+                return None
+            chunks.append(data)
+        return f"data:{mime};base64," + "".join(chunks)
+    except Exception as exc:  # noqa: BLE001
+        _log.warning(
+            "[聊天室][内置生图] 读取历史图片异常，job_id=%s error=%s",
+            history_job_id, " ".join(str(exc).split())[:240],
+        )
+        return None
+
 #: 生图 API 的名字特征（小写匹配）。
 _IMAGE_NAME_HINTS = ("generate_image", "gen_image", "text2image", "text_to_image", "draw_image")
 #: 描述/metadata 里出现这些词也认定为生图（中文优先）。
@@ -147,6 +231,14 @@ async def call_image_api(
     prompt_context: str = "roleplay", prompt_language: str = "",
 ) -> Optional[Dict[str, Any]]:
     """发现 + 调用生图 API，仅返回绘图历史 ID 与提示词元数据。"""
+    if _LOCAL_IMAGEGEN is not None:
+        prompt_language = str(prompt_language or "").strip().lower()
+        if prompt_language and prompt_language not in {"zh", "en"}:
+            _log.warning("[聊天室][内置生图] 忽略不支持的提示词语言：%r", prompt_language)
+            prompt_language = ""
+        return await _call_local_image_api(
+            _LOCAL_IMAGEGEN, prompt, prompt_context=prompt_context, prompt_language=prompt_language,
+        )
     api = await discover_image_api(ctx, preferred)
     if not api or not api.get("api_name"):
         _log.warning("[聊天室][生图解耦] 没发现可用的生图 API（配置=%r），本次不出图", preferred)
@@ -202,6 +294,8 @@ async def fetch_image_history(ctx: Any, history_job_id: str, *, timeout_ms: int 
     if not history_job_id or len(history_job_id) > 40:
         _log.warning("[聊天室][生图解耦] 绘图历史编号格式无效，长度=%d", len(history_job_id))
         return None
+    if _LOCAL_IMAGEGEN is not None:
+        return await _fetch_local_history(_LOCAL_IMAGEGEN, history_job_id)
     stage = "元数据"
     try:
         metadata_result = await ctx.call_capability(

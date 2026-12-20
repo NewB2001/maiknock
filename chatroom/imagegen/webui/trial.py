@@ -1,0 +1,651 @@
+"""绘图后台任务；页面只收取短状态响应和有界图片分片。"""
+
+from dataclasses import dataclass, field
+from io import BytesIO
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Dict, Optional
+from typing import Literal
+
+import asyncio
+import base64
+import binascii
+import hashlib
+import logging
+import math
+import os
+import sqlite3
+import subprocess
+import tempfile
+import threading
+import time
+import uuid
+
+from PIL import Image
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+if TYPE_CHECKING:
+    from ..host import ImageGenHost
+
+logger = logging.getLogger("plugin.mais_art_journal.trial")
+MAX_RESULT_BYTES = 32 * 1024 * 1024
+CHUNK_SIZE = 240000  # Base64 分片独立落在宿主 512 KiB 返回预算内。
+IMAGE_MIMES = {"PNG": "image/png", "JPEG": "image/jpeg", "WEBP": "image/webp", "GIF": "image/gif"}
+_EXT_TO_MIME = {".png": "image/png", ".jpg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif"}
+_MIME_TO_EXT = {mime: ext for ext, mime in _EXT_TO_MIME.items()}
+
+
+def _sniff_image_extension(raw: bytes, mime: str = "") -> str:
+    """确定图片扩展名：先看记录的 mime，缺省/未知时按文件头 + PIL 兜底。
+
+    2026-12-20：聊天室生图链路入账时 mime 可能是空的（ComfyUI 客户端不回填），
+    旧逻辑直接报「图片格式不支持保存」⇒ 这里改成按真实字节识别。
+    """
+    key = str(mime or "").strip().lower()
+    if key in _MIME_TO_EXT:
+        return _MIME_TO_EXT[key]
+    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ".png"
+    if raw.startswith(b"\xff\xd8\xff"):
+        return ".jpg"
+    if raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        return ".webp"
+    if raw[:6] in (b"GIF87a", b"GIF89a"):
+        return ".gif"
+    try:
+        with Image.open(BytesIO(raw)) as image:
+            fmt = str(image.format or "").upper()
+    except Exception:  # noqa: BLE001
+        return ""
+    return {"PNG": ".png", "JPEG": ".jpg", "WEBP": ".webp", "GIF": ".gif"}.get(fmt, "")
+
+
+# Windows 原生「另存为」窗口（PowerShell WinForms）；参数走环境变量，结果写 UTF-8 文件，
+# 避免中文路径在控制台代码页里乱码。
+_SAVE_DIALOG_PS = r"""
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+$dlg = New-Object System.Windows.Forms.SaveFileDialog
+$dlg.Title = $env:MK_SAVE_TITLE
+$dlg.Filter = $env:MK_SAVE_FILTER
+$dlg.FileName = $env:MK_SAVE_NAME
+$dlg.DefaultExt = $env:MK_SAVE_EXT
+$dlg.AddExtension = $true
+$dlg.OverwritePrompt = $true
+$dlg.RestoreDirectory = $true
+if ($env:MK_SAVE_INITDIR -and (Test-Path -LiteralPath $env:MK_SAVE_INITDIR)) {
+  $dlg.InitialDirectory = $env:MK_SAVE_INITDIR
+}
+$owner = New-Object System.Windows.Forms.Form
+$owner.TopMost = $true
+$owner.ShowInTaskbar = $false
+$owner.StartPosition = 'Manual'
+$owner.Location = New-Object System.Drawing.Point(-32000, -32000)
+$owner.Size = New-Object System.Drawing.Size(1, 1)
+$owner.Opacity = 0
+$owner.Show()
+$result = $dlg.ShowDialog($owner)
+$owner.Close()
+$encoding = New-Object System.Text.UTF8Encoding($false)
+if ($result -eq [System.Windows.Forms.DialogResult]::OK) {
+  [System.IO.File]::WriteAllText($env:MK_SAVE_RESULT, $dlg.FileName, $encoding)
+} else {
+  [System.IO.File]::WriteAllText($env:MK_SAVE_RESULT, '', $encoding)
+}
+"""
+
+
+def _ask_save_path(default_name: str, extension: str) -> str:
+    """弹原生「另存为」窗口，返回用户选的路径；取消返回空串。"""
+    if os.name != "nt":
+        raise RuntimeError("保存窗口仅支持 Windows")
+    ext = str(extension or ".png").lstrip(".").lower()
+    labels = {"png": "PNG 图片", "jpg": "JPEG 图片", "webp": "WebP 图片", "gif": "GIF 图片"}
+    label = labels.get(ext, ext.upper() + " 图片")
+    others = "|".join(
+        f"{labels[key]} (*.{key})|*.{key}" for key in ("png", "jpg", "webp", "gif") if key != ext
+    )
+    filter_text = f"{label} (*.{ext})|*.{ext}|{others}|所有文件 (*.*)|*.*"
+    token = uuid.uuid4().hex
+    script_file = Path(tempfile.gettempdir()) / f"mais_art_save_{token}.ps1"
+    result_file = Path(tempfile.gettempdir()) / f"mais_art_save_{token}.txt"
+    env = dict(os.environ)
+    env.update({
+        "MK_SAVE_TITLE": "保存图片",
+        "MK_SAVE_FILTER": filter_text,
+        "MK_SAVE_NAME": str(default_name or f"image.{ext}"),
+        "MK_SAVE_EXT": ext,
+        "MK_SAVE_INITDIR": str(TrialManager._downloads_dir()),
+        "MK_SAVE_RESULT": str(result_file),
+    })
+    try:
+        script_file.write_text(_SAVE_DIALOG_PS, encoding="utf-8")
+        subprocess.run(
+            [
+                "powershell.exe", "-NoProfile", "-STA", "-ExecutionPolicy", "Bypass",
+                "-File", str(script_file),
+            ],
+            env=env, timeout=180, check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        if not result_file.exists():
+            raise RuntimeError("保存窗口未返回结果")
+        return result_file.read_text(encoding="utf-8-sig").strip()
+    finally:
+        for path in (script_file, result_file):
+            try:
+                path.unlink()
+            except OSError:
+                pass
+
+
+class TrialRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+
+    prompt: str = Field(min_length=1, max_length=2000, pattern=r"\S")
+    model_id: str = Field(default="", max_length=100)
+    size: str = Field(default="", max_length=30, pattern=r"^(?:[1-9][0-9]{1,4}x[1-9][0-9]{1,4})?$")
+    optimize_prompt: bool = False
+    prompt_language: Literal["zh", "en"] = "en"
+    # 提示词风格：sfw → templates，nsfw → templates/NSFW（2026-12-20）
+    prompt_style: Literal["sfw", "nsfw"] = "sfw"
+
+
+@dataclass
+class TrialJob:
+    id: str
+    request: TrialRequest
+    started_at: float = field(default_factory=time.monotonic)
+    state: str = "running"
+    finished_at: Optional[float] = None
+    error: str = ""
+    model_id: str = ""
+    size: str = ""
+    image_base64: str = ""
+    mime: str = ""
+    kind: str = "image"
+    filename: str = ""
+    saved_path: str = ""
+    size_bytes: int = 0
+    original_prompt: str = ""
+    final_prompt: str = ""
+    prompt_context: str = "general"
+    prompt_language: str = "en"
+    prompt_style: str = "sfw"
+    prompt_optimized: bool = False
+    output_sha256: str = ""
+    output_path: str = ""
+
+    def snapshot(self) -> Dict[str, Any]:
+        return {
+            "id": self.id, "state": self.state, "error": self.error,
+            "elapsed_seconds": round((self.finished_at or time.monotonic()) - self.started_at, 1),
+            "model_id": self.model_id, "size": self.size,
+            "mime": self.mime, "chunks": math.ceil(len(self.image_base64) / CHUNK_SIZE),
+            "kind": self.kind, "filename": self.filename, "saved_path": self.saved_path,
+            "size_bytes": self.size_bytes,
+            "original_prompt": self.original_prompt,
+            "final_prompt": self.final_prompt,
+            "prompt_context": self.prompt_context,
+            "prompt_language": self.prompt_language,
+            "prompt_style": self.prompt_style,
+            "prompt_optimized": self.prompt_optimized,
+            "output_sha256": self.output_sha256,
+            "output_path": self.output_path,
+            "request": self.request.model_dump(),
+        }
+
+
+def _validate_image(data: bytes) -> str:
+    if not data or len(data) > MAX_RESULT_BYTES:
+        raise ValueError("生成图片超过 32 MB，无法在绘图页面预览。")
+    with Image.open(BytesIO(data)) as image:
+        if image.format not in IMAGE_MIMES or image.width * image.height > 40000000:
+            raise ValueError("图片格式或尺寸不支持。")
+        mime = IMAGE_MIMES[image.format]
+        image.verify()
+    return mime
+
+
+def _prepare_result(value: str, kind: str = "image") -> tuple[str, str, int]:
+    """校验试画结果：图片走 PIL 校验；latent 文件只校验大小并原样返回。"""
+    if len(value) > 4 * math.ceil(MAX_RESULT_BYTES / 3):
+        raise ValueError("生成结果超过 32 MB，无法在绘图页面传输。")
+    try:
+        data = base64.b64decode(value, validate=True)
+    except (ValueError, binascii.Error) as exc:
+        raise ValueError("生图服务未返回有效结果。") from exc
+    if not data:
+        raise ValueError("生图服务未返回有效结果。")
+    if kind == "latent":
+        if len(data) > MAX_RESULT_BYTES:
+            raise ValueError("latent 文件超过 32 MB，无法在绘图页面传输。")
+        return value, "application/octet-stream", len(data)
+    return value, _validate_image(data), len(data)
+
+
+class TrialManager:
+    """每个插件实例最多一项绘图任务；提示词记录保存在插件数据目录。"""
+
+    def __init__(self, plugin: "ImageGenHost") -> None:
+        self.plugin = plugin
+        self.job: Optional[TrialJob] = None
+        self.task: Optional[asyncio.Task] = None
+        self.closed = False
+        self.history_path: Optional[Path] = None
+        self._save_dialogs: Dict[str, Dict[str, Any]] = {}
+        self._save_dialog_lock = threading.Lock()
+
+    def _ensure_history(self) -> None:
+        if self.history_path is None:
+            self._init_history()
+
+    def _init_history(self) -> None:
+        if self.history_path is None:
+            self.history_path = Path(self.plugin.data_dir) / "trial_history.sqlite3"
+        self.history_path.parent.mkdir(parents=True, exist_ok=True)
+        with sqlite3.connect(self.history_path, timeout=5) as conn:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS trial_history ("
+                "job_id TEXT PRIMARY KEY, created_at REAL NOT NULL, state TEXT NOT NULL, "
+                "original_prompt TEXT NOT NULL, final_prompt TEXT NOT NULL, prompt_context TEXT NOT NULL, "
+                "prompt_language TEXT NOT NULL DEFAULT 'en', prompt_optimized INTEGER NOT NULL DEFAULT 0, "
+                "model_id TEXT NOT NULL, size TEXT NOT NULL, output_sha256 TEXT NOT NULL, "
+                "output_path TEXT NOT NULL, error TEXT NOT NULL, image_data BLOB NOT NULL DEFAULT X'', "
+                "image_mime TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL DEFAULT 'image')"
+            )
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(trial_history)")}
+            additions = {
+                "image_data": "BLOB NOT NULL DEFAULT X''",
+                "image_mime": "TEXT NOT NULL DEFAULT ''",
+                "kind": "TEXT NOT NULL DEFAULT 'image'",
+                "prompt_language": "TEXT NOT NULL DEFAULT 'en'",
+                "prompt_optimized": "INTEGER NOT NULL DEFAULT 0",
+            }
+            for name, definition in additions.items():
+                if name not in columns:
+                    conn.execute(f"ALTER TABLE trial_history ADD COLUMN {name} {definition}")
+            # 2026-12-20：只保留「拿到了图片」的成品记录。旧版本失败时也会入账
+            # （只有提示词、没有图片），这种半残数据没有任何意义 ⇒ 启动时顺手清掉。
+            conn.execute(
+                "DELETE FROM trial_history WHERE length(image_data) = 0 OR state <> 'ready'"
+            )
+
+    def _save_history(self, job: TrialJob) -> None:
+        self._ensure_history()
+        with sqlite3.connect(self.history_path, timeout=5) as conn:
+            conn.execute(
+                "INSERT INTO trial_history(job_id, created_at, state, original_prompt, final_prompt, "
+                "prompt_context, prompt_language, prompt_optimized, model_id, size, output_sha256, output_path, error, image_data, image_mime, kind) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(job_id) DO UPDATE SET state=excluded.state, original_prompt=excluded.original_prompt, "
+                "final_prompt=excluded.final_prompt, prompt_context=excluded.prompt_context, "
+                "prompt_language=excluded.prompt_language, prompt_optimized=excluded.prompt_optimized, "
+                "model_id=excluded.model_id, size=excluded.size, output_sha256=excluded.output_sha256, "
+                "output_path=excluded.output_path, error=excluded.error, image_data=excluded.image_data, "
+                "image_mime=excluded.image_mime, kind=excluded.kind",
+                (job.id, time.time(), job.state, job.original_prompt, job.final_prompt, job.prompt_context,
+                 job.prompt_language, int(job.prompt_optimized), job.model_id, job.size, job.output_sha256,
+                 job.output_path, job.error,
+                 base64.b64decode(job.image_base64, validate=True) if job.image_base64 else b"",
+                 job.mime, job.kind),
+            )
+
+    def record_api_result(self, result: Dict[str, Any], prompt: str) -> str:
+        """聊天室生图结果入总账；**只有拿到图片的成功结果才入账**。
+
+        失败 / 没有图片 ⇒ 返回空串，不写库（避免「生图记录」里出现只有提示词、
+        点开却没有图片的半残记录）。
+        """
+        image_base64 = str(result.get("image_base64") or "")
+        if not result.get("success") or not image_base64:
+            return ""
+        job_id = f"api-{uuid.uuid4().hex}"
+        original = str(result.get("original_prompt") or prompt)
+        final = str(result.get("final_prompt") or original)
+        job = TrialJob(
+            job_id, TrialRequest(prompt=prompt), state="ready",
+            original_prompt=original, final_prompt=final,
+            prompt_context=str(result.get("prompt_context") or "roleplay"),
+            prompt_language=str(result.get("prompt_language") or "en"),
+            prompt_optimized=bool(result.get("prompt_optimized")),
+            model_id=str(result.get("model_id") or ""), size=str(result.get("size") or ""),
+            image_base64=image_base64, mime=str(result.get("mime") or ""),
+            kind=str(result.get("artifact_type") or "image"),
+            filename=str(result.get("filename") or ""), saved_path=str(result.get("saved_path") or ""),
+            error="", finished_at=time.monotonic(),
+        )
+        try:
+            raw_bytes = base64.b64decode(image_base64, validate=True)
+            job.output_sha256 = hashlib.sha256(raw_bytes).hexdigest()
+        except (ValueError, binascii.Error):
+            return ""
+        # mime 缺失时按真实字节补上，生图记录预览 / 保存都靠它判断格式。
+        if str(job.mime or "").strip().lower() not in _MIME_TO_EXT:
+            extension = _sniff_image_extension(raw_bytes, "")
+            job.mime = _EXT_TO_MIME.get(extension, job.mime)
+        self._save_history(job)
+        return job_id
+
+    def history(self, limit: int = 100) -> Dict[str, Any]:
+        self._ensure_history()
+        try:
+            limit = max(1, min(int(limit), 200))
+        except (TypeError, ValueError):
+            limit = 100
+        with sqlite3.connect(self.history_path, timeout=5) as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                "SELECT job_id, created_at, state, original_prompt, final_prompt, prompt_context, "
+                "model_id, size, output_sha256, output_path, error, image_mime, kind, "
+                "prompt_language, prompt_optimized, length(image_data) AS image_size "
+                "FROM trial_history WHERE state = 'ready' AND length(image_data) > 0 "
+                "ORDER BY created_at DESC LIMIT ?", (limit,)
+            ).fetchall()
+        return {"success": True, "items": [dict(row) for row in rows]}
+
+    def start(self, payload: str, request_id: str) -> Dict[str, Any]:
+        if self.closed:
+            return {"success": False, "error": "绘图页面已停止。"}
+        if len(request_id) != 32 or any(char not in "0123456789abcdef" for char in request_id):
+            return {"success": False, "error": "绘图请求编号无效。"}
+        self._ensure_history()
+        # 请求回执遗失后的同编号重试只返回原任务，避免重复调用付费后端。
+        if self.job and self.job.id == request_id:
+            return {"success": True, "job": self.job.snapshot()}
+        if self.job and self.job.state == "running":
+            return {"success": False, "error": "已有一项绘图正在生成。", "job": self.job.snapshot()}
+        try:
+            if len(payload.encode("utf-8")) > 16384:
+                raise ValueError("绘图描述过长。")
+            request = TrialRequest.model_validate_json(payload)
+            if request.model_id and not any(model.id == request.model_id for model in self.plugin.config.models.items):
+                raise ValueError("模型尚未保存，请先保存模型配置。")
+        except ValidationError:
+            return {"success": False, "error": "绘图参数无效，请检查描述和尺寸。"}
+        except ValueError as exc:
+            return {"success": False, "error": str(exc)}
+        self.job = TrialJob(
+            request_id, request, original_prompt=request.prompt, final_prompt=request.prompt,
+            prompt_language=request.prompt_language, prompt_style=request.prompt_style,
+        )
+        # 2026-12-20：不再在启动时先写一条空图片记录；只有拿到图片才入账（见 _generate）。
+        self.task = asyncio.create_task(self._generate(self.job), name=f"mais-art:trial:{request_id}")
+        return {"success": True, "job": self.job.snapshot()}
+
+    async def _generate(self, job: TrialJob) -> None:
+        latent_path = ""
+        try:
+            # 包含排队、图像下载与结果校验；后台任务不能因页面 RPC 时限而中断。
+            async with asyncio.timeout(660):
+                result = await self.plugin.api_generate_image(
+                    prompt=job.request.prompt, model_id=job.request.model_id,
+                    size=job.request.size, optimize_prompt=job.request.optimize_prompt,
+                    prompt_language=job.request.prompt_language,
+                    prompt_style=job.request.prompt_style, record_history=False,
+                )
+                if not result.get("success"):
+                    job.original_prompt = str(result.get("original_prompt") or job.original_prompt)
+                    job.final_prompt = str(result.get("final_prompt") or job.original_prompt)
+                    job.prompt_context = str(result.get("prompt_context") or "general")
+                    job.prompt_language = str(result.get("prompt_language") or "en")
+                    job.prompt_style = str(result.get("prompt_style") or job.prompt_style)
+                    job.prompt_optimized = bool(result.get("prompt_optimized"))
+                    job.error = str(result.get("error") or "绘图失败，请检查模型配置。")[:1000]
+                    job.state = "failed"
+                    return
+                job.original_prompt = str(result.get("original_prompt") or job.original_prompt)
+                job.final_prompt = str(result.get("final_prompt") or job.original_prompt)
+                job.prompt_context = str(result.get("prompt_context") or "general")
+                job.prompt_language = str(result.get("prompt_language") or "en")
+                job.prompt_style = str(result.get("prompt_style") or job.prompt_style)
+                job.prompt_optimized = bool(result.get("prompt_optimized"))
+                kind = str(result.get("artifact_type") or "image")
+                job.image_base64, job.mime, job.size_bytes = await asyncio.to_thread(
+                    _prepare_result, result["image_base64"], kind
+                )
+                job.output_sha256 = hashlib.sha256(base64.b64decode(job.image_base64, validate=True)).hexdigest()
+                job.kind = kind
+                job.filename = str(result.get("filename") or "")
+                job.saved_path = str(result.get("saved_path") or "")
+                job.output_path = job.saved_path
+                latent_path = str(result.get("latent_path") or "")
+                job.model_id = str(result.get("model_id") or job.request.model_id or "")
+                job.size = str(result.get("size") or job.request.size or "")
+                job.state = "ready"
+        except asyncio.CancelledError:
+            job.state = "cancelled"
+            raise
+        except TimeoutError:
+            job.state = "failed"
+            job.error = "本次绘图超过等待时限。"
+        except (ValueError, OSError):
+            logger.exception("绘图结果不是可预览的图片")
+            job.state = "failed"
+            job.error = "生图服务返回的结果无法预览，请检查文件格式及大小。"
+        except Exception:
+            logger.exception("绘图后台任务失败")
+            job.state = "failed"
+            job.error = "绘图失败，请查看插件日志。"
+        finally:
+            job.finished_at = time.monotonic()
+            # 2026-12-20：只有「拿到了图片」的成品才入账；失败/取消不写库，
+            # 免得「生图记录」里出现只有提示词、没有图片的半残数据。
+            saved = False
+            if job.state == "ready" and job.image_base64:
+                try:
+                    self._save_history(job)
+                    saved = True
+                except (OSError, sqlite3.Error):
+                    logger.exception("绘图任务提示词留档失败，job_id=%s", job.id)
+            # 写入总账成功后才删除解密前的加密文件；失败只记日志，不影响已入账结果。
+            if saved and job.kind == "image" and latent_path:
+                try:
+                    Path(latent_path).unlink()
+                    logger.info("已删除加密文件: %s", latent_path)
+                except FileNotFoundError:
+                    pass
+                except OSError as exc:
+                    logger.warning("删除加密文件失败（不影响已入账结果）: %s: %s", latent_path, exc)
+
+    def status(self, job_id: str = "") -> Dict[str, Any]:
+        if job_id and (not self.job or self.job.id != job_id):
+            return {"success": False, "error": "绘图任务已失效，请重新绘图。"}
+        return {"success": True, "job": self.job.snapshot() if self.job else {"state": "idle"}}
+
+    def chunk(self, job_id: str, index: int) -> Dict[str, Any]:
+        if not self.job or self.job.id != job_id or self.job.state != "ready":
+            return {"success": False, "error": "绘图结果已失效。"}
+        if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < math.ceil(len(self.job.image_base64) / CHUNK_SIZE):
+            return {"success": False, "error": "图片分片编号无效。"}
+        offset = index * CHUNK_SIZE
+        return {"success": True, "data": self.job.image_base64[offset:offset + CHUNK_SIZE]}
+
+    @staticmethod
+    def _downloads_dir() -> Path:
+        if os.name == "nt":
+            try:
+                import winreg
+                with winreg.OpenKey(
+                    winreg.HKEY_CURRENT_USER,
+                    r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders",
+                ) as key:
+                    raw, _ = winreg.QueryValueEx(key, "{374DE290-123F-4565-9164-39C4925E467B}")
+                directory = Path(os.path.expandvars(str(raw or ""))).expanduser()
+                if directory.is_dir():
+                    return directory.resolve()
+            except OSError:
+                logger.warning("读取系统下载目录失败，回退到用户目录")
+        downloads = Path.home() / "Downloads"
+        return (downloads if downloads.is_dir() else Path.home()).resolve()
+
+    def save_image(self, job_id: str, choose_path: bool = False) -> Dict[str, Any]:
+        """保存生图记录里的图片。
+
+        ``choose_path=True``：在后台弹出系统「另存为」窗口让用户自己选路径，
+        本次调用只返回 ``pending`` + ``dialog_id``，结果由 ``save_dialog_status`` 轮询
+        （宿主页面 action 有 11 秒硬超时，不能同步等用户选完）。
+        ``choose_path=False``：沿用旧行为，直接存到系统下载目录。
+        """
+        if not job_id or len(job_id) > 40 or any(char not in "abcdefghijklmnopqrstuvwxyz0123456789-" for char in job_id):
+            return {"success": False, "error": "绘图历史编号无效。"}
+        self._ensure_history()
+        with sqlite3.connect(self.history_path, timeout=5) as conn:
+            row = conn.execute(
+                "SELECT image_data, image_mime, kind FROM trial_history WHERE job_id = ?", (job_id,)
+            ).fetchone()
+        if row is None or not row[0]:
+            return {"success": False, "error": "这条记录没有可保存的图片。"}
+        if str(row[2] or "image") != "image":
+            return {"success": False, "error": "当前产物不是可保存的图片。"}
+        raw = bytes(row[0])
+        extension = _sniff_image_extension(raw, str(row[1] or ""))
+        if not extension:
+            return {"success": False, "error": "图片格式不支持保存。"}
+        if choose_path:
+            return self._start_save_dialog(job_id, raw, extension)
+        try:
+            downloads = self._downloads_dir()
+            downloads.mkdir(parents=True, exist_ok=True)
+            target = downloads / f"mais_art_{uuid.uuid4().hex[:12]}{extension}"
+            target.write_bytes(raw)
+        except OSError:
+            logger.exception("保存绘图图片到下载目录失败，job_id=%s", job_id)
+            return {"success": False, "error": "保存失败，请检查下载目录权限。"}
+        return {"success": True, "path": str(target)}
+
+    def _start_save_dialog(self, job_id: str, raw: bytes, extension: str) -> Dict[str, Any]:
+        """后台线程弹系统保存窗口；同一时刻只允许一个保存窗口。"""
+        with self._save_dialog_lock:
+            for existing in self._save_dialogs.values():
+                if existing.get("state") == "pending":
+                    return {"success": False, "error": "已有一个保存窗口打开，请先完成或关闭它。"}
+            dialog_id = "dlg-" + uuid.uuid4().hex[:16]
+            dialog: Dict[str, Any] = {
+                "id": dialog_id, "job_id": job_id, "state": "pending",
+                "path": "", "error": "", "started_at": time.time(),
+            }
+            self._save_dialogs[dialog_id] = dialog
+            if len(self._save_dialogs) > 5:
+                finished = sorted(
+                    (key for key, item in self._save_dialogs.items() if item.get("state") != "pending"),
+                    key=lambda key: self._save_dialogs[key]["started_at"],
+                )
+                for key in finished[: len(self._save_dialogs) - 5]:
+                    self._save_dialogs.pop(key, None)
+        default_name = f"mais_art_{uuid.uuid4().hex[:12]}{extension}"
+        threading.Thread(
+            target=self._run_save_dialog, args=(dialog, raw, extension, default_name),
+            daemon=True, name=f"mais-art:save-dialog:{dialog_id}",
+        ).start()
+        return {"success": True, "pending": True, "dialog_id": dialog_id}
+
+    def _run_save_dialog(self, dialog: Dict[str, Any], raw: bytes, extension: str, default_name: str) -> None:
+        try:
+            chosen = _ask_save_path(default_name, extension)
+        except subprocess.TimeoutExpired:
+            dialog["state"] = "failed"
+            dialog["error"] = "保存窗口等待超时，已取消。"
+            return
+        except Exception:  # noqa: BLE001
+            logger.exception("打开保存窗口失败，job_id=%s", dialog.get("job_id"))
+            dialog["state"] = "failed"
+            dialog["error"] = "无法打开保存窗口，请查看插件日志。"
+            return
+        if not chosen:
+            dialog["state"] = "cancelled"
+            return
+        try:
+            target = Path(chosen)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(raw)
+        except OSError:
+            logger.exception("保存图片到所选路径失败：%s", chosen)
+            dialog["state"] = "failed"
+            dialog["error"] = "保存失败，请检查目标路径是否可写。"
+            return
+        dialog["path"] = str(target)
+        dialog["state"] = "done"
+
+    def save_dialog_status(self, dialog_id: str = "") -> Dict[str, Any]:
+        with self._save_dialog_lock:
+            if dialog_id:
+                dialog = self._save_dialogs.get(dialog_id)
+            else:
+                dialog = max(self._save_dialogs.values(), key=lambda item: item["started_at"], default=None)
+        if dialog is None:
+            return {"success": False, "error": "保存窗口已失效。"}
+        return {"success": True, "dialog": dict(dialog)}
+
+    def delete_image(self, job_id: str) -> Dict[str, Any]:
+        if not job_id or len(job_id) > 40 or any(char not in "abcdefghijklmnopqrstuvwxyz0123456789-" for char in job_id):
+            return {"success": False, "error": "绘图历史编号无效。"}
+        self._ensure_history()
+        with sqlite3.connect(self.history_path, timeout=5) as conn:
+            cursor = conn.execute(
+                "DELETE FROM trial_history WHERE job_id = ? AND length(image_data) > 0",
+                (job_id,),
+            )
+        if not cursor.rowcount:
+            return {"success": False, "error": "这条记录没有可删除的图片。"}
+        if self.job and self.job.id == job_id:
+            self.job.image_base64 = ""
+            self.job.mime = ""
+            self.job.size_bytes = 0
+        return {"success": True}
+
+    def history_item(self, job_id: str) -> Dict[str, Any]:
+        if not job_id or len(job_id) > 40 or any(char not in "abcdefghijklmnopqrstuvwxyz0123456789-" for char in job_id):
+            return {"success": False, "error": "绘图历史编号无效。"}
+        self._ensure_history()
+        with sqlite3.connect(self.history_path, timeout=5) as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                "SELECT job_id, created_at, state, original_prompt, final_prompt, prompt_context, "
+                "model_id, size, output_sha256, output_path, error, image_mime, kind, "
+                "prompt_language, prompt_optimized, length(image_data) AS image_size "
+                "FROM trial_history WHERE job_id = ?", (job_id,)
+            ).fetchone()
+        if row is None:
+            return {"success": False, "error": "绘图历史记录不存在。"}
+        return {"success": True, "item": dict(row)}
+
+    def history_result(self, job_id: str, index: int) -> Dict[str, Any]:
+        if not isinstance(index, int) or isinstance(index, bool) or index < 0:
+            return {"success": False, "error": "图片分片编号无效。"}
+        self._ensure_history()
+        with sqlite3.connect(self.history_path, timeout=5) as conn:
+            row = conn.execute("SELECT image_data, length(image_data) FROM trial_history WHERE job_id = ?", (job_id,)).fetchone()
+        if row is None:
+            return {"success": False, "error": "绘图历史记录不存在。"}
+        raw = row[0] or b""
+        raw_size = int(row[1] or 0)
+        chunk_bytes = CHUNK_SIZE // 4 * 3
+        start = index * chunk_bytes
+        if start >= raw_size:
+            return {"success": False, "error": "图片分片编号无效。"}
+        end = min(start + chunk_bytes, raw_size)
+        if end < raw_size:
+            end -= (end - start) % 3
+        encoded = base64.b64encode(raw[start:end]).decode("ascii")
+        if index == math.ceil(raw_size / chunk_bytes) - 1:
+            encoded = base64.b64encode(raw[start:raw_size]).decode("ascii")
+        return {"success": True, "data": encoded}
+
+    async def cancel(self, job_id: str) -> Dict[str, Any]:
+        if not self.job or self.job.id != job_id:
+            return {"success": False, "error": "绘图任务已失效。"}
+        if self.task and not self.task.done():
+            self.task.cancel()
+            await asyncio.gather(self.task, return_exceptions=True)
+            # 任务尚未获调度就被取消时，协程中的 finally 不会执行。
+            if self.job.state == "running":
+                self.job.state = "cancelled"
+                self.job.finished_at = time.monotonic()
+        return self.status(job_id)
+
+    async def close(self) -> None:
+        self.closed = True
+        if self.job:
+            await self.cancel(self.job.id)
+        self.job = None
+        self.task = None

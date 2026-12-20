@@ -29,6 +29,7 @@ from .mediaref import (
     pack_media,
     parse_media_id,
 )
+from . import imageapi  # 内置生图后端注入（set_local_imagegen）与历史读取
 from .imageapi import call_image_api, fetch_image_history, _unwrap_api_payload  # 生图 API + 由绘图插件总账读取图片
 from .media_gate import MediaGate  # 2026-12-15 跨 Bot 媒体生成闸门（共享账本排队）
 from .mock_data import (
@@ -155,6 +156,77 @@ class ChatroomService:
         # 各 Bot 自报进账本的头像可能滞后 ⇒ 中控读**本人磁盘上的原图**为准；
         # 按 mtime/size 缓存，避免 8s 轮询反复解 2.5MB 原图。
         self._avatar_disk_cache: Dict[str, tuple] = {}
+
+        # 内置生图服务（2026-12-20 合并自画图插件；懒建，见 _imagegen）
+        self._imagegen_service: Any = None
+
+    # ── 内置生图（2026-12-20 合并自画图插件）────────────────────
+
+    def _imagegen(self):
+        """拿内置生图服务实例（懒建；配置/工作流/历史在插件目录的 artjournal_data/）。"""
+        if getattr(self, "_imagegen_service", None) is None:
+            from .imagegen.host import ImageGenHost
+            from .imagegen.service import ImageGenService
+
+            data_dir = Path(__file__).resolve().parent.parent / "artjournal_data"
+            self._imagegen_service = ImageGenService(ImageGenHost(self._plugin, data_dir))
+            # 聊天室生图链路（imageapi.call_image_api / fetch_image_history）改为本地直调
+            try:
+                imageapi.set_local_imagegen(self._imagegen_service)
+            except Exception as exc:  # noqa: BLE001
+                _log.warning("[聊天室][内置生图] 注入本地生图后端失败：%r", exc)
+        return self._imagegen_service
+
+    async def img_load(self) -> Dict[str, Any]:
+        """读取图片标签页的模型配置（模型列表 / 默认模型 / 解密模型 / 字段元信息）。"""
+        return self._imagegen().load_models()
+
+    async def img_save(self, payload: str = "", revision: str = "") -> Dict[str, Any]:
+        """保存图片标签页的模型配置（revision 乐观锁）。"""
+        return self._imagegen().save_models(payload, revision)
+
+    async def img_workflow_files(self) -> Dict[str, Any]:
+        return self._imagegen().list_workflow_files()
+
+    async def img_upload_workflow(self, filename: str = "", content_b64: str = "") -> Dict[str, Any]:
+        return self._imagegen().upload_workflow(filename, content_b64)
+
+    async def img_trial_start(self, payload: str = "", request_id: str = "") -> Dict[str, Any]:
+        return self._imagegen().trial_start(payload, request_id)
+
+    async def img_trial_status(self, job_id: str = "") -> Dict[str, Any]:
+        return self._imagegen().trial_status(job_id)
+
+    async def img_trial_result(self, job_id: str = "", index: int = 0) -> Dict[str, Any]:
+        return self._imagegen().trial_result(job_id, index)
+
+    async def img_trial_cancel(self, job_id: str = "") -> Dict[str, Any]:
+        return await self._imagegen().trial_cancel(job_id)
+
+    async def img_trial_history(self, limit: int = 100) -> Dict[str, Any]:
+        return self._imagegen().trial_history(limit)
+
+    async def img_trial_history_item(self, job_id: str = "") -> Dict[str, Any]:
+        return self._imagegen().trial_history_item(job_id)
+
+    async def img_trial_history_result(self, job_id: str = "", index: int = 0) -> Dict[str, Any]:
+        return self._imagegen().trial_history_result(job_id, index)
+
+    async def img_trial_save_image(self, job_id: str = "", choose: bool = False) -> Dict[str, Any]:
+        return self._imagegen().trial_save_image(job_id, choose)
+
+    async def img_trial_save_status(self, dialog_id: str = "") -> Dict[str, Any]:
+        return self._imagegen().trial_save_status(dialog_id)
+
+    async def img_trial_delete_image(self, job_id: str = "") -> Dict[str, Any]:
+        return self._imagegen().trial_delete_image(job_id)
+
+    async def generate_image(self, prompt: str = "", **kwargs: Any) -> Dict[str, Any]:
+        """对外公开 API：生图（内置生图，不发送到聊天流）。"""
+        return await self._imagegen().generate_image(prompt, **kwargs)
+
+    async def list_image_models(self) -> Dict[str, Any]:
+        return self._imagegen().list_image_models()
 
     def _new_custom_member_id(self, prefix: str = "custom") -> str:
         """生成一个**永不复用**的自建角色/群员 id。
@@ -4982,6 +5054,31 @@ class ChatroomService:
             "voice_on": bool(voice_on),
         }
 
+    async def shell_dismiss_errors(self, report_ids_json: str = "") -> Dict[str, Any]:
+        """把当前这批故障标记为永久忽略（按稳定指纹 report_id）。
+
+        前端点「忽略」调这里；之后即使故障复发、页面刷新、iframe 重建，
+        指纹仍在账本 meta 里，列故障时会被剔除，红点不再冒出。
+        """
+        ledger = self._ledger()
+        if ledger is None:
+            return {"ok": False, "error": "账本未就绪"}
+        try:
+            ids = json.loads(str(report_ids_json or "[]"))
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "故障清单格式不对"}
+        if not isinstance(ids, list):
+            return {"ok": False, "error": "故障清单格式不对"}
+        clean = [str(x or "").strip() for x in ids]
+        clean = [x for x in clean if x]
+        if not clean:
+            return {"ok": False, "error": "没有可忽略的故障"}
+        try:
+            added = ledger.dismiss_errors(clean)
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": f"记住忽略失败：{exc}"}
+        return {"ok": True, "dismissed_count": added, "report_ids": clean}
+
     async def shell_set_room_mute(
         self, room_id: str, member_id: str, muted: bool = True,
     ) -> Dict[str, Any]:
@@ -7651,8 +7748,16 @@ class ChatroomService:
         if ledger is None:
             return []
         rows = await self._alread(ledger.list_errors, limit=limit) or []
+        # 2026-12-20：点过「忽略」的故障指纹永久不再提示。
+        # 故障复发只推 last_seen、指纹不变 ⇒ 按指纹过滤，杜绝红点反复冒。
+        try:
+            dismissed = ledger.list_dismissed_errors()
+        except Exception:  # noqa: BLE001
+            dismissed = set()
         out: List[Dict[str, Any]] = []
         for row in rows:
+            if str(row.get("report_id") or "") in dismissed:
+                continue
             out.append(
                 {
                     "report_id": str(row.get("report_id") or ""),
@@ -9434,6 +9539,8 @@ class ChatroomService:
         # 2026-12-19：按需把绘图插件历史图片分片读入输入框暂存，不在聊天室账本保存图片本体。
         if bool(task.get("want_image")):
             try:
+                # 2026-12-20：确保内置生图已注入 imageapi（首次调用即本地直调，不走外部发现）
+                self._imagegen()
                 img_prompt = text[:120] or "角色回应"
                 preferred = str(task.get("image_api_name") or "")
                 data_uri = None

@@ -384,7 +384,7 @@ class MaimConnection:
             #    否则旧 socket 没人释放，保活重连时又覆盖一次 ⇒ 句柄泄漏）
             await self._drop_ws()
             return False
-        self._log.info(
+        self._log.debug(
             "[聊天室] 已递给 Bot %s：%s", self.bot_id[:12], (text or "")[:40]
         )
         return True
@@ -422,7 +422,7 @@ class MaimConnection:
             self._log.warning("[聊天室] 递给 Bot %s 失败：%s", self.bot_id[:12], self._last_error)
             await self._drop_ws()
             return False
-        self._log.info(
+        self._log.debug(
             "[聊天室] 已递给 Bot %s：%d 段消息", self.bot_id[:12], len(segments)
         )
         return True

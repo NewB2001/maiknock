@@ -1,0 +1,71 @@
+"""贯穿图片生成流水线的请求对象。
+
+每次生图调用（Tool / 独立接口）都会构造一个 GenerationRequest，
+沿着 Pipeline 的各个 Step 流转；中间状态共享在同一对象上，
+行为开关控制每个 Step 是否短路。
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Dict, Literal, Optional
+
+
+SourceLiteral = Literal[
+    "tool",          # @Tool draw_picture 智能生图
+    "standalone",    # generate_image_standalone 外部调用
+]
+
+@dataclass
+class GenerationRequest:
+    """图片生成请求（贯穿流水线）"""
+
+    # ==================== 输入参数 ====================
+    description: str = ""
+    original_description: str = ""
+    prompt_context: Literal["general", "roleplay"] = "general"
+    optimize_prompt: bool = False
+    prompt_language: Literal["zh", "en"] = "en"
+    # 提示词优化模板风格：sfw → templates，nsfw → templates/NSFW（2026-12-20）
+    prompt_style: Literal["sfw", "nsfw"] = "sfw"
+    model_id: str = ""
+    size: str = ""
+
+    # ==================== 行为开关（各 Step 自查短路） ====================
+    send_image: bool = True
+
+    # ==================== 上下文 ====================
+    stream_id: str = ""
+    chat_id: str = ""
+    user_id: str = ""
+    group_id: str = ""
+    platform: str = ""
+    log_prefix: str = "[MaisArt]"
+    command_message: Any = None
+    source: SourceLiteral = "tool"
+
+    # ==================== 中间状态（Step 间共享） ====================
+    resolved_model_config: Optional[Dict[str, Any]] = None
+    workflow_guidance: Dict[str, Any] = field(default_factory=dict)
+    api_format: str = ""
+    final_size: str = ""
+    raw_api_result: Any = None
+    parsed_image_data: Optional[str] = None
+    resolved_image_data: Optional[str] = None
+    # 产物类型：image（正常图片）或 latent（工作流产出的 .latent 加密/张量文件，原样接收不解密）
+    artifact_kind: str = "image"
+    artifact_filename: str = ""
+    artifact_mime: str = ""
+    artifact_saved_path: str = ""
+    # 进入客户端后可能已提交并计费；失败或取消不能重新放行同一用户请求。
+    generation_started: bool = False
+    # 只有 SDK 明确返回结果才能确认投递；取消/异常期间保留 unknown。
+    delivery_state: Literal["not_sent", "unknown", "sent"] = "not_sent"
+
+    # ==================== 输出 ====================
+    success: bool = False
+    error: Optional[str] = None
+    user_message: Optional[str] = None
+    """成功/失败时同步发送给用户的消息文案（已发送或将由 pipeline 发送）"""
+
+    # ==================== 调试 / 额外字段 ====================
+    extras: Dict[str, Any] = field(default_factory=dict)

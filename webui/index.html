@@ -268,10 +268,22 @@
   #settings-image .img-history { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 18px; align-items: end; margin-top: 14px; }
   #settings-image .img-history > button { justify-self: start; }
   #settings-image .img-preview {
-    width: 100%; max-height: 480px; object-fit: contain; border-radius: 6px;
-    background: rgba(127, 127, 127, .08);
+    display: block; width: auto; height: auto; max-width: 100%; max-height: 480px;
+    margin: 0 auto; border-radius: 6px;
+    background: rgba(127, 127, 127, .08); cursor: zoom-in;
   }
   #settings-image .img-empty { padding: 32px; text-align: center; color: var(--muted); font-size: 13px; }
+  /* 2026-12-20：预览区「保存图片 / 删除图片」按钮（对齐画图插件 trial-preview-actions） */
+  #settings-image .img-preview-actions { display: flex; gap: 8px; margin-top: 12px; }
+  /* 2026-12-20：生图记录的两段提示词（对齐画图插件 trial-prompt-record，标签不带括号说明） */
+  #settings-image .img-prompt-record { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
+  #settings-image .img-prompt-record[hidden] { display: none; }
+  /* 2026-12-20：被选为解密模型的卡片 →「出图等待上限」置灰并附说明 */
+  #settings-image .img-field.is-disabled label { color: var(--muted); }
+  #settings-image .img-field.is-disabled input { opacity: .45; cursor: not-allowed; }
+  #settings-image .img-field-hint { color: var(--muted); font-size: 11px; line-height: 1.5; margin: 0; }
+  #settings-image #img-status { font-size: 12px; color: var(--muted); margin: 10px 0 0; min-height: 16px; }
+  #settings-image #img-status.is-error { color: #e66; }
   /* 2026-12-20：动态添加的模型卡片（点「添加模型」生成） */
   #settings-image .img-model-head { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
   #settings-image .img-model-no { color: var(--primary); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; font: 12px ui-monospace, monospace; }
@@ -288,6 +300,16 @@
   #settings-image .img-language { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; }
   #settings-image .img-language label { display: inline-flex; align-items: center; gap: 4px; }
   #settings-image .img-language input { width: auto; }
+  /* 2026-12-20：绘图操作行改成左右两个 div —— 左 div 装 2 个按钮，右 div 装 2 个 span（语言靠左、风格靠右） */
+  #settings-image .img-actions { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-top: 12px; }
+  #settings-image .img-actions-buttons { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+  #settings-image .img-actions-options {
+    display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    flex: 1 1 320px; min-width: 0;
+  }
+  /* 2026-12-20：提示词标签旁的复制按钮 */
+  #settings-image .img-prompt-head { display: flex; align-items: center; gap: 8px; }
+  #settings-image .img-prompt-copy { padding: 2px 10px; font-size: 12px; line-height: 1.5; }
   @media (max-width: 720px) {
     #settings-image .img-grid { grid-template-columns: 1fr; }
     #settings-image .img-model-grid { grid-template-columns: 1fr; }
@@ -3861,11 +3883,11 @@
             <p class="img-card-sub" id="img-label-models-hint">这里先占位，具体内容还没定。</p>
             <div class="img-grid" id="img-defaults">
               <div class="img-field">
-                <label for="img-default-model" id="img-label-default-model">默认使用哪个模型</label>
+                <label for="img-default-model" id="img-label-default-model">默认使用哪个模型（主模型）</label>
                 <select id="img-default-model"><option value="">请选择模型</option></select>
               </div>
             </div>
-            <p class="img-section-title" id="img-label-decrypt-section">解密模型</p>
+            <p class="img-section-title" id="img-label-decrypt-section">解密模型（如果主模型的产物是latent文件而不是图片的话，那这就是必填项！）</p>
             <div class="img-grid">
               <div class="img-field">
                 <label for="img-decrypt-model" id="img-label-decrypt-model">解密模型</label>
@@ -3893,24 +3915,53 @@
               </div>
             </div>
             <div class="img-actions">
-              <span class="img-language" id="img-prompt-language-choice">提示词最终使用的语言
-                <label id="img-label-lang-zh"><input type="radio" name="img-prompt-language" value="zh">中文</label>
-                <label id="img-label-lang-en"><input type="radio" name="img-prompt-language" value="en" checked>英文</label>
-              </span>
-              <button class="maibot-button" type="button" id="img-start-optimized">开始绘图-提示词优化</button>
-              <button class="maibot-button" type="button" id="img-start">开始绘图-无提示词优化</button>
+              <div class="img-actions-buttons" id="img-actions-buttons">
+                <button class="maibot-button" type="button" id="img-start-optimized">开始绘图-提示词优化</button>
+                <button class="maibot-button" type="button" id="img-start">开始绘图-无提示词优化</button>
+              </div>
+              <div class="img-actions-options" id="img-actions-options">
+                <span class="img-language" id="img-prompt-language-choice">提示词最终使用的语言
+                  <label id="img-label-lang-zh"><input type="radio" name="img-prompt-language" value="zh">中文</label>
+                  <label id="img-label-lang-en"><input type="radio" name="img-prompt-language" value="en" checked>英文</label>
+                </span>
+                <!-- 2026-12-20：提示词风格（SFW → templates，NSFW → templates/NSFW） -->
+                <span class="img-language" id="img-prompt-style-choice">提示词风格
+                  <label id="img-label-style-sfw"><input type="radio" name="img-prompt-style" value="sfw" checked>SFW</label>
+                  <label id="img-label-style-nsfw"><input type="radio" name="img-prompt-style" value="nsfw">NSFW</label>
+                </span>
+              </div>
             </div>
             <div class="img-history">
               <div class="img-field">
                 <label for="img-history-select" id="img-label-history">生图记录</label>
                 <select id="img-history-select"><option value="">加载中…</option></select>
               </div>
-              <button class="maibot-button" type="button" id="img-history-refresh">刷新记录</button>
             </div>
             <p id="img-status" role="status" aria-live="polite"></p>
+            <!-- 2026-12-20：生图记录两段提示词（原始提示词 / 最终提示词），标签不带括号说明；旁附复制按钮 -->
+            <div class="img-prompt-record" id="img-prompt-record" hidden>
+              <div class="img-field">
+                <div class="img-prompt-head">
+                  <label for="img-original-prompt" id="img-label-original-prompt">原始提示词</label>
+                  <button class="maibot-button img-prompt-copy" type="button" id="img-original-prompt-copy">复制</button>
+                </div>
+                <textarea id="img-original-prompt" readonly></textarea>
+              </div>
+              <div class="img-field">
+                <div class="img-prompt-head">
+                  <label for="img-final-prompt" id="img-label-final-prompt">最终提示词</label>
+                  <button class="maibot-button img-prompt-copy" type="button" id="img-final-prompt-copy">复制</button>
+                </div>
+                <textarea id="img-final-prompt" readonly></textarea>
+              </div>
+            </div>
             <div class="img-card" id="img-result-card" style="margin-top:14px;margin-bottom:0">
               <p class="img-empty" id="img-empty">期待你的作品</p>
-              <img id="img-preview" class="img-preview" alt="绘图生成结果" hidden>
+              <img id="img-preview" class="img-preview" alt="绘图生成结果，点击放大查看" hidden>
+              <div class="img-preview-actions" id="img-preview-actions" hidden>
+                <button class="maibot-button" type="button" id="trial-image-save">保存图片</button>
+                <button class="maibot-button" type="button" id="trial-image-delete">删除图片</button>
+              </div>
             </div>
           </section>
 
@@ -6103,7 +6154,7 @@
       btn.classList.add("is-locked");
       btn.disabled = true;
       btn.setAttribute("aria-disabled", "true");
-      btn.title = "请先移步 配置-语音-Bot的音色使用情况 完成配置";
+      btn.title = "请先前往 设置-语音 为Bot配置音色";
       return btn;
     }
     if (mode !== "custom") {
@@ -10273,8 +10324,11 @@
   //    翻的范围=当前聊天窗口内的图片消息——群聊/私聊互不串台，用户发的图走同一渲染器一并可翻）。
   //    缩略图 URI 挂在 img.__fullUri（分片拼回后才有整串），切换用它取原图。
   var __imgViewer = null;
-  function openImageViewer(pic) {
-    if (!pic || String(pic.__fullUri || "").indexOf("data:image/") !== 0) { return; }
+  function openImageViewer(pic, opts) {
+    opts = opts || {};
+    var srcUri = String((pic && pic.__fullUri) || "");
+    var uriOk = srcUri.indexOf("data:image/") === 0 || (!!opts.allowBlob && srcUri.indexOf("blob:") === 0);
+    if (!pic || !uriOk) { return; }
     var v = __imgViewer;
     if (!v) {
       v = document.createElement("div");
@@ -10504,6 +10558,7 @@
       };
       // 跳到相对当前的第 step 张（-1 上一张 / +1 下一张），跳完同步箭头显隐
       var gotoRel = function (step) {
+        if (v.__noNav) { return; }
         var pics = viewablePics();
         var target = pics[pics.indexOf(v.__currentPic) + step];
         if (!target) { return; }
@@ -10520,6 +10575,11 @@
       };
       // 箭头显隐（对齐官方「有上一张/下一张才显示」）
       var syncNav = function () {
+        if (v.__noNav) {
+          prevBtn.style.display = "none";
+          nextBtn.style.display = "none";
+          return;
+        }
         var pics = viewablePics();
         var cur = pics.indexOf(v.__currentPic);
         prevBtn.style.display = cur > 0 ? "" : "none";
@@ -10536,6 +10596,7 @@
         if (v.hidden) { return; }
         if (ev.key === "Escape") { closeViewer(); return; }
         // ←/→ 翻图（与两侧箭头按钮同一套 gotoRel）
+        if (v.__noNav) { return; }
         if (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight") { return; }
         gotoRel(ev.key === "ArrowLeft" ? -1 : 1);
       });
@@ -10544,20 +10605,26 @@
       v.__stage = stage;
       v.__close = closeViewer;
       v.__syncNav = syncNav;
+      v.__prevBtn = prevBtn;
+      v.__nextBtn = nextBtn;
+      v.__noNav = false;
       __imgViewer = v;   // ⚠️ 必须写回单例，否则每点一次图就多建一个查看器
     }
+    // 2026-12-20：可选隐藏「保存图片 / 复制提示词」与翻页（图片页预览区复用放大功能时用）
+    var hideActions = !!opts.hideActions;
+    v.__noNav = !!opts.noNav;
     v.__currentPic = pic;
     v.__big.src = pic.__fullUri;
     // 2026-12-07：我的角色发的图 = 本来就在本地 ⇒ 不显示「保存图片」
-    if (v.__saveBtn) { v.__saveBtn.hidden = !!pic.__isMine; }
+    if (v.__saveBtn) { v.__saveBtn.hidden = hideActions || !!pic.__isMine; }
     if (v.__copyPromptBtn) {
-      v.__copyPromptBtn.hidden = !pic.__prompt;
+      v.__copyPromptBtn.hidden = hideActions || !pic.__prompt;
       v.__copyPromptBtn.textContent = "复制提示词";
     }
     // 2026-12-07：每次重新打开放大窗都清掉上一次的保存结果提示
     if (v.__hideSaveToast) { v.__hideSaveToast(); }
     v.hidden = false;
-    v.__syncNav();   // 按当前这张在列表里的位置决定左右箭头显隐
+    v.__syncNav();   // 按当前这张在列表里的位置决定左右箭头显隐（noNav 时全部隐藏）
   }
 
   // 气泡行。merged = true 表示「同一个角色连着发的又一条」——
@@ -14015,14 +14082,31 @@
     }
   }
 
-  function dismissErrorsForPage() {
-    var errs = state.errors || [];
-    var latest = "";
-    errs.forEach(function (item) {
-      var lastSeen = String(item.last_seen || item.created_at || "").replace("T", " ");
-      if (lastSeen > latest) { latest = lastSeen; }
+  async function dismissErrorsForPage() {
+    // 2026-12-20：旧实现只记「最大 last_seen」到内存，故障一复发（last_seen 推进）
+    // 就会重新冒出来，刷新页面更是全丢 ⇒ 点「忽略」形同虚设。
+    // 现在按稳定指纹 report_id 交给后端永久记住；复发/刷新/iframe 重建都不再提示。
+    var errs = activeErrors();
+    if (!errs.length) { closeAlertPop(); renderErrorNotice(); return; }
+    var ids = errs.map(function (item) { return String(item.report_id || ""); })
+      .filter(function (x) { return !!x; });
+    if (!ids.length) { closeAlertPop(); renderErrorNotice(); return; }
+    try {
+      var result = await enqueueAction("dismiss_errors", {
+        report_ids_json: JSON.stringify(ids)
+      });
+      var failure = businessError(result);
+      if (failure) { showError("忽略故障失败：" + failure); return; }
+    } catch (error) {
+      showError("忽略故障失败：" + (error && error.message ? error.message : error));
+      return;
+    }
+    // 后端记住后立刻从本地列表剔除，红点当次就消失，不等下一轮轮询。
+    var dismissed = {};
+    ids.forEach(function (id) { dismissed[id] = true; });
+    state.errors = (state.errors || []).filter(function (item) {
+      return !dismissed[String(item.report_id || "")];
     });
-    if (latest) { state.errorsDismissedThrough = latest; }
     closeAlertPop();
     renderErrorNotice();
   }
@@ -15145,14 +15229,18 @@
       loadVoiceStudio();
       loadBotVoiceRoutes();
     }
+    // 2026-12-20：图片页首次进入时拉取模型配置/工作流/生图记录
+    if (isImage && typeof window.__imgTabEnsureLoaded === "function") {
+      window.__imgTabEnsureLoaded();
+    }
   }
 
-  /* ── 图片标签页（2026-12-20）：纯前端骨架，「添加模型」可追加卡片 ───── */
-  (function bindImageTabSkeleton() {
+  /* ── 图片标签页（2026-12-20）：内置生图的配置/试画入口，接后端 img_* 接口 ── */
+  (function bindImageTab() {
     var addBtn = $("img-add-model");
     var listBox = $("img-models");
     if (!addBtn || !listBox) { return; }
-    // 2026-12-20：严格按画图插件真实模型卡片复刻（字段名/顺序/控件类型都对齐 ui_schema.py）
+    // 模型卡片字段名/顺序/控件类型对齐画图插件（ui_schema.py）：
     //   RunningHub：模型名字|服务来源 / API密钥|代理地址(+走代理) / 工作流文件|出图等待上限（秒）
     //   本地 ComfyUI：把「API 密钥」换成「请求地址」，其余不变。
     var IMG_SOURCE_OPTIONS = [
@@ -15160,7 +15248,27 @@
       ["runninghub-cn", "RunningHub 国内版"],
       ["local", "本地 ComfyUI"]
     ];
-    var IMG_WORKFLOW_OPTIONS = ["krea2_fineporn_v6_txt2img_api.json", "local_z_image_api.json", "qwen_image_vae.json"];
+    var imgState = {
+      loaded: false, busy: false, saving: false, dirty: false,
+      items: [], defaults: { default_txt2img_model: "" },
+      decrypt: { model_id: "", save_dir: "" },
+      promptLanguage: "en",
+      promptStyle: "sfw",
+      fields: {}, newModel: {},
+      revision: "", workflowFiles: [],
+      timer: null
+    };
+    var imgTrial = { jobId: "", running: false, cancelling: false, pollTimer: null, imageUrl: "", previewJobId: "", historySig: "" };
+
+    function imgMessage(text, isError) {
+      var el = $("img-status");
+      if (!el) { return; }
+      el.textContent = text || "";
+      el.className = isError ? "is-error" : "";
+    }
+    function imgModelTitle(item, index) {
+      return String((item && item.name) || "").trim() || ("模型 " + (index + 1));
+    }
     function imgField(index, key, labelText, type, options) {
       var wrap = document.createElement("div");
       wrap.className = "img-field";
@@ -15188,10 +15296,16 @@
       wrap.append(label, input);
       return wrap;
     }
-    function imgModelCard(index) {
+    function imgChanged() {
+      imgState.dirty = true;
+      clearTimeout(imgState.timer);
+      imgState.timer = setTimeout(function () { imgSave(); }, 600);
+    }
+    function imgModelCard(item, index) {
       var card = document.createElement("section");
       card.className = "img-card";
       card.setAttribute("data-img-model-index", String(index));
+      card.setAttribute("data-img-model-id", item.id || "");
       card.id = "img-model-card-" + index;
       var head = document.createElement("div");
       head.className = "img-model-head";
@@ -15200,86 +15314,775 @@
       no.textContent = String(index + 1).padStart(2, "0");
       var name = document.createElement("span");
       name.className = "img-model-name";
-      name.textContent = "模型 " + (index + 1);
+      name.textContent = imgModelTitle(item, index);
       name.id = "img-model-name-" + index;
       var del = document.createElement("button");
       del.type = "button";
       del.className = "maibot-button img-model-del";
       del.textContent = "删除模型";
       del.id = "img-model-delete-" + index;
-      del.onclick = function () { card.remove(); updateImgModelNumbers(); };
+      del.onclick = function () {
+        var label = imgModelTitle(item, index);
+        askConfirm("删除模型", "删除「" + label + "」？删除后会自动保存。", function () {
+          var idx = imgState.items.indexOf(item);
+          if (idx < 0) { return; }
+          imgState.items.splice(idx, 1);
+          if (imgState.defaults.default_txt2img_model === item.id) { imgState.defaults.default_txt2img_model = ""; }
+          if (imgState.decrypt.model_id === item.id) { imgState.decrypt.model_id = ""; }
+          imgRender();
+          imgChanged();
+        });
+      };
       head.append(no, name, del);
 
       var grid = document.createElement("div");
       grid.className = "img-grid img-model-grid";
       grid.id = "img-model-grid-" + index;
 
-      function renderDynamicFields() {
-        // 先从当前 DOM 读来源（切换时旧 select 已被 replaceChildren 清掉前拿到值）
-        var currentSource = null;
-        var oldSourceEl = grid.querySelector('[data-img-field="source"] select');
-        if (oldSourceEl) { currentSource = oldSourceEl.value; }
-        grid.replaceChildren();
-        var sourceSel = null;
-        var fields = [
-          ["name", "模型名字", "text", null],
-          ["source", "服务来源", null, IMG_SOURCE_OPTIONS],
-          [null, null, null, null],  // 第三格：API 密钥 / 请求地址，按来源变化
-          ["proxy_url", "代理地址", "text", null],
-          ["model", "工作流文件", null, IMG_WORKFLOW_OPTIONS],
-          ["wait_seconds", "出图等待上限（秒）", "number", null]
-        ];
-        fields.forEach(function (f, idx) {
-          var wrap;
-          if (idx === 2) {
-            var src = currentSource || (sourceSel ? sourceSel.value : "runninghub-intl");
-            var isLocal = src === "local";
-            wrap = imgField(index, isLocal ? "local_url" : "api_key",
-              isLocal ? "请求地址" : "API 密钥", "text", null);
+      // 第三格：API 密钥 / 请求地址（按来源切换）。切换来源只替换这一格，其余字段和值保留。
+      function buildThirdField() {
+        var isLocal = (item.source || "runninghub-intl") === "local";
+        var key = isLocal ? "local_url" : "api_key";
+        var wrap = imgField(index, key, isLocal ? "请求地址" : "API 密钥", "text", null);
+        var input = wrap.querySelector("input");
+        input.value = item[key] == null ? "" : String(item[key]);
+        input.oninput = function () { item[key] = input.value; imgChanged(); };
+        var oldThird = grid.querySelector('.img-field[data-img-field="api_key"], .img-field[data-img-field="local_url"]');
+        if (oldThird && oldThird.parentNode) {
+          oldThird.parentNode.replaceChild(wrap, oldThird);
+        } else {
+          var sourceField = grid.querySelector('[data-img-field="source"]');
+          if (sourceField && sourceField.nextSibling) {
+            grid.insertBefore(wrap, sourceField.nextSibling);
           } else {
-            wrap = imgField(index, f[0], f[1], f[2], f[3]);
+            grid.append(wrap);
           }
-          if (f[0] === "source") { sourceSel = wrap.querySelector("select"); }
-          if (f[0] === "name") {
-            wrap.querySelector("input").oninput = function () {
-              name.textContent = this.value.trim() || ("模型 " + (index + 1));
-            };
-          }
-          if (f[0] === "proxy_url") {
-            // 代理地址右侧「走代理」勾选框（与真实卡片同布局）
-            var toggle = document.createElement("label");
-            toggle.className = "img-proxy-toggle";
-            toggle.id = "img-label-model-" + index + "-use_proxy";
-            var box = document.createElement("input");
-            box.type = "checkbox";
-            box.id = "img-model-" + index + "-use_proxy";
-            toggle.append(box, document.createTextNode("走代理"));
-            wrap.append(toggle);
-          }
-          grid.append(wrap);
-        });
-        // 来源切换 ⇒ 第三格在 API 密钥 / 请求地址间切换
-        if (sourceSel) {
-          sourceSel.onchange = renderDynamicFields;
         }
       }
-      renderDynamicFields();
+
+      var fields = [
+        ["name", "模型名字", "text", null],
+        ["source", "服务来源", null, IMG_SOURCE_OPTIONS],
+        [null, null, null, null],  // 第三格：API 密钥 / 请求地址，按来源变化
+        ["proxy_url", "代理地址", "text", null],
+        ["model", "工作流文件", null, null],
+        ["wait_seconds", "出图等待上限（秒）", "number", null]
+      ];
+      fields.forEach(function (f, idx) {
+        var wrap;
+        if (idx === 2) {
+          wrap = imgField(index, "api_key", "API 密钥", "text", null);
+          var thirdInput = wrap.querySelector("input");
+          var isLocalInit = (item.source || "runninghub-intl") === "local";
+          if (isLocalInit) {
+            wrap = imgField(index, "local_url", "请求地址", "text", null);
+            thirdInput = wrap.querySelector("input");
+          }
+          var thirdKey = isLocalInit ? "local_url" : "api_key";
+          thirdInput.value = item[thirdKey] == null ? "" : String(item[thirdKey]);
+          thirdInput.oninput = function () { item[thirdKey] = thirdInput.value; imgChanged(); };
+        } else if (f[0] === "source") {
+          wrap = imgField(index, "source", "服务来源", null, IMG_SOURCE_OPTIONS);
+          var sourceSel = wrap.querySelector("select");
+          sourceSel.value = item.source || "runninghub-intl";
+          sourceSel.onchange = function () {
+            item.source = sourceSel.value;
+            buildThirdField();
+            imgChanged();
+          };
+        } else if (f[0] === "model") {
+          var choices = (imgState.workflowFiles || []).slice();
+          if (item.model && choices.indexOf(item.model) < 0) { choices.push(item.model); }
+          var wfOptions = [["", "请选择工作流文件"]];
+          choices.forEach(function (name) { wfOptions.push([name, name]); });
+          wrap = imgField(index, "model", "工作流文件", null, wfOptions);
+          var wfSel = wrap.querySelector("select");
+          wfSel.value = item.model || "";
+          wfSel.onchange = function () { item.model = wfSel.value; imgChanged(); };
+        } else if (f[0] === "wait_seconds") {
+          wrap = imgField(index, "wait_seconds", "出图等待上限（秒）", "number", null);
+          var waitInput = wrap.querySelector("input");
+          waitInput.min = "30"; waitInput.max = "600";
+          waitInput.value = item.wait_seconds == null ? "180" : String(item.wait_seconds);
+          waitInput.oninput = function () {
+            var n = Number(waitInput.value);
+            item.wait_seconds = isFinite(n) && n > 0 ? Math.round(n) : 180;
+            imgChanged();
+          };
+          // 2026-12-20：被选为解密模型的卡片 → 出图等待上限置灰（解密是寄生工作流，不单独计时）
+          if (item.id && imgState.decrypt.model_id === item.id) {
+            waitInput.disabled = true;
+            waitInput.title = "解密模型不单独计时，耗时计入主工作流";
+            wrap.classList.add("is-disabled");
+            var decryptHint = document.createElement("p");
+            decryptHint.className = "img-field-hint";
+            decryptHint.textContent = "解密模型是寄生工作流：无法自行启动，耗时计入主工作流，不单独设置等待上限。";
+            wrap.append(decryptHint);
+          }
+        } else if (f[0] === "name") {
+          wrap = imgField(index, "name", "模型名字", "text", null);
+          var nameInput = wrap.querySelector("input");
+          nameInput.value = item.name == null ? "" : String(item.name);
+          nameInput.oninput = function () {
+            item.name = nameInput.value;
+            name.textContent = imgModelTitle(item, index);
+            imgRenderDefaults();
+            imgRenderDecrypt();
+            imgChanged();
+          };
+        } else if (f[0] === "proxy_url") {
+          wrap = imgField(index, "proxy_url", "代理地址", "text", null);
+          var proxyInput = wrap.querySelector("input");
+          proxyInput.value = item.proxy_url == null ? "" : String(item.proxy_url);
+          proxyInput.oninput = function () { item.proxy_url = proxyInput.value; imgChanged(); };
+          var toggle = document.createElement("label");
+          toggle.className = "img-proxy-toggle";
+          toggle.id = "img-label-model-" + index + "-use_proxy";
+          var box = document.createElement("input");
+          box.type = "checkbox";
+          box.id = "img-model-" + index + "-use_proxy";
+          box.checked = item.use_proxy !== false;
+          box.onchange = function () { item.use_proxy = box.checked; imgChanged(); };
+          toggle.append(box, document.createTextNode("走代理"));
+          wrap.append(toggle);
+        }
+        grid.append(wrap);
+      });
       card.append(head, grid);
       return card;
     }
-    function updateImgModelNumbers() {
-      var cards = listBox.querySelectorAll(".img-card[data-img-model-index]");
-      for (var i = 0; i < cards.length; i += 1) {
-        var no = cards[i].querySelector(".img-model-no");
-        if (no) { no.textContent = String(i + 1).padStart(2, "0"); }
+    function imgRenderDefaults() {
+      var sel = $("img-default-model");
+      if (!sel) { return; }
+      var current = imgState.defaults.default_txt2img_model || "";
+      sel.replaceChildren();
+      var placeholder = document.createElement("option");
+      placeholder.value = ""; placeholder.textContent = "请选择模型";
+      sel.append(placeholder);
+      imgState.items.forEach(function (item, index) {
+        var opt = document.createElement("option");
+        opt.value = item.id;
+        opt.textContent = imgModelTitle(item, index) + "（" + item.id + "）";
+        sel.append(opt);
+      });
+      if (current && !imgState.items.some(function (it) { return it.id === current; })) {
+        var missing = document.createElement("option");
+        missing.value = current; missing.textContent = current + "（模型不存在，请重新选择）";
+        sel.append(missing);
+      }
+      sel.value = current;
+    }
+    function imgRenderDecrypt() {
+      var sel = $("img-decrypt-model");
+      if (sel) {
+        var current = imgState.decrypt.model_id || "";
+        sel.replaceChildren();
+        var none = document.createElement("option");
+        none.value = ""; none.textContent = "不使用（关闭自动解密）";
+        sel.append(none);
+        imgState.items.forEach(function (item, index) {
+          var opt = document.createElement("option");
+          opt.value = item.id;
+          opt.textContent = imgModelTitle(item, index) + "（" + item.id + "）";
+          sel.append(opt);
+        });
+        if (current && !imgState.items.some(function (it) { return it.id === current; })) {
+          var missing = document.createElement("option");
+          missing.value = current; missing.textContent = current + "（模型不存在，请重新选择）";
+          sel.append(missing);
+        }
+        sel.value = current;
+      }
+      var dir = $("img-decrypt-save-dir");
+      if (dir && document.activeElement !== dir) { dir.value = imgState.decrypt.save_dir || ""; }
+      imgSyncDecryptWaitState();
+    }
+    // 2026-12-20：解密模型切换后，只更新各卡片的「出图等待上限」禁用态（不重建整张卡片）
+    function imgSyncDecryptWaitState() {
+      imgState.items.forEach(function (item, index) {
+        var card = $("img-model-card-" + index);
+        if (!card) { return; }
+        var field = card.querySelector('.img-field[data-img-field="wait_seconds"]');
+        if (!field) { return; }
+        var input = field.querySelector("input");
+        var isDecrypt = !!item.id && imgState.decrypt.model_id === item.id;
+        if (input) {
+          input.disabled = isDecrypt;
+          if (isDecrypt) { input.title = "解密模型不单独计时，耗时计入主工作流"; }
+          else { input.removeAttribute("title"); }
+        }
+        field.classList.toggle("is-disabled", isDecrypt);
+        var hint = field.querySelector(".img-field-hint");
+        if (isDecrypt && !hint) {
+          hint = document.createElement("p");
+          hint.className = "img-field-hint";
+          hint.textContent = "解密模型是寄生工作流：无法自行启动，耗时计入主工作流，不单独设置等待上限。";
+          field.append(hint);
+        } else if (!isDecrypt && hint) {
+          hint.remove();
+        }
+      });
+    }
+    function imgRender() {
+      listBox.replaceChildren();
+      imgState.items.forEach(function (item, index) { listBox.append(imgModelCard(item, index)); });
+      imgRenderDefaults();
+      imgRenderDecrypt();
+    }
+    async function imgSave() {
+      clearTimeout(imgState.timer); imgState.timer = null;
+      if (!imgState.loaded) { return false; }
+      if (imgState.busy || imgState.saving) {
+        if (imgState.dirty) { imgState.timer = setTimeout(function () { imgSave(); }, 500); }
+        return false;
+      }
+      if (!imgState.items.length) { imgMessage("配置尚未保存：请至少保留一个模型。", true); return false; }
+      var snapshot = JSON.stringify({
+        items: imgState.items,
+        defaults: imgState.defaults,
+        prompt_language: imgState.promptLanguage,
+        prompt_style: imgState.promptStyle,
+        decrypt: imgState.decrypt
+      });
+      imgState.saving = true;
+      try {
+        var result = await enqueueAction("img_save", { payload: snapshot, revision: imgState.revision });
+        if (!result || !result.success) { throw new Error((result && result.error) || "保存失败"); }
+        imgState.revision = result.revision || imgState.revision;
+        var localNow = JSON.stringify({
+          items: imgState.items,
+          defaults: imgState.defaults,
+          prompt_language: imgState.promptLanguage,
+          prompt_style: imgState.promptStyle,
+          decrypt: imgState.decrypt
+        });
+        if (localNow === snapshot) { imgState.dirty = false; }
+        imgMessage("已自动保存");
+        return true;
+      } catch (error) {
+        imgMessage("自动保存失败：" + (error && error.message ? error.message : error), true);
+        return false;
+      } finally {
+        imgState.saving = false;
+        if (imgState.dirty) { imgState.timer = setTimeout(function () { imgSave(); }, 500); }
+      }
+    }
+    async function imgLoad() {
+      clearTimeout(imgState.timer); imgState.timer = null;
+      imgState.busy = true;
+      try {
+        var results = await Promise.all([
+          enqueueQuery("img_load"),
+          enqueueQuery("img_workflow_files")
+        ]);
+        var result = results[0] || {};
+        var wfResult = results[1] || {};
+        if (!result.success) { throw new Error(result.error || "加载失败"); }
+        imgState.items = result.items || [];
+        imgState.defaults = result.defaults || { default_txt2img_model: "" };
+        imgState.fields = result.fields || {};
+        imgState.promptLanguage = result.prompt_language || "en";
+        imgState.promptStyle = result.prompt_style === "nsfw" ? "nsfw" : "sfw";
+        imgSyncLangRadios();
+        imgSyncStyleRadios();
+        imgState.decrypt = {
+          model_id: (result.decrypt && result.decrypt.model_id) || "",
+          save_dir: (result.decrypt && result.decrypt.save_dir) || ""
+        };
+        imgState.newModel = result.new_model || {};
+        imgState.revision = result.revision || "";
+        imgState.workflowFiles = (wfResult.success && Array.isArray(wfResult.files)) ? wfResult.files : [];
+        imgState.loaded = true;
+        imgState.dirty = false;
+        imgRender();
+        imgMessage("");
+      } catch (error) {
+        imgMessage("加载失败：" + (error && error.message ? error.message : error), true);
+      } finally {
+        imgState.busy = false;
+        imgSyncTrialControls();
+        imgRefreshHistory();
       }
     }
     addBtn.onclick = function () {
-      var cards = listBox.querySelectorAll(".img-card[data-img-model-index]");
-      var card = imgModelCard(cards.length);
-      listBox.append(card);
-      if (card.scrollIntoView) { card.scrollIntoView({ block: "center" }); }
+      if (!imgState.loaded) { imgLoad(); imgMessage("模型配置尚未加载，正在重新加载…"); return; }
+      var item = Object.assign({}, imgState.newModel || {});
+      var number = 1;
+      while (imgState.items.some(function (m) { return m.id === "model" + number; })) { number += 1; }
+      item.id = "model" + number;
+      imgState.items.push(item);
+      if (imgState.items.length === 1) { imgState.defaults.default_txt2img_model = item.id; }
+      imgRender();
+      var last = listBox.lastElementChild;
+      if (last && last.scrollIntoView) { last.scrollIntoView({ block: "center" }); }
+      imgChanged();
     };
+
+    var defaultSel = $("img-default-model");
+    if (defaultSel) {
+      defaultSel.onchange = function () {
+        imgState.defaults.default_txt2img_model = defaultSel.value;
+        imgChanged();
+      };
+    }
+    var decryptSel = $("img-decrypt-model");
+    if (decryptSel) {
+      decryptSel.onchange = function () {
+        imgState.decrypt.model_id = decryptSel.value;
+        imgSyncDecryptWaitState();
+        imgChanged();
+      };
+    }
+    var decryptDir = $("img-decrypt-save-dir");
+    if (decryptDir) {
+      decryptDir.oninput = function () {
+        imgState.decrypt.save_dir = decryptDir.value;
+        imgChanged();
+      };
+    }
+    // 2026-12-20：提示词最终使用的语言 —— 与配置同步，切换即写入配置（img_save 带 prompt_language）
+    function imgSyncLangRadios() {
+      var value = imgState.promptLanguage === "zh" ? "zh" : "en";
+      var radios = document.querySelectorAll('input[name="img-prompt-language"]');
+      for (var i = 0; i < radios.length; i += 1) {
+        radios[i].checked = radios[i].value === value;
+      }
+    }
+    Array.prototype.forEach.call(document.querySelectorAll('input[name="img-prompt-language"]'), function (radio) {
+      radio.onchange = function () {
+        if (!radio.checked) { return; }
+        imgState.promptLanguage = radio.value === "zh" ? "zh" : "en";
+        imgChanged();
+      };
+    });
+    // 2026-12-20：提示词风格（SFW / NSFW）—— 切换即写入配置，聊天室生图与绘图页共用同一套模板目录
+    function imgSyncStyleRadios() {
+      var value = imgState.promptStyle === "nsfw" ? "nsfw" : "sfw";
+      var radios = document.querySelectorAll('input[name="img-prompt-style"]');
+      for (var i = 0; i < radios.length; i += 1) {
+        radios[i].checked = radios[i].value === value;
+      }
+    }
+    Array.prototype.forEach.call(document.querySelectorAll('input[name="img-prompt-style"]'), function (radio) {
+      radio.onchange = function () {
+        if (!radio.checked) { return; }
+        imgState.promptStyle = radio.value === "nsfw" ? "nsfw" : "sfw";
+        imgChanged();
+      };
+    });
+    var uploadBtn = $("img-workflow-upload");
+    var fileInput = $("img-workflow-file");
+    if (uploadBtn && fileInput) {
+      uploadBtn.onclick = async function () {
+        var file = fileInput.files && fileInput.files[0];
+        if (!file) { imgMessage("请先选择一个 .json 工作流文件。", true); return; }
+        if (!/\.json$/i.test(file.name)) { imgMessage("只支持 .json 工作流文件。", true); return; }
+        if (file.size > 40 * 1024) { imgMessage("文件过大，请上传小于 40 KB 的工作流 JSON。", true); return; }
+        imgState.busy = true;
+        try {
+          var text = await file.text();
+          var bytes = new TextEncoder().encode(text);
+          var binary = "";
+          for (var i = 0; i < bytes.length; i += 1) { binary += String.fromCharCode(bytes[i]); }
+          var content_b64 = btoa(binary);
+          var result = await enqueueAction("img_upload_workflow", { filename: file.name, content_b64: content_b64 });
+          if (!result || !result.success) { throw new Error((result && result.error) || "上传失败"); }
+          var list = await enqueueQuery("img_workflow_files");
+          if (list && list.success && Array.isArray(list.files)) { imgState.workflowFiles = list.files; }
+          fileInput.value = "";
+          imgRender();
+          imgMessage("已上传工作流：" + result.filename + "，可在各模型的「工作流文件」下拉框选择。");
+        } catch (error) {
+          imgMessage("上传失败：" + (error && error.message ? error.message : error), true);
+        } finally {
+          imgState.busy = false;
+        }
+      };
+    }
+
+    // ── 试画：启动 → 轮询状态 → 分片取图 → 预览 ────────────────
+    function imgRequestId() {
+      var bytes = new Uint8Array(16);
+      if (window.crypto && window.crypto.getRandomValues) { window.crypto.getRandomValues(bytes); }
+      else { for (var i = 0; i < 16; i += 1) { bytes[i] = Math.floor(Math.random() * 256); } }
+      var hex = "";
+      for (var j = 0; j < bytes.length; j += 1) { hex += bytes[j].toString(16).padStart(2, "0"); }
+      return hex;
+    }
+    function imgShowPreview(url, jobId) {
+      var img = $("img-preview");
+      var empty = $("img-empty");
+      var actions = $("img-preview-actions");
+      if (imgTrial.imageUrl) { try { URL.revokeObjectURL(imgTrial.imageUrl); } catch (e) {} }
+      imgTrial.imageUrl = url || "";
+      imgTrial.previewJobId = url ? String(jobId || imgTrial.jobId || "") : "";
+      if (!img) { return; }
+      if (url) {
+        img.__fullUri = url;   // 点图放大复用消息窗口的 openImageViewer（它读 __fullUri）
+        img.src = url; img.hidden = false;
+        if (empty) { empty.hidden = true; }
+        if (actions) { actions.hidden = false; }
+      } else {
+        img.removeAttribute("src"); img.hidden = true;
+        delete img.__fullUri;
+        if (empty) { empty.hidden = false; }
+        if (actions) { actions.hidden = true; }
+      }
+    }
+    // 2026-12-20：生图记录的两段提示词（对齐画图插件 showTrialPromptRecord）。
+    // record 可以是试画任务快照（original_prompt/final_prompt）或历史记录行。
+    function imgShowPromptRecord(record) {
+      var box = $("img-prompt-record");
+      var rawEl = $("img-original-prompt");
+      var finalEl = $("img-final-prompt");
+      if (!box || !rawEl || !finalEl) { return; }
+      var original = record && record.original_prompt ? String(record.original_prompt) : "";
+      if (!original) {
+        box.hidden = true;
+        rawEl.value = "";
+        finalEl.value = "";
+        return;
+      }
+      box.hidden = false;
+      rawEl.value = original;
+      finalEl.value = String(record.final_prompt || original);
+    }
+    // 2026-12-20：提示词复制按钮（iframe 沙箱下 navigator.clipboard 不可用，走离屏 textarea + execCommand）
+    function imgCopyPrompt(inputId, btn) {
+      var input = $(inputId);
+      if (!input || !btn) { return; }
+      var text = String(input.value || "");
+      if (!text) { imgMessage("当前没有可复制的提示词。", true); return; }
+      var copied = false;
+      try {
+        var area = document.createElement("textarea");
+        area.value = text;
+        area.setAttribute("readonly", "");
+        area.style.position = "fixed";
+        area.style.left = "-9999px";
+        document.body.appendChild(area);
+        area.focus();
+        area.select();
+        copied = document.execCommand("copy");
+        document.body.removeChild(area);
+      } catch (error) { copied = false; }
+      var old = btn.textContent;
+      btn.textContent = copied ? "已复制" : "复制失败";
+      setTimeout(function () { btn.textContent = old; }, 1500);
+    }
+    function imgSyncTrialControls(submitting) {
+      var optBtn = $("img-start-optimized");
+      var startBtn = $("img-start");
+      var busy = imgTrial.running || imgTrial.cancelling || !!submitting;
+      if (optBtn) {
+        optBtn.disabled = busy;
+        // 生图进行中只显示「停止绘图」，不再露出一个禁用的「开始绘图-提示词优化」
+        optBtn.style.display = imgTrial.running ? "none" : "";
+      }
+      if (startBtn) {
+        startBtn.textContent = imgTrial.running ? "停止绘图" : "开始绘图-无提示词优化";
+        startBtn.disabled = imgTrial.cancelling || !!submitting;
+      }
+    }
+    function imgDecodeBlob(encoded, mime) {
+      var content = atob(encoded);
+      var bytes = new Uint8Array(content.length);
+      for (var i = 0; i < content.length; i += 1) { bytes[i] = content.charCodeAt(i); }
+      return URL.createObjectURL(new Blob([bytes], { type: mime || "image/png" }));
+    }
+    async function imgFetchTrialResult(job) {
+      try {
+        var count = Math.max(1, Number(job.chunks || 1));
+        var chunks = [];
+        for (var index = 0; index < count; index += 1) {
+          var part = await enqueueQuery("img_trial_result", { job_id: job.id, index: index });
+          if (!part || !part.success || typeof part.data !== "string") {
+            throw new Error((part && part.error) || "图片读取失败");
+          }
+          chunks.push(part.data);
+        }
+        imgShowPreview(imgDecodeBlob(chunks.join(""), job.mime || "image/png"), job.id);
+        imgMessage("生成完成。");
+        imgRefreshHistory(true);   // 2026-12-20：产出图片后自动刷新生图记录并选中这条
+      } catch (error) {
+        imgMessage("读取图片失败：" + (error && error.message ? error.message : error), true);
+      }
+    }
+    function imgSchedulePoll() {
+      clearTimeout(imgTrial.pollTimer);
+      imgTrial.pollTimer = setTimeout(imgPollTrial, 1000);
+    }
+    function imgAcceptJob(job) {
+      imgTrial.jobId = job.id || "";
+      imgTrial.running = job.state === "running";
+      imgShowPromptRecord(job);
+      if (imgTrial.running) {
+        imgMessage("正在生成，已等待 " + Math.floor(job.elapsed_seconds || 0) + " 秒…");
+        imgSchedulePoll();
+      } else if (job.state === "ready") {
+        imgMessage("生成完成，正在读取图片…");
+        imgFetchTrialResult(job);
+      } else if (job.state === "failed") {
+        imgMessage(job.error || "绘图失败，请检查模型配置。", true);
+      } else if (job.state === "cancelled") {
+        imgMessage("已停止等待；服务商已开始的请求可能仍会消耗额度。");
+      }
+      imgSyncTrialControls();
+    }
+    async function imgPollTrial() {
+      if (!imgTrial.jobId) { return; }
+      try {
+        var result = await enqueueQuery("img_trial_status", { job_id: imgTrial.jobId });
+        if (!result || !result.success) { throw new Error((result && result.error) || "状态读取失败"); }
+        var job = result.job || {};
+        if (job.state === "running") {
+          imgTrial.running = true;
+          imgMessage("正在生成，已等待 " + Math.floor(job.elapsed_seconds || 0) + " 秒…");
+          imgSyncTrialControls();
+          imgSchedulePoll();
+          return;
+        }
+        imgAcceptJob(job);
+      } catch (error) {
+        imgTrial.running = false;
+        imgSyncTrialControls();
+        imgMessage("读取绘图状态失败：" + (error && error.message ? error.message : error), true);
+      }
+    }
+    async function imgStartTrial(optimize) {
+      if (!imgState.loaded) { imgLoad(); imgMessage("模型配置尚未加载，正在重新加载…"); return; }
+      if (imgTrial.running) { return; }
+      var promptEl = $("img-prompt");
+      var prompt = promptEl ? promptEl.value.trim() : "";
+      if (!prompt) { imgMessage("请先填写想画什么。", true); if (promptEl) { promptEl.focus(); } return; }
+      var langEl = document.querySelector('input[name="img-prompt-language"]:checked');
+      var styleEl = document.querySelector('input[name="img-prompt-style"]:checked');
+      var request = {
+        prompt: prompt,
+        model_id: "",
+        size: "",
+        optimize_prompt: !!optimize,
+        prompt_language: langEl ? langEl.value : "en",
+        prompt_style: styleEl ? styleEl.value : (imgState.promptStyle || "sfw")
+      };
+      var requestId = imgRequestId();
+      imgSyncTrialControls(true);
+      imgMessage("正在提交绘图任务…");
+      try {
+        var result = await enqueueAction("img_trial_start", {
+          payload: JSON.stringify(request), request_id: requestId
+        });
+        if (!result || !result.success) { throw new Error((result && result.error) || "启动绘图失败"); }
+        imgAcceptJob(result.job || {});
+      } catch (error) {
+        imgTrial.running = false; imgTrial.jobId = "";
+        imgSyncTrialControls();
+        imgMessage("启动绘图失败：" + (error && error.message ? error.message : error), true);
+      }
+    }
+    async function imgCancelTrial() {
+      if (!imgTrial.jobId || imgTrial.cancelling) { return; }
+      imgTrial.cancelling = true;
+      imgSyncTrialControls();
+      try {
+        var result = await enqueueAction("img_trial_cancel", { job_id: imgTrial.jobId });
+        if (result && result.success && result.job) { imgAcceptJob(result.job); }
+        else { imgTrial.running = false; imgMessage((result && result.error) || "停止绘图失败", true); }
+      } catch (error) {
+        imgTrial.running = false;
+        imgMessage("停止绘图失败：" + (error && error.message ? error.message : error), true);
+      } finally {
+        imgTrial.cancelling = false;
+        imgSyncTrialControls();
+      }
+    }
+    var optBtn = $("img-start-optimized");
+    var startBtn = $("img-start");
+    if (optBtn) { optBtn.onclick = function () { imgStartTrial(true); }; }
+    if (startBtn) {
+      startBtn.onclick = function () {
+        if (imgTrial.running) { imgCancelTrial(); return; }
+        imgStartTrial(false);
+      };
+    }
+
+    // ── 生图记录：列表 + 选中读图 ──────────────────────────────
+    async function imgFetchHistoryImage(item) {
+      var size = Number(item.image_size || 0);
+      var chunkBytes = 180000;
+      var count = Math.max(1, Math.ceil(size / chunkBytes));
+      var chunks = [];
+      for (var index = 0; index < count; index += 1) {
+        var part = await enqueueQuery("img_trial_history_result", { job_id: item.job_id, index: index });
+        if (!part || !part.success || typeof part.data !== "string" || part.data.length > 240000) {
+          throw new Error((part && part.error) || "历史图片读取失败");
+        }
+        chunks.push(part.data);
+      }
+      return imgDecodeBlob(chunks.join(""), item.image_mime || "image/png");
+    }
+    async function imgRefreshHistory(preferCurrent, silent) {
+      var sel = $("img-history-select");
+      if (!sel) { return; }
+      try {
+        var result = await enqueueQuery("img_trial_history", { limit: 100 });
+        if (!result || !result.success || !Array.isArray(result.items)) {
+          throw new Error((result && result.error) || "历史记录读取失败");
+        }
+        // 2026-12-20：自动刷新（无「刷新记录」按钮）——轮询时记录列表没变就不重建下拉框
+        var sig = result.items.map(function (it) { return it.job_id; }).join("|");
+        if (silent && sig === imgTrial.historySig) { return; }
+        imgTrial.historySig = sig;
+        var previous = sel.value;
+        sel.replaceChildren();
+        var placeholder = document.createElement("option");
+        placeholder.value = "";
+        placeholder.textContent = result.items.length ? "选择一条生图记录…" : "暂无生图记录";
+        sel.append(placeholder);
+        result.items.forEach(function (item) {
+          var date = item.created_at ? new Date(item.created_at * 1000).toLocaleString() : "未知时间";
+          var raw = String(item.original_prompt || "").replace(/\s+/g, " ");
+          var prompt = raw.length > 40 ? raw.slice(0, 40) + "…" : raw;
+          var option = document.createElement("option");
+          option.value = item.job_id;
+          option.textContent = date + " · " + prompt;
+          option.title = date + " · " + raw;
+          sel.append(option);
+        });
+        if (preferCurrent && imgTrial.jobId
+            && Array.prototype.some.call(sel.options, function (o) { return o.value === imgTrial.jobId; })) {
+          sel.value = imgTrial.jobId;
+        } else if (previous && Array.prototype.some.call(sel.options, function (o) { return o.value === previous; })) {
+          sel.value = previous;
+        } else {
+          // 2026-12-20：默认不选中任何记录（停在「选择一条生图记录…」占位项），两段提示词也不显示
+          sel.value = "";
+        }
+        // 2026-12-20：下拉框当前选中的记录 → 同步显示它的两段提示词
+        var current = null;
+        for (var ci = 0; ci < result.items.length; ci += 1) {
+          if (result.items[ci].job_id === sel.value) { current = result.items[ci]; break; }
+        }
+        imgShowPromptRecord(current);
+      } catch (error) {
+        imgShowPromptRecord(null);
+        sel.replaceChildren();
+        var failed = document.createElement("option");
+        failed.value = "";
+        failed.textContent = "读取失败：" + (error && error.message ? error.message : error);
+        sel.append(failed);
+      }
+    }
+    var historySel = $("img-history-select");
+    if (historySel) {
+      historySel.onchange = async function () {
+        var jobId = historySel.value;
+        if (!jobId) { imgShowPromptRecord(null); return; }
+        try {
+          var meta = await enqueueQuery("img_trial_history_item", { job_id: jobId });
+          if (!meta || !meta.success || !meta.item) { throw new Error((meta && meta.error) || "记录读取失败"); }
+          var item = meta.item;
+          imgShowPromptRecord(item);
+          if (item.state !== "ready" || !(item.image_size > 0)) {
+            imgShowPreview("");
+            imgMessage("这条记录没有可预览的图片：" + (item.error || item.state || ""), true);
+            return;
+          }
+          imgShowPreview(await imgFetchHistoryImage(item), item.job_id);
+          imgMessage("已加载历史记录" + (item.model_id ? "：" + item.model_id : "") + (item.size ? " · " + item.size : ""));
+        } catch (error) {
+          imgMessage("读取历史图片失败：" + (error && error.message ? error.message : error), true);
+        }
+      };
+    }
+    // 2026-12-20：删除「刷新记录」按钮 —— 改为自动刷新：产出图片后、删除后、切回图片页时，
+    // 以及图片页可见期间每 4 秒静默比对一次（记录没变不重建下拉框，聊天里产出的图也会自动出现）。
+    window.__imgTabRefreshHistory = function () { imgRefreshHistory(false, true); };
+    setInterval(function () {
+      var box = $("settings-image");
+      if (!box || box.hidden || document.hidden || !imgState.loaded || imgTrial.running) { return; }
+      imgRefreshHistory(false, true);
+    }, 4000);
+
+    // ── 预览区：点图放大 + 保存图片 / 删除图片（2026-12-20）────────
+    // 放大复用消息窗口的 openImageViewer，但隐藏「保存图片」「复制提示词」并关闭翻页
+    // （外面已经有保存/删除按钮，不需要两套；预览图也不属于聊天窗口的翻页序列）。
+    var previewImg = $("img-preview");
+    if (previewImg) {
+      previewImg.onclick = function () {
+        if (!imgTrial.imageUrl) { return; }
+        openImageViewer(previewImg, { hideActions: true, noNav: true, allowBlob: true });
+      };
+    }
+    function imgSleep(ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); }
+    async function imgSavePreviewImage() {
+      var jobId = imgTrial.previewJobId;
+      if (!jobId) { imgMessage("当前没有可保存的图片。", true); return; }
+      var btn = $("trial-image-save");
+      if (btn) { btn.disabled = true; }
+      try {
+        // 2026-12-20：不替用户决定保存路径 —— 后端弹系统「另存为」窗口（后台线程），
+        // 页面轮询结果（宿主页面 action 有 11 秒硬超时，不能同步等用户选完）。
+        var result = await enqueueAction("img_trial_save_image", { job_id: jobId, choose: true });
+        if (!result || !result.success) { throw new Error((result && result.error) || "保存失败"); }
+        if (!result.pending) {
+          if (result.path) { imgMessage("图片已保存到：" + result.path); }
+          return;
+        }
+        var dialogId = result.dialog_id || "";
+        imgMessage("请在弹出的窗口中选择保存位置…");
+        var deadline = Date.now() + 200000;
+        var dialog = null;
+        while (Date.now() < deadline) {
+          await imgSleep(500);
+          var status = await enqueueQuery("img_trial_save_status", { dialog_id: dialogId });
+          if (!status || !status.success || !status.dialog) {
+            throw new Error((status && status.error) || "读取保存结果失败");
+          }
+          dialog = status.dialog;
+          if (dialog.state !== "pending") { break; }
+        }
+        if (!dialog || dialog.state === "pending") { throw new Error("保存窗口等待超时"); }
+        if (dialog.state === "done") { imgMessage("图片已保存到：" + dialog.path); }
+        else if (dialog.state === "cancelled") { imgMessage("已取消保存。"); }
+        else { throw new Error(dialog.error || "保存失败"); }
+      } catch (error) {
+        imgMessage("保存失败：" + (error && error.message ? error.message : error), true);
+      } finally {
+        if (btn) { btn.disabled = false; }
+      }
+    }
+    async function imgDeletePreviewImage() {
+      var jobId = imgTrial.previewJobId;
+      if (!jobId) { imgMessage("当前没有可删除的图片。", true); return; }
+      var btn = $("trial-image-delete");
+      if (btn) { btn.disabled = true; }
+      try {
+        var result = await enqueueAction("img_trial_delete_image", { job_id: jobId });
+        if (!result || !result.success) { throw new Error((result && result.error) || "删除失败"); }
+        imgShowPreview("");
+        imgMessage("图片已删除。");
+        await imgRefreshHistory();
+      } catch (error) {
+        imgMessage("删除失败：" + (error && error.message ? error.message : error), true);
+      } finally {
+        if (btn) { btn.disabled = false; }
+      }
+    }
+    var saveImgBtn = $("trial-image-save");
+    if (saveImgBtn) { saveImgBtn.onclick = function () { imgSavePreviewImage(); }; }
+    var deleteImgBtn = $("trial-image-delete");
+    if (deleteImgBtn) { deleteImgBtn.onclick = function () { imgDeletePreviewImage(); }; }
+    var copyOriginalBtn = $("img-original-prompt-copy");
+    if (copyOriginalBtn) { copyOriginalBtn.onclick = function () { imgCopyPrompt("img-original-prompt", copyOriginalBtn); }; }
+    var copyFinalBtn = $("img-final-prompt-copy");
+    if (copyFinalBtn) { copyFinalBtn.onclick = function () { imgCopyPrompt("img-final-prompt", copyFinalBtn); }; }
+
+    window.__imgTabEnsureLoaded = function () {
+      if (!imgState.loaded && !imgState.busy) { imgLoad(); return; }
+      if (imgState.loaded) { imgRefreshHistory(false, true); }
+    };
+    imgSyncTrialControls();
   }());
 
   /* ── 语音标签页：按原 TTS 工作台布局，第一版共用一套全局配置 ───────── */

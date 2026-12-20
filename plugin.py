@@ -223,7 +223,7 @@ except ImportError:  # Python < 3.11
         tomllib = None  # type: ignore[assignment]
 
 from maibot_sdk import (
-    Command, Field, HookHandler, MaiBotPlugin, PluginConfigBase, ReplyExtension,
+    Command, Field, HookHandler, MaiBotPlugin, PluginConfigBase, ReplyExtension, Tool,
 )
 # ⚠️ `HookMode` / `HookOrder` **不在 maibot_sdk 顶层导出**，只在 components 里
 from maibot_sdk.components import HookMode, HookOrder
@@ -1146,6 +1146,58 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
 
     # ---- 生命周期（B-2：宿主只调用 on_load/on_unload/on_config_update）----
 
+    # ── 内置生图：聊天流 LLM 画图工具（2026-12-20 合并自画图插件）────
+
+    _DRAW_TOOL_DESCRIPTION = (
+        "智能图片生成：根据描述生成图片。"
+        "仅在用户明确要求画图、生成图片时使用。"
+        "不要响应发给其他机器人的画图命令（如 /nai、/sd、/mj）。"
+    )
+
+    _DRAW_TOOL_PARAMETERS = {
+        "description": {
+            "type": "string",
+            "description": "图片描述文本（中文或英文均可），例如用户说'画一只小猫'则填写'一只小猫'。必填。",
+            "required": True,
+        },
+        "model_id": {
+            "type": "string",
+            "description": "可选：要使用的模型 ID（如 model1）。不填则使用默认模型。",
+        },
+    }
+
+    @Tool(
+        "draw_picture",
+        description=_DRAW_TOOL_DESCRIPTION,
+        parameters=_DRAW_TOOL_PARAMETERS,
+        timeout_ms=660000,
+    )
+    async def handle_draw_picture(self, **kwargs: Any):
+        """智能生图入口（@Tool）：委托给聊天室内置生图 pipeline。"""
+        try:
+            host = self._svc()._imagegen().host
+            from maichat_chatroom.imagegen.pipeline import (
+                build_request_from_tool_kwargs,
+                make_pipeline_context,
+            )
+            from maichat_chatroom.imagegen.host import _remove_decrypted_latent
+
+            req = await build_request_from_tool_kwargs(host, kwargs)
+            if req is None:
+                return False, "已跳过"
+            pipeline = host._get_pipeline()
+            pipeline_ctx = make_pipeline_context(host, req)
+            out = await pipeline.run(req, pipeline_ctx)
+            if out.success:
+                _remove_decrypted_latent(str(req.extras.get("decrypted_latent_path") or ""), req.log_prefix)
+            return out.success, out.user_message or out.error or ("生成成功" if out.success else "生成失败")
+        except (ValueError, RuntimeError) as exc:
+            logger.warning("[MaiKnock][内置生图] 智能生图已停止：%s", exc)
+            return False, str(exc)
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("[MaiKnock][内置生图] 智能生图异常")
+            return False, str(exc)
+
     async def on_load(self) -> None:
         self._data_file = self._ensure_data_dir()
         logger.info("[MaiKnock] 插件加载：v%s，数据目录：%s", VERSION, self._data_file)
@@ -2036,6 +2088,8 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             rec = {
                 "started": 0.0, "returned": 0.0, "planner_seen": False,
                 "active_tool": False, "active_tool_at": 0.0,
+                "arrival_at": 0.0, "planner_started_at": 0.0,
+                "slow_log_marks": set(),
             }
             table[sid] = rec
         now = time.time()
@@ -2055,6 +2109,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         #   假的，兜底却被 240 秒 thinking 窗口拖住（连续抹除+重放表现为没反应）。
         if from_planner:
             rec["planner_seen"] = True
+            rec["planner_started_at"] = now
 
     def _chatroom_active_tool(
         self, session_id: str, now: Optional[float] = None
@@ -2106,6 +2161,63 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         except (TypeError, ValueError):
             return 0.0, 0.0
 
+    def _chatroom_log_slow_private_wait(self, session_id: str, now: Optional[float] = None) -> None:
+        """只对持续未完成的私聊按 30/60/120 秒留阶段告警，正常轮次不增加日志。"""
+        table = getattr(self, "_chatroom_planning", None)
+        rec = table.get(str(session_id or "")) if isinstance(table, dict) else None
+        if not isinstance(rec, dict):
+            return
+        try:
+            arrived = float(rec.get("arrival_at") or 0.0)
+            current = float(now if now is not None else time.time())
+        except (TypeError, ValueError):
+            return
+        if arrived <= 0.0 or current < arrived:
+            return
+        elapsed = current - arrived
+        marks = rec.setdefault("slow_log_marks", set())
+        if not isinstance(marks, set):
+            marks = set()
+            rec["slow_log_marks"] = marks
+        for threshold in (30, 60, 120):
+            if elapsed < threshold or threshold in marks:
+                continue
+            marks.add(threshold)
+            if not rec.get("planner_seen"):
+                stage = "planner_before_request"
+            elif rec.get("active_tool"):
+                stage = "planner_returned_waiting_reply"
+            elif float(rec.get("returned") or 0.0) > float(rec.get("started") or 0.0):
+                stage = "planner_returned_no_active_output"
+            else:
+                stage = "planner_running_or_stalled"
+            planner_at = float(rec.get("planner_started_at") or 0.0)
+            planner_elapsed = max(0.0, current - planner_at) if planner_at else 0.0
+            tools = ",".join(str(x) for x in (rec.get("active_tool_kinds") or [])[:4])
+            logger.warning(
+                "[MaiKnock][私聊慢轮次] session=%s msg=%s age_s=%d stage=%s planner_age_s=%.1f tools=%s",
+                str(session_id)[:12], str(rec.get("arrival_message_id") or "")[:16],
+                threshold, stage, planner_elapsed, tools or "none",
+            )
+
+    async def _chatroom_watch_slow_private_wait(self, session_id: str) -> None:
+        """巡检 RPC 等待期间独立记慢轮次阈值；巡检结束即取消，不留后台孤儿。"""
+        table = getattr(self, "_chatroom_planning", None)
+        rec = table.get(str(session_id or "")) if isinstance(table, dict) else None
+        try:
+            arrived = float(rec.get("arrival_at") or 0.0) if isinstance(rec, dict) else 0.0
+        except (TypeError, ValueError):
+            arrived = 0.0
+        if arrived <= 0.0:
+            return
+        for threshold in (30, 60, 120):
+            delay = max(0.0, arrived + threshold - time.time())
+            try:
+                await asyncio.sleep(delay)
+            except asyncio.CancelledError:
+                return
+            self._chatroom_log_slow_private_wait(session_id)
+
     async def _chatroom_private_guard_loop(self) -> None:
         """★ 2026-12-09：私聊「未应答」兜底巡检（插件侧 C 档）。
 
@@ -2136,13 +2248,16 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 await asyncio.sleep(guard.POLL_SECONDS)
             except asyncio.CancelledError:
                 return
+            sids = list(getattr(self, "_chatroom_private_session_ids", []) or [])
+            if not sids:
+                continue
+            now = time.time()
+            for sid in sids:
+                self._chatroom_log_slow_private_wait(sid, now)
             # ⚠️⚠️ **组件调用进行中 ⇒ 跳过这一轮** —— 与回读循环同一纪律：
             #    巡检要发「插件→宿主」的 RPC，与宿主→插件的组件调用抢同一条 IPC 通道，
             #    重叠会死锁（实测：页面所有查询超时 + Runner 健康检查失败）。
             if getattr(self, "_chatroom_api_busy", 0) > 0:
-                continue
-            sids = list(getattr(self, "_chatroom_private_session_ids", []) or [])
-            if not sids:
                 continue
             # ★ 2026-12-16 用户拍板：聊天室私聊**仍要重试**，但整轮总时长
             #   不得超过 [plugin].private_reply_timeout_seconds（默认 180 秒 = 3 分钟）。
@@ -2165,7 +2280,9 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 if int(getattr(self, "_chatroom_api_busy", 0) or 0) > 0:
                     continue
                 self._chatroom_api_busy = int(getattr(self, "_chatroom_api_busy", 0) or 0) + 1
+                slow_watchdog = asyncio.create_task(self._chatroom_watch_slow_private_wait(sid))
                 try:
+                    self._chatroom_log_slow_private_wait(sid, now)
                     planning_started, planning_returned = self._chatroom_planning_state(sid)
                     # 入站 Hook 仅对非命令、非通知的真实私聊消息记 started；
                     # planner 可能在上下文准备数十秒后才启动。planner_seen=False
@@ -2187,6 +2304,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                         active_tool=_active_tool,
                         active_tool_timeout=_active_tool_timeout,
                     )
+                    self._chatroom_log_slow_private_wait(sid, now)
                 except asyncio.CancelledError:
                     return
                 except Exception as exc:  # noqa: BLE001
@@ -2196,6 +2314,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                     )
                     continue
                 finally:
+                    slow_watchdog.cancel()
                     self._chatroom_api_busy = max(
                         0, int(getattr(self, "_chatroom_api_busy", 0) or 0) - 1
                     )
@@ -2965,6 +3084,13 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 await self._chatroom.cancel_cleanup_tasks()
             except Exception as exc:  # noqa: BLE001
                 logger.warning("[MaiKnock][聊天室] 取消清理任务时出错：%r", exc)
+        # 内置生图：热重载时取消未完成的试画任务，不留孤儿继续写历史总账
+        _img_svc = getattr(self._chatroom, "_imagegen_service", None) if self._chatroom is not None else None
+        if _img_svc is not None:
+            try:
+                await _img_svc.close()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[MaiKnock][内置生图] 关闭内置生图任务时出错：%r", exc)
         if self._chatroom_gateway is not None:
             try:
                 await self._chatroom_gateway.close()
@@ -5928,10 +6054,15 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         # ★ 2026-12-13：新消息进门 ⇒ 新一轮开始，清掉上一轮的「planner 启动过」标记。
         table = getattr(self, "_chatroom_planning", None)
         if isinstance(table, dict) and isinstance(table.get(session_id), dict):
-            table[session_id]["planner_seen"] = False
+            rec = table[session_id]
+            rec["planner_seen"] = False
+            rec["arrival_at"] = time.time()
+            rec["arrival_message_id"] = str(message.get("message_id") or "")
+            rec["planner_started_at"] = 0.0
+            rec["slow_log_marks"] = set()
         logger.debug(
-            "[MaiKnock][未应答] 她开始处理这条消息（session=%s）",
-            session_id[:12],
+            "[MaiKnock][未应答] 她开始处理这条消息（session=%s msg=%s）",
+            session_id[:12], str(message.get("message_id") or "")[:16],
         )
         return {"action": "continue"}
 
@@ -7833,36 +7964,19 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             )
             await self._chatroom_send_media_failure(session_id, "图片", reason)
             return
-        # 2026-12-14 生图解耦：运行时发现任一「生图」API（不写死绘卷）。
-        # 聊天室只是上游阀门，换/删绘图插件不改这里。找到才调，找不到安静跳过。
-        #
-        # ⚠️⚠️ **这里只读缓存，绝不现调 `api.list`**（2026-12-14 实机事故，别再犯）：
-        #   实机表现：打完「开始发现生图能力」后**再无任何日志**，150 秒也不超时、
-        #   一张图也没有 —— 卡死在 `call_capability("api.list")` 上永不返回。
-        #   连 `timeout_ms=5000` 都不生效（取消被底层吞掉时 wait_for 会一直等），
-        #   ⇒ 在 hook 起的任务里现调发现接口 = 必然偶发挂死。
-        #   ⇒ 发现动作挪到**插件加载后的后台循环**（`_media_image_api_loop`），
-        #      那里有硬超时、失败可重试，且挂死也不影响任何一条聊天回复。
-        _api = getattr(self, "_chatroom_image_api_cache", None)
-        if not _api:
-            logger.warning(
-                "[MaiKnock][媒体开关] 生图能力尚未就绪（后台发现未完成），本次不出图（session=%s）",
-                session_id[:12],
-            )
-            return
+        # 2026-12-20：生图能力已内置进聊天室插件（合并自画图插件）⇒ 本地直调，
+        # 不再依赖外部绘图插件的 api.list 发现结果（旧发现循环仅保留为兼容）。
         # ★ 2026-12-15 跨 Bot 生图闸门：多只 Bot 往往共用同一个下游账号
         #   （RunningHub 等按账号限并发，不充会员只有 1 个）⇒ 同一时刻只放行
         #   limit 个生图请求，其余按 FIFO 排队（闸门在共享账本里，跨进程生效）。
-        #   ⚠️ 排队发生在「延迟 5 秒 + 闸门检查」之后、真调 api.call 之前；
+        #   ⚠️ 排队发生在「延迟 5 秒 + 闸门检查」之后、真调内置生图之前；
         #      拿到图/失败后立刻释放槽位（finally 由 slot 负责）。
         async def _call_image_cap():
             try:
-                res = await self.ctx.call_capability(
-                    "api.call",
-                    timeout_ms=300000,
-                    api_name=str(_api.get("full_name") or ""),
-                    version=str(_api.get("version") or "1"),
-                    args={"prompt": prompt, "prompt_context": "roleplay", "optimize_prompt": True, "prompt_language": "", "include_image": False},
+                svc = self._svc()
+                res = await svc._imagegen().generate_image(
+                    prompt, prompt_context="roleplay", optimize_prompt=True,
+                    prompt_language="", include_image=False,
                 )
                 return res, None
             except Exception as exc:  # noqa: BLE001

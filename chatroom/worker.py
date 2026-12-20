@@ -413,6 +413,7 @@ class DeliveryWorker:
                 segments = None
         if not self._ledger.claim_delivery(delivery_id, self._bot_id):
             return False
+        send_started = time.monotonic()
         try:
             if segments:
                 ok = await self._gateway.send_segments(
@@ -437,7 +438,12 @@ class DeliveryWorker:
             self._log.warning("[聊天室] 递话给 Bot %s 时出错：%r", self._bot_id[:12], exc)
         if ok:
             self._delivered += 1
-            self._log.info("[聊天室] 已递话（Bot %s）：%s", self._bot_id[:12], content[:40])
+            scope = "private" if not raw_group_id else "group"
+            self._log.info(
+                "[聊天室] 投递成功：delivery=%s Bot=%s scope=%s send_ms=%.1f",
+                delivery_id[:40], self._bot_id[:12], scope,
+                max(0.0, time.monotonic() - send_started) * 1000.0,
+            )
             return True
         try:
             requeued = self._ledger.requeue_delivery(delivery_id, self._max_attempts)

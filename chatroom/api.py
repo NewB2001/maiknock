@@ -746,6 +746,15 @@ class ChatroomApiMixin:
             "shell_set_media_pref", scope_id, bot_id, image_on, voice_on
         )
 
+    @API(
+        "shell_dismiss_errors",
+        description="永久忽略当前这批后台故障（按指纹，复发和刷新都不再提示）",
+        version="1",
+    )
+    async def shell_dismiss_errors(self, report_ids_json: str = "") -> Dict[str, Any]:
+        """点「忽略」后把故障指纹记进账本，之后列故障时剔除。"""
+        return await self._svc_call("shell_dismiss_errors", report_ids_json)
+
     @API("shell_set_room_mute", description="给房间里的某只 Bot 禁言 / 解除禁言", version="1")
     async def shell_set_room_mute(
         self, room_id: str, member_id: str, muted: bool = True,
@@ -1055,4 +1064,97 @@ class ChatroomApiMixin:
     async def shell_cleanup_status(self, task_id: str = "") -> Dict[str, Any]:
         """查清理任务状态；task_id 为空列出最近任务摘要。"""
         return await self._svc_call("shell_cleanup_status", task_id)
+
+    # ── 内置生图（2026-12-20 合并自画图插件，图片标签页 + 聊天室生图）────
+
+    @API("img_load", description="读取图片标签页的模型配置（模型/默认模型/解密模型）", version="1")
+    async def img_load(self) -> Dict[str, Any]:
+        return await self._svc_call("img_load")
+
+    @API("img_workflow_files", description="列出内置生图可用的工作流 JSON 文件", version="1")
+    async def img_workflow_files(self) -> Dict[str, Any]:
+        return await self._svc_call("img_workflow_files")
+
+    @API("img_save", description="保存图片标签页的模型配置（revision 乐观锁）", version="1")
+    async def img_save(self, payload: str, revision: str) -> Dict[str, Any]:
+        return await self._svc_call("img_save", payload, revision)
+
+    @API("img_upload_workflow", description="上传工作流 JSON 到内置生图目录", version="1")
+    async def img_upload_workflow(self, filename: str, content_b64: str) -> Dict[str, Any]:
+        return await self._svc_call("img_upload_workflow", filename, content_b64)
+
+    @API("img_trial_start", description="启动内置生图的试画任务", version="1")
+    async def img_trial_start(self, payload: str, request_id: str) -> Dict[str, Any]:
+        return await self._svc_call("img_trial_start", payload, request_id)
+
+    @API("img_trial_status", description="查询内置生图试画任务状态", version="1")
+    async def img_trial_status(self, job_id: str = "") -> Dict[str, Any]:
+        return await self._svc_call("img_trial_status", job_id)
+
+    @API("img_trial_result", description="读取内置生图试画结果分片", version="1")
+    async def img_trial_result(self, job_id: str, index: int) -> Dict[str, Any]:
+        return await self._svc_call("img_trial_result", job_id, index)
+
+    @API("img_trial_cancel", description="取消内置生图试画任务", version="1")
+    async def img_trial_cancel(self, job_id: str) -> Dict[str, Any]:
+        return await self._svc_call("img_trial_cancel", job_id)
+
+    @API("img_trial_history", description="读取内置生图的生图记录", version="1")
+    async def img_trial_history(self, limit: int = 100) -> Dict[str, Any]:
+        return await self._svc_call("img_trial_history", limit)
+
+    @API("img_trial_history_item", description="读取单条生图记录元数据", version="1")
+    async def img_trial_history_item(self, job_id: str) -> Dict[str, Any]:
+        return await self._svc_call("img_trial_history_item", job_id)
+
+    @API("img_trial_history_result", description="读取生图记录图片分片", version="1")
+    async def img_trial_history_result(self, job_id: str, index: int) -> Dict[str, Any]:
+        return await self._svc_call("img_trial_history_result", job_id, index)
+
+    @API("img_trial_save_image", description="把生图记录图片另存（choose=true 时弹系统保存窗口让用户选路径）", version="1")
+    async def img_trial_save_image(self, job_id: str, choose: bool = False) -> Dict[str, Any]:
+        return await self._svc_call("img_trial_save_image", job_id, choose)
+
+    @API("img_trial_save_status", description="查询系统保存窗口的结果（pending/done/cancelled/failed）", version="1")
+    async def img_trial_save_status(self, dialog_id: str = "") -> Dict[str, Any]:
+        return await self._svc_call("img_trial_save_status", dialog_id)
+
+    @API("img_trial_delete_image", description="删除生图记录中的图片数据", version="1")
+    async def img_trial_delete_image(self, job_id: str) -> Dict[str, Any]:
+        return await self._svc_call("img_trial_delete_image", job_id)
+
+    # 对外公开 API（供其他插件调用，能力同原画图插件的 generate_image / list_image_models）
+    @API(
+        "generate_image",
+        description="生成图片并返回 base64，不发送到聊天流（内置生图，供其他插件调用）",
+        version="1",
+        public=True,
+        timeout_ms=660000,
+    )
+    async def generate_image(
+        self,
+        prompt: str = "",
+        model_id: str = "",
+        size: str = "",
+        prompt_context: str = "general",
+        optimize_prompt: bool = False,
+        prompt_language: str = "",
+        record_history: bool = True,
+        include_image: bool = True,
+    ) -> Dict[str, Any]:
+        return await self._svc_call(
+            "generate_image", prompt, model_id=model_id, size=size,
+            prompt_context=prompt_context, optimize_prompt=optimize_prompt,
+            prompt_language=prompt_language, record_history=record_history,
+            include_image=include_image,
+        )
+
+    @API(
+        "list_image_models",
+        description="列出内置生图已配置的模型（id / 名称 / 工作流文件）",
+        version="1",
+        public=True,
+    )
+    async def list_image_models(self) -> Dict[str, Any]:
+        return await self._svc_call("list_image_models")
 

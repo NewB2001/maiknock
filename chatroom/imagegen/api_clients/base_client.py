@@ -1,0 +1,197 @@
+"""API客户端基类"""
+import asyncio
+import logging
+from typing import Dict, Any, Tuple, Optional
+
+from .client_context import ClientContext
+
+logger = logging.getLogger("plugin.mais_art_journal.api")
+
+
+class NonRetryableError(Exception):
+    """不可重试的错误（如内容审核拒绝），直接终止重试循环"""
+    pass
+
+
+# ComfyUI 客户端返回值里的"排队中"标记：命中时上层直接返回、不进入重试循环，
+# 从而避免"误把排队当失败"触发重复提交导致队列滚雪球式堆积。
+QUEUED_MARK = "[QUEUED]"
+
+
+class BaseApiClient:
+    """API客户端基类
+
+    所有调用方统一传入 ClientContext，代理和配置通过该上下文读取。
+    """
+
+    # 子类需要设置的格式名称
+    format_name: str = "base"
+
+    def __init__(self, client_ctx: ClientContext) -> None:
+        self.ctx = client_ctx
+        self.log_prefix = client_ctx.log_prefix
+
+    def _get_proxy_config(self) -> Optional[Dict[str, Any]]:
+        """从客户端上下文获取代理配置。"""
+        config = self.ctx.get_proxy_config()
+        if config:
+            logger.info(f"{self.log_prefix} 代理已启用: {config['http']}")
+        return config
+
+    def _prepare_image_data_uri(self, image_base64: str) -> str:
+        """准备图片的data URI格式
+
+        Args:
+            image_base64: base64编码的图片数据
+
+        Returns:
+            带有正确MIME类型前缀的data URI
+        """
+        if image_base64.startswith('data:image'):
+            return image_base64
+
+        # 检测图片格式
+        if image_base64.startswith('/9j/'):
+            return f"data:image/jpeg;base64,{image_base64}"
+        elif image_base64.startswith('iVBORw'):
+            return f"data:image/png;base64,{image_base64}"
+        elif image_base64.startswith('UklGR'):
+            return f"data:image/webp;base64,{image_base64}"
+        elif image_base64.startswith('R0lGOD'):
+            return f"data:image/gif;base64,{image_base64}"
+        else:
+            return f"data:image/jpeg;base64,{image_base64}"
+
+    def _detect_mime_type(self, image_base64: str) -> str:
+        """检测图片MIME类型
+
+        Args:
+            image_base64: base64编码的图片数据
+
+        Returns:
+            MIME类型字符串
+        """
+        # 移除data URI前缀（如果存在）
+        clean_base64 = image_base64
+        if ',' in image_base64:
+            clean_base64 = image_base64.split(',')[1]
+
+        if clean_base64.startswith('/9j/'):
+            return "image/jpeg"
+        elif clean_base64.startswith('iVBORw'):
+            return "image/png"
+        elif clean_base64.startswith('UklGR'):
+            return "image/webp"
+        elif clean_base64.startswith('R0lGOD'):
+            return "image/gif"
+        else:
+            return "image/jpeg"  # 默认
+
+    def _get_clean_base64(self, image_base64: str) -> str:
+        """获取干净的base64数据（移除data URI前缀）
+
+        Args:
+            image_base64: 可能包含data URI前缀的base64数据
+
+        Returns:
+            纯base64数据
+        """
+        if ',' in image_base64:
+            return image_base64.split(',')[1]
+        return image_base64
+
+    async def generate_image(
+        self,
+        prompt: str,
+        model_config: Dict[str, Any],
+        size: str = "",
+        max_retries: int = 2,
+        placeholders: Optional[Dict[str, Any]] = None,
+    ) -> Tuple[bool, str]:
+        """生成图片的基础方法，带重试逻辑
+
+        Args:
+            prompt: 提示词
+            model_config: 模型配置
+            size: 图片尺寸（绘图细节由工作流决定，此参数保留兼容）
+            max_retries: 最大重试次数（不包括首次尝试）
+            placeholders: 额外工作流占位符（如解密模型的 latent / latent_path）
+
+        Returns:
+            (成功标志, 结果数据或错误信息)
+        """
+        total_attempts = max_retries + 1  # 首次尝试 + 重试次数
+        for attempt in range(total_attempts):
+            try:
+                if attempt > 0:
+                    logger.info(f"{self.log_prefix} API调用重试第 {attempt} 次")
+                    await asyncio.sleep(1.0 * attempt)  # 渐进式等待
+
+                logger.debug(f"{self.log_prefix} 开始API调用（尝试 {attempt + 1}/{total_attempts}）")
+
+                # 调用具体实现
+                success, result = await asyncio.to_thread(
+                    self._make_request,
+                    prompt=prompt,
+                    model_config=model_config,
+                    size=size,
+                    placeholders=placeholders,
+                )
+
+                if success:
+                    if attempt > 0:
+                        logger.info(f"{self.log_prefix} API调用重试第 {attempt} 次成功")
+                    return True, result
+
+                # 失败处理
+                if result.startswith(QUEUED_MARK):
+                    # 排队中而非真失败：直接返回，不触发重试（否则会重复提交、堆积队列）
+                    logger.warning(f"{self.log_prefix} {result}")
+                    return False, result
+
+                if attempt < max_retries:
+                    logger.warning(f"{self.log_prefix} 第 {attempt + 1} 次API调用失败: {result}，将重试（剩余 {max_retries - attempt} 次）")
+                    continue
+                else:
+                    if max_retries > 0:
+                        logger.error(f"{self.log_prefix} 重试 {max_retries} 次后API调用仍失败: {result}")
+                    else:
+                        logger.error(f"{self.log_prefix} API调用失败: {result}")
+                    return False, result
+
+            except NonRetryableError as e:
+                # 2026-12-20：NonRetryableError 目前唯一抛出点是 comfyui_client 产物获取失败，
+                # 上游已用 WARNING 记过详情（comfyui_client.py:645）。这里是重复上报，
+                # 且属「任务已生成、产物拿不到」的可预期失败，不该污染 ERROR 通道。
+                logger.warning(f"{self.log_prefix} 不可重试（业务拒绝/产物获取失败），跳过剩余重试: {e}")
+                return False, str(e)
+
+            except Exception as e:
+                if attempt < max_retries:
+                    logger.warning(f"{self.log_prefix} 第 {attempt + 1} 次API调用异常: {e}，将重试（剩余 {max_retries - attempt} 次）")
+                    continue
+                else:
+                    logger.error(f"{self.log_prefix} 重试后API调用仍异常: {e!r}", exc_info=True)
+                    return False, f"API调用异常: {str(e)[:100]}"
+
+        return False, "API调用失败"
+
+    def _make_request(
+        self,
+        prompt: str,
+        model_config: Dict[str, Any],
+        size: str = "",
+        placeholders: Optional[Dict[str, Any]] = None,
+    ) -> Tuple[bool, str]:
+        """具体的请求实现，子类必须实现此方法
+
+        Args:
+            prompt: 提示词
+            model_config: 模型配置
+            size: 图片尺寸（绘图细节由工作流决定）
+            placeholders: 额外工作流占位符
+
+        Returns:
+            (成功标志, 结果数据或错误信息)
+        """
+        raise NotImplementedError("子类必须实现 _make_request 方法")
