@@ -1951,6 +1951,19 @@
     color: var(--muted);
     font-size: 12px;
   }
+  /* 2026-12-21：基本信息页（纯我的角色专属）——头像+名字一行左右，人设在下面 */
+  #role-detail-overlay .basic-info-form { display: flex; flex-direction: column; gap: 12px; }
+  #role-detail-overlay .basic-info-row { display: flex; align-items: center; gap: 16px; }
+  #role-detail-overlay .basic-info-avatar-wrap { display: flex; flex-direction: column; align-items: center; gap: 4px; flex: 0 0 auto; }
+  #role-detail-overlay .basic-info-avatar { width: 64px; height: 64px; flex: 0 0 64px; cursor: pointer; padding: 0; }
+  #role-detail-overlay .basic-info-avatar-hint { font-size: 10px; color: var(--muted); }
+  #role-detail-overlay .basic-info-name-wrap { display: flex; flex-direction: column; gap: 4px; flex: 1 1 auto; min-width: 0; }
+  #role-detail-overlay .basic-info-name {
+    width: 100%; box-sizing: border-box; padding: 6px 8px;
+    border: 1px solid var(--border); border-radius: 4px;
+    background: transparent; color: var(--muted); font-size: 13px;
+  }
+  #role-detail-overlay .basic-info-name-hint { font-size: 10px; color: var(--muted); }
   /* 搬进来的旧弹窗卡片在详情内容区里不再套一层框 */
   /* 2026-12-15：锁定态（入群/回复中）不再用遮幕压暗内容 —— 灰字看不清。
      操作入口由 JS 收起：同步页的目标Bot/开始同步已隐藏、时间锁退化为只读状态；
@@ -4213,6 +4226,8 @@
         <!-- 2026-12-21：标签顺序调整为 人物造型 → 同步剧情时间 → 重置插件数据 → 主动私聊 -->
         <!-- 人物造型窗口（五要素），只给 Bot 行；群聊没有这个弹窗入口。 -->
         <button class="viewtab is-active" type="button" data-tab="appearance">人物造型</button>
+        <!-- 2026-12-21：纯我的角色专属「基本信息」标签（头像/名字/人设），Bot 行隐藏 -->
+        <button class="viewtab" type="button" data-tab="basic" hidden>基本信息</button>
         <button class="viewtab" type="button" data-tab="sync">同步剧情时间</button>
         <button class="viewtab" type="button" data-tab="reset">重置插件数据</button>
         <button class="viewtab" type="button" data-tab="proactive">主动私聊</button>
@@ -4247,6 +4262,26 @@
             <textarea id="appearance-clothing" rows="2" placeholder="生图时自动生成" title="双击查看详情"></textarea>
           </label>
           <div class="appearance-status" id="appearance-status"></div>
+        </div>
+      </div>
+      <!-- 2026-12-21：基本信息（纯我的角色专属）——头像点击换头像（从角色行迁移），名字/人设占位备忘 -->
+      <div class="role-detail-pane" id="role-detail-basic-pane" hidden>
+        <div class="basic-info-form">
+          <div class="basic-info-row">
+            <div class="basic-info-avatar-wrap">
+              <button type="button" class="avatar basic-info-avatar" id="role-detail-basic-avatar" title="点击更换头像"></button>
+              <span class="basic-info-avatar-hint">点击更换头像</span>
+            </div>
+            <div class="basic-info-name-wrap">
+              <span class="appearance-label">名字</span>
+              <input type="text" class="basic-info-name" id="role-detail-basic-name" readonly title="名字请在角色行里修改">
+              <span class="basic-info-name-hint">名字请在角色行里修改</span>
+            </div>
+          </div>
+          <label class="appearance-field">
+            <span class="appearance-label">人设（备忘录占位，暂未启用）</span>
+            <textarea id="role-detail-basic-persona" rows="7" placeholder="人设暂未启用，这里先留作备忘；写点什么都可以，目前不会被保存。"></textarea>
+          </label>
         </div>
       </div>
     </div>
@@ -8590,9 +8625,8 @@
       updateSubmitButtons();
     };
 
-    // 2026-12-12 傀儡Bot：头像交互跟「麦麦Bot-角色行」一致 ——
-    //   Bot 本体：单击开详情弹窗（2026-12-12 用户拍板从双击改为单击），不提供换头像。
-    //   自建角色：维持单击上传头像。
+    // 2026-12-21：所有「我的角色」头像单击都开详情弹窗（Bot / 傀儡Bot / 纯我的角色一致）。
+    //   纯我的角色的换头像功能迁到弹窗「基本信息」页的头像上，角色行不再直接上传。
     var isPuppetAvatar = !!member.bot_id;
     var avatar = document.createElement(isPuppetAvatar ? "div" : "button");
     if (!isPuppetAvatar) { avatar.type = "button"; }
@@ -8600,19 +8634,11 @@
     // 头像以解析后的成员池为准（跟麦麦Bot 行同口径），别用 my_roles 里那份过期的
     var fullMember = memberById(member.member_id) || {};
     fillAvatar(avatar, fullMember.avatar || member.avatar, member.display_name.slice(0, 1));
-    if (isPuppetAvatar) {
-      avatar.title = "点击打开详情";
-      avatar.onclick = function (event) {
-        event.stopPropagation();
-        openRoleDetail(member.member_id, member.display_name, member.bot_name || fullMember.bot_name);
-      };
-    } else {
-      avatar.title = "点击上传头像";
-      avatar.onclick = function (event) {
-        event.stopPropagation();   // 别触发「选中这个角色」
-        pickAvatarImage(member.member_id);
-      };
-    }
+    avatar.title = "点击打开详情";
+    avatar.onclick = function (event) {
+      event.stopPropagation();
+      openRoleDetail(member.member_id, member.display_name, member.bot_name || fullMember.bot_name);
+    };
     li.appendChild(avatar);
 
     var text = document.createElement("div");
@@ -15517,14 +15543,17 @@
     var tabs = $("role-detail-tabs");
     var proactiveTab = tabs && tabs.querySelector('.viewtab[data-tab="proactive"]');
     var appearanceTab = tabs && tabs.querySelector('.viewtab[data-tab="appearance"]');
+    var basicTab = tabs && tabs.querySelector('.viewtab[data-tab="basic"]');
     which = which || firstVisibleRoleDetailTab();
-    // 傀儡 Bot 没有这个页 / 非 Bot 行没有人物造型窗口：目标不可见时退回首个可见标签。
+    // 目标不可见时退回首个可见标签（傀儡藏主动私聊 / Bot 藏基本信息 / 各类隐藏）。
     if (which === "proactive" && (!proactiveTab || proactiveTab.hidden)) { which = firstVisibleRoleDetailTab(); }
     if (which === "appearance" && (!appearanceTab || appearanceTab.hidden)) { which = firstVisibleRoleDetailTab(); }
+    if (which === "basic" && (!basicTab || basicTab.hidden)) { which = firstVisibleRoleDetailTab(); }
     $("role-detail-sync-pane").hidden = which !== "sync";
     $("role-detail-reset-pane").hidden = which !== "reset";
     $("role-detail-proactive-pane").hidden = which !== "proactive";
     $("role-detail-appearance-pane").hidden = which !== "appearance";
+    $("role-detail-basic-pane").hidden = which !== "basic";
     Array.prototype.forEach.call($("role-detail-tabs").querySelectorAll(".viewtab"), function (t) {
       t.classList.toggle("is-active", t.getAttribute("data-tab") === which);
     });
@@ -15541,6 +15570,7 @@
       loadProactiveDraft();     // 第三个标签：麦麦找你表单
     }
     else if (which === "appearance") { loadAppearance(); }
+    else if (which === "basic") { loadBasicInfo(); }
     else { openBotEdit(roleDetailMemberId, roleDetailDisplayName); }
   }
 
@@ -15566,19 +15596,27 @@
     //   之前 12-12 的改动把整页删掉了，连带正常 Bot 也一起没了。
     var member = memberById(memberId) || {};
     var isPuppet = !!member.puppet;
-    // 2026-12-20：人物造型窗口只给 Bot 行（造型是 Bot 的私人信息）。
-    // 成员池里 Bot 行带 bot_id；拿不到完整成员时用「有 Bot 本名」兜底，后端再把关。
+    // 2026-12-21：造型是角色属性（Bot / 傀儡Bot / 纯我的角色通用），appearance 页对所有角色显示。
     var isBot = !!(member.bot_id || member.kind === "bot" || botName);
+    // 纯我的角色：没有 bot_id、不是 bot 类型 ⇒ 详情弹窗只有「人物造型 + 基本信息」两页。
+    var isPureRole = !isBot;
     var tabs = $("role-detail-tabs");
     if (tabs) {
       tabs.classList.toggle("is-puppet", isPuppet);
-      var proactiveTab = tabs.querySelector('.viewtab[data-tab="proactive"]');
-      if (proactiveTab) { proactiveTab.hidden = isPuppet; }
-      var appearanceTab = tabs.querySelector('.viewtab[data-tab="appearance"]');
-      if (appearanceTab) { appearanceTab.hidden = !isBot; }
+      var setTab = function (name, hidden) {
+        var t = tabs.querySelector('.viewtab[data-tab="' + name + '"]');
+        if (t) { t.hidden = hidden; }
+      };
+      setTab("appearance", false);              // 所有角色都有造型页
+      setTab("basic", !isPureRole);             // 基本信息只给纯我的角色
+      setTab("sync", isPureRole);               // 以下三页纯我的角色都没有
+      setTab("reset", isPureRole);
+      setTab("proactive", isPuppet || isPureRole);
     }
     if (isPuppet && which === "proactive") { which = firstVisibleRoleDetailTab(); }
-    if (!isBot && which === "appearance") { which = firstVisibleRoleDetailTab(); }
+    if (isPureRole && (which === "sync" || which === "reset" || which === "proactive")) {
+      which = firstVisibleRoleDetailTab();
+    }
     roleDetailMemberId = memberId || "";
     roleDetailDisplayName = displayName || "Bot";
     // 人设名（前端展示名）在上，Bot 本名（宿主侧 bot_name）在下
@@ -15676,6 +15714,25 @@
     }
     // 2026-12-21：档位 value（child/teen/...）直接存，不再补「岁」。
     return payload;
+  }
+
+  // 2026-12-21：基本信息页（纯我的角色专属）——头像点击换头像（从角色行迁移），名字只读、人设占位。
+  function loadBasicInfo() {
+    var memberId = roleDetailMemberId;
+    if (!memberId) { return; }
+    var member = memberById(memberId) || {};
+    var avatarEl = $("role-detail-basic-avatar");
+    if (avatarEl) {
+      fillAvatar(avatarEl, member.avatar || "", String(member.display_name || "").slice(0, 1));
+      avatarEl.onclick = function (event) {
+        event.stopPropagation();
+        pickAvatarImage(memberId);
+      };
+    }
+    var nameEl = $("role-detail-basic-name");
+    if (nameEl) { nameEl.value = String(member.display_name || ""); }
+    var personaEl = $("role-detail-basic-persona");
+    if (personaEl) { personaEl.value = ""; }  // 人设占位：暂不读写，纯备忘
   }
 
   function loadAppearance() {

@@ -593,6 +593,7 @@ def _build_optimizer_messages(
     character_clothing: str = "",
     identity_gender: str = "",
     identity_age: str = "",
+    scene_characters: List[Dict[str, str]] | None = None,
 ) -> List[Dict[str, str]]:
     # utils 和 prompts 仍保留旧 re-export，在调用时加载模板以避免循环导入。
     from ..prompts.prompt_templates import load_prompt_template
@@ -617,6 +618,14 @@ def _build_optimizer_messages(
     )
     if locked:
         payload["locked_fields"] = locked
+    # 2026-12-21 方案三：多人场景——把已配置造型的角色清单交给 LLM（含性别），
+    # 让它在画面里出现多个人时按角色性别/造型写，避免「男女对话画成两个女人」。
+    if scene_characters:
+        payload["scene_characters"] = [
+            {field: str(item.get(field) or "").strip() for field in ("name", "gender", "age", "body", "hair", "clothing")}
+            for item in scene_characters
+            if isinstance(item, dict) and str(item.get("name") or "").strip()
+        ]
     return [
         {"role": "system", "content": load_prompt_template(template_name, prompt_language, prompt_style)},
         {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
@@ -646,6 +655,7 @@ async def optimize_prompt(
     character_clothing: str = "",
     identity_gender: str = "",
     identity_age: str = "",
+    scene_characters: List[Dict[str, str]] | None = None,
 ) -> Tuple[bool, str]:
     """返回 (成功, 提示词或错误)，新增后端/编辑参数不改变旧位置参数。"""
     if not user_description or not user_description.strip():
@@ -664,8 +674,9 @@ async def optimize_prompt(
             prompt_style=prompt_style,
             workflow_guidance=workflow_guidance, character_age=character_age,
             character_gender=character_gender, character_body=character_body,
-            character_hair=character_hair, character_clothing=character_clothing,
+            character_hair=character_hair,             character_clothing=character_clothing,
             identity_gender=identity_gender, identity_age=identity_age,
+            scene_characters=scene_characters,
         )
         result = await ctx.llm.generate(
             prompt=messages, model=llm_task, temperature=0.3, max_tokens=2048,

@@ -3615,14 +3615,18 @@ class ChatroomService:
         return str(member.get("bot_id") or "").strip()
 
     async def shell_bot_appearance_get(self, member_id: str = "") -> Dict[str, Any]:
-        """读这只 Bot 的「人物造型窗口」（五个字段，从没写过就全空）。"""
-        bid = self._appearance_bot_id(member_id)
-        if not bid:
-            return {"ok": False, "error": "这一行不是 Bot，没有人物造型窗口"}
+        """读某角色的「人物造型窗口」（2026-12-21：Bot / 傀儡Bot / 纯我的角色通用）。
+
+        从没写过 ⇒ 五个字段全空。统一走 character_appearance（member_id 主键），
+        旧 bot_appearance 表的数据已在 ledger.open() 迁移进新表。
+        """
+        mid = str(member_id or "").strip()
+        if not mid:
+            return {"ok": False, "error": "member_id 不能为空"}
         ledger = self._ledger()
         if ledger is None:
             return {"ok": False, "error": "共享账本没开，读不到人物造型窗口"}
-        window = await self._alread(ledger.get_bot_appearance, bid)
+        window = await self._alread(ledger.get_character_appearance, mid)
         if not isinstance(window, dict):
             return {"ok": False, "error": "读取人物造型窗口失败"}
         # 2026-12-21：把「提示词最终语言」一并返回，供造型窗口按语言显示性别/年龄选项。
@@ -3634,7 +3638,7 @@ class ChatroomService:
                 prompt_language = lang
         except Exception:
             pass
-        return {"ok": True, "bot_id": bid, "appearance": window, "prompt_language": prompt_language}
+        return {"ok": True, "member_id": mid, "appearance": window, "prompt_language": prompt_language}
 
     async def shell_bot_appearance_random(self, field: str = "") -> Dict[str, Any]:
         """人物造型窗口「随机」按钮：从对应字段的随机区取一个现成短语（不落盘，前端填框后自行保存）。"""
@@ -3664,10 +3668,13 @@ class ChatroomService:
     async def shell_bot_appearance_save(
         self, member_id: str = "", appearance_json: str = ""
     ) -> Dict[str, Any]:
-        """保存这只 Bot 的造型窗口：只写传进来的字段，空串 = 清空（交回系统）。"""
-        bid = self._appearance_bot_id(member_id)
-        if not bid:
-            return {"ok": False, "error": "这一行不是 Bot，没有人物造型窗口"}
+        """保存某角色的造型窗口（2026-12-21：通用）：只写传进来的字段，空串 = 清空。
+
+        手工保存 source='manual'，与聊天自动更新（source='chat'）区分。
+        """
+        mid = str(member_id or "").strip()
+        if not mid:
+            return {"ok": False, "error": "member_id 不能为空"}
         ledger = self._ledger()
         if ledger is None:
             return {"ok": False, "error": "共享账本没开，写不了人物造型窗口"}
@@ -3690,11 +3697,11 @@ class ChatroomService:
         if not patch:
             return {"ok": False, "error": "没有可写入的造型字段"}
         try:
-            window = await self._alwrite(ledger.set_bot_appearance, bid, patch)
+            window = await self._alwrite(ledger.set_character_appearance, mid, patch, "manual")
         except Exception as exc:  # noqa: BLE001
-            _log.warning("[聊天室][人物造型] 写入失败（bot=%s）：%r", bid[:12], exc)
+            _log.warning("[聊天室][人物造型] 写入失败（member=%s）：%r", mid[:12], exc)
             return {"ok": False, "error": f"写入人物造型窗口失败：{exc}"}
-        return {"ok": True, "bot_id": bid, "appearance": window}
+        return {"ok": True, "member_id": mid, "appearance": window}
 
     async def shell_bot_image_prompt_save(
         self, bot_id: str = "", prompt_language: str = "", prompt_style: str = ""
@@ -3743,6 +3750,88 @@ class ChatroomService:
             _log.warning("[聊天室][Bot生图] 保存语言/风格失败：%r", exc)
             return {"ok": False, "error": f"保存失败：{exc}"}
         return {"ok": True, "bot_id": bid, "prompt_language": lang, "prompt_style": style}
+
+    # ── 消息层造型更新（2026-12-21）：与生图解耦，任何聊天都可能改造型 ──────
+
+    def note_chat_appearance(self, member_id: str, text: str, speaker_name: str = "") -> None:
+        """台词落账本后调用：正则预筛命中才起异步任务判断造型变化。
+
+        ⚠️ 同步秒回（只做词表预筛），LLM 判断丢后台 ⇒ 不阻塞聊天、不阻塞提交。
+        ⚠️ 与生图概率 / apply_appearance 完全无关：生图设 0 也照常更新。
+        """
+        mid = str(member_id or "").strip()
+        if not mid or not text:
+            return
+        try:
+            from .imagegen.utils.appearance_chat import prefilter
+            if not prefilter(str(text)):
+                return
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[造型更新] 预筛失败（跳过）：%r", exc)
+            return
+        try:
+            task = asyncio.create_task(
+                self._async_chat_appearance(mid, str(text), str(speaker_name or ""))
+            )
+            bucket = getattr(self, "_appearance_chat_tasks", None)
+            if not isinstance(bucket, set):
+                bucket = set()
+                self._appearance_chat_tasks = bucket
+            bucket.add(task)
+            task.add_done_callback(bucket.discard)
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[造型更新] 起异步任务失败：%r", exc)
+
+    def note_bot_reply_appearance(self, text: str) -> None:
+        """Bot 回复落定后调用：找到本 Bot 对应的 member_id，走同一条造型更新通道。"""
+        plugin = getattr(self, "_plugin", None)
+        bot_id = str(getattr(plugin, "_chatroom_bot_id", "") or "")
+        if not bot_id or not text:
+            return
+        # 本 Bot 在成员表里可能有多个 member（本体 / 傀儡副本），造型按 member_id 存。
+        # Bot 自己说的话 ⇒ 更新本体成员（kind=bot、puppet=0）；找不到就跳过。
+        mid = ""
+        for member_id, member in (self._member_map() or {}).items():
+            if str(member.get("bot_id") or "") != bot_id:
+                continue
+            if str(member.get("kind") or "") == "bot" and not member.get("puppet"):
+                mid = str(member_id)
+                break
+        if not mid:
+            return
+        self.note_chat_appearance(mid, text, str((self._member_map() or {}).get(mid, {}).get("display_name") or ""))
+
+    async def _async_chat_appearance(self, member_id: str, text: str, speaker_name: str) -> None:
+        """后台：读当前造型 → LLM 判断 → 明确变化才写回 character_appearance。"""
+        plugin = getattr(self, "_plugin", None)
+        ledger = self._ledger()
+        if plugin is None or ledger is None:
+            return
+        ctx = getattr(plugin, "ctx", None)
+        if ctx is None:
+            return
+        try:
+            from .imagegen.utils.appearance_chat import decide_change
+            window = await self._alread(ledger.get_character_appearance, member_id)
+            basic = getattr(getattr(plugin, "config", None), "basic", None)
+            llm_task = str(getattr(basic, "llm_task_name", "") or "utils")
+            try:
+                timeout = float(getattr(basic, "llm_timeout_seconds", 20) or 20)
+            except (TypeError, ValueError):
+                timeout = 20.0
+            decision = await decide_change(
+                ctx, text=text, speaker_name=speaker_name, window=window,
+                llm_task=llm_task, timeout_seconds=timeout,
+            )
+            if not decision or not decision.get("changed"):
+                return
+            fields = decision.get("fields") or {}
+            if not fields:
+                return
+            await self._alread(ledger.set_character_appearance, member_id, fields, "chat")
+            _log.info("[造型更新] 角色=%s 造型已更新：%s", member_id[-6:], fields)
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[造型更新] 后台处理失败：%r", exc)
 
     async def shell_general_config_get(self) -> Dict[str, Any]:
         """读取「使用页 → 通用」四个模块与语音标签页的当前值（宿主插件配置原始段）。"""
@@ -8520,6 +8609,17 @@ class ChatroomService:
             return {"ok": False, "error": resolved}
         if not resolved:
             return {"ok": False, "error": "这一幕还没有台词"}
+        # 2026-12-21：消息层造型更新（与生图解耦）——用户代写的每行台词都可能改造型。
+        #   只做同步预筛 + 起后台任务，不阻塞本幕投递。
+        for line in resolved:
+            try:
+                self.note_chat_appearance(
+                    str(line.get("member_id") or ""),
+                    str(line.get("text") or ""),
+                    str(line.get("display_name") or ""),
+                )
+            except Exception:
+                pass
         # ⚠️ **实时名单**（退群后零投递）：别的进程把她移出房间后，本进程内存
         #    名单还是旧的 ⇒ 照旧投递 ⇒ 她的群聊记忆继续增长。
         bots = await self._room_bot_members_live(room)
@@ -10124,6 +10224,16 @@ class ChatroomService:
             return {"ok": False, "error": "还没有台词"}
         if not resolved and image_pairs:
             return {"ok": False, "error": "纯图消息也要先选一个发言角色"}
+        # 2026-12-21：私聊消息层造型更新（含用户代写的傀儡Bot台词），与生图解耦。
+        for line in resolved:
+            try:
+                self.note_chat_appearance(
+                    str(line.get("member_id") or ""),
+                    str(line.get("text") or ""),
+                    str(line.get("display_name") or ""),
+                )
+            except Exception:
+                pass
 
         speaker = resolved[0]
         speaker_account = str(speaker.get("account") or "")

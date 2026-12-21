@@ -32,6 +32,9 @@ backups/
 # 单文件备份快照（如 xxx.pre-bodyfix-20261221 / xxx.pre-agecheck-20261221）
 *.pre-*
 
+# 词表手工变体/备份（如 persona_keywords - 无湿.toml）
+persona_keywords - *.toml
+
 # 本机运维脚本：无运行引用，不随插件分发
 tools/
 

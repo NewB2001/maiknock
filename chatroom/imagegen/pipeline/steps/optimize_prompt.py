@@ -70,6 +70,16 @@ class OptimizePrompt(BaseStep):
                 character_body = str(appearance.get("body") or "")
                 character_hair = str(appearance.get("hair") or "")
                 character_clothing = str(appearance.get("clothing") or "")
+        # 2026-12-21 方案三：多人场景——读出所有已配置造型的角色（含纯我的角色），
+        # 让 LLM 知道每个出场角色的性别/造型，避免「男女对话画成两个女人」。
+        scene_characters: List[Dict[str, str]] = []
+        resolve_scene = getattr(ctx.plugin, "resolve_scene_appearances", None)
+        if req.apply_appearance and callable(resolve_scene):
+            try:
+                scene_characters = await resolve_scene() or []
+            except Exception:
+                logger.exception("读取多人造型失败，本次只按单角色处理")
+                scene_characters = []
         # 控制台绘图性别/年龄（2026-12-21）：走独立参数通道，不混进 character_*（那是聊天室造型窗口的）。
         # 聊天室链路这两个值恒空 ⇒ 不受影响；有值时由映射表合成后锁住 LLM。
         if character_age or character_gender or character_body or character_hair or character_clothing:
@@ -105,6 +115,7 @@ class OptimizePrompt(BaseStep):
             character_clothing=character_clothing,
             identity_gender=req.prompt_gender,
             identity_age=req.prompt_age,
+            scene_characters=scene_characters,
         )
         if ok and optimized:
             logger.info(f"{req.log_prefix} 提示词优化完成: {optimized[:80]}...")

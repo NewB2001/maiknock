@@ -627,6 +627,22 @@ SCHEMA: Tuple[str, ...] = (
         updated_at  TEXT NOT NULL DEFAULT ''
     )
     """,
+    # ── 角色属性·人物造型（2026-12-21）：**按 member_id**，Bot / 傀儡Bot / 纯我的角色统一 ──
+    # 背景：bot_appearance 只认 bot_id，纯我的角色（kind=user_role）没有 bot_id ⇒ 被结构性排除。
+    # 本表是所有角色的造型地基：以后加性格/关系/好感度等「角色属性」也挂 member_id。
+    # 旧 bot_appearance 保留只读兼容；启动时把 bot 造型迁进来（经 member 表 bot_id→member_id）。
+    """
+    CREATE TABLE IF NOT EXISTS character_appearance (
+        member_id   TEXT PRIMARY KEY,
+        gender      TEXT NOT NULL DEFAULT '',
+        age         TEXT NOT NULL DEFAULT '',
+        body        TEXT NOT NULL DEFAULT '',
+        hair        TEXT NOT NULL DEFAULT '',
+        clothing    TEXT NOT NULL DEFAULT '',
+        source      TEXT NOT NULL DEFAULT '',        -- manual=用户手填 / chat=聊天自动更新 / legacy=迁移
+        updated_at  TEXT NOT NULL DEFAULT ''
+    )
+    """,
 )
 
 #: 需要在**已存在的表**上补的列（`CREATE TABLE IF NOT EXISTS` 不会加列）。
@@ -945,6 +961,23 @@ class ChatroomLedger:
         conn.execute(
             "UPDATE member SET puppet_pin=1 WHERE puppet=1 AND puppet_pin=0"
         )
+        # 2026-12-21：bot_appearance → character_appearance 迁移（幂等）。
+        # 只迁「目标还不存在」的 Bot 成员；已存在的行（用户后来手填过）绝不覆盖。
+        # 映射：member.kind='bot' 且 member.bot_id = bot_appearance.bot_id。
+        # 一个 bot_id 可能对应多个 member（本体 + 傀儡副本）⇒ 各自拿到同一份初始造型。
+        try:
+            conn.execute(
+                "INSERT OR IGNORE INTO character_appearance"
+                " (member_id, gender, age, body, hair, clothing, source, updated_at)"
+                " SELECT m.member_id, b.gender, b.age, b.body, b.hair, b.clothing,"
+                " 'legacy', b.updated_at"
+                " FROM bot_appearance b JOIN member m ON m.bot_id = b.bot_id"
+                " WHERE m.kind = 'bot'"
+            )
+        except Exception as exc:  # noqa: BLE001
+            # 迁移失败不能挡住启动：旧表仍在，功能降级为「读不到旧造型」而非崩溃。
+            import logging as _lg
+            _lg.getLogger("plugin.maiknock.webui_companion").warning("角色造型迁移失败：%r", exc)
         conn.execute("CREATE INDEX IF NOT EXISTS idx_error_report_last_seen ON error_report(last_seen)")
         # 只读（mock 演示）：跳过所有**直连写**的启动维护 —— 它们不经过 write()，
         # 不受 write() 的回滚保护。DDL / 补列是幂等的结构操作，保留。
@@ -1360,7 +1393,84 @@ class ChatroomLedger:
             ).fetchone()
         return dict(row) if row else None
 
-    # ── 人物造型窗口（2026-12-20）：五要素按 Bot 一套 ──────────────────
+    # ── 角色造型（2026-12-21）：按 member_id，Bot / 傀儡Bot / 纯我的角色统一 ──
+
+    def get_character_appearance(self, member_id: str) -> Dict[str, str]:
+        """读某角色的造型；从没写过 ⇒ 五字段全空。返回值永远五键齐全。"""
+        mid = str(member_id or "").strip()
+        out: Dict[str, str] = {field: "" for field in APPEARANCE_FIELDS}
+        if not mid:
+            return out
+        with self.read() as conn:
+            row = conn.execute(
+                "SELECT * FROM character_appearance WHERE member_id = ?", (mid,)
+            ).fetchone()
+        if row is not None:
+            for field in APPEARANCE_FIELDS:
+                out[field] = str(row[field] or "").strip()
+        return out
+
+    def set_character_appearance(
+        self, member_id: str, fields: Dict[str, Any], source: str = "manual"
+    ) -> Dict[str, str]:
+        """部分写入角色造型：只动 ``fields`` 里出现过的键（区分「没传」与「传空串」）。
+
+        ``source`` 仅作来源标记（manual / chat / legacy），供前端与冲突仲裁参考。
+        """
+        mid = str(member_id or "").strip()
+        if not mid:
+            raise ValueError("member_id 不能为空")
+        patch = {
+            field: str((fields or {}).get(field) or "").strip()
+            for field in APPEARANCE_FIELDS
+            if field in (fields or {})
+        }
+        src = str(source or "manual").strip() or "manual"
+        with self.write() as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO character_appearance(member_id, source, updated_at)"
+                " VALUES(?, ?, ?)",
+                (mid, src, _now()),
+            )
+            for field, value in patch.items():
+                conn.execute(
+                    f"UPDATE character_appearance SET {field} = ?, source = ?, updated_at = ? WHERE member_id = ?",
+                    (value, src, _now(), mid),
+                )
+        return self.get_character_appearance(mid)
+
+    def list_character_appearance(self, member_ids: List[str]) -> Dict[str, Dict[str, str]]:
+        """批量读多个角色的造型（多人注入用）。key 恒为 member_id。"""
+        ids = list(dict.fromkeys(str(x).strip() for x in (member_ids or []) if str(x).strip()))
+        if not ids:
+            return {}
+        marks = ",".join("?" for _ in ids)
+        out: Dict[str, Dict[str, str]] = {
+            mid: {field: "" for field in APPEARANCE_FIELDS} for mid in ids
+        }
+        with self.read() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM character_appearance WHERE member_id IN ({marks})", ids
+            ).fetchall()
+        for row in rows:
+            mid = str(row["member_id"])
+            if mid in out:
+                for field in APPEARANCE_FIELDS:
+                    out[mid][field] = str(row[field] or "").strip()
+        return out
+
+    def list_all_character_appearance(self) -> Dict[str, Dict[str, str]]:
+        """读全部角色造型（多人注入用）；只返回至少一个字段有值的行。"""
+        out: Dict[str, Dict[str, str]] = {}
+        with self.read() as conn:
+            rows = conn.execute("SELECT * FROM character_appearance").fetchall()
+        for row in rows:
+            fields = {field: str(row[field] or "").strip() for field in APPEARANCE_FIELDS}
+            if any(fields.values()):
+                out[str(row["member_id"])] = fields
+        return out
+
+    # ── 人物造型窗口（2026-12-20）：五要素按 Bot 一套（旧表，只读兼容） ────
 
     def get_bot_appearance(self, bot_id: str) -> Dict[str, str]:
         """读该 Bot 的「人物造型窗口」；从没写过 ⇒ 五个字段全空。

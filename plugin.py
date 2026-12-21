@@ -7966,6 +7966,30 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             logger.warning("[MaiKnock][媒体开关] 起生图任务失败：%r", exc)
         return {"action": "continue"}
 
+    @HookHandler(
+        "maisaka.replyer.after_response",
+        name="maiknock_chat_appearance_update",  # 唯一名：不与 style_guard / media_image 冲突
+        mode=HookMode.BLOCKING,
+        order=HookOrder.NORMAL,
+    )
+    async def _hook_chat_appearance_update(self, **kwargs: Any) -> Dict[str, Any]:
+        """Bot 回复落定后：台词若明确提到造型变化，自动更新本 Bot 的人物造型。
+
+        2026-12-21：与生图彻底解耦——生图概率设 0、不配置模型也照常更新。
+        只做同步预筛 + 起后台任务，不阻塞回复；失败一律放行。
+        """
+        try:
+            response = str(kwargs.get("response") or "")
+            if not response.strip():
+                return {"action": "continue"}
+            svc = self._svc()
+            note = getattr(svc, "note_bot_reply_appearance", None)
+            if callable(note):
+                note(response)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("[MaiKnock][造型更新] after_response hook 跳过：%r", exc)
+        return {"action": "continue"}
+
     async def _chatroom_push_media_notice(
         self, raw: str, *, session_id: str = "", scope: str = ""
     ) -> None:
@@ -8269,13 +8293,20 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 session_id[:12], bot_id[-6:],
             )
             return
+        # ★ 2026-12-21：按 Bot 分流生图语言/风格（自动补图链路）。
+        #   与「替我想配图」链路一致：读本 Bot 专属配置，不再落到 host 的固定 en/sfw 缺省。
+        prompt_language, prompt_style = "en", "sfw"
+        try:
+            prompt_language, prompt_style = await self._resolve_bot_image_prompt(bot_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MaiKnock][媒体开关] 读取 Bot 生图语言/风格失败，按缺省 en/sfw：%r", exc)
 
         async def _call_image_cap():
             try:
                 svc = self._svc()
                 res = await svc._imagegen().generate_image(
                     prompt, model_id=model_id, prompt_context="roleplay", optimize_prompt=True,
-                    prompt_language="", include_image=False,
+                    prompt_language=prompt_language, prompt_style=prompt_style, include_image=False,
                     # 2026-12-20：聊天里的补图 ⇒ 可能是在画 Bot 自己，走人物造型窗口判断。
                     apply_appearance=True,
                 )

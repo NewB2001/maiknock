@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional
 
 import tomlkit
 
@@ -221,6 +221,31 @@ class ImageGenHost:
             values.get("hair") or "无", values.get("clothing") or "无",
         )
         return values
+
+    async def resolve_scene_appearances(self) -> List[Dict[str, str]]:
+        """读所有已配置造型的角色（Bot / 傀儡Bot / 纯我的角色），供多人场景注入。
+
+        2026-12-21 方案三：造型是角色属性，不再只属于画自己。
+        返回 [{name, gender, age, body, hair, clothing}, ...]，只含至少一个字段有值的角色；
+        读不到 / 账本没开 ⇒ 空列表（调用方按没有额外角色信息处理，不报错）。
+        """
+        ledger = getattr(self._plugin, "_chatroom_ledger", None)
+        if ledger is None or not hasattr(ledger, "run"):
+            return []
+        try:
+            all_apps = await ledger.run(ledger.list_all_character_appearance)
+            member_map = await self._plugin._chatroom_member_map()
+        except Exception:
+            logger.exception("读取多人造型失败，本次不注入额外角色")
+            return []
+        out: List[Dict[str, str]] = []
+        for member_id, fields in (all_apps or {}).items():
+            member = (member_map or {}).get(member_id) or {}
+            name = str(member.get("display_name") or "").strip() or str(member_id)
+            item = {"name": name, "member_id": str(member_id)}
+            item.update({field: str(fields.get(field) or "").strip() for field in APPEARANCE_FIELDS})
+            out.append(item)
+        return out
 
     # ── 生图主入口（逻辑同画图插件 api_generate_image） ─────────────
 

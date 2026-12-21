@@ -1,0 +1,150 @@
+"""消息层造型更新（2026-12-21）：与生图彻底解耦。
+
+聊天台词/回复里提到造型变化时，自动更新对应角色的「人物造型」（character_appearance）。
+不依赖生图概率、不依赖 apply_appearance、不依赖是否真的出图——生图设为 0 也照常更新。
+
+两段式（方案二）：
+  1. 正则预筛：台词命中 appearance_change_keywords.toml 任一触发词才继续，零 token 成本；
+  2. LLM 判断：明确改变才写回，含糊不更新（沿用「窗口有值就固定，剧情明确变化才更新」）。
+
+写回只动 LLM 明确给出的字段；source='chat' 标记来源，供冲突仲裁参考。
+"""
+from __future__ import annotations
+
+import json
+import logging
+import re
+import threading
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional
+
+from .appearance import FIELDS
+
+if TYPE_CHECKING:
+    from maibot_sdk.context import PluginContext
+
+logger = logging.getLogger("plugin.mais_art_journal.appearance_chat")
+
+# ── 预筛词表（按 mtime 热读，改完即生效）──────────────────────────────
+_KEYWORDS_PATH = (
+    Path(__file__).resolve().parents[1]
+    / "prompts" / "templates" / "appearance_change_keywords.toml"
+)
+_kw_cache: tuple[float, List[str]] = (0.0, [])
+_kw_lock = threading.Lock()
+
+
+def _load_triggers() -> List[str]:
+    """读触发词表，拉平成一个词列表（长词在前，避免短词抢匹配）。"""
+    try:
+        import tomllib
+        mtime = _KEYWORDS_PATH.stat().st_mtime
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("造型触发词表读不到：%r", exc)
+        return []
+    global _kw_cache
+    with _kw_lock:
+        if _kw_cache[0] == mtime:
+            return _kw_cache[1]
+        try:
+            with _KEYWORDS_PATH.open("rb") as fh:
+                data = tomllib.load(fh)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("造型触发词表解析失败：%r", exc)
+            return _kw_cache[1]
+        words: List[str] = []
+        for group in data.values():
+            if isinstance(group, list):
+                words.extend(str(w).strip() for w in group if str(w).strip())
+        words = sorted(set(words), key=len, reverse=True)
+        _kw_cache = (mtime, words)
+        return words
+
+
+def prefilter(text: str) -> bool:
+    """台词是否命中造型变化触发词（命中不代表一定变，只是值得问一次 LLM）。"""
+    if not text or not str(text).strip():
+        return False
+    for word in _load_triggers():
+        if word in text:
+            return True
+    return False
+
+
+# ── LLM 判断 ─────────────────────────────────────────────────────────
+
+_SYSTEM_PROMPT = """你是「角色造型变化」的判定员。输入一位角色刚说的话（台词）和她当前的造型。
+判断：这段话是否**明确**说明这位角色的造型发生了变化（换发型/染发/剪短/换衣服/脱下/穿上/身材明显变化等）。
+
+只输出一个 JSON 对象，不要解释、标题、Markdown 或代码块。
+- 没有明确变化（只是提到衣服/头发、或描述别人、或泛泛而谈）⇒ {"changed": false}
+- 明确变化 ⇒ {"changed": true, ...只给出变化了的字段的新值...}
+  字段只允许：gender / age / body / hair / clothing；值用简短中文短语，不要解释、不要加引号。
+  没变的字段**不要出现**在输出里。
+
+严格口径：
+1. 「她换了发型」这种描述**别人**的不算自己变化 ⇒ changed=false。
+2. 只有说话人自己明确说「我剪短了/我把外套脱了/我染成金色」这类才算。
+3. 同一段话里既有自己又有别人时，只判断说话人自己。
+4. 拿不准一律 changed=false。"""
+
+_JSON_BLOCK_RE = re.compile(r"\{.*\}", re.DOTALL)
+
+
+def _parse_decision(response: str) -> Optional[Dict[str, Any]]:
+    text = str(response or "").strip()
+    if not text:
+        return None
+    text = re.sub(r"^```[a-zA-Z_-]*\s*|\s*```$", "", text).strip()
+    match = _JSON_BLOCK_RE.search(text)
+    if not match:
+        return None
+    try:
+        raw = json.loads(match.group(0))
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(raw, dict) or not isinstance(raw.get("changed"), bool):
+        return None
+    if not raw["changed"]:
+        return {"changed": False, "fields": {}}
+    fields = {
+        field: str(raw.get(field) or "").strip()
+        for field in FIELDS
+        if str(raw.get(field) or "").strip()
+    }
+    return {"changed": True, "fields": fields}
+
+
+async def decide_change(
+    ctx: "PluginContext",
+    *,
+    text: str,
+    speaker_name: str,
+    window: Mapping[str, str],
+    llm_task: str = "utils",
+    timeout_seconds: float = 20,
+) -> Optional[Dict[str, Any]]:
+    """问一次 LLM：这段台词是否明确改变了说话人的造型。失败返回 None。"""
+    payload = {
+        "speaker": str(speaker_name or "").strip(),
+        "line": str(text or "").strip(),
+        "current_appearance": {
+            field: str((window or {}).get(field) or "") for field in FIELDS
+        },
+    }
+    messages = [
+        {"role": "system", "content": _SYSTEM_PROMPT},
+        {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
+    ]
+    try:
+        result = await ctx.llm.generate(
+            prompt=messages, model=llm_task, temperature=0.2, max_tokens=400,
+            timeout_ms=int(float(timeout_seconds) * 1000),
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("造型变化判断 LLM 调用失败：%r", exc)
+        return None
+    if not isinstance(result, dict) or result.get("success") is False:
+        return None
+    response = result.get("response", result.get("content", ""))
+    return _parse_decision(response)
