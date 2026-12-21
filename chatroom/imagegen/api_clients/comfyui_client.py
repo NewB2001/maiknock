@@ -151,9 +151,9 @@ class ComfyUIClient(BaseApiClient):
             # 显式传空 ProxyHandler：不走代理时真正直连，不继承系统/环境变量代理。
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         try:
-            wait_seconds = int(wait_seconds or 180)
+            wait_seconds = int(wait_seconds or 120)
         except (TypeError, ValueError):
-            wait_seconds = 180
+            wait_seconds = 120
         return opener, max(1, wait_seconds)
 
     def _get_client_id(self) -> str:
@@ -240,7 +240,7 @@ class ComfyUIClient(BaseApiClient):
         workflow_name = model_config.get("model", "")
 
         # 构建 opener（局部使用，不污染全局）；代理与等待上限都取本模型配置
-        opener, default_timeout = self._build_opener(model_config.get("wait_seconds", 180), model_config)
+        opener, default_timeout = self._build_opener(model_config.get("wait_seconds", 120), model_config)
 
         # ---- 1. 定位工作流文件 ----
         if not workflow_name:

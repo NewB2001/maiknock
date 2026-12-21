@@ -4,7 +4,7 @@
 [plugin]
 enabled = true                 # 总开关（由宿主读取：关掉后整个插件不加载）
 config_version = "0.5.0"       # 与 plugin.py 的 VERSION 保持一致，不要手改
-private_reply_timeout_seconds = 180  # 私聊整轮等待上限（秒，3 分钟）；期间失败会重试，到点终止在途并给友好提示
+bot_reply_timeout_seconds = 180  # 单个 Bot 回复等待上限（秒，3 分钟）；私聊群聊共用：私聊到点终止在途，群聊任一 Bot 超时即整幕收口、提示剧情残缺，等手动「回到此处」
 
 [reply_format]
 enabled = true        # 小说体格式：【】内心 →（动作/环境）→ 说话，对所有聊天生效

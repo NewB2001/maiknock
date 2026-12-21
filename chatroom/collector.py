@@ -409,6 +409,7 @@ class ReplyCollector:
         log: Optional[logging.Logger] = None,
         instance_root: Optional[Path] = None,
         offset_provider: Optional[Any] = None,
+        bot_reply_timeout_seconds: float = 180.0,
     ) -> None:
         self._ctx = ctx
         self._ledger = ledger
@@ -421,6 +422,8 @@ class ReplyCollector:
         self._sessions = dict(sessions or {})
         self._hours = float(hours)
         self._limit = int(limit)
+        # 2026-12-21：单个 Bot 回复等待上限（私聊群聊共用，来自 [plugin].bot_reply_timeout_seconds）
+        self._bot_reply_timeout_seconds = float(bot_reply_timeout_seconds)
         self._log = log or _log
         self._seen: set = set()
         self._collected = 0
@@ -468,6 +471,13 @@ class ReplyCollector:
     def set_sessions(self, sessions: Dict[str, str]) -> None:
         """更新要采的群流（房间会增删 ⇒ 要能变）。"""
         self._sessions = dict(sessions or {})
+
+    def set_bot_reply_timeout_seconds(self, seconds: float) -> None:
+        """更新单个 Bot 回复等待上限（配置页改了值 ⇒ 下一轮 poll 生效）。"""
+        try:
+            self._bot_reply_timeout_seconds = max(1.0, float(seconds))
+        except (TypeError, ValueError):
+            self._bot_reply_timeout_seconds = 180.0
 
     def take_reply_sessions(self) -> set:
         """★ 2026-12-09：取走「自上次调用以来，她自己开口了」的 session_id 集合。
@@ -1681,15 +1691,29 @@ class ReplyCollector:
                             self._log.warning(
                                 "[聊天室] 气泡合一出错（保留原气泡）：%r", exc
                             )
-        # ⚠️ 2026-12-07：**不再有「等太久了就放弃」的保险丝**（用户拍板）。
-        #   以前这里每轮把「递出去 150 秒还没回话」的投递标成 timeout，
-        #   而波次门控把 timeout 当「这一波说完了」⇒ **下一个 Bot 抢着开口**。
-        #   ⇒ 插件不替用户做主：等待权在用户手里（页面有「停止本轮」随时叫停）。
-        #   ⇒ 现在已递出、还没回话的单一直停在 delivered：
-        #     波次门控继续挡着（不抢话）、阀门保持开（她还能开口）、
-        #     回读持续盯着（迟到的回复随时入账）。
-        #   ⇒ 真要结束这一轮：用户按「停止本轮」⇒ 账本把在途单标成取消
-        #     （见 service.shell_stop_turn / ledger.cancel_deliveries）。
+        # ★ 2026-12-21：恢复「单个 Bot 回复等待上限」保险丝（用户拍板）。
+        #   口径：单个 Bot 各自计时；群聊中任一 Bot 递出后到点还没回 ⇒
+        #   ledger.timeout_stale_room_deliveries 把**这一幕整幕收口**（不留僵尸在途单），
+        #   前端按「expected 有人没回」判剧情残缺、锁定窗口、给友好提示，
+        #   由用户手动点「回到此处」重试 —— **插件不自动截断剧情**。
+        #   与 2026-12-07 被删的旧保险丝区别：
+        #     - 旧版只标本 Bot 自己的单、波次门控把它当「说完」⇒ 下一个 Bot 抢话；
+        #     - 新版整幕收口 + 前端残缺锁定，绝不抢话。
+        #   迟到回复仍按 recent_collect_targets 宽限期补采（不制造孤儿）。
+        try:
+            stale_room = await self._ledger.run(
+                self._ledger.timeout_stale_room_deliveries,
+                self._bot_id,
+                self._bot_reply_timeout_seconds,
+            )
+            if stale_room:
+                self._log.info(
+                    "[聊天室][群聊超时] 幕 %s 整幕收口 %d 张单（Bot %s 超时）",
+                    ",".join(sorted({str(r.get("segment_id"))[:8] for r in stale_room}))[:60],
+                    len(stale_room), self._bot_id[:12],
+                )
+        except Exception as exc:  # noqa: BLE001 - 保险丝失败不能拖垮回读循环
+            self._log.warning("[聊天室][群聊超时] 保险丝执行失败：%r", exc)
         # ★ 收口检查已挪到 poll 最前面（见上）—— 放在这里会被「没有待收投递
         #   就提前 return」的门槛跳过，静默者就永远收不到看全单。
         # ⚠️ **孤儿投递收尾**：被删房间的遮蔽旁白递出并终态后，把行清掉

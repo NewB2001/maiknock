@@ -463,11 +463,11 @@
               "max_length": 128
             },
             "image_on": {
-              "type": "boolean",
+              "type": "integer",
               "required": true
             },
             "voice_on": {
-              "type": "boolean",
+              "type": "integer",
               "required": true
             }
           }
@@ -1411,6 +1411,10 @@
               "type": "string",
               "required": true,
               "max_length": 8
+            },
+            "multi_scene": {
+              "type": "boolean",
+              "required": false
             }
           }
         }

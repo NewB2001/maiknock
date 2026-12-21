@@ -538,12 +538,13 @@ class PluginSection(PluginConfigBase):
         default=True,
         description="页面操作音效总开关（默认打开）。关闭后聊天室页面不再播放任何提示音。",
         json_schema_extra={"label": "启用页面音效"})
-    private_reply_timeout_seconds: int = Field(
+    bot_reply_timeout_seconds: int = Field(
         default=180, ge=30, le=600,
-        description="私聊发出后整轮等待上限（秒，默认 180 秒 = 3 分钟）。"
-        "期间失败会按 120 秒快输出口径重试，最多再派一次；到点仍未回复就终止在途、"
-        "写友好提示并恢复发送按钮，绝不越过这个总时限。",
-        json_schema_extra={"label": "私聊回复超时（秒）"})
+        description="单个 Bot 从投递发出到回复的等待上限（秒，默认 180 秒 = 3 分钟）；"
+        "私聊、群聊共用这一个上限。私聊：到点仍未回复就终止在途、写友好提示并恢复发送按钮；"
+        "群聊：任一 Bot 到点未回就把这一幕整幕收口（不留僵尸在途单）、返回剧情残缺提示，"
+        "等用户手动点「回到此处」重试，绝不自动截断剧情。",
+        json_schema_extra={"label": "单个Bot回复等待上限（秒）"})
 
 
 class ReplyFormatConfig(PluginConfigBase):
@@ -822,7 +823,7 @@ _clear_host_plugin_config_page()
 _GENERAL_CONFIG_FIELDS: Dict[str, Dict[str, tuple]] = {
     "plugin": {
         "sfx_enabled": ("bool", None, None, None),
-        "private_reply_timeout_seconds": ("int", 30, 600, None),
+        "bot_reply_timeout_seconds": ("int", 30, 600, None),
     },
     "reply_format": {
         "内心想法": ("bool", None, None, None),
@@ -1088,7 +1089,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         self._chatroom_gateway = None
         # [chatroom] 配置段的缓存（★避免在 WebUI 查询里发嵌套 RPC，见 service._chatroom_cfg）
         self._chatroom_cfg_cache: Optional[Dict[str, Any]] = None
-        self._chatroom_private_reply_timeout_seconds: int = 180
+        self._chatroom_bot_reply_timeout_seconds: int = 180
         # 组件调用进行中的计数（回读循环看到它就跳过 ⇒ 避免 IPC 通道互等死锁）
         self._chatroom_api_busy: int = 0
         # 聊天室后台初始化任务（on_load 不等它 ⇒ Runner 立刻 ready）
@@ -2077,6 +2078,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             self.ctx, self._chatroom_ledger, self._chatroom_bot_id,
             instance_root=_instance_root,
             offset_provider=lambda: self._effective_timeline_offset(),
+            bot_reply_timeout_seconds=getattr(self, "_chatroom_bot_reply_timeout_seconds", 180),
         )
         self._chatroom_collector = collector
         self._chatroom_collector_task = asyncio.create_task(self._chatroom_collector_loop())
@@ -2290,11 +2292,11 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             if getattr(self, "_chatroom_api_busy", 0) > 0:
                 continue
             # ★ 2026-12-16 用户拍板：聊天室私聊**仍要重试**，但整轮总时长
-            #   不得超过 [plugin].private_reply_timeout_seconds（默认 180 秒 = 3 分钟）。
+            #   不得超过 [plugin].bot_reply_timeout_seconds（默认 180 秒 = 3 分钟）。
             #   旧代码把 sids 清空 = 失败一次就傻等到超时，不是用户要的效果。
             #   planner 的「必须回应」注入不受影响（请求前提示，不是 proactive）。
             timeout_sec = int(
-                getattr(self, "_chatroom_private_reply_timeout_seconds", 180) or 180
+                getattr(self, "_chatroom_bot_reply_timeout_seconds", 180) or 180
             )
             max_age, retry_gap, max_fires = guard.chatroom_bounded_guard_params(timeout_sec)
             now = time.time()
@@ -2446,7 +2448,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                     if ledger is not None and hasattr(ledger, "timeout_stale_private_deliveries"):
                         try:
                             timeout_sec = int(
-                                getattr(self, "_chatroom_private_reply_timeout_seconds", 180) or 180
+                                getattr(self, "_chatroom_bot_reply_timeout_seconds", 180) or 180
                             )
                             minutes = max(1, round(timeout_sec / 60.0))
                             notice = (
@@ -2804,13 +2806,17 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         cfg = raw.get("chatroom")
         self._chatroom_cfg_cache = cfg if isinstance(cfg, dict) else {}
         # [plugin] 里的超时秒数要镜像给 service：bootstrap 不能发嵌套 RPC 读配置。
-        plugin_cfg = raw.get("plugin")
+        # 2026-12-21：键名 private_reply_timeout_seconds → bot_reply_timeout_seconds；
+        # 旧 config.toml 残留旧键时仍读它的值（extra=ignore 不会报错，但也不会自动搬），
+        # 保证用户之前调好的秒数不丢；新键优先。
+        plugin_cfg = raw.get("plugin") or {}
+        raw_timeout = plugin_cfg.get(
+            "bot_reply_timeout_seconds", plugin_cfg.get("private_reply_timeout_seconds", 180)
+        )
         try:
-            self._chatroom_private_reply_timeout_seconds = int(
-                (plugin_cfg or {}).get("private_reply_timeout_seconds", 180)
-            )
+            self._chatroom_bot_reply_timeout_seconds = int(raw_timeout)
         except (TypeError, ValueError):
-            self._chatroom_private_reply_timeout_seconds = 180
+            self._chatroom_bot_reply_timeout_seconds = 180
 
     async def _chatroom_style_fixed(self) -> Optional[bool]:
         """本 Bot 的说话风格是否已按内核侧固化。
@@ -3790,6 +3796,17 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         try:
             raw_cfg = await self._plugin_config()
             self._validate_config_self(raw_cfg)
+            # 2026-12-21：超时上限改了 ⇒ 同步给 collector 的群聊保险丝（下一轮生效）。
+            # 直接复用刚拿到的 raw_cfg，不再发一次嵌套 RPC。
+            pc = raw_cfg.get("plugin") or {}
+            raw_to = pc.get("bot_reply_timeout_seconds", pc.get("private_reply_timeout_seconds", 180))
+            try:
+                self._chatroom_bot_reply_timeout_seconds = int(raw_to)
+            except (TypeError, ValueError):
+                self._chatroom_bot_reply_timeout_seconds = 180
+            collector = getattr(self, "_chatroom_collector", None)
+            if collector is not None and hasattr(collector, "set_bot_reply_timeout_seconds"):
+                collector.set_bot_reply_timeout_seconds(self._chatroom_bot_reply_timeout_seconds)
         except Exception as exc:  # noqa: BLE001
             logger.warning("[MaiKnock] 配置变更后自校验未能完成：%r", exc)
         # 跨流记忆：配置窗口保存 ⇒ 联动后写回宿主 bot_config.toml（失败只记日志，不影响插件）
@@ -7049,8 +7066,8 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 "image_on": False, "voice_on": False, "deferred": True,
             }
 
-        # ★ 2026-12-17：全局生图/生语音概率三档 —— p=1 强制开、p=0 强制关；
-        #   中间档：行内按钮开=必定生成；按钮关=按配置概率抽样（本幕固定随机数）。
+        # ★ 2026-12-22：行内三挡 0=默认(按概率抽样) / 1=开启(必生成) / 2=关闭(永不生成)。
+        #   全局 p=1 强制开（覆盖单 Bot 关闭）、p=0 强制关；中间档按三挡生效（本幕固定随机数）。
         mp = getattr(mk_chatroom, "media_probability", None) if mk_chatroom is not None else None
         if mp is not None:
             scene = self._chatroom_scene_id(session_id) or session_id
@@ -7067,9 +7084,10 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 ("image_on", "image_probability", 0.1, "image"),
                 ("voice_on", "voice_probability", 0.2, "voice"),
             ):
+                # 输出 bool（给 hook 判"这一条要不要生成"）；输入三挡整数不能被 bool() 压扁。
                 pref[field] = bool(mp.effective_media_on(
                     self._chatroom_media_probability(key, default),
-                    bool(pref.get(field)), entry.get(roll_field), default,
+                    mp.normalize_state(pref.get(field)), entry.get(roll_field), default,
                 ))
         # ★ 2026-12-20：没配生图模型的 Bot，图片概率固定为 0%（行内按钮也被前端禁用）
         image_configured = getattr(self, "_chatroom_image_configured", None) or {}
@@ -7203,6 +7221,31 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             )
             return "en", "sfw"
         return lang, style
+
+    async def _resolve_bot_multi_scene(self, bot_id: str) -> bool:
+        """解析某 Bot 的「多人场景优化」开关（2026-12-22）；缺省 True，显式 false 才关。
+
+        与语言/风格同源（bot_image_prompt_json），但独立方法，不改 _resolve_bot_image_prompt
+        的二元返回签名，避免破坏现有调用方。关掉时只画当前 Bot 自己。
+        """
+        bid = str(bot_id or "").strip()
+        if not bid:
+            return True
+        try:
+            raw_cfg = await self._plugin_config()
+            chat = raw_cfg.get("chatroom") if isinstance(raw_cfg, dict) else {}
+            raw = (chat or {}).get("bot_image_prompt_json", "{}")
+            routes = json.loads(raw or "{}") if isinstance(raw, str) else (raw or {})
+            val = routes.get(bid) if isinstance(routes, dict) else None
+            if not isinstance(val, dict):
+                return True
+            multi = val.get("multi_scene", True)
+            if isinstance(multi, str):
+                return multi.strip().lower() not in {"false", "0", "no", "off"}
+            return bool(multi)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MaiKnock][多人场景开关] 读取失败，按缺省开启：%r", exc)
+            return True
 
     async def save_bot_image_prompt_config(self, mapping: Dict[str, Any]) -> bool:
         """把 {bot_id: {prompt_language, prompt_style}} 写进 config.toml 的 [chatroom]。
@@ -7529,10 +7572,14 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             if not session_id or not bot_id:
                 continue
             rec = pmap.get(f"{item.get('scope_id')}::{bot_id}") or {}
+            # 2026-12-22：缓存保留三挡整数 0/1/2（关闭态不能被 bool() 压成 0 误当默认）。
+            _mp = getattr(mk_chatroom, "media_probability", None) if mk_chatroom is not None else None
+            _norm = (lambda v: _mp.normalize_state(v)) if _mp is not None else (
+                lambda v: (1 if v is True else (0 if v is False else int(v or 0))))
             cache[f"{session_id}::{bot_id}"] = {
                 "scope_id": str(item.get("scope_id") or ""),
-                "image_on": bool(rec.get("image_on")),
-                "voice_on": bool(rec.get("voice_on")),
+                "image_on": _norm(rec.get("image_on")),
+                "voice_on": _norm(rec.get("voice_on")),
                 # ★ 2026-12-16：带上开关改动时刻 + 本幕起点，钩子据此判
                 #   「本幕开始后才开的开关留到下一幕」。
                 "updated_at": str(rec.get("updated_at") or ""),

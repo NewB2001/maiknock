@@ -31,9 +31,9 @@ def _generation_deadline_seconds(ctx: "PipelineContext", req: "GenerationRequest
 
         model_id = req.model_id or resolve_txt2img_model(ctx.plugin)
         config = get_model_config(ctx.plugin, model_id)
-        return float(config.get("wait_seconds", 180))
+        return float(config.get("wait_seconds", 120))
     except (AttributeError, TypeError, ValueError):
-        return 180.0
+        return 120.0
 
 
 class Pipeline:

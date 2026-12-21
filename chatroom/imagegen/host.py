@@ -152,6 +152,33 @@ class ImageGenHost:
             return str(profile.get("personality") or "")
         return ""
 
+    async def _self_member(self) -> tuple:
+        """本 Bot 在成员表里的**本体**成员 (member_id, display_name)；找不到 ⇒ ("", "")。
+
+        2026-12-21：造型已统一按 member_id 存（character_appearance），
+        旧表 bot_appearance 只读兼容、不再写 —— 这里负责 bot_id → member_id 的换算。
+        2026-12-22：连显示名一起返回 —— 多人场景要把「自己」并进统一的出场角色清单，
+        清单里每个角色都得有名字/代词，不能只剩一个光秃秃的「女」字。
+        """
+        bot_id = str(getattr(self._plugin, "_chatroom_bot_id", "") or "").strip()
+        if not bot_id:
+            return "", ""
+        try:
+            member_map = await self._plugin._chatroom_member_map()
+        except Exception:  # noqa: BLE001
+            logger.exception("读取成员表失败，人物造型窗口本次不可用")
+            return "", ""
+        for member_id, member in (member_map or {}).items():
+            if str((member or {}).get("bot_id") or "") != bot_id:
+                continue
+            if str((member or {}).get("kind") or "") == "bot" and not (member or {}).get("puppet"):
+                return str(member_id), str((member or {}).get("display_name") or "").strip()
+        return "", ""
+
+    async def _self_member_id(self) -> str:
+        mid, _ = await self._self_member()
+        return mid
+
     async def resolve_appearance(self, description: str, prompt_style: str = "") -> Optional[Dict[str, str]]:
         """这次生图若在画 Bot 自己 ⇒ 返回要套用的五要素（并已写回窗口）；否则 None。
 
@@ -159,14 +186,20 @@ class ImageGenHost:
         - 是不是画自己交给 LLM 判断（§10）；不是 / 判断失败 ⇒ 完全不碰窗口。
         - 窗口有值就沿用，剧情明确变了才换新值；窗口为空的字段**只在第一对【】里找**（§6.1）。
         - 凑齐后、调用生图 API 之前写回窗口（§6）；写回只影响下一次生图（§5.1）。
+
+        2026-12-21：读写统一走 ``character_appearance``（member_id 主键）——
+        弹窗手动改 / 聊天自动更新写的是新表，这里若还读旧表 bot_appearance，
+        用户在弹窗里改的造型生图链路就读不到（两边只在启动时迁移一次）。
+        🔴 本函数只服务**本 Bot 自己**（kind=bot 的本体成员），纯我的角色（kind=user_role）
+        永远进不来 ⇒ 人设【】提取 / 词表兜底天然碰不到她的造型。
         """
         ledger = getattr(self._plugin, "_chatroom_ledger", None)
-        bot_id = str(getattr(self._plugin, "_chatroom_bot_id", "") or "").strip()
-        if ledger is None or not bot_id or not hasattr(ledger, "run"):
-            logger.info("人物造型窗口不可用（共享账本或 Bot ID 未就绪），本次不套用")
+        mid, self_name = await self._self_member()
+        if ledger is None or not mid or not hasattr(ledger, "run"):
+            logger.info("人物造型窗口不可用（共享账本或本 Bot 成员未就绪），本次不套用")
             return None
 
-        window = await ledger.run(ledger.get_bot_appearance, bot_id)
+        window = await ledger.run(ledger.get_character_appearance, mid)
         if not isinstance(window, dict):
             window = {field: "" for field in APPEARANCE_FIELDS}
 
@@ -211,7 +244,8 @@ class ImageGenHost:
             prompt_style=prompt_style,
         )
         try:
-            await ledger.run(ledger.set_bot_appearance, bot_id, values)
+            # source='auto'：人设【】提取 / 词表兜底这一路写回（与 manual / chat 区分）。
+            await ledger.run(ledger.set_character_appearance, mid, values, "auto")
         except Exception:  # noqa: BLE001
             # 写回失败只影响「下次要不要重新凑」；本次仍按上面的值套用。
             logger.exception("写回人物造型窗口失败（本次仍按已算出的值套用）")
@@ -220,7 +254,10 @@ class ImageGenHost:
             values.get("gender") or "无", values.get("age") or "无", values.get("body") or "无",
             values.get("hair") or "无", values.get("clothing") or "无",
         )
-        return values
+        # 带上本 Bot 的 member_id / 显示名：调用方据此把「自己」并进多人出场清单
+        # （同一套锚定、同一套格式），并把它从交给 LLM 的清单里剔掉，别让 LLM 同时
+        # 收到「这是权威设定」和「这些维度已锁定别写」两条矛盾指令。
+        return {**values, "__member_id__": mid, "__name__": self_name}
 
     async def resolve_scene_appearances(self) -> List[Dict[str, str]]:
         """读所有已配置造型的角色（Bot / 傀儡Bot / 纯我的角色），供多人场景注入。

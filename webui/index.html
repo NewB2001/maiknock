@@ -2848,6 +2848,16 @@
   #members-bot .icon-btn.media-pref-btn:hover { color: #e8b84b !important; }
   /* 全局概率 0/1 锁死的行内按钮：看着就能看出不可点，但保留 title 悬浮说明 */
   .icon-btn.media-pref-btn.is-locked { opacity: .55; cursor: not-allowed; }
+  /* 2026-12-22 媒体开关第三挡「关闭」= 红字（禁用该 Bot 的图片/语音）。
+     选择器特异性要压过上面的黄字规则（含 #private-peers 的 !important）。 */
+  .icon-btn.media-pref-btn.is-media-off { color: #e8574a !important; }
+  #members-bot .icon-btn.media-pref-btn.is-media-off,
+  #private-peers .icon-btn.media-pref-btn.is-media-off,
+  #my-roles .icon-btn.media-pref-btn.is-media-off,
+  #members-user .icon-btn.media-pref-btn.is-media-off { color: #e8574a !important; }
+  #members-bot .icon-btn.media-pref-btn.is-media-off:hover,
+  #members-user .icon-btn.media-pref-btn.is-media-off:hover { color: #ff6b5e !important; }
+  #private-peers > li.is-current .icon-btn.media-pref-btn.is-media-off { color: #ff6b5e !important; }
   /* 私聊对象：原生特意给未选中行设了 transparent，这里覆盖成和其他窗口一样的微亮 */
   #private-peers > li:not(.is-current):hover { background: var(--soft) !important; }
 
@@ -4421,7 +4431,7 @@
     //   把还在等待的那一对顶掉（等待条/禁用发送按钮因此不会早退）。
     restoredInflightPair: null,
     // 私聊回复超时（秒）：由 bootstrap 从 [plugin].private_reply_timeout_seconds 下发。
-    privateReplyTimeoutSeconds: 180,
+    botReplyTimeoutSeconds: 180,
     // ★ 2026-12-10：群聊「停止本轮」按房间持久化 —— 等账本在途单回来后
     //   逐房间恢复按钮；切房间只显示属于那一间的那一个（不会串台）。
     roomTurns: {},
@@ -5210,13 +5220,31 @@
     return privatePairKey(peerId, myRoleId)
       === privatePairKey(state.currentPeerId, state.privateSpeaker);
   }
-  // 私聊超时上限：和后端 [plugin].private_reply_timeout_seconds 同一口径。
-  // 页面可能拿不到 bootstrap（旧缓存/异常），这里兜底 180 秒并夹在配置允许的范围内。
-  function privateReplyTimeoutMs() {
-    var sec = Number(state.privateReplyTimeoutSeconds || 0);
+  // 单个 Bot 回复等待上限（毫秒）：和后端 [plugin].bot_reply_timeout_seconds 同一口径，
+  // 私聊群聊共用。页面拿不到 bootstrap（旧缓存/异常）时兜底 180 秒并夹在配置范围内。
+  function botReplyTimeoutMs() {
+    var sec = Number(state.botReplyTimeoutSeconds || 0);
     if (!isFinite(sec) || sec <= 0) { sec = 180; }
     sec = Math.max(30, Math.min(600, sec));
     return sec * 1000;
+  }
+  // 2026-12-21：群聊「波内共用、波外累加」——
+  //   同一波里的 Bot 同时投递、共用一个 botReplyTimeoutMs；
+  //   复合/串行接话按波次累加：N 波 ⇒ N × 上限（如三波 3×180=540 秒）。
+  //   取有效波数（过滤空波；拿不到 waves 时退回 1 波=共用）。
+  function waveCountOf(plan) {
+    var waves = (plan && plan.waves) || (plan && plan.plan && plan.plan.waves) || [];
+    if (!Array.isArray(waves)) { return 1; }
+    var n = 0;
+    for (var i = 0; i < waves.length; i += 1) {
+      var w = waves[i];
+      if (Array.isArray(w) ? w.length > 0 : (w && typeof w === "object")) { n += 1; }
+    }
+    return Math.max(1, n);
+  }
+  // 群聊整幕等待上限（毫秒）= 波数 × 单 Bot 上限。
+  function groupTurnTimeoutMs(plan) {
+    return botReplyTimeoutMs() * waveCountOf(plan);
   }
   // 恢复出来的那一对是否真的还在等。用它而不是「有任何一对在等」来跳过
   // loadPrivateThreads 的重绘早退，避免正常轮询每 1 秒重建语音 <audio>。
@@ -6274,9 +6302,16 @@
   function mediaPrefKey(scopeId, botId) {
     return String(scopeId || "") + "::" + String(botId || "");
   }
+  // 2026-12-22：三挡 0=默认(白) / 1=开启(黄) / 2=关闭(红)。兼容旧布尔 True→1、False→0。
+  function mediaStateOf(raw) {
+    if (raw === true) { return 1; }
+    if (raw === false || raw == null || raw === "") { return 0; }
+    var n = Number(raw);
+    return (n === 0 || n === 1 || n === 2) ? n : 0;
+  }
   function mediaPref(scopeId, botId) {
     var rec = (state.mediaPrefs || {})[mediaPrefKey(scopeId, botId)];
-    return rec || { image_on: false, voice_on: false };
+    return rec || { image_on: 0, voice_on: 0 };
   }
   // 按钮上写的是 "image"/"voice"，账本里的字段叫 "image_on"/"voice_on" ⇒ 这里统一换算。
   function mediaPrefField(kind) {
@@ -6313,8 +6348,8 @@
     var imageConfigured = {};
     (list || []).forEach(function (item) {
       map[mediaPrefKey(item.scope_id, item.bot_id)] = {
-        image_on: !!item.image_on,
-        voice_on: !!item.voice_on
+        image_on: mediaStateOf(item.image_on),
+        voice_on: mediaStateOf(item.voice_on)
       };
       var botId = String(item.bot_id || "");
       if (botId) {
@@ -6354,21 +6389,23 @@
   async function setMediaPref(scopeId, botId, kind) {
     if (mediaMode(kind) !== "custom") { return; }
     var rec = mediaPref(scopeId, botId);
-    var next = { image_on: !!rec.image_on, voice_on: !!rec.voice_on };
-    next[mediaPrefField(kind)] = !next[mediaPrefField(kind)];
+    var next = { image_on: mediaStateOf(rec.image_on), voice_on: mediaStateOf(rec.voice_on) };
+    // 2026-12-22：单击循环 默认(0)→开启(1)→关闭(2)→默认(0)。
+    var field = mediaPrefField(kind);
+    next[field] = (next[field] + 1) % 3;
     try {
       var result = await enqueueAction("set_media_pref", {
         scope_id: String(scopeId || ""),
         bot_id: String(botId || ""),
-        image_on: !!next.image_on,
-        voice_on: !!next.voice_on
+        image_on: next.image_on,
+        voice_on: next.voice_on
       });
       var failure = businessError(result);
       if (failure) { showError("设置媒体开关失败：" + failure); return; }
       var map = state.mediaPrefs || {};
       map[mediaPrefKey(scopeId, botId)] = {
-        image_on: !!next.image_on,
-        voice_on: !!next.voice_on
+        image_on: next.image_on,
+        voice_on: next.voice_on
       };
       state.mediaPrefs = map;
       renderMembers();
@@ -6378,15 +6415,25 @@
       showError("设置媒体开关失败：" + (error && error.message ? error.message : error));
     }
   }
-  // 生图 / 生语音 两个小开关（已开 = 高亮，和「禁言」同一套按钮样式）
+  // 生图 / 生语音 两个小开关（2026-12-22 起三挡：默认白 / 开启黄 / 关闭红）
   function mediaPrefButton(scopeId, botId, label, kind, pairLabel) {
     var rec = mediaPref(scopeId, botId);
-    var on = !!rec[mediaPrefField(kind)];
+    var mstate = mediaStateOf(rec[mediaPrefField(kind)]);   // 0=默认 1=开启 2=关闭
+    var mode = mediaMode(kind);                              // off / on / custom
+    var noun = kind === "image" ? "图片" : (kind === "voice" ? "语音" : label);
     var btn = document.createElement("button");
     btn.type = "button";
-    btn.className = "icon-btn media-pref-btn" + (on ? " is-muted-on" : "");
+    btn.className = "icon-btn media-pref-btn";
     btn.textContent = label;
-    var mode = mediaMode(kind);
+
+    // 概率全局锁死：off ⇒ 强制显示"关闭"红字；on ⇒ 强制显示"开启"黄字。
+    // 用户拍板：位置与禁用状态不变（仍是 locked 不可点），只换字色。
+    var displayState = mstate;
+    if (mode === "off") { displayState = 2; }
+    else if (mode === "on") { displayState = 1; }
+    if (displayState === 1) { btn.classList.add("is-muted-on"); }
+    else if (displayState === 2) { btn.classList.add("is-media-off"); }
+
     if (kind === "voice" && !(state.voiceConfigured || {})[String(botId || "")]) {
       btn.classList.add("is-locked");
       btn.disabled = true;
@@ -6411,16 +6458,20 @@
       btn.onclick = function (event) { event.stopPropagation(); };
       return btn;
     }
-    // 中间档：开 = 本 Bot 必定生成；关 = 回到全局概率抽样；都是「下一次回复」起生效。
-    // 2026-12-20 用户定案：提示改成「<这一对>：下一次回复必带图片/语音，当前的概率是N%」。
-    //   N = 配置-通用-聊天室参数-生图片/生语音概率（0~1 ⇒ 百分数），配置保存后重拉即更新。
-    //   off/on 两档有各自专属提示，不走这里。
-    var noun = kind === "image" ? "图片" : (kind === "voice" ? "语音" : label);
+    // 中间档三挡提示（下一次回复起生效）。
+    //   开启=本 Bot 必生成；关闭=本 Bot 永不生成；默认=按全局概率抽样。
     var rawProb = (state.mediaProbabilities || {})[kind];
     var prob = Number(rawProb);
     if (!isFinite(prob)) { prob = kind === "image" ? 0.1 : 0.2; }
     var pct = Math.round(prob * 1000) / 10;   // 0.15 ⇒ 15%，保留一位小数去掉浮点尾
-    var prefTip = "下一次回复必带" + noun + "，当前的概率是" + pct + "%";
+    var prefTip;
+    if (mstate === 2) {
+      prefTip = "已关闭此Bot的" + noun + "：不再生成，单击恢复默认";
+    } else if (mstate === 1) {
+      prefTip = "下一次回复必带" + noun + "，当前的概率是" + pct + "%（单击关闭）";
+    } else {
+      prefTip = "默认：下次回复按当前概率 " + pct + "% 生成" + noun + "（单击开启）";
+    }
     // ★ 私聊开关按「对方 Bot × 我的角色」分 ⇒ 提示里带上这一对，免得看串（pairLabel 已是「伊伊 ⇄ 爸爸」）
     btn.title = pairLabel ? (pairLabel + "：" + prefTip) : prefTip;
     btn.onclick = function (event) {
@@ -8242,7 +8293,7 @@
       ? puppetImageScopePrivate(state.currentPeerId, myRoleId)
       : puppetImageScopeRoom(state.currentRoomId, myRoleId);
     var wantImage = !!myRoleId && !!myRoleBotId
-      && !!(mediaPref(wantScope, myRoleBotId).image_on);
+      && mediaStateOf(mediaPref(wantScope, myRoleBotId).image_on) === 1;
     var targetRow = (tagStyle && state.activeSuggestRow
       && String(state.activeSuggestRow.roomId) === String(state.currentRoomId || ""))
       ? state.scriptRows[state.activeSuggestRow.index] : null;
@@ -12091,14 +12142,14 @@
     var peer = memberById(peerId);
     if (!peer || !peer.bot_id || !myRoleId) { return false; }
     var scope = "private_" + (peer.member_id || peerId) + "_" + myRoleId;
-    return !!mediaPref(scope, peer.bot_id).image_on;
+    return mediaStateOf(mediaPref(scope, peer.bot_id).image_on) === 1;
   }
 
   // 群里某个成员（Bot）的图片开关是否开着。
   function groupWantImage(roomId, memberId) {
     var m = memberById(memberId);
     if (!m || !m.bot_id) { return false; }
-    return !!mediaPref(roomId, m.bot_id).image_on;
+    return mediaStateOf(mediaPref(roomId, m.bot_id).image_on) === 1;
   }
 
   // ★ 2026-12-10：图片开关**起轮快照**（防前后端锁定脱轨）。
@@ -13148,6 +13199,8 @@
       // 2026-12-06：阵型标签（并行 / 随机串行 / 随机复合）——群聊 ≥2 Bot 时显示
       formation_label: plan.formation_label || "",
       seed: plan.seed,
+      // 2026-12-21：波数（波内共用、波外累加；恢复轮据此算 deadline）
+      wave_count: waveCountOf(plan),
       silenced: plan.silenced || [],
       ordered: (plan.plan || []).map(function (item) { return item.display_name; }),
       started_at: Date.now(),
@@ -13244,12 +13297,12 @@
     state.turn.want_image_map = snapshotGroupWantImage(targetRoom, state.turn.expected);
     await loadRoomTimeline(targetRoom);
     var speed = Math.max(state.speed || 1, 0.1);
-    // ⚠️ **封顶 600 秒**（原 300 秒，2026-11-27 ㊱ 再放宽）：实测宿主全链路
-    //    （planner 两轮 + 回复器）经常逼近 300s（撞过 272s、248s、225s replyer）——
-    //    前端一停轮询，后端 collector 30 分钟宽限期捞到的迟到回复就永远不刷新出来
-    //    （实测：小樱 23:20:29 回、雏田 23:23:24 回，前端 23:23:02 已收尾 ⇒
-    //      账本里两条都有，页面只显示第一条）。600s 覆盖绝大多数真实思考时长。
-    var deadline = Date.now() + 600000 / speed;
+    // ★ 2026-12-21：群聊封顶 = 波数 × 单 Bot 上限（波内共用、波外累加）。
+    //   并行接话 1 波 ⇒ 180s；三波复合 ⇒ 540s；每波内 Bot 共用那 180s。
+    //   跟后端 [plugin].bot_reply_timeout_seconds / 群聊整幕收口保险丝同一口径。
+    //   后端保险丝到点把整幕收口，前端按这个上限收尾判「剧情残缺」并锁定，
+    //   等用户手动点「回到此处」重试（不自动截断）。
+    var deadline = Date.now() + groupTurnTimeoutMs(plan) / speed;
     var _imgWaitSince = 0;   // 2026-12-09：等「图片气泡」的起算时刻（见 IMAGE_REPLY_GRACE_MS）
     while (token === state.turnToken && Date.now() < deadline) {
       await new Promise(function (resolve) { setTimeout(resolve, 1000); });
@@ -13316,12 +13369,14 @@
       _stillMissing = (state.turn.expected || []).some(function (id) { return !_repliedLate[id]; });
     }
     if (token === state.turnToken && _stillMissing) {
-      // ⚠️ 缺人 ⇒ 中断/超时：设锁 + 对应提示，窗口保持禁用（用户拍板 2026-11-28）
+      // ★ 2026-12-21：群聊到点还有 Bot 没回 = 这一幕失败（剧情残缺），
+      //   后端保险丝已把整幕收口。设锁 + 剧情残缺提示，窗口保持禁用，
+      //   等用户手动点「回到此处」重试 —— 插件不自动截断剧情。
       var _aborted = hadUpstreamError();
       state.turnLock = {
         room_id: targetRoom,
         kind: _aborted ? "interrupted" : "timeout",
-        note: _aborted ? groupAbortNote() : groupTimeoutNote()
+        note: groupAbortNote()
       };
       // ★ 2026-12-10：顶部友好提示（只提示，不改 turnLock/冻结/收尾）
       if (state.currentRoomId === targetRoom) { showReplyMissNotice(false, _aborted); }
@@ -13335,12 +13390,14 @@
   /* ── 提交（私聊）──────────────────────────────────────── */
 
   // ⚠️ iframe 重建后恢复的轮询（2026-11-27）：跟 pollRealBeat 同款等待逻辑，
-  //    但 turn 已从账本快照恢复，不再重新提交。600s 封顶从**原始起点**算
+  //    但 turn 已从账本快照恢复，不再重新提交。封顶从**原始起点**算
   //    （started_at 是后端提交时刻），不会因重载而延长等待。
+  //    2026-12-21：封顶 = 波数 × 单 Bot 上限（波内共用、波外累加，同 pollRealBeat）。
   async function resumeRealBeat(roomId, turnId) {
     var token = state.turnToken;
     var speed = Math.max(state.speed || 1, 0.1);
-    var deadline = (state.turn ? state.turn.started_at : Date.now()) + 600000 / speed;
+    var waveN = Math.max(1, Number((state.turn || {}).wave_count || 0) || 1);
+    var deadline = (state.turn ? state.turn.started_at : Date.now()) + botReplyTimeoutMs() * waveN / speed;
     var _imgWaitSince = 0;   // 2026-12-09：等「图片气泡」的起算时刻
     try {
     while (token === state.turnToken && Date.now() < deadline) {
@@ -13421,11 +13478,13 @@
       _missing = _expected.length > 0 && _expected.some(function (id) { return !_repliedLate[id]; });
     }
     if (token === state.turnToken && _missing) {
+      // ★ 2026-12-21：群聊到点还有 Bot 没回 = 剧情残缺（同 pollRealBeat），
+      //   等用户手动点「回到此处」重试，不自动截断。
       var _aborted2 = hadUpstreamError();
       state.turnLock = {
         room_id: roomId,
         kind: _aborted2 ? "interrupted" : "timeout",
-        note: _aborted2 ? groupAbortNote() : groupTimeoutNote()
+        note: groupAbortNote()
       };
       // ★ 2026-12-10：顶部友好提示（只提示，不改 turnLock/冻结/收尾）
       if (state.currentRoomId === roomId) { showReplyMissNotice(false, _aborted2); }
@@ -14390,7 +14449,7 @@
     // ★ 2026-12-16：封顶改用 [plugin].private_reply_timeout_seconds（默认 180 秒），
     //   和后端「超时终止在途 + 友好提示」同一口径；1 秒一轮，回显更快。
     //   回显延迟 = 采集器(≤1s) + 本轮询(≤1s) ≈ 2 秒内。
-    var deadline = Date.now() + privateReplyTimeoutMs() / Math.max(state.speed || 1, 0.1);
+    var deadline = Date.now() + botReplyTimeoutMs() / Math.max(state.speed || 1, 0.1);
     var _imgWaitSince = 0;
     var timeoutNote = "";
     while (token === ps.token && Date.now() < deadline) {
@@ -14456,7 +14515,7 @@
     var speed = Math.max(state.speed || 1, 0.1);
     var started = Number(turnInfo.started_at);
     if (!isFinite(started) || started <= 0) { started = Date.now(); }
-    var deadline = started + privateReplyTimeoutMs() / speed;
+    var deadline = started + botReplyTimeoutMs() / speed;
     var wantImage = turnInfo.want_image !== undefined ? !!turnInfo.want_image : true;
     var imgWaitSince = 0;
     var hasRealReply = false;
@@ -16071,8 +16130,9 @@
     plugin: [
       { key: "sfx_enabled", label: "页面音效", type: "bool", default: true,
         hint: "控制页面操作提示音。" },
-      { key: "private_reply_timeout_seconds", label: "私聊等待上限（秒）", type: "int",
-        default: 180, min: 30, max: 600, hint: "一次私聊最多等待多久，含重试。" }
+      { key: "bot_reply_timeout_seconds", label: "单个Bot回复等待上限（秒）", type: "int",
+        default: 180, min: 30, max: 600,
+        hint: "单个 Bot 从投递到回复最多等多久，私聊群聊通用。群聊里任一 Bot 到点没回，这一幕就算结束（剧情残缺），由你手动点「回到此处」重试。" }
     ],
     reply_format: [
       { key: "内心想法", label: "内心想法", type: "bool", default: true,
@@ -16520,10 +16580,10 @@
           wrap = imgField(index, "wait_seconds", "出图等待上限（秒）", "number", null);
           var waitInput = wrap.querySelector("input");
           waitInput.min = "30"; waitInput.max = "600";
-          waitInput.value = item.wait_seconds == null ? "180" : String(item.wait_seconds);
+          waitInput.value = item.wait_seconds == null ? "120" : String(item.wait_seconds);
           waitInput.oninput = function () {
             var n = Number(waitInput.value);
-            item.wait_seconds = isFinite(n) && n > 0 ? Math.round(n) : 180;
+            item.wait_seconds = isFinite(n) && n > 0 ? Math.round(n) : 120;
             imgChanged();
           };
           // 2026-12-20：被选为解密模型的卡片 → 出图等待上限置灰（解密是寄生工作流，不单独计时）
@@ -16578,31 +16638,33 @@
       });
       return {
         lang: String((bot && bot.prompt_language) || "en"),
-        style: String((bot && bot.prompt_style) || "sfw")
+        style: String((bot && bot.prompt_style) || "sfw"),
+        multi: bot ? bot.multi_scene !== false : true   // 2026-12-22：缺省true，显式false才关
       };
     }
-    function imgSaveBotPrompt(botId, lang, style) {
+    function imgSaveBotPrompt(botId, lang, style, multi) {
       lang = (lang === "zh" || lang === "en") ? lang : "en";
       style = (style === "sfw" || style === "nsfw") ? style : "sfw";
+      multi = multi !== false;   // 2026-12-22：多人场景优化开关，缺省开
       // 乐观更新本地状态：连续切换语言/风格时，第二次 onchange 读到的是第一次的新值
       var bot = (imgState.bots || []).find(function (b) {
         return b && String(b.bot_id) === botId;
       });
-      var prev = bot ? { lang: bot.prompt_language, style: bot.prompt_style } : null;
-      if (bot) { bot.prompt_language = lang; bot.prompt_style = style; }
+      var prev = bot ? { lang: bot.prompt_language, style: bot.prompt_style, multi: bot.multi_scene } : null;
+      if (bot) { bot.prompt_language = lang; bot.prompt_style = style; bot.multi_scene = multi; }
       imgPromptSaveQueue = imgPromptSaveQueue.then(function () {
         return enqueueAction("save_bot_image_prompt", {
-          bot_id: botId, prompt_language: lang, prompt_style: style
+          bot_id: botId, prompt_language: lang, prompt_style: style, multi_scene: multi
         }).then(function (result) {
           if (!result || !result.ok) {
             throw new Error((result && result.error) || "保存失败");
           }
-          imgMessage("已保存该 Bot 的最终提示词语言 / 风格。");
+          imgMessage("已保存该 Bot 的提示词语言 / 风格 / 多人场景优化。");
         }).catch(function (error) {
           // 失败回滚乐观更新，避免界面显示与实际配置不一致
-          if (bot && prev) { bot.prompt_language = prev.lang; bot.prompt_style = prev.style; }
+          if (bot && prev) { bot.prompt_language = prev.lang; bot.prompt_style = prev.style; bot.multi_scene = prev.multi; }
           imgRenderBotRoutes();
-          imgMessage("保存 Bot 提示词语言/风格失败：" + (error && error.message ? error.message : error), true);
+          imgMessage("保存 Bot 提示词配置失败：" + (error && error.message ? error.message : error), true);
         });
       });
     }
@@ -16691,7 +16753,7 @@
           ri.checked = (pair[0] === curLang);
           ri.onchange = function () {
             var cur = imgCurrentBotPrompt(botId);
-            imgSaveBotPrompt(botId, pair[0], cur.style);
+            imgSaveBotPrompt(botId, pair[0], cur.style, cur.multi);
           };
           lb.appendChild(ri);
           lb.appendChild(document.createTextNode(pair[1]));
@@ -16713,15 +16775,40 @@
           ri.checked = (pair[0] === curStyle);
           ri.onchange = function () {
             var cur = imgCurrentBotPrompt(botId);
-            imgSaveBotPrompt(botId, cur.lang, pair[0]);
+            imgSaveBotPrompt(botId, cur.lang, pair[0], cur.multi);
           };
           lb.appendChild(ri);
           lb.appendChild(document.createTextNode(pair[1]));
           styleLabel.appendChild(lb);
         });
         styleSpan.appendChild(styleLabel);
+        // 2026-12-22：多人场景优化开关（Bot 级，贴提示词风格后）——开/关两档，样式照抄风格标签。
+        //   关掉时聊天室生图只画当前 Bot 自己（scene_characters 不传其他角色），不影响控制台。
+        var multiSpan = document.createElement("span");
+        multiSpan.className = "img-language";
+        var multiLabel = document.createElement("span");
+        multiLabel.className = "img-style-label";
+        multiLabel.appendChild(document.createTextNode("多人场景优化"));
+        var curMulti = bot.multi_scene !== false;
+        [["on", "开启", true], ["off", "关闭", false]].forEach(function (triple) {
+          var lb = document.createElement("label");
+          var ri = document.createElement("input");
+          ri.type = "radio";
+          ri.name = "img-bot-multi-" + botId;
+          ri.value = triple[0];
+          ri.checked = (triple[2] === curMulti);
+          ri.onchange = function () {
+            var cur = imgCurrentBotPrompt(botId);
+            imgSaveBotPrompt(botId, cur.lang, cur.style, triple[2]);
+          };
+          lb.appendChild(ri);
+          lb.appendChild(document.createTextNode(triple[1]));
+          multiLabel.appendChild(lb);
+        });
+        multiSpan.appendChild(multiLabel);
         opts.appendChild(langSpan);
         opts.appendChild(styleSpan);
+        opts.appendChild(multiSpan);
         row.appendChild(opts);
         root.appendChild(row);
       });
@@ -19843,8 +19930,9 @@
       // 聊天室恒 real：台词会真的写进共享账本。
       state.stage = "real";
       state.timing = data.timing || {};
-      // ★ 2026-12-16：私聊等待上限跟后端配置走（[plugin].private_reply_timeout_seconds）。
-      state.privateReplyTimeoutSeconds = data.private_reply_timeout_seconds || 180;
+      // ★ 2026-12-21：单个 Bot 回复等待上限跟后端配置走（[plugin].bot_reply_timeout_seconds）；
+      //   私聊群聊共用。兼容旧键（后端还没重启时下发的旧字段名）。
+      state.botReplyTimeoutSeconds = data.bot_reply_timeout_seconds || data.private_reply_timeout_seconds || 180;
       state.memberPool = data.member_pool || [];
       state.myRoles = data.my_roles || [];
       // ⚠️ **默认选中「最近使用的角色」**（用户拍板：最近操作过谁就默认谁，
@@ -19925,6 +20013,8 @@
           started_at: activeTurn.started_ms,
           expected: activeTurn.expected_bots || [],   // 收尾要按「本轮该回的 Bot」全员到齐判定
           segment_id: activeTurn.segment_id || "",
+          // 2026-12-21：波数（波内共用、波外累加；恢复轮 deadline 据此算）
+          wave_count: Math.max(1, Number(activeTurn.wave_count || 0) || 1),
           silenced: [],
           ordered: [],
           real: true,

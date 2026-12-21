@@ -2694,6 +2694,7 @@ class ChatroomService:
     async def _set_active_turn(
         self, turn_id: str, room_id: str, label: str,
         expected_bots: Optional[List[str]] = None, segment_id: str = "",
+        wave_count: int = 1,
     ) -> None:
         """记下「正在进行的轮次」快照（状态条跨 iframe 重建恢复用）。
 
@@ -2718,6 +2719,8 @@ class ChatroomService:
                     "started_ms": int(time.time() * 1000),
                     "expected_bots": [str(x) for x in (expected_bots or [])],
                     "segment_id": str(segment_id or ""),
+                    # 2026-12-21：波数（波内共用、波外累加；恢复轮 deadline 据此算）
+                    "wave_count": max(1, int(wave_count or 1)),
                 }, ensure_ascii=False),
             )
         except Exception as exc:  # noqa: BLE001
@@ -2749,7 +2752,18 @@ class ChatroomService:
             if not inflight:
                 return {}
             started = float(snap.get("started_ms") or 0)
-            if started <= 0 or (time.time() * 1000 - started) > 5 * 60 * 1000:
+            # 2026-12-21：过期判据按「波数 × 单 Bot 上限」放宽（波内共用、波外累加）。
+            # 旧版写死 5 分钟会把三波 540s 的轮次在 300s 误判过期 ⇒ iframe 重建后
+            # 恢复不出「等待中」。留 2 倍余量给迟到回复补采，最少仍是 5 分钟。
+            wave_count = max(1, int(snap.get("wave_count") or 1))
+            try:
+                per_bot_sec = int(
+                    getattr(self._plugin, "_chatroom_bot_reply_timeout_seconds", 180) or 180
+                )
+            except (TypeError, ValueError):
+                per_bot_sec = 180
+            expire_ms = max(5 * 60 * 1000, wave_count * per_bot_sec * 2 * 1000)
+            if started <= 0 or (time.time() * 1000 - started) > expire_ms:
                 return {}
             return {
                 "turn_id": turn_id,
@@ -2758,6 +2772,7 @@ class ChatroomService:
                 "started_ms": started,
                 "expected_bots": [str(x) for x in (snap.get("expected_bots") or [])],
                 "segment_id": str(snap.get("segment_id") or ""),
+                "wave_count": wave_count,
             }
         except Exception:  # noqa: BLE001
             return {}
@@ -3243,9 +3258,9 @@ class ChatroomService:
             "timeline": await self._timeline_for_page(first_only=True),
             # ⚠️ **不带 private_threads**（私聊窗口的数据量大，改懒加载）
             "private_threads": [],
-            # ★ 2026-12-16：前端等待态按这个秒数收口，跟 [plugin].private_reply_timeout_seconds 同源。
-            "private_reply_timeout_seconds": int(
-                getattr(self._plugin, "_chatroom_private_reply_timeout_seconds", 180) or 180
+            # ★ 前端等待态按这个秒数收口，跟 [plugin].bot_reply_timeout_seconds 同源（私聊群聊共用）。
+            "bot_reply_timeout_seconds": int(
+                getattr(self._plugin, "_chatroom_bot_reply_timeout_seconds", 180) or 180
             ),
             "timing": {
                 "named_seconds": DELAY_NAMED_SECONDS,
@@ -3566,7 +3581,14 @@ class ChatroomService:
                 )
                 lang = lang if lang in {"zh", "en"} else "en"
                 style = style if style in {"sfw", "nsfw"} else "sfw"
-            out[bid] = {"prompt_language": lang, "prompt_style": style}
+            # 2026-12-22：多人场景优化开关，缺省 True（保持现状）；显式 false 才关。
+            multi = val.get("multi_scene", True)
+            if isinstance(multi, str):
+                multi = multi.strip().lower() not in {"false", "0", "no", "off"}
+            out[bid] = {
+                "prompt_language": lang, "prompt_style": style,
+                "multi_scene": bool(multi),
+            }
         return out
 
     async def _bot_image_routes_status(self) -> Dict[str, bool]:
@@ -3601,6 +3623,7 @@ class ChatroomService:
             prefs = prompt_map.get(str(bot.get("bot_id") or ""), {})
             bot["prompt_language"] = str(prefs.get("prompt_language") or "en")
             bot["prompt_style"] = str(prefs.get("prompt_style") or "sfw")
+            bot["multi_scene"] = bool(prefs.get("multi_scene", True))
         return {"ok": True, "bots": bots}
 
     # ── 人物造型窗口（2026-12-20）：五要素按 Bot 一套 ──────────────────
@@ -3704,9 +3727,10 @@ class ChatroomService:
         return {"ok": True, "member_id": mid, "appearance": window}
 
     async def shell_bot_image_prompt_save(
-        self, bot_id: str = "", prompt_language: str = "", prompt_style: str = ""
+        self, bot_id: str = "", prompt_language: str = "", prompt_style: str = "",
+        multi_scene: bool = True,
     ) -> Dict[str, Any]:
-        """保存某 Bot 专属的生图语言/风格（2026-12-21）。
+        """保存某 Bot 专属的生图语言/风格/多人场景开关（2026-12-22 加开关）。
 
         ⚠️ 只改 bot_image_prompt_json 里这一只 Bot 的条目，不动模型分流配置。
         """
@@ -3738,7 +3762,10 @@ class ChatroomService:
             mapping = raw
         if not isinstance(mapping, dict):
             mapping = {}
-        mapping[bid] = {"prompt_language": lang, "prompt_style": style}
+        mapping[bid] = {
+            "prompt_language": lang, "prompt_style": style,
+            "multi_scene": bool(multi_scene),
+        }
         try:
             save_fn = getattr(plugin, "save_bot_image_prompt_config", None)
             if not callable(save_fn):
@@ -3749,18 +3776,34 @@ class ChatroomService:
         except Exception as exc:  # noqa: BLE001
             _log.warning("[聊天室][Bot生图] 保存语言/风格失败：%r", exc)
             return {"ok": False, "error": f"保存失败：{exc}"}
-        return {"ok": True, "bot_id": bid, "prompt_language": lang, "prompt_style": style}
+        return {"ok": True, "bot_id": bid, "prompt_language": lang, "prompt_style": style,
+                "multi_scene": bool(multi_scene)}
 
     # ── 消息层造型更新（2026-12-21）：与生图解耦，任何聊天都可能改造型 ──────
+
+    def _is_pure_user_role(self, member_id: str) -> bool:
+        """这个成员是不是「纯我的角色」（用户自己的化身，没有 bot_id）。
+
+        🔴 2026-12-21 用户拍板的红线：**纯我的角色的造型只能由用户在弹窗里手动改**。
+        她不是 Bot，可以同时跟任意多只 Bot 私聊 / 群聊 —— 若允许任何一条会话自动改她的
+        造型，A Bot 改一次、B Bot 再改一次就乱套了。所以聊天自动更新（source='chat'）
+        与人设【】提取 / 词表兜底两条通道都必须按 kind=user_role 排除。
+        """
+        member = (self._member_map() or {}).get(str(member_id or "").strip()) or {}
+        return str(member.get("kind") or "") == "user_role"
 
     def note_chat_appearance(self, member_id: str, text: str, speaker_name: str = "") -> None:
         """台词落账本后调用：正则预筛命中才起异步任务判断造型变化。
 
         ⚠️ 同步秒回（只做词表预筛），LLM 判断丢后台 ⇒ 不阻塞聊天、不阻塞提交。
         ⚠️ 与生图概率 / apply_appearance 完全无关：生图设 0 也照常更新。
+        🔴 纯我的角色（kind=user_role）**直接跳过**：她的造型只能手动改，见 `_is_pure_user_role`。
         """
         mid = str(member_id or "").strip()
         if not mid or not text:
+            return
+        # 🔴 红线：纯我的角色不参与任何自动造型更新（预筛都省掉，零 token）。
+        if self._is_pure_user_role(mid):
             return
         try:
             from .imagegen.utils.appearance_chat import prefilter
@@ -3806,6 +3849,10 @@ class ChatroomService:
         plugin = getattr(self, "_plugin", None)
         ledger = self._ledger()
         if plugin is None or ledger is None:
+            return
+        # 🔴 红线二次把关：任务起得再早，落地前也要再确认一次角色类型
+        #   （成员表可能刚同步过；纯我的角色一个字节都不许自动写）。
+        if self._is_pure_user_role(member_id):
             return
         ctx = getattr(plugin, "ctx", None)
         if ctx is None:
@@ -5236,10 +5283,10 @@ class ChatroomService:
             rec = prefs.get(f"{item['scope_id']}::{item['bot_id']}") or {}
             out.append({
                 **item,
-                # 全局概率三档：1 强制显示开、0 强制显示关；
-                # 中间档按行内按钮显示：开=必定生成，关=按配置概率抽样。
-                "image_on": mp.display_state(image_p, bool(rec.get("image_on")), 0.1),
-                "voice_on": mp.display_state(voice_p, bool(rec.get("voice_on")), 0.2),
+                # 全局概率三档：1 强制显示开(1)、0 强制显示关(2)；中间档下发行内三挡值(0/1/2)。
+                # 2026-12-22：三挡 0=默认(白) / 1=开启(黄) / 2=关闭(红)。
+                "image_on": mp.display_state(image_p, mp.normalize_state(rec.get("image_on")), 0.1),
+                "voice_on": mp.display_state(voice_p, mp.normalize_state(rec.get("voice_on")), 0.2),
             })
         route_status = await self._bot_voice_routes_status()
         image_status = await self._bot_image_routes_status()
@@ -5249,7 +5296,7 @@ class ChatroomService:
             # ★ 2026-12-20 按 Bot 分流生图模型：未配置（或模型卡片已删）⇒ 图片固定为关
             item["image_configured"] = bool(image_status.get(bid))
             if not item["image_configured"]:
-                item["image_on"] = False
+                item["image_on"] = mp.STATE_OFF
         # 2026-12-14：傀儡 Bot 的「替我想配图」开关用 selfimg_<member> 独立 scope，
         #   它不属于 _media_pref_targets（那套是对方Bot回复配图），但前端按钮渲染
         #   需要读到它的状态 ⇒ 把账本里所有 selfimg_ 记录原样并入返回。
@@ -5269,8 +5316,8 @@ class ChatroomService:
                 "scope_id": _scope_id,
                 "bot_id": _bid,
                 "image_configured": _img_ok,
-                "image_on": mp.display_state(image_p, bool(_rec.get("image_on")), 0.1) if _img_ok else False,
-                "voice_on": False,   # 傀儡无语音开关
+                "image_on": mp.display_state(image_p, mp.normalize_state(_rec.get("image_on")), 0.1) if _img_ok else mp.STATE_OFF,
+                "voice_on": mp.STATE_OFF,   # 傀儡无语音开关
             })
         return {
             "ok": True,
@@ -5305,8 +5352,10 @@ class ChatroomService:
             out.update(ok=False, errors=[f"读概率配置失败：{exc!r}"])
             return out
 
-        image_mode = 1 if image_p >= 1.0 else (0 if image_p <= 0.0 else None)
-        voice_mode = 1 if voice_p >= 1.0 else (0 if voice_p <= 0.0 else None)
+        # 2026-12-22 三挡：概率=1 真写"开启"(1)、概率=0 真写"关闭"(2)。
+        # 用户拍板"真写账本"：显示与账本一致，不做显示层伪装。
+        image_mode = mp.STATE_ON if image_p >= 1.0 else (mp.STATE_OFF if image_p <= 0.0 else None)
+        voice_mode = mp.STATE_ON if voice_p >= 1.0 else (mp.STATE_OFF if voice_p <= 0.0 else None)
         if image_mode is None and voice_mode is None:
             return out
 
@@ -5321,7 +5370,7 @@ class ChatroomService:
 
         desired: Dict[str, tuple] = {}
 
-        def want(scope_id: str, bot_id: str, field: str, value: bool) -> None:
+        def want(scope_id: str, bot_id: str, field: str, value: int) -> None:
             scope_id = str(scope_id or "")
             bot_id = str(bot_id or "")
             if not scope_id or not bot_id:
@@ -5330,14 +5379,14 @@ class ChatroomService:
             prev = desired.get(key)
             row = dict((prev[2] if prev else existing.get(key)) or {})
             row["scope_id"], row["bot_id"] = scope_id, bot_id
-            row[field] = bool(value)
+            row[field] = mp.normalize_state(value)
             desired[key] = (scope_id, bot_id, row)
 
         for item in self._media_pref_targets():
             if image_mode is not None:
-                want(item.get("scope_id"), item.get("bot_id"), "image_on", image_mode == 1)
+                want(item.get("scope_id"), item.get("bot_id"), "image_on", image_mode)
             if voice_mode is not None:
-                want(item.get("scope_id"), item.get("bot_id"), "voice_on", voice_mode == 1)
+                want(item.get("scope_id"), item.get("bot_id"), "voice_on", voice_mode)
 
         # 傀儡 Bot 的「替我想配图」：私聊按对方配对、群聊按房间 × 群员隔离。
         # 它们没有语音 ⇒ 语音恒 0，不写 voice_on。
@@ -5350,7 +5399,7 @@ class ChatroomService:
                 if not bot_id:
                     continue
                 for peer_id in (getattr(self, "_peer_order", None) or []):
-                    want(f"selfimg_pair_{peer_id}_{mid}", bot_id, "image_on", image_mode == 1)
+                    want(f"selfimg_pair_{peer_id}_{mid}", bot_id, "image_on", image_mode)
                 for room in (getattr(self, "_rooms", None) or []):
                     room_id = str(room.get("room_id") or "")
                     if not room_id:
@@ -5360,7 +5409,7 @@ class ChatroomService:
                         for b in (room.get("bots") or []) if isinstance(b, dict)
                     ]
                     if str(mid) in room_mids:
-                        want(f"selfimg_room_{room_id}_{mid}", bot_id, "image_on", image_mode == 1)
+                        want(f"selfimg_room_{room_id}_{mid}", bot_id, "image_on", image_mode)
 
         # 账本里可能留着当前内存态已不存在的行（页面/运行时仍可能读到），
         # 所以已有行一律按概率对齐；傀儡的 selfimg_* 没有语音，voice_on 恒关。
@@ -5368,23 +5417,23 @@ class ChatroomService:
             scope_id = str(row.get("scope_id") or key.split("::", 1)[0])
             bot_id = str(row.get("bot_id") or key.split("::", 1)[1])
             if image_mode is not None:
-                want(scope_id, bot_id, "image_on", image_mode == 1)
+                want(scope_id, bot_id, "image_on", image_mode)
             if voice_mode is not None and not scope_id.startswith("selfimg_"):
-                want(scope_id, bot_id, "voice_on", voice_mode == 1)
+                want(scope_id, bot_id, "voice_on", voice_mode)
 
         for key, (scope_id, bot_id, row) in desired.items():
             if str(scope_id).startswith("selfimg_"):
-                row["voice_on"] = False
+                row["voice_on"] = mp.STATE_OFF
 
         for key, (scope_id, bot_id, row) in desired.items():
             old = existing.get(key) or {}
-            if bool(old.get("image_on")) == bool(row.get("image_on")) and \
-                    bool(old.get("voice_on")) == bool(row.get("voice_on")):
+            if mp.normalize_state(old.get("image_on")) == mp.normalize_state(row.get("image_on")) and \
+                    mp.normalize_state(old.get("voice_on")) == mp.normalize_state(row.get("voice_on")):
                 continue
             try:
                 await ledger.run(
                     ledger.set_stream_pref, scope_id, bot_id,
-                    bool(row.get("image_on")), bool(row.get("voice_on")),
+                    mp.normalize_state(row.get("image_on")), mp.normalize_state(row.get("voice_on")),
                 )
                 out["updated"] += 1
             except Exception as exc:  # noqa: BLE001
@@ -5413,10 +5462,11 @@ class ChatroomService:
 
     async def shell_set_media_pref(
         self, scope_id: str, bot_id: str,
-        image_on: bool = False, voice_on: bool = False,
+        image_on: Any = 0, voice_on: Any = 0,
     ) -> Dict[str, Any]:
-        """设置「这条聊天流里、这个 Bot」的生图 / 生语音开关。
+        """设置「这条聊天流里、这个 Bot」的生图 / 生语音开关（三挡 0/1/2）。
 
+        0=默认(白) / 1=开启(黄) / 2=关闭(红)。兼容旧布尔调用 True→1、False→0。
         ⚠️ 开关**纯手动**：没有任何自动逻辑（不按剧情、不按人设决定）。
         ⚠️ 全局概率为 0 / 1 时对应开关被锁死，后端也拒绝改写（防绕过页面）。
         """
@@ -5430,9 +5480,11 @@ class ChatroomService:
             return (plugin._chatroom_media_probability(key, default)
                     if plugin is not None else default)
 
+        img_state = mp.normalize_state(image_on)
+        voice_state = mp.normalize_state(voice_on)
         modes = (
-            ("image_on", "生图片概率", mp.media_mode(prob("image_probability", 0.1), 0.1), bool(image_on)),
-            ("voice_on", "生语音概率", mp.media_mode(prob("voice_probability", 0.2), 0.2), bool(voice_on)),
+            ("image_on", "生图片概率", mp.media_mode(prob("image_probability", 0.1), 0.1), img_state),
+            ("voice_on", "生语音概率", mp.media_mode(prob("voice_probability", 0.2), 0.2), voice_state),
         )
         if any(mode != "custom" for _, _, mode, _ in modes):
             try:
@@ -5442,9 +5494,10 @@ class ChatroomService:
             except Exception:  # noqa: BLE001
                 old = {}
             for field, label, mode, wanted in modes:
-                if mode == "custom" or wanted == bool(old.get(field)):
+                if mode == "custom" or wanted == mp.normalize_state(old.get(field)):
                     continue
-                action = "开启" if wanted else "关闭"
+                action = {mp.STATE_ON: "开启", mp.STATE_OFF: "关闭", mp.STATE_DEFAULT: "恢复默认"}.get(
+                    wanted, "修改")
                 verb = "禁用" if mode == "off" else "启用"
                 return {
                     "ok": False,
@@ -5454,7 +5507,7 @@ class ChatroomService:
             await ledger.run(
                 ledger.set_stream_pref,
                 str(scope_id or ""), str(bot_id or ""),
-                bool(image_on), bool(voice_on),
+                img_state, voice_state,
             )
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": f"写开关失败：{exc}"}
@@ -5462,8 +5515,8 @@ class ChatroomService:
             "ok": True,
             "scope_id": str(scope_id or ""),
             "bot_id": str(bot_id or ""),
-            "image_on": bool(image_on),
-            "voice_on": bool(voice_on),
+            "image_on": img_state,
+            "voice_on": voice_state,
         }
 
     async def shell_dismiss_errors(self, report_ids_json: str = "") -> Dict[str, Any]:
@@ -8546,9 +8599,12 @@ class ChatroomService:
         queued = int(result.get("queued") or 0)
 
         # ④ 进行中轮次快照（状态条跨 iframe 重建恢复用）
+        # 2026-12-21：有效波数（过滤空波）——波内共用、波外累加，恢复轮据此算 deadline
+        _wave_count = max(1, sum(1 for _w in (plan.waves or []) if _w))
         await self._set_active_turn(
             turn_id, str(room["room_id"]), "调度：" + plan.label,
             expected_bots=[str(x) for x in plan.speakers], segment_id=segment_id,
+            wave_count=_wave_count,
         )
         return {
             "ok": True,

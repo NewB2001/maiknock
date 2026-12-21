@@ -6,7 +6,7 @@
 """
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Dict, List, Optional
 
 import logging
 
@@ -51,6 +51,8 @@ class OptimizePrompt(BaseStep):
         character_body = ""
         character_hair = ""
         character_clothing = ""
+        self_member_id = ""
+        self_name = ""
         # 人物造型窗口（2026-12-20）：只在聊天生图链路上跑；控制台 / 试生成不碰。
         # resolve_appearance 内部已经做完「是不是画自己」的判断、补齐与写回：
         #   返回 None ⇒ 不是画自己（或判断失败）⇒ 本次一个要素都不注入。
@@ -70,16 +72,39 @@ class OptimizePrompt(BaseStep):
                 character_body = str(appearance.get("body") or "")
                 character_hair = str(appearance.get("hair") or "")
                 character_clothing = str(appearance.get("clothing") or "")
+                # 本 Bot 的 member_id / 显示名：多人场景要把「自己」并进统一的出场角色清单
+                # （同一套锚定、同一套格式），并把它从交给 LLM 的那份清单里剔掉。
+                self_member_id = str(appearance.get("__member_id__") or "")
+                self_name = str(appearance.get("__name__") or "")
         # 2026-12-21 方案三：多人场景——读出所有已配置造型的角色（含纯我的角色），
         # 让 LLM 知道每个出场角色的性别/造型，避免「男女对话画成两个女人」。
+        # 2026-12-22：Bot 级「多人场景优化」开关——关掉时不读其他角色，scene_characters
+        # 为空 ⇒ LLM 不写【出场】声明、代码侧只锚当前 Bot 自己（只画自己）。纯参数控制，
+        # 不动任何模板文件。
         scene_characters: List[Dict[str, str]] = []
+        multi_scene = True
+        # ctx.plugin 是 ImageGenHost（伪插件），真插件在它的 _plugin 上；开关方法在真插件。
+        real_plugin = getattr(ctx.plugin, "_plugin", None) or ctx.plugin
+        resolve_multi = getattr(real_plugin, "_resolve_bot_multi_scene", None)
+        if callable(resolve_multi):
+            try:
+                scene_bot_id = str(getattr(real_plugin, "_chatroom_bot_id", "") or "")
+                multi_scene = bool(await resolve_multi(scene_bot_id))
+            except Exception:
+                logger.exception("读取多人场景开关失败，按缺省开启")
+                multi_scene = True
+        if not multi_scene:
+            logger.info("%s 多人场景优化已关闭，本次只画当前 Bot 自己", req.log_prefix)
         resolve_scene = getattr(ctx.plugin, "resolve_scene_appearances", None)
-        if req.apply_appearance and callable(resolve_scene):
+        if multi_scene and req.apply_appearance and callable(resolve_scene):
             try:
                 scene_characters = await resolve_scene() or []
             except Exception:
                 logger.exception("读取多人造型失败，本次只按单角色处理")
                 scene_characters = []
+        # ⚠️ 这里**不再**把「自己」从 scene_characters 里剔掉：代码侧要拿它合并成统一清单
+        #    （2026-12-22 用户反馈：不能「一套锚定清单 + 一套裸拼的五要素」两套叠加）。
+        #    交给 LLM 的那份清单由 prompt_optimizer 按 self_member_id 过滤。
         # 控制台绘图性别/年龄（2026-12-21）：走独立参数通道，不混进 character_*（那是聊天室造型窗口的）。
         # 聊天室链路这两个值恒空 ⇒ 不受影响；有值时由映射表合成后锁住 LLM。
         if character_age or character_gender or character_body or character_hair or character_clothing:
@@ -94,6 +119,7 @@ class OptimizePrompt(BaseStep):
             req.description,
             log_prefix=req.log_prefix,
             scene_only=False,
+            solo_mode=not multi_scene,   # 2026-12-22：关掉多人开关 ⇒ 强制 LLM 只画当前 Bot 自己
             llm_task=llm_task,
             timeout_seconds=timeout_seconds,
             api_format="comfyui",
@@ -116,6 +142,8 @@ class OptimizePrompt(BaseStep):
             identity_gender=req.prompt_gender,
             identity_age=req.prompt_age,
             scene_characters=scene_characters,
+            self_member_id=self_member_id,
+            self_name=self_name,
         )
         if ok and optimized:
             logger.info(f"{req.log_prefix} 提示词优化完成: {optimized[:80]}...")

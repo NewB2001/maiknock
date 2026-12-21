@@ -162,7 +162,7 @@ class ModelConfig(PluginConfigBase):
         },
     )
     wait_seconds: int = Field(
-        default=180,
+        default=120,
         ge=30,
         le=600,
         description="此模型的出图等待上限（秒）：提交工作流后等待出图的最长时间，超时按失败处理；外层 Tool / API 的 660 秒时限仍生效",

@@ -67,9 +67,9 @@ class DecryptArtifact(BaseStep):
             # 兜底（正常 pipeline 一定会写入 deadline）：沿用主模型的等待上限
             main_cfg = req.resolved_model_config or {}
             try:
-                remaining = float(main_cfg.get("wait_seconds") or 180)
+                remaining = float(main_cfg.get("wait_seconds") or 120)
             except (TypeError, ValueError):
-                remaining = 180.0
+                remaining = 120.0
         if remaining < 3:
             return fail("主工作流已用完全部等待时间，没有剩余时间执行解密（可适当调大主模型的「出图等待上限」）。")
         decrypt_config["wait_seconds"] = max(1, int(remaining) - 1)

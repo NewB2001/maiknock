@@ -592,13 +592,15 @@ class ChatroomApiMixin:
     async def shell_bot_image_routes(self) -> Dict[str, Any]:
         return await self._svc_call("shell_bot_image_routes")
 
-    @API("shell_bot_image_prompt_save", description="保存某只 Bot 专属的生图语言/风格（与快速绘图控制台解耦）", version="1")
+    @API("shell_bot_image_prompt_save", description="保存某只 Bot 专属的生图语言/风格/多人场景开关（与快速绘图控制台解耦）", version="1")
     async def shell_bot_image_prompt_save(
-        self, bot_id: str = "", prompt_language: str = "", prompt_style: str = ""
+        self, bot_id: str = "", prompt_language: str = "", prompt_style: str = "",
+        multi_scene: bool = True,
     ) -> Dict[str, Any]:
         return await self._svc_call(
             "shell_bot_image_prompt_save", bot_id=bot_id,
             prompt_language=prompt_language, prompt_style=prompt_style,
+            multi_scene=multi_scene,
         )
 
     # 人物造型窗口（2026-12-20）：五要素按 Bot 一套，跨房间 / 跨聊天流共用。
@@ -771,9 +773,10 @@ class ChatroomApiMixin:
     )
     async def shell_set_media_pref(
         self, scope_id: str, bot_id: str,
-        image_on: bool = False, voice_on: bool = False,
+        image_on: int = 0, voice_on: int = 0,
     ) -> Dict[str, Any]:
-        """开关**纯手动**：聊天室插件只记「要不要」，执行交给下游插件。"""
+        """三挡开关 0=默认 / 1=开启 / 2=关闭；兼容旧布尔 True→1、False→0。
+        开关**纯手动**：聊天室插件只记「要不要」，执行交给下游插件。"""
         return await self._svc_call(
             "shell_set_media_pref", scope_id, bot_id, image_on, voice_on
         )

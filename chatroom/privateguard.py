@@ -130,7 +130,7 @@ def chatroom_bounded_guard_params(total_seconds: float) -> Tuple[float, float, i
 
     ★ 2026-12-16 用户拍板：不是「失败一次就傻等」，也不是无限重试 ——
     失败要再派，但**整轮从发出到终止不得超过**
-    ``[plugin].private_reply_timeout_seconds``。
+    ``[plugin].bot_reply_timeout_seconds``。
 
     - ``max_age`` 留 5 秒安全边：180 秒上限时最晚 175 秒还能催，避免和
       collector 在同一秒收口打架；

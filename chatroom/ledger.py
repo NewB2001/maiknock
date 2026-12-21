@@ -2072,35 +2072,42 @@ class ChatroomLedger:
 
     def set_stream_pref(
         self, scope_id: str, bot_id: str,
-        image_on: bool = False, voice_on: bool = False,
+        image_on: Any = 0, voice_on: Any = 0,
     ) -> Dict[str, Any]:
-        """设置「这条聊天流里、这个 Bot」的生图 / 生语音开关。
+        """设置「这条聊天流里、这个 Bot」的生图 / 生语音开关（三挡 0/1/2）。
+
+        0=默认(白，按概率抽样) / 1=开启(黄，必生成) / 2=关闭(红，永不生成)。
 
         ⚠️ **只记状态，不做别的**：执行交给下游插件
         （语音 → TTS 插件；生图 → 绘卷插件）⇒ 聊天室插件只当「上级」。
+        ⚠️ 兼容旧布尔调用：True→1、False→0。
         """
+        from . import media_probability as mp
         scope_id = str(scope_id or "").strip()
         bot_id = str(bot_id or "").strip()
         if not scope_id or not bot_id:
             return {"ok": False, "error": "缺少聊天流或 Bot"}
+        img_state = mp.normalize_state(image_on)
+        voice_state = mp.normalize_state(voice_on)
         with self.write() as conn:
             conn.execute(
                 "INSERT OR REPLACE INTO stream_pref"
                 "(scope_id, bot_id, image_on, voice_on, updated_at)"
                 " VALUES (?,?,?,?,?)",
-                (scope_id, bot_id, 1 if image_on else 0, 1 if voice_on else 0, _now()),
+                (scope_id, bot_id, img_state, voice_state, _now()),
             )
         return {
             "ok": True, "scope_id": scope_id, "bot_id": bot_id,
-            "image_on": bool(image_on), "voice_on": bool(voice_on),
+            "image_on": img_state, "voice_on": voice_state,
         }
 
     def get_stream_pref(self, scope_id: str, bot_id: str) -> Dict[str, Any]:
-        """读一条开关（只读）。"""
+        """读一条开关（只读，返回三挡整数 0/1/2）。"""
+        from . import media_probability as mp
         scope_id = str(scope_id or "").strip()
         bot_id = str(bot_id or "").strip()
         if not scope_id or not bot_id:
-            return {"image_on": False, "voice_on": False}
+            return {"image_on": mp.STATE_DEFAULT, "voice_on": mp.STATE_DEFAULT}
         with self.read() as conn:
             row = conn.execute(
                 "SELECT image_on, voice_on FROM stream_pref"
@@ -2108,8 +2115,11 @@ class ChatroomLedger:
                 (scope_id, bot_id),
             ).fetchone()
         if row is None:
-            return {"image_on": False, "voice_on": False}
-        return {"image_on": bool(row["image_on"]), "voice_on": bool(row["voice_on"])}
+            return {"image_on": mp.STATE_DEFAULT, "voice_on": mp.STATE_DEFAULT}
+        return {
+            "image_on": mp.normalize_state(row["image_on"]),
+            "voice_on": mp.normalize_state(row["voice_on"]),
+        }
 
     def list_stream_prefs(self) -> List[Dict[str, Any]]:
         """所有开关记录（只读，页面渲染 + 运行时缓存用）。"""
@@ -2118,12 +2128,13 @@ class ChatroomLedger:
                 "SELECT scope_id, bot_id, image_on, voice_on, updated_at"
                 " FROM stream_pref ORDER BY scope_id, bot_id"
             ).fetchall()
+        from . import media_probability as mp
         return [
             {
                 "scope_id": str(r["scope_id"] or ""),
                 "bot_id": str(r["bot_id"] or ""),
-                "image_on": bool(r["image_on"]),
-                "voice_on": bool(r["voice_on"]),
+                "image_on": mp.normalize_state(r["image_on"]),
+                "voice_on": mp.normalize_state(r["voice_on"]),
                 "updated_at": str(r["updated_at"] or ""),
             }
             for r in rows
@@ -3186,6 +3197,70 @@ class ChatroomLedger:
                 "UPDATE delivery SET state = ? WHERE delivery_id = ? AND state IN (?, ?)",
                 (DELIVERY_TIMEOUT, delivery_id, DELIVERY_PENDING, DELIVERY_DELIVERED),
             )
+
+    def timeout_stale_room_deliveries(
+        self, target_bot_id: str, timeout_seconds: float
+    ) -> List[Dict[str, Any]]:
+        """群聊「单个 Bot 回复等待上限」保险丝（2026-12-21 用户拍板恢复）。
+
+        口径（用户原话）：**单个 Bot 各自计时**；群聊中只要有一个 Bot 到点还没回，
+        就把**这一幕整幕收口**——不留僵尸在途单，返回剧情残缺提示，
+        但**不做自动处理**（不自动「回到此处」），由用户手动重试。
+
+        实现分两步（都在一个写事务里）：
+        1. 找本 Bot 的群聊在途单里**递出超时**的（``group_id <> ''`` 排除私聊，
+           ``delivered_at <= cutoff`` 或老数据退回 ``created_at``），取它们的
+           ``segment_id``（幕）——这就是「哪个 Bot 超时了」的判定。
+        2. 把这些幕下**所有 Bot** 的在途单（pending/delivered）一次性标 ``timeout``
+           ⇒ 整幕收口、波次门控不再卡死、没有僵尸单；迟到回复仍按
+           ``recent_collect_targets`` 宽限期补采（不制造孤儿）。
+
+        只记状态、**不产消息行**（沉默不进时间线，FR-09）；提示由前端按
+        「expected 有人没回」判定后给（groupAbortNote）。
+
+        返回被收口的单（含 room_id / segment_id / target_bot_id），供日志统计。
+        """
+        try:
+            seconds = max(1.0, float(timeout_seconds))
+        except (TypeError, ValueError):
+            seconds = 180.0
+        cutoff_text = _now_minus(seconds)
+        with self.write() as conn:
+            # 1) 本 Bot 递出超时的群聊单 → 命中的幕
+            stale_rows = conn.execute(
+                "SELECT segment_id, room_id FROM delivery"
+                " WHERE group_id <> '' AND segment_id <> ''"
+                " AND target_bot_id = ? AND state IN (?, ?)"
+                " AND delivered_at <= ?",
+                (str(target_bot_id), DELIVERY_DELIVERED, DELIVERY_PENDING, cutoff_text),
+            ).fetchall()
+            segments = sorted({str(r["segment_id"]) for r in stale_rows if r["segment_id"]})
+            if not segments:
+                return []
+            # 2) 这些幕下所有 Bot 的在途单一次性收口（不留僵尸）
+            marks = ",".join("?" for _ in segments)
+            rows = conn.execute(
+                f"SELECT delivery_id, room_id, segment_id, target_bot_id FROM delivery"
+                f" WHERE segment_id IN ({marks}) AND state IN (?, ?)",
+                (*segments, DELIVERY_PENDING, DELIVERY_DELIVERED),
+            ).fetchall()
+            stale: List[Dict[str, Any]] = [dict(r) for r in rows]
+            if stale:
+                ids = ",".join("?" for _ in stale)
+                conn.execute(
+                    f"UPDATE delivery SET state = ?, collected_at = ?"
+                    f" WHERE delivery_id IN ({ids}) AND state IN (?, ?)",
+                    (DELIVERY_TIMEOUT, _now(),
+                     *[str(r["delivery_id"]) for r in stale],
+                     DELIVERY_PENDING, DELIVERY_DELIVERED),
+                )
+            # 3) 这些幕对应的轮次也标 timeout（整幕结束，波次门控彻底放行）
+            conn.execute(
+                f"UPDATE turn SET state = 'timeout' WHERE segment_id IN ({marks})"
+                f" AND state = 'open'",
+                (*segments,),
+            )
+            return stale
 
     def timeout_stale_private_deliveries(
         self, timeout_seconds: float, notice_text: str = ""

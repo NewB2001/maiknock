@@ -4,7 +4,7 @@
 旧调用参数与常量导出保留，普通图、图生图和旧场景入口共用多语言模板。
 """
 
-from typing import TYPE_CHECKING, Any, Dict, List, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 import asyncio
 import hashlib
@@ -177,6 +177,291 @@ def _identity_prefix(
         if character_clothing:
             parts.append(character_clothing)
     return sep.join(parts)
+
+
+# ── 多人场景：出场角色硬锚定（2026-12-21）─────────────────────────────
+# 病根：LLM 拿到「两人，一人…另一人…」这种无性别指代，底模就把两个人都画成女的，
+# 甚至肢体串位。模板规则是「软的」，这里补一道「硬的」：
+#   1. 模板要求 LLM 在输出**第一行**声明本图出场角色（【出场】爸爸、雏田 / 【出场】无）；
+#   2. 代码解析声明 → 把这些角色的造型要素（含性别）硬拼到提示词开头，
+#      CLIP 直接拿到明确性别，不依赖 LLM 自觉。
+# 判定口径（用户 2026-12-21 拍板）：**按 LLM 声明出场**——单人场景声明一个就只锚一个，
+# 不会因为「账本里配了三个角色」就往单人画面里硬塞第二个人。
+# 声明解析不到时退回「提示词里出现了角色名」，仍然锚不上就完全不拼（宁缺勿滥）。
+
+#: 声明行前缀（容忍 LLM 先写 Output:/Prompt:/输出： 再写声明）
+_CAST_LABEL_RE = re.compile(r"^\s*(?:output|prompt|输出|提示词)\s*[:：]\s*", re.IGNORECASE)
+#: 声明行本体：【出场】/【登场】/【cast】
+_CAST_LINE_RE = re.compile(
+    r"^\s*[【\[](?:出场|登场|出场角色|登场角色|cast)\s*[】\]]\s*(?P<body>.*)$", re.IGNORECASE
+)
+#: 只抹标记本身（声明与正文挤在同一行时用，正文要留着）
+_CAST_MARKER_RE = re.compile(r"^\s*[【\[](?:出场|登场|出场角色|登场角色|cast)\s*[】\]]\s*", re.IGNORECASE)
+_CAST_SPLIT_RE = re.compile(r"[、,，;；/]+")
+_CAST_EMPTY = {"无", "没有", "无角色", "没有人", "none", "null", "n/a", "nil", "-", "—"}
+#: 声明正文超过这个长度就认定「整行都是正文」，不当声明（防止把整条提示词吃掉）
+_CAST_MAX_BODY = 60
+
+#: 性别 → 代词。性别用自然叙述带出（「他/她」），不写「男性爸爸」这种标签式废话。
+_ZH_PRONOUN = {"female": "她", "male": "他"}
+_EN_PRONOUN = {"female": "she", "male": "he"}
+_GENDER_KEYS = {
+    "female": "female", "male": "male",
+    "女性": "female", "女": "female", "男性": "male", "男": "male",
+}
+#: 年龄内部 key（child/teen/young/middle/elder）→ 统一 key。
+#: ⚠️ 内部 key **一个都不许漏进提示词**（实测漏出过一个 `middle`），
+#:    一律走 `_ZH_AGE` / `_EN_IDENTITY` 映射成自然说法。
+_AGE_KEYS = {
+    "child": "child", "teen": "teen", "young": "young", "middle": "middle", "elder": "elder",
+    "儿童": "child", "少年": "teen", "青年": "young", "中年": "middle", "老年": "elder",
+}
+#: 正文里出现这些代词 ⇒ 该性别的角色出场（认代词指代，不只认名字）
+_PRONOUN_RE = {
+    "female": (re.compile(r"她"), re.compile(r"\b(?:she|her|hers)\b", re.IGNORECASE)),
+    "male": (re.compile(r"他"), re.compile(r"\b(?:he|him|his)\b", re.IGNORECASE)),
+}
+
+#: 绝不能写进提示词的开发术语（写进去底模会画机器人）。
+#: 命中后**不写名字**，只用自然身份（他/她 + 造型要素）代替。
+_DEV_TERM_RE = re.compile(
+    r"(?<![a-z])(?:bot|user_role|member_id|narrator)(?![a-z])|傀儡|我的角色|纯我的角色|旁白",
+    re.IGNORECASE,
+)
+
+
+def _split_cast_declaration(text: str) -> Tuple[str, Optional[List[str]]]:
+    """从 LLM 原始输出里剥掉出场声明行。
+
+    返回 ``(剩余正文, 声明的角色名列表)``；**没有声明行 ⇒ 第二个值是 None**（调用方据此
+    决定要不要退回「按名字出现」判定）。声明了「无 / none」⇒ 返回空列表（认它，别硬塞人）。
+    """
+    raw = str(text or "")
+    lines = raw.split("\n")
+    for idx in range(min(3, len(lines))):
+        candidate = _CAST_LABEL_RE.sub("", lines[idx], count=1).strip()
+        match = _CAST_LINE_RE.match(candidate)
+        if not match:
+            continue
+        body = match.group("body").strip()
+        if len(body) > _CAST_MAX_BODY:
+            continue
+        rest = "\n".join(lines[:idx] + lines[idx + 1:])
+        if len(rest.strip()) < 4:
+            # ⚠️ 剥掉这一行正文就没了 ⇒ LLM 把「声明 + 正文」挤在同一行（没换行）。
+            #   这时**不能整行吃掉**（提示词会被清空 ⇒ 本次生图直接失败），
+            #   只抹掉标记本身、正文原样保留，并按「没有声明」处理（退回按名字出现判定）。
+            cleaned = _CAST_MARKER_RE.sub("", candidate, count=1)
+            return "\n".join([cleaned] + lines[idx + 1:]), None
+        names: List[str] = []
+        for token in _CAST_SPLIT_RE.split(body):
+            name = token.strip().strip("。.！!？?；;：: 　")
+            if name and name.lower() not in _CAST_EMPTY:
+                names.append(name)
+        return rest, names
+    return raw, None
+
+
+def _cast_key(item: Dict[str, str]) -> str:
+    return str(item.get("member_id") or item.get("name") or "")
+
+
+def _match_declared_cast(
+    declared: List[str], scene_characters: List[Dict[str, str]]
+) -> List[Dict[str, str]]:
+    """把 LLM 声明的名字对回 scene_characters（顺序按声明，认不出名字的忽略）。"""
+    out: List[Dict[str, str]] = []
+    used: set = set()
+    for name in declared:
+        for item in scene_characters:
+            key = _cast_key(item)
+            if not key or key in used:
+                continue
+            known = str(item.get("name") or "").strip()
+            if not known:
+                continue
+            if name == known or name in known or known in name:
+                out.append(item)
+                used.add(key)
+                break
+    return out
+
+
+def _cast_by_mention(
+    scene_characters: List[Dict[str, str]], text: str
+) -> List[Dict[str, str]]:
+    """退回判定：提示词正文里出现了这个角色的名字/称呼才算出场。"""
+    body = str(text or "")
+    return [
+        item for item in scene_characters
+        if str(item.get("name") or "").strip()
+        and str(item.get("name") or "").strip() in body
+    ]
+
+
+def _gender_key(item: Dict[str, str]) -> str:
+    return _GENDER_KEYS.get(str((item or {}).get("gender") or "").strip().lower(), "")
+
+
+def _cast_age(item: Dict[str, str], prompt_language: str) -> str:
+    """年龄走映射表：内部 key（child/teen/young/middle/elder）绝不原样输出。
+
+    认不出的原值（如「18岁」）原样保留 —— 与 `_identity_prefix` 同一口径。
+    """
+    raw = str((item or {}).get("age") or "").strip()
+    if not raw:
+        return ""
+    a_key = _AGE_KEYS.get(raw.lower(), "")
+    if not a_key:
+        return raw
+    if str(prompt_language).lower() == "en":
+        return _EN_IDENTITY.get((_gender_key(item), a_key)) or _EN_IDENTITY.get(("", a_key)) or raw
+    return _ZH_AGE.get(a_key, raw)
+
+
+def _pronoun_in_text(gender: str, text: str) -> bool:
+    """正文里有没有用这个性别的代词指代人（她/他、she/he…）。"""
+    patterns = _PRONOUN_RE.get(gender)
+    if not patterns:
+        return False
+    body = str(text or "")
+    return any(pattern.search(body) for pattern in patterns)
+
+
+def _cast_by_pronoun(
+    scene_characters: List[Dict[str, str]],
+    text: str,
+    exclude_keys: set,
+    pool: Optional[List[Dict[str, str]]] = None,
+) -> List[Dict[str, str]]:
+    """代词指代补认：正文写了「她/他」但没写名字的角色。
+
+    ⚠️ 只在**该性别在全部已知角色里唯一**时才认 —— 两个女性角色配在一起时，
+    「她」指谁说不清，宁可不锚也不能瞎猜（否则单人场景会被硬塞出第二个人）。
+    """
+    universe = list(pool or []) + list(scene_characters)
+    out: List[Dict[str, str]] = []
+    for item in scene_characters:
+        key = _cast_key(item)
+        if not key or key in exclude_keys:
+            continue
+        gender = _gender_key(item)
+        if not gender:
+            continue
+        same_gender = [x for x in universe if _gender_key(x) == gender]
+        if len(same_gender) != 1:
+            continue
+        if _pronoun_in_text(gender, text):
+            out.append(item)
+    return out
+
+
+def _resolve_cast(
+    scene_characters: List[Dict[str, str]] | None,
+    text: str,
+    declared: Optional[List[str]],
+    self_item: Optional[Dict[str, str]] = None,
+) -> Tuple[List[Dict[str, str]], str]:
+    """定出本图出场的**其他**角色（不含「画自己」那只，那只由调用方单独并进来）。
+
+    顺序：LLM 声明 → 名字出现 → 代词唯一指代。返回 (角色列表, 判定方式说明)。
+    """
+    known = [
+        item for item in (scene_characters or [])
+        if isinstance(item, dict) and str(item.get("name") or "").strip()
+    ]
+    if self_item is not None:
+        self_key = _cast_key(self_item)
+        known = [item for item in known if _cast_key(item) != self_key]
+    if not known:
+        return [], "无候选角色"
+    if declared is None:
+        matched = _cast_by_mention(known, text)
+        how = "按名字出现"
+    else:
+        matched = _match_declared_cast(declared, known)
+        how = "按 LLM 声明"
+    extra = _cast_by_pronoun(
+        known, text, {_cast_key(item) for item in matched},
+        pool=[self_item] if self_item is not None else None,
+    )
+    if extra:
+        how += " + 代词指代"
+    return matched + extra, how
+
+
+def _self_cast_item(
+    name: str, member_id: str, *,
+    gender: str = "", age: str = "", body: str = "", hair: str = "", clothing: str = "",
+) -> Dict[str, str]:
+    """把「画自己」那套已解析的五要素包成一条出场角色（统一格式，不裸拼在外面）。"""
+    return {
+        "name": str(name or "").strip(),
+        "member_id": str(member_id or "").strip(),
+        "gender": str(gender or "").strip(),
+        "age": str(age or "").strip(),
+        "body": str(body or "").strip(),
+        "hair": str(hair or "").strip(),
+        "clothing": str(clothing or "").strip(),
+    }
+
+
+def _cast_clause(item: Dict[str, str], prompt_language: str) -> str:
+    """一个出场角色的锚定短语：名字（或自然身份）+ 代词 + 造型要素。
+
+    性别用「他/她」自然带出，不写「男性XX」；名字里带开发术语（Bot/傀儡/我的角色）时
+    **不写名字**，只留代词与造型，避免底模画出机器人。年龄走 `_cast_age` 映射表。
+    """
+    en = str(prompt_language).lower() == "en"
+    name = str(item.get("name") or "").strip()
+    if name and _DEV_TERM_RE.search(name):
+        name = ""
+    pronoun = (_EN_PRONOUN if en else _ZH_PRONOUN).get(_gender_key(item), "")
+    attrs = [_cast_age(item, prompt_language)]
+    attrs += [str(item.get(field) or "").strip() for field in ("body", "hair", "clothing")]
+    attrs = [value for value in attrs if value]
+    if name and pronoun:
+        head = f"{name} ({pronoun})" if en else f"{name}（{pronoun}）"
+    else:
+        head = name or pronoun
+    parts = ([head] if head else []) + attrs
+    return (", " if en else "，").join(parts)
+
+
+def _scene_cast_prefix(
+    cast: List[Dict[str, str]] | None, prompt_language: str = "en"
+) -> str:
+    """出场角色硬锚定前缀（**不带句末标点**，由调用方统一加分隔符，避免 `。，` 撞车）。"""
+    clauses = [clause for clause in (_cast_clause(item, prompt_language) for item in (cast or [])) if clause]
+    if not clauses:
+        return ""
+    if str(prompt_language).lower() == "en":
+        return "People in the scene: " + "; ".join(clauses)
+    return "画面中的人物：" + "；".join(clauses)
+
+
+# ── 多人场景：人数一致性兜底（2026-12-22 反馈）─────────────────────────
+# 病根：LLM 看到台词里没直接写「两人」就按模板兜底成「单人」，但正文又实打实写了
+# 两个人的动作 ⇒ 同一条提示词既列了两人清单又说「单人」，底模直接懵。
+# 这里只做最廉价的一致性校验（不改人数判定、不调 LLM）：出场角色清单 len >= 2
+# 时，正文里若还出现「单人」/「one person」，替换成对应人数词（两人 / two people…）。
+# 单人场景（清单 < 2）不进来，「单人」照样保留。
+# 只换独立出现的「单人」（被标点/空白/开头结尾隔开），避免误伤「单人床」这类词。
+_SOLO_ZH_RE = re.compile(r"(?<![\u4e00-\u9fffA-Za-z0-9])单人(?![\u4e00-\u9fffA-Za-z0-9])")
+_SOLO_EN_RE = re.compile(r"\bone\s+person\b", re.IGNORECASE)
+_ZH_MULTI_WORD = {2: "两人", 3: "三人"}
+_EN_MULTI_WORD = {2: "two people", 3: "three people"}
+
+
+def _fix_solo_mismatch(prompt: str, cast: List[Dict[str, str]] | None) -> str:
+    """多人场景（出场锚定清单 len >= 2）却写了单人的兜底修正。"""
+    count = len(cast or [])
+    if count < 2:
+        return prompt
+    text = str(prompt or "")
+    text = _SOLO_ZH_RE.sub(_ZH_MULTI_WORD.get(count, "多人"), text)
+    text = _SOLO_EN_RE.sub(_EN_MULTI_WORD.get(count, "multiple people"), text)
+    return text
 
 
 # 保留旧模块导出；完整编辑规则来自三语言模板，不再固定为 SD 权重。
@@ -582,6 +867,7 @@ def extract_persona_profile(
 def _build_optimizer_messages(
     description: str, *, api_format: str, prompt_syntax: str,
     scene_only: bool, is_img2img: bool, output_size: str,
+    solo_mode: bool = False,
     template_name: str = "prompt_optimizer",
     prompt_language: str = "en",
     prompt_style: str = "sfw",
@@ -594,6 +880,7 @@ def _build_optimizer_messages(
     identity_gender: str = "",
     identity_age: str = "",
     scene_characters: List[Dict[str, str]] | None = None,
+    self_member_id: str = "",
 ) -> List[Dict[str, str]]:
     # utils 和 prompts 仍保留旧 re-export，在调用时加载模板以避免循环导入。
     from ..prompts.prompt_templates import load_prompt_template
@@ -605,6 +892,8 @@ def _build_optimizer_messages(
         "image_description": description, "api_format": api_format,
         "output_syntax": "tags" if uses_weighted_tags(api_format, prompt_syntax) else "natural",
         "scene_only": scene_only, "is_img2img": is_img2img, "output_size": output_size,
+        # 2026-12-22：多人场景优化关掉时 ⇒ 强制 LLM 只画当前 Bot 自己（忽略描述里的其他角色）。
+        "solo_mode": bool(solo_mode),
         "workflow_style_guidance": positive,
         "workflow_negative_constraints": negative,
     }
@@ -620,11 +909,16 @@ def _build_optimizer_messages(
         payload["locked_fields"] = locked
     # 2026-12-21 方案三：多人场景——把已配置造型的角色清单交给 LLM（含性别），
     # 让它在画面里出现多个人时按角色性别/造型写，避免「男女对话画成两个女人」。
+    # ⚠️ 「画自己」那只不进这份清单：它的造型已由 locked_fields 锁定，
+    #    再放进 scene_characters 会让 LLM 同时收到「这是权威设定」和「这些维度别写」
+    #    两条互相矛盾的指令。代码侧的锚定照样会把它算进出场角色。
     if scene_characters:
+        exclude = str(self_member_id or "").strip()
         payload["scene_characters"] = [
             {field: str(item.get(field) or "").strip() for field in ("name", "gender", "age", "body", "hair", "clothing")}
             for item in scene_characters
             if isinstance(item, dict) and str(item.get("name") or "").strip()
+            and not (exclude and str(item.get("member_id") or "").strip() == exclude)
         ]
     return [
         {"role": "system", "content": load_prompt_template(template_name, prompt_language, prompt_style)},
@@ -637,6 +931,7 @@ async def optimize_prompt(
     user_description: str,
     log_prefix: str = "[PromptOptimizer]",
     scene_only: bool = False,
+    solo_mode: bool = False,
     llm_task: str = "utils",
     timeout_seconds: float = 45,
     *,
@@ -656,6 +951,8 @@ async def optimize_prompt(
     identity_gender: str = "",
     identity_age: str = "",
     scene_characters: List[Dict[str, str]] | None = None,
+    self_member_id: str = "",
+    self_name: str = "",
 ) -> Tuple[bool, str]:
     """返回 (成功, 提示词或错误)，新增后端/编辑参数不改变旧位置参数。"""
     if not user_description or not user_description.strip():
@@ -670,13 +967,14 @@ async def optimize_prompt(
             _build_optimizer_messages,
             user_description.strip(), api_format=api_format, prompt_syntax=prompt_syntax,
             scene_only=scene_only, is_img2img=is_img2img, output_size=output_size,
+            solo_mode=solo_mode,
             template_name=template_name, prompt_language=prompt_language,
             prompt_style=prompt_style,
             workflow_guidance=workflow_guidance, character_age=character_age,
             character_gender=character_gender, character_body=character_body,
             character_hair=character_hair,             character_clothing=character_clothing,
             identity_gender=identity_gender, identity_age=identity_age,
-            scene_characters=scene_characters,
+            scene_characters=scene_characters, self_member_id=self_member_id,
         )
         result = await ctx.llm.generate(
             prompt=messages, model=llm_task, temperature=0.3, max_tokens=2048,
@@ -687,23 +985,52 @@ async def optimize_prompt(
         response = result.get("response", result.get("content", ""))
         if not isinstance(response, str) or not response.strip():
             raise ValueError("提示词优化 LLM 返回空响应")
-        optimized = _clean_response(response)
+        # 2026-12-21：出场声明必须在 _clean_response **之前**剥 —— 它会把换行压平，
+        #   压平后就分不清「声明行」和「正文」了。
+        body, declared_cast = _split_cast_declaration(response)
+        optimized = _clean_response(body)
         if not optimized or optimized.startswith(("{", "[")) or len(optimized) > 6000:
             raise ValueError("提示词优化 LLM 返回无效提示词")
         if not uses_weighted_tags(api_format, prompt_syntax):
             optimized = strip_prompt_weights(optimized)
         if not optimized.strip():
             raise ValueError("提示词优化 LLM 返回无效提示词")
-        # 2026-12-21：锁定要素由代码按页面顺序拼在开头，LLM 不再经手这些维度。
-        prefix = _identity_prefix(
-            identity_gender=identity_gender, identity_age=identity_age,
-            character_age=character_age, character_gender=character_gender,
-            character_body=character_body, character_hair=character_hair,
-            character_clothing=character_clothing, prompt_language=prompt_language,
-        )
-        if prefix:
-            separator = "，" if prompt_language != "en" else ", "
-            optimized = f"{prefix}{separator}{optimized}"
+        separator = "，" if prompt_language != "en" else ", "
+        # 「画自己」的那只（Bot 本体）：已解析好的五要素，包成一条出场角色。
+        # 2026-12-22 用户反馈：多人场景里不能「一套锚定清单 + 一套裸拼的五要素」两套叠加，
+        # 所有出场角色必须进同一个清单、同一套格式，只拼一次。
+        self_item = None
+        if any((character_gender, character_age, character_body, character_hair, character_clothing)):
+            self_item = _self_cast_item(
+                self_name, self_member_id,
+                gender=character_gender, age=character_age, body=character_body,
+                hair=character_hair, clothing=character_clothing,
+            )
+        cast, how = _resolve_cast(scene_characters, optimized, declared_cast, self_item)
+        # 画自己时自己一定出场 ⇒ 排在最前（正文里的主语通常就是她）
+        full_cast = ([self_item] if self_item is not None else []) + cast
+        if len(full_cast) >= 2 or (len(full_cast) == 1 and self_item is None):
+            # 多人（或单个**非自己**的角色）：统一走出场角色锚定，只拼这一套。
+            cast_prefix = _scene_cast_prefix(full_cast, prompt_language)
+            if cast_prefix:
+                logger.info(
+                    "%s [多人锚定] %s：锚定 %d 个角色（%s）",
+                    log_prefix, how, len(full_cast),
+                    "、".join(str(item.get("name") or "") or "（无名字）" for item in full_cast),
+                )
+                optimized = f"{cast_prefix}{separator}{optimized}"
+        else:
+            # 单人场景（只有自己）/ 没有可锚定角色：**保持原样**，锁定要素按页面顺序拼开头。
+            prefix = _identity_prefix(
+                identity_gender=identity_gender, identity_age=identity_age,
+                character_age=character_age, character_gender=character_gender,
+                character_body=character_body, character_hair=character_hair,
+                character_clothing=character_clothing, prompt_language=prompt_language,
+            )
+            if prefix:
+                optimized = f"{prefix}{separator}{optimized}"
+        # 2026-12-22：多人场景的人数一致性兜底 —— 清单 >= 2 人时正文不许再写「单人」。
+        optimized = _fix_solo_mismatch(optimized, full_cast)
         logger.info("%s 提示词优化完成，语法=%s", log_prefix, "tags" if uses_weighted_tags(api_format, prompt_syntax) else "natural")
         return True, optimized
     except Exception as exc:
