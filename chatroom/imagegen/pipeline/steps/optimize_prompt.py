@@ -57,7 +57,10 @@ class OptimizePrompt(BaseStep):
         resolve_appearance = getattr(ctx.plugin, "resolve_appearance", None)
         if req.apply_appearance and callable(resolve_appearance):
             try:
-                appearance = await resolve_appearance(req.description)
+                appearance = await resolve_appearance(
+                    req.description,
+                    prompt_style=(req.prompt_style if req.prompt_style in {"sfw", "nsfw"} else "sfw"),
+                )
             except Exception:
                 logger.exception("%s 人物造型窗口处理失败，本次不注入任何要素", req.log_prefix)
                 appearance = None
@@ -67,6 +70,8 @@ class OptimizePrompt(BaseStep):
                 character_body = str(appearance.get("body") or "")
                 character_hair = str(appearance.get("hair") or "")
                 character_clothing = str(appearance.get("clothing") or "")
+        # 控制台绘图性别/年龄（2026-12-21）：走独立参数通道，不混进 character_*（那是聊天室造型窗口的）。
+        # 聊天室链路这两个值恒空 ⇒ 不受影响；有值时由映射表合成后锁住 LLM。
         if character_age or character_gender or character_body or character_hair or character_clothing:
             logger.info(
                 "%s 本次提示词优化沿用角色年龄=%s、性别=%s、身材=%s、发型发色=%s、服装=%s",
@@ -98,6 +103,8 @@ class OptimizePrompt(BaseStep):
             character_body=character_body,
             character_hair=character_hair,
             character_clothing=character_clothing,
+            identity_gender=req.prompt_gender,
+            identity_age=req.prompt_age,
         )
         if ok and optimized:
             logger.info(f"{req.log_prefix} 提示词优化完成: {optimized[:80]}...")

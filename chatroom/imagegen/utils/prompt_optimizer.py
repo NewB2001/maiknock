@@ -26,6 +26,157 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("plugin.mais_art_journal.optimizer")
 
+# ── 控制台绘图性别/年龄映射（2026-12-21）──────────────────────────────
+# 下拉框内部值：性别 "" / female / male；年龄 "" / child / teen / young / middle / elder。
+# 中文按原值直传（"女"/"男"、"儿童"...），英文没有通用的单性别词，必须按年龄合成自然词组。
+_ZH_GENDER = {"female": "女", "male": "男"}
+_ZH_AGE = {"child": "儿童", "teen": "少年", "young": "青年", "middle": "中年", "elder": "老年"}
+# 英文映射表：(性别, 年龄) → 稳定英文词组；缺一边时取单边词组。
+_EN_IDENTITY = {
+    ("female", "child"): "young girl", ("male", "child"): "young boy",
+    ("female", "teen"): "teenage girl", ("male", "teen"): "teenage boy",
+    ("female", "young"): "young woman", ("male", "young"): "young man",
+    ("female", "middle"): "middle-aged woman", ("male", "middle"): "middle-aged man",
+    ("female", "elder"): "elderly woman", ("male", "elder"): "elderly man",
+    ("female", ""): "woman", ("male", ""): "man",
+    ("", "child"): "child", ("", "teen"): "teenager",
+    ("", "young"): "young adult", ("", "middle"): "middle-aged person", ("", "elder"): "elderly person",
+}
+
+
+def _resolve_identity(gender: str, age: str, language: str) -> Dict[str, str]:
+    """把控制台下拉值转成注入 payload 的字段。有值=锁定给 LLM；空=不注入。"""
+    gender = str(gender or "").strip().lower()
+    age = str(age or "").strip().lower()
+    if not gender and not age:
+        return {}
+    if language == "en":
+        word = _EN_IDENTITY.get((gender, age)) or _EN_IDENTITY.get((gender, "")) or _EN_IDENTITY.get(("", age))
+        return {"character_identity": word} if word else {}
+    # 中文：不做「女性少年」式自然语言合成，直接字符串拼接成「女，少年」。
+    parts = []
+    if gender in _ZH_GENDER:
+        parts.append(_ZH_GENDER[gender])
+    if age in _ZH_AGE:
+        parts.append(_ZH_AGE[age])
+    return {"character_identity": "，".join(parts)} if parts else {}
+
+
+def random_console_prompt(
+    *,
+    gender: str = "", age: str = "",
+    prompt_style: str = "sfw", prompt_language: str = "zh",
+    keywords: Dict[str, Any] | None = None,
+) -> str:
+    """控制台「随机生成提示词」：拼一段人物五要素描述（性别→年龄→身材→发型→服装）。
+
+    规则（2026-12-21 用户拍板）：
+    - 性别 / 年龄：下拉有值就照取，没值从词表随机（性别 female/male，年龄档位五选一）；
+    - 身材 / 发型 / 服装：都从词表随机区取；
+    - 身材 / 服装受提示词风格控制：nsfw 可含 sfw（两区合并），sfw 不含 nsfw（只 sfw 区）；
+      发型用户未要求风格控制，同样走两区合并以保丰富度。
+    - 语言：性别年龄走映射表（英文合成词组、中文直连），其余词条来自词表（中文原值）。
+    """
+    cfg = keywords or _load_persona_keywords()
+    g = str(gender or "").strip().lower()
+    a = str(age or "").strip().lower()
+    if g not in {"female", "male"}:
+        g = random.choice(["female", "male"])
+    if a not in {"child", "teen", "young", "middle", "elder"}:
+        a = random.choice(["child", "teen", "young", "middle", "elder"])
+
+    sep = "，" if str(prompt_language).lower() != "en" else ", "
+    parts: List[str] = []
+    ident = _resolve_identity(g, a, prompt_language).get("character_identity", "")
+    if ident:
+        parts.append(ident)
+    for section in ("body", "hair", "clothing"):
+        pool = _random_pool_all(section, cfg, prompt_style)
+        if pool:
+            parts.append(random.choice(pool))
+    return sep.join(parts)
+
+
+def _collect_locked_fields(
+    *,
+    identity_gender: str = "", identity_age: str = "",
+    character_age: str = "", character_gender: str = "",
+    character_body: str = "", character_hair: str = "",
+    character_clothing: str = "",
+) -> List[str]:
+    """每个字段独立判断：有值即锁定、不由 LLM 生成。返回被锁定的维度名列表。"""
+    out: List[str] = []
+    if identity_gender or character_gender:
+        out.append("gender")
+    if identity_age or character_age:
+        out.append("age")
+    if character_body:
+        out.append("body")
+    if character_hair:
+        out.append("hair")
+    if character_clothing:
+        out.append("clothing")
+    return out
+
+
+def _identity_prefix(
+    *,
+    identity_gender: str = "", identity_age: str = "",
+    character_age: str = "", character_gender: str = "",
+    character_body: str = "", character_hair: str = "",
+    character_clothing: str = "", prompt_language: str = "en",
+) -> str:
+    """按页面阅读顺序拼接被锁定要素：性别 → 年龄 → 身材 → 发型发色 → 服装。"""
+    sep = "，" if prompt_language != "en" else ", "
+    parts: List[str] = []
+    if identity_gender or identity_age:
+        # 控制台：性别/年龄走映射表（英文合成词，中文直连）
+        word = _resolve_identity(identity_gender, identity_age, prompt_language).get("character_identity", "")
+        if word:
+            parts.append(word)
+    else:
+        # 聊天室：人物造型窗口五项，各自独立。
+        # 性别/年龄 2026-12-21 起存映射表 key（female/teen…），界面恒中文；
+        # 兼容早期的中文值（女性/男性、18岁/少年）与 LLM 从【】提取的中文值。
+        cg = str(character_gender or "").strip()
+        ca = str(character_age or "").strip()
+        g_key = {"female": "female", "male": "male", "女性": "female", "男": "male", "男性": "male"}.get(cg.lower(), "")
+        a_key = {
+            "child": "child", "teen": "teen", "young": "young", "middle": "middle", "elder": "elder",
+            "儿童": "child", "少年": "teen", "青年": "young", "中年": "middle", "老年": "elder",
+        }.get(ca.lower(), "")
+        if prompt_language == "en":
+            # 两个 key 都认得 ⇒ 用映射表合成一个自然词组；否则各自退回原值（如中文「18岁」不强行翻译）
+            if g_key and a_key:
+                parts.append(_EN_IDENTITY.get((g_key, a_key)) or "")
+            elif g_key:
+                parts.append(_EN_IDENTITY.get((g_key, "")) or "")
+                if ca and not a_key:  # 年龄是映射表认不出的原值（如「18岁」），原样保留
+                    parts.append(ca)
+            elif a_key:
+                parts.append(_EN_IDENTITY.get(("", a_key)) or "")
+                if cg and not g_key:
+                    parts.append(cg)
+            else:
+                if cg:
+                    parts.append(cg)
+                if ca:
+                    parts.append(ca)
+        else:
+            # 中文：内部 key 翻译成中文显示值；非 key 的原值（如「18岁」「女性」）原样保留
+            if cg:
+                parts.append(_ZH_GENDER.get(g_key, cg))
+            if ca:
+                parts.append(_ZH_AGE.get(a_key, ca))
+        if character_body:
+            parts.append(character_body)
+        if character_hair:
+            parts.append(character_hair)
+        if character_clothing:
+            parts.append(character_clothing)
+    return sep.join(parts)
+
+
 # 保留旧模块导出；完整编辑规则来自三语言模板，不再固定为 SD 权重。
 OPTIMIZER_SYSTEM_PROMPT = "You are a professional visual prompt editor. Preserve the requested content, composition and medium, and use the specified backend syntax."
 
@@ -86,17 +237,26 @@ _DEFAULT_PERSONA_KEYWORDS: Dict[str, Dict[str, Any]] = {
         "single_char": True,
     },
     "body": {
-        "keywords": ["身高", "体重", "三围", "罩杯", "胸围", "腰围", "臀围", "体型", "体态", "身材", "苗条", "纤细", "丰满", "娇小", "高挑", "微胖", "偏瘦", "偏胖", "匀称", "曲线"],
+        # 匹配区（散词）：兜底正则从这里抓词
+        "match_keywords": ["身高", "体重", "三围", "罩杯", "胸围", "腰围", "臀围", "体型", "体态", "身材", "苗条", "纤细", "丰满", "娇小", "高挑", "微胖", "偏瘦", "偏胖", "匀称", "曲线"],
+        # 随机区（短语）：风格由 prompt_style 决定，nsfw 区空则回退本区
+        # 2026-12-21：每条自带主语（身形/身段/体态），串进整句能一眼认出是身材；与 persona_keywords.toml 一致。
+        "keywords": ["纤细高挑的身形", "苗条匀称的身形", "修长匀称的体态", "娇小玲珑的身段", "高挑纤瘦的身形"],
+        "nsfw_keywords": [],
     },
     "hair": {
-        "keywords": ["乌黑", "漆黑", "浅棕", "深棕", "栗棕", "香槟金", "铂金色", "樱花粉", "香芋紫", "雾蓝",
-                     "酒红", "银白", "雾灰", "长发", "短发", "齐肩发", "及腰发", "大波浪", "羊毛卷",
-                     "齐刘海", "空气刘海", "高马尾", "双马尾", "丸子头", "盘发", "麻花辫", "公主切", "波波头"],
+        "match_keywords": ["乌黑", "漆黑", "浅棕", "深棕", "栗棕", "香槟金", "铂金色", "樱花粉", "香芋紫", "雾蓝",
+                           "酒红", "银白", "雾灰", "长发", "短发", "齐肩发", "及腰发", "大波浪", "羊毛卷",
+                           "齐刘海", "空气刘海", "高马尾", "双马尾", "丸子头", "盘发", "麻花辫", "公主切", "波波头"],
+        "keywords": ["乌黑长直发", "浅棕大波浪", "栗色侧麻花辫", "亚麻金羊毛卷", "樱花粉双马尾"],
+        "nsfw_keywords": [],
     },
     "clothing": {
-        "keywords": ["连衣裙", "短裙", "长裙", "衬衫", "卫衣", "毛衣", "外套", "风衣", "大衣", "夹克",
-                     "牛仔裤", "休闲裤", "短裤", "运动服", "校服", "制服", "西装", "女仆装", "护士服",
-                     "和服", "旗袍", "汉服", "古装", "洛丽塔", "水手服", "JK制服", "丝袜", "黑丝", "蕾丝"],
+        "match_keywords": ["连衣裙", "短裙", "长裙", "衬衫", "卫衣", "毛衣", "外套", "风衣", "大衣", "夹克",
+                           "牛仔裤", "休闲裤", "短裤", "运动服", "校服", "制服", "西装", "女仆装", "护士服",
+                           "和服", "旗袍", "汉服", "古装", "洛丽塔", "水手服", "JK制服", "丝袜", "黑丝", "蕾丝"],
+        "keywords": ["白色碎花连衣裙", "浅蓝色衬衫配牛仔裤", "米色针织开衫配短裙", "黑色高领毛衣", "深蓝水手服"],
+        "nsfw_keywords": [],
     },
 }
 _KEYWORDS_CACHE: Dict[str, Any] = {"path": "", "mtime": None, "data": None}
@@ -251,7 +411,7 @@ def extract_persona_body(text: str, keywords: Dict[str, Any] | None = None) -> s
     if not isinstance(text, str) or not text.strip():
         return ""
     cfg = (keywords or _load_persona_keywords()).get("body", {})
-    words = [str(word) for word in cfg.get("keywords", []) if str(word)]
+    words = [str(word) for word in cfg.get("match_keywords", []) if str(word)]
     if not words:
         return ""
     clauses: List[str] = []
@@ -274,7 +434,7 @@ def extract_persona_hair(text: str, keywords: Dict[str, Any] | None = None) -> s
     if not isinstance(text, str) or not text.strip():
         return ""
     cfg = (keywords or _load_persona_keywords()).get("hair", {})
-    words = [str(word) for word in cfg.get("keywords", []) if str(word)]
+    words = [str(word) for word in cfg.get("match_keywords", []) if str(word)]
     if not words:
         return ""
     clauses: List[str] = []
@@ -297,7 +457,7 @@ def extract_persona_clothing(text: str, keywords: Dict[str, Any] | None = None) 
     if not isinstance(text, str) or not text.strip():
         return ""
     cfg = (keywords or _load_persona_keywords()).get("clothing", {})
-    words = [str(word) for word in cfg.get("keywords", []) if str(word)]
+    words = [str(word) for word in cfg.get("match_keywords", []) if str(word)]
     if not words:
         return ""
     clauses: List[str] = []
@@ -312,14 +472,47 @@ def extract_persona_clothing(text: str, keywords: Dict[str, Any] | None = None) 
     return "，".join(clauses)[:_BODY_MAX_LENGTH]
 
 
-def _fill_missing_profile(profile: Dict[str, str], text: str, cfg: Dict[str, Any]) -> Dict[str, str]:
+def _random_pool(section: str, cfg: Dict[str, Any], prompt_style: str) -> list[str]:
+    """按提示词风格挑随机区：nsfw 优先 nsfw_keywords，空则回退 sfw 的 keywords。
+
+    仅用于**前台「随机」按钮**（用户手动点、要跟随提示词风格）。
+    """
+    sec = cfg.get(section, {}) or {}
+    if str(prompt_style or "").strip().lower() == "nsfw":
+        nsfw = [str(w) for w in (sec.get("nsfw_keywords") or []) if str(w).strip()]
+        if nsfw:
+            return nsfw
+    return [str(w) for w in (sec.get("keywords") or []) if str(w).strip()]
+
+
+def _random_pool_all(section: str, cfg: Dict[str, Any], prompt_style: str) -> list[str]:
+    """身材 / 服装的**后台兜底随机**：
+
+    - NSFW 模式：SFW + NSFW 两区合并、去重、保序（底模在 nsfw 下喂 sfw 词也画得很色，
+      分流反而限制丰富度，所以两区一起随机）；
+    - SFW 模式：只走 SFW 区（keywords）。
+
+    风格分流只合并不限缩在 nsfw 一侧——sfw 侧保持干净，不被 nsfw 词污染。
+    """
+    sec = cfg.get(section, {}) or {}
+    pool = [str(w) for w in (sec.get("keywords") or []) if str(w).strip()]
+    if str(prompt_style or "").strip().lower() == "nsfw":
+        pool += [str(w) for w in (sec.get("nsfw_keywords") or []) if str(w).strip()]
+    return list(dict.fromkeys(pool))
+
+
+def _fill_missing_profile(
+    profile: Dict[str, str], text: str, cfg: Dict[str, Any], *, prompt_style: str = ""
+) -> Dict[str, str]:
     """人设里没识别到的要素按规则兜底（2026-12-20 用户拍板）：
 
     - 年龄：从 age.random_pool 随机取一个现成短语；
-    - 发型/发色：从 hair.keywords 随机取一个现成短语；
-    - 服装：从 clothing.keywords 随机取一个现成短语；
-    - 性别：默认「女性」；
-    - 身材：留空，交给 LLM 自由发挥（绝不随机取词表，避免拼出不协调的鬼图）。
+    - 身材：NSFW 模式从 body 的 SFW+NSFW 两区合并随机（保丰富度），SFW 模式只走 SFW 区；
+    - 发型/发色：从 hair 的随机区取一个现成短语（按 prompt_style 选区，NSFW 区空则回退 SFW）；
+    - 服装：NSFW 模式从 clothing 的 SFW+NSFW 两区合并随机，SFW 模式只走 SFW 区；
+    - 性别：默认「女性」。
+
+    身材 / 服装只在 NSFW 模式放开两区；SFW 模式保持干净。前台「随机」按钮始终按风格分流。
 
     「随机」= 用户懒得自己写、系统帮忙填一个，**不是**每次都要换一个：填出来的值
     由调用方写回人物造型窗口，之后一直套用（见 utils/appearance.py）。
@@ -332,17 +525,20 @@ def _fill_missing_profile(profile: Dict[str, str], text: str, cfg: Dict[str, Any
         pool = [str(w) for w in cfg.get("age", {}).get("random_pool", []) if str(w).strip()]
         if pool:
             profile["age"] = rng.choice(pool)
+    if not profile.get("body"):
+        pool = _random_pool_all("body", cfg, prompt_style)
+        if pool:
+            profile["body"] = rng.choice(pool)
     if not profile.get("hair"):
-        pool = [str(w) for w in cfg.get("hair", {}).get("keywords", []) if str(w).strip()]
+        pool = _random_pool("hair", cfg, prompt_style)
         if pool:
             profile["hair"] = rng.choice(pool)
     if not profile.get("clothing"):
-        pool = [str(w) for w in cfg.get("clothing", {}).get("keywords", []) if str(w).strip()]
+        pool = _random_pool_all("clothing", cfg, prompt_style)
         if pool:
             profile["clothing"] = rng.choice(pool)
     if not profile.get("gender"):
         profile["gender"] = "女性"
-    # body 故意不填：留空 ⇒ 交给 LLM 自由发挥（由 appearance 层写回窗口）
     return profile
 
 
@@ -359,7 +555,7 @@ def extract_persona_profile(
     含对应词表的短句用「，」拼起来 —— 不再把整段【】原样当身材。
 
     ``fill_missing=True`` 时，识别不到的要素按 ``_fill_missing_profile`` 兜底
-    （年龄/发型/服装随机、性别默认女、身材留空交给 LLM）。
+    （年龄/身材/发型/服装从词表随机、性别默认女）。
     """
     cfg = keywords or _load_persona_keywords()
     profile = {"age": "", "gender": "", "body": "", "hair": "", "clothing": ""}
@@ -375,52 +571,6 @@ def extract_persona_profile(
     return _fill_missing_profile(profile, text, cfg) if fill_missing else profile
 
 
-def _age_present(prompt: str, age: str) -> bool:
-    """判断最终提示词里是否已写出该年龄（中英文常见写法都算）。"""
-    match = re.search(r"\d{1,3}", age)
-    if not match:
-        return True
-    number = match.group(0)
-    patterns = (
-        rf"(?<!\d){number}\s*岁",
-        rf"(?<!\d){number}\s*[- ]?(?:years?[\s-]*old|yo\b|y/o\b)",
-        rf"\bage\s*[：:]?\s*{number}\b",
-    )
-    return any(re.search(pattern, prompt, flags=re.IGNORECASE) for pattern in patterns)
-
-
-def _ensure_age_in_prompt(prompt: str, age: str, language: str) -> str:
-    """保证「人格设定」里的年龄出现在最终提示词里；模型漏写时补在末尾。"""
-    if not age or _age_present(prompt, age):
-        return prompt
-    number_match = re.search(r"\d{1,3}", age)
-    if not number_match:
-        return prompt
-    if language == "zh":
-        suffix = age
-        separator = "，"
-    else:
-        number = number_match.group(0)
-        suffix = f"around {number} years old" if "左右" in age else f"{number} years old"
-        separator = ", "
-    return f"{prompt.rstrip('，,。.;； ')}{separator}{suffix}"
-
-
-def _ensure_body_in_prompt(prompt: str, body: str, language: str, age: str = "") -> str:
-    """保证身材描述出现在最终提示词里：身材里带数字（身高/体重/三围）时，
-    最终提示词一个都没出现才补在末尾；纯文字描述交给模板约束，不强行补。"""
-    if not body:
-        return prompt
-    age_numbers = set(re.findall(r"\d{1,3}", age or ""))
-    numbers = [num for num in re.findall(r"\d+(?:\.\d+)?", body) if num not in age_numbers]
-    if not numbers:
-        return prompt
-    if any(re.search(rf"(?<!\d){re.escape(num)}(?!\d)", prompt) for num in numbers):
-        return prompt
-    separator = "，" if language == "zh" else ", "
-    return f"{prompt.rstrip('，,。.;； ')}{separator}{body}"
-
-
 def _build_optimizer_messages(
     description: str, *, api_format: str, prompt_syntax: str,
     scene_only: bool, is_img2img: bool, output_size: str,
@@ -433,6 +583,8 @@ def _build_optimizer_messages(
     character_body: str = "",
     character_hair: str = "",
     character_clothing: str = "",
+    identity_gender: str = "",
+    identity_age: str = "",
 ) -> List[Dict[str, str]]:
     # utils 和 prompts 仍保留旧 re-export，在调用时加载模板以避免循环导入。
     from ..prompts.prompt_templates import load_prompt_template
@@ -447,19 +599,16 @@ def _build_optimizer_messages(
         "workflow_style_guidance": positive,
         "workflow_negative_constraints": negative,
     }
-    if character_age:
-        payload["character_age"] = character_age
-    if character_gender:
-        if prompt_language == "en":
-            payload["character_gender"] = {"女性": "female", "男性": "male"}.get(character_gender, character_gender)
-        else:
-            payload["character_gender"] = character_gender
-    if character_body:
-        payload["character_body"] = character_body
-    if character_hair:
-        payload["character_hair"] = character_hair
-    if character_clothing:
-        payload["character_clothing"] = character_clothing
+    # 2026-12-21：有值的要素不再送值给 LLM（不让它读、也不让它写），
+    # 只传「这些维度已锁定、别思考」的信号，最终由代码在提示词开头拼接。
+    locked = _collect_locked_fields(
+        identity_gender=identity_gender, identity_age=identity_age,
+        character_age=character_age, character_gender=character_gender,
+        character_body=character_body, character_hair=character_hair,
+        character_clothing=character_clothing,
+    )
+    if locked:
+        payload["locked_fields"] = locked
     return [
         {"role": "system", "content": load_prompt_template(template_name, prompt_language, prompt_style)},
         {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
@@ -487,6 +636,8 @@ async def optimize_prompt(
     character_body: str = "",
     character_hair: str = "",
     character_clothing: str = "",
+    identity_gender: str = "",
+    identity_age: str = "",
 ) -> Tuple[bool, str]:
     """返回 (成功, 提示词或错误)，新增后端/编辑参数不改变旧位置参数。"""
     if not user_description or not user_description.strip():
@@ -506,6 +657,7 @@ async def optimize_prompt(
             workflow_guidance=workflow_guidance, character_age=character_age,
             character_gender=character_gender, character_body=character_body,
             character_hair=character_hair, character_clothing=character_clothing,
+            identity_gender=identity_gender, identity_age=identity_age,
         )
         result = await ctx.llm.generate(
             prompt=messages, model=llm_task, temperature=0.3, max_tokens=2048,
@@ -523,10 +675,16 @@ async def optimize_prompt(
             optimized = strip_prompt_weights(optimized)
         if not optimized.strip():
             raise ValueError("提示词优化 LLM 返回无效提示词")
-        if character_age:
-            optimized = _ensure_age_in_prompt(optimized, character_age, prompt_language)
-        if character_body:
-            optimized = _ensure_body_in_prompt(optimized, character_body, prompt_language, character_age)
+        # 2026-12-21：锁定要素由代码按页面顺序拼在开头，LLM 不再经手这些维度。
+        prefix = _identity_prefix(
+            identity_gender=identity_gender, identity_age=identity_age,
+            character_age=character_age, character_gender=character_gender,
+            character_body=character_body, character_hair=character_hair,
+            character_clothing=character_clothing, prompt_language=prompt_language,
+        )
+        if prefix:
+            separator = "，" if prompt_language != "en" else ", "
+            optimized = f"{prefix}{separator}{optimized}"
         logger.info("%s 提示词优化完成，语法=%s", log_prefix, "tags" if uses_weighted_tags(api_format, prompt_syntax) else "natural")
         return True, optimized
     except Exception as exc:

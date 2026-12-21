@@ -26,5 +26,14 @@ __pycache__/
 tests/
 *.bak*
 
+# IDE 自动生成的备份快照目录（内部是正常文件名，*.bak* 规则匹配不到）
+backups/
+
+# 单文件备份快照（如 xxx.pre-bodyfix-20261221 / xxx.pre-agecheck-20261221）
+*.pre-*
+
+# 本机运维脚本：无运行引用，不随插件分发
+tools/
+
 # 演示用 mock 素材（9.8MB）：开发期本地投放，不随插件分发
 chatroom/mock_media/

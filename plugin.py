@@ -1074,6 +1074,9 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         # 我是哪个 Bot（从工作区 registry 反查，chatroom/hostinfo.py）
         self._chatroom_bot_id: str = ""
         self._chatroom_bot_name: str = ""
+        # ★ 2026-12-21 造型共用：本 Bot 的造型串缓存（Hook 只读它，绝不读账本）。
+        #    由后台循环从共享账本 bot_appearance 拼好刷进来；Bot 级，私聊群聊共用一份。
+        self._appearance_note: str = ""
         # ★ 2026-12-12 傀儡Bot：我是不是「傀儡」（发言权归用户、永远只读不回）。
         #    ⚠️ 由投递 worker 的后台循环刷新（它读共享账本）⇒ **钩子里只读这份缓存**，
         #    绝不在钩子里查账本（宿主在等钩子返回，同步 SQLite 读会阻塞事件循环）。
@@ -2622,6 +2625,11 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             await self._chatroom_refresh_media_cache()
         except Exception as exc:  # noqa: BLE001
             logger.warning("[MaiKnock][媒体开关] 刷新缓存失败：%r", exc)
+        # ★ 2026-12-21 造型共用：把本 Bot 的造型串刷进内存缓存（Hook 只读快照）。
+        try:
+            await self._refresh_appearance_note()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MaiKnock][造型共用] 刷新造型串缓存失败：%r", exc)
         return out
 
     def _chatroom_room_sessions(self) -> Dict[str, str]:
@@ -7253,6 +7261,97 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             if str(row.get("content") or "").strip().startswith("[图片") and str(row.get("emoji_data") or ""):
                 return True
         return False
+
+    # ── 造型共用（2026-12-21）：Bot 级造型串 → 注入回复上下文 ──────────
+    # 需求：让 Bot「时刻记得自己的造型」，但不每句复读。做法照身体插件
+    # maibot-body-emulator 的官方 Hook 范式：planner + replyer 两个 before_request
+    # 各注入一次（只挂一个会出现「规划知道、回复不知道」的自相矛盾）。
+    # 造型是 Bot 级（跨房间 / 私聊共用一份），读本 Bot 的 bot_appearance 五字段。
+    # ⚠️ Hook 里绝不读账本（同步 SQLite 会阻塞）⇒ 后台循环刷进 self._appearance_note。
+    # 内容纯字符串拼接（五字段逗号连接），不调 LLM。
+
+    async def _refresh_appearance_note(self) -> None:
+        """把本 Bot 的造型五字段拼成一句提示，刷进内存缓存。"""
+        bid = str(getattr(self, "_chatroom_bot_id", "") or "").strip()
+        if not bid:
+            self._appearance_note = ""
+            return
+        ledger = getattr(self, "_chatroom_ledger", None)
+        if ledger is None:
+            return
+        fields = await ledger.run(ledger.get_bot_appearance, bid)
+        if not isinstance(fields, dict):
+            return
+        # 纯拼接：gender,age,body,hair,clothing 五值，跳过空值，逗号连接。
+        values = [str(fields.get(k) or "").strip() for k in
+                  ("gender", "age", "body", "hair", "clothing")]
+        note = "，".join(v for v in values if v)
+        if note:
+            note = self._APPEARANCE_PREFIX + note + self._APPEARANCE_SUFFIX
+        self._appearance_note = note
+
+    # 注入文本用的前缀/后缀——只陈述造型事实，不替宿主写说话风格。
+    _APPEARANCE_PREFIX = "她当前的人物造型："
+    _APPEARANCE_SUFFIX = "。谈及相关话题时以此为准，不必每句都提。"
+
+    @HookHandler(
+        "maisaka.planner.before_request",
+        name="maiknock_appearance_context",
+        mode=HookMode.BLOCKING,
+        order=HookOrder.LATE,
+    )
+    async def _hook_appearance_context_planner(self, **kwargs: Any) -> Dict[str, Any]:
+        """规划侧：把本 Bot 造型追加到系统消息（私聊群聊全覆盖，不过滤 session）。
+
+        planner.before_request 的载荷有 items（含 SystemMessageItem），在末尾追加。
+        """
+        note = str(getattr(self, "_appearance_note", "") or "").strip()
+        if not note:
+            return {"action": "continue"}
+        items = kwargs.get("items")
+        if not isinstance(items, list):
+            return {"action": "continue"}
+        try:
+            for item in reversed(items):
+                if not isinstance(item, dict) or item.get("item_type") != "SystemMessageItem":
+                    continue
+                parts = item.get("parts")
+                if not isinstance(parts, list):
+                    item["parts"] = [{"type": "text", "text": note}]
+                    return {"action": "continue", "modified_kwargs": kwargs}
+                if parts and isinstance(parts[-1], dict) and parts[-1].get("type") == "text":
+                    parts[-1]["text"] = (parts[-1].get("text") or "") + "\n\n" + note
+                else:
+                    parts.append({"type": "text", "text": note})
+                return {"action": "continue", "modified_kwargs": kwargs}
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("[MaiKnock][造型共用] 规划侧注入失败：%r", exc)
+        return {"action": "continue"}
+
+    @HookHandler(
+        "maisaka.replyer.before_request",
+        name="maiknock_appearance_context_replyer",
+        mode=HookMode.BLOCKING,
+        order=HookOrder.LATE,
+    )
+    async def _hook_appearance_context_replyer(self, **kwargs: Any) -> Dict[str, Any]:
+        """回复侧：把同一句造型追加进 extra_prompt，避免「规划知道、回复不知道」。
+
+        ⚠️ replyer.before_request 的 HookSpec **没有 items 字段**（R6-2），只有
+        extra_prompt——照身体插件验证过的契约走，不能套 planner 的 items 写法。
+        """
+        note = str(getattr(self, "_appearance_note", "") or "").strip()
+        if not note:
+            return {"action": "continue"}
+        try:
+            extra = str(kwargs.get("extra_prompt") or "")
+            merged = (extra.rstrip() + "\n" + note) if extra.strip() else note
+            new_kwargs = dict(kwargs)
+            new_kwargs["extra_prompt"] = merged
+            return {"action": "continue", "modified_kwargs": new_kwargs}
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("[MaiKnock][造型共用] 回复侧注入失败：%r", exc)
+            return {"action": "continue"}
 
     async def _chatroom_refresh_media_cache(self) -> None:
         """刷新「session × Bot → 媒体开关」缓存（Hook 里不能读账本）。

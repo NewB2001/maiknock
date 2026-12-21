@@ -164,6 +164,16 @@
             }
           }
         },
+        "bot_appearance_random": {
+          "api": "shell_bot_appearance_random",
+          "parameters": {
+            "field": {
+              "type": "string",
+              "required": true,
+              "max_length": 32
+            }
+          }
+        },
         "media_prefs": {
           "api": "shell_media_prefs"
         },
@@ -187,6 +197,31 @@
         },
         "img_workflow_files": {
           "api": "img_workflow_files"
+        },
+        "img_random_prompt": {
+          "api": "img_random_prompt",
+          "parameters": {
+            "gender": {
+              "type": "string",
+              "required": false,
+              "max_length": 16
+            },
+            "age": {
+              "type": "string",
+              "required": false,
+              "max_length": 16
+            },
+            "prompt_style": {
+              "type": "string",
+              "required": false,
+              "max_length": 16
+            },
+            "prompt_language": {
+              "type": "string",
+              "required": false,
+              "max_length": 8
+            }
+          }
         },
         "img_trial_status": {
           "api": "img_trial_status",

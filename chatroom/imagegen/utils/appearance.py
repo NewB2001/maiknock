@@ -53,9 +53,8 @@ _SYSTEM_PROMPT = """你是「人物造型窗口」的维护者。输入有三份
 - 窗口有值的字段：**默认原样返回窗口里的值，一字不改**；只有当 image_description 明确写出该要素发生了变化
   （换发型、染发、剪短、换衣服、脱衣、身材变化、年龄变化等）时，才给出新的值。
 - 窗口为空的字段：只从 persona_bracket 里提取该要素；persona_bracket 里没有就输出空串。
-  绝不要从【】以外的内容推断，也不要凭空编造。
-- 身材（body）：窗口为空且 persona_bracket 里没有身材描述时，由你自由发挥一句自然合理的身材描述，
-  不要生硬堆砌身高体重三围这类测量词。
+  绝不要从【】以外的内容推断，也不要凭空编造。身材（body）也一视同仁：没有就输出空串，
+  不需要你自由发挥——系统之后会从身材词表里随机补一个。
 - 性别只输出「女性」或「男性」；其余字段输出简短中文短语，不要解释、不要加引号。
 
 输出格式（字段顺序固定）：
@@ -147,11 +146,12 @@ def merge_values(
     regex: Mapping[str, str],
     llm: Mapping[str, str],
     seed_text: str = "",
+    prompt_style: str = "",
 ) -> Dict[str, str]:
     """合成这次要套用的五要素（**不落盘**，写回由调用方做）。
 
     每个字段的取值顺序：LLM 给的值 > 窗口原值 > 【】正则兜底 > 第 7 节兜底
-    （性别默认女；年龄 / 发型 / 服装词表随机；身材不随机、留给 LLM 自由发挥）。
+    （性别默认女；年龄 / 身材 / 发型 / 服装词表随机，随机区按 prompt_style 选 SFW/NSFW）。
     """
     cfg = load_persona_keywords()
     final: Dict[str, str] = {}
@@ -162,7 +162,7 @@ def merge_values(
         if not value:
             value = str((regex or {}).get(field) or "").strip()
         final[field] = value
-    return _fill_missing_profile(final, seed_text, cfg)
+    return _fill_missing_profile(final, seed_text, cfg, prompt_style=prompt_style)
 
 
 def regex_candidates(persona_text: str) -> Dict[str, str]:

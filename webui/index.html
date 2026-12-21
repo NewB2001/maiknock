@@ -252,9 +252,13 @@
     content: ''; width: 3px; height: 12px; border-radius: 2px; background: var(--primary); opacity: .7;
   }
   #settings-image .img-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 18px; }
+  /* 2026-12-21：主模型独占一行，性别/年龄两个一对左右并排 */
+  #img-defaults .img-field:first-child { grid-column: 1 / -1; }
   #settings-image .img-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
   #settings-image .img-field.wide { grid-column: 1 / -1; }
   #settings-image .img-field label { font-size: 13px; }
+  /* 2026-12-21：年龄标题旁的灰字说明；切语言只改 label 文本，说明独立保留 */
+  #settings-image .img-field-label-row { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
   #settings-image .img-field input,
   #settings-image .img-field select,
   #settings-image .img-field textarea {
@@ -302,6 +306,12 @@
   #settings-image .img-language { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; }
   #settings-image .img-language label { display: inline-flex; align-items: center; gap: 4px; }
   #settings-image .img-language input { width: auto; }
+  /* 2026-12-21：提示词风格区改纵向（随机按钮+风格一行，NSFW 黄字提示一行） */
+  #settings-image #img-prompt-style-choice { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+  #settings-image .img-style-row { display: inline-flex; align-items: center; gap: 12px; }
+  #settings-image .img-style-label { display: inline-flex; align-items: center; gap: 8px; }
+  #settings-image .img-random-prompt-btn { padding: 2px 10px; font-size: 12px; line-height: 1.5; }
+  #settings-image .img-nsfw-warning { color: #e8b84b !important; line-height: 1.4; }
   /* 2026-12-20：绘图操作行改成左右两个 div —— 左 div 装 2 个按钮，右 div 装 2 个 span（语言靠左、风格靠右） */
   #settings-image .img-actions { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-top: 12px; }
   #settings-image .img-actions-buttons { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
@@ -1932,6 +1942,13 @@
   }
   #role-detail-overlay .appearance-field { display: flex; flex-direction: column; gap: 4px; }
   #role-detail-overlay .appearance-label { color: var(--fg); font-size: 12px; white-space: nowrap; }
+  /* 造型「随机」按钮：无边框、跟在 label 文字右边，平时次要色、hover 才明显 */
+  #role-detail-overlay .appearance-random-btn {
+    margin-left: 8px; padding: 0 2px; border: 0; background: transparent;
+    color: var(--muted); font: inherit; font-size: 12px; cursor: pointer;
+  }
+  #role-detail-overlay .appearance-random-btn:hover { color: var(--fg); }
+  #role-detail-overlay .appearance-random-btn:disabled { opacity: .5; cursor: default; }
   /* 性别 + 年龄共用一行：标题在左、下拉在右 */
   #role-detail-overlay .appearance-row {
     display: grid;
@@ -3981,6 +3998,29 @@
                 <label for="img-default-model" id="img-label-default-model">使用模型（主模型）</label>
                 <select id="img-default-model"><option value="">请选择模型</option></select>
               </div>
+              <!-- 2026-12-21：控制台绘图性别/年龄（留空=交 LLM 自行判断；随提示词语言切换显示文本） -->
+              <div class="img-field">
+                <label for="img-console-gender" id="img-label-console-gender">性别</label>
+                <select id="img-console-gender">
+                  <option value="">空白</option>
+                  <option value="female">女</option>
+                  <option value="male">男</option>
+                </select>
+              </div>
+              <div class="img-field">
+                <div class="img-field-label-row">
+                  <label for="img-console-age" id="img-label-console-age">年龄</label>
+                  <span class="img-field-hint" id="img-label-console-age-hint">推荐使用此处来表示提示词的年龄，因为模型普遍约束不好。</span>
+                </div>
+                <select id="img-console-age">
+                  <option value="">空白</option>
+                  <option value="child">儿童</option>
+                  <option value="teen">少年</option>
+                  <option value="young">青年</option>
+                  <option value="middle">中年</option>
+                  <option value="elder">老年</option>
+                </select>
+              </div>
             </div>
             <div class="img-grid">
               <div class="img-field wide">
@@ -3998,9 +4038,15 @@
                   <label id="img-label-lang-en"><input type="radio" name="img-prompt-language" value="en" checked>英文</label>
                 </span>
                 <!-- 2026-12-20：提示词风格（SFW → templates，NSFW → templates/NSFW） -->
-                <span class="img-language" id="img-prompt-style-choice">提示词风格
-                  <label id="img-label-style-sfw"><input type="radio" name="img-prompt-style" value="sfw" checked>SFW</label>
-                  <label id="img-label-style-nsfw"><input type="radio" name="img-prompt-style" value="nsfw">NSFW</label>
+                <span class="img-language" id="img-prompt-style-choice">
+                  <span class="img-style-row">
+                    <button class="maibot-button img-random-prompt-btn" type="button" id="img-random-prompt" title="从词表随机生成人物五要素">随机生成提示词</button>
+                    <span class="img-style-label">提示词风格
+                      <label id="img-label-style-sfw"><input type="radio" name="img-prompt-style" value="sfw" checked>SFW</label>
+                      <label id="img-label-style-nsfw"><input type="radio" name="img-prompt-style" value="nsfw">NSFW</label>
+                    </span>
+                  </span>
+                  <span class="img-nsfw-warning">NSFW受 宿主侧-模型-工具 影响，如果那里的模型尺度很小，那等于没效果，甚至是反驳</span>
                 </span>
               </div>
             </div>
@@ -4121,11 +4167,12 @@
         <div class="role-detail-botname" id="role-detail-botname"></div>
       </div>
       <div class="viewtabs role-detail-tabs" id="role-detail-tabs">
-        <button class="viewtab is-active" type="button" data-tab="sync">同步剧情时间</button>
-        <!-- 2026-12-20：人物造型窗口（五要素），只给 Bot 行；群聊没有这个弹窗入口。 -->
-        <button class="viewtab" type="button" data-tab="appearance">人物造型</button>
-        <button class="viewtab" type="button" data-tab="proactive">主动私聊</button>
+        <!-- 2026-12-21：标签顺序调整为 人物造型 → 同步剧情时间 → 重置插件数据 → 主动私聊 -->
+        <!-- 人物造型窗口（五要素），只给 Bot 行；群聊没有这个弹窗入口。 -->
+        <button class="viewtab is-active" type="button" data-tab="appearance">人物造型</button>
+        <button class="viewtab" type="button" data-tab="sync">同步剧情时间</button>
         <button class="viewtab" type="button" data-tab="reset">重置插件数据</button>
+        <button class="viewtab" type="button" data-tab="proactive">主动私聊</button>
       </div>
     </div>
     <div class="role-detail-body" id="role-detail-body">
@@ -4145,15 +4192,15 @@
             <select id="appearance-age"></select>
           </div>
           <label class="appearance-field">
-            <span class="appearance-label">身材</span>
+            <span class="appearance-label">身材<button type="button" class="appearance-random-btn" data-random-field="body" title="从词表随机取一个">随机</button></span>
             <textarea id="appearance-body" rows="2" placeholder="生图时自动生成" title="双击查看详情"></textarea>
           </label>
           <label class="appearance-field">
-            <span class="appearance-label">发型</span>
+            <span class="appearance-label">发型<button type="button" class="appearance-random-btn" data-random-field="hair" title="从词表随机取一个">随机</button></span>
             <textarea id="appearance-hair" rows="2" placeholder="生图时自动生成" title="双击查看详情"></textarea>
           </label>
           <label class="appearance-field">
-            <span class="appearance-label">服装</span>
+            <span class="appearance-label">服装<button type="button" class="appearance-random-btn" data-random-field="clothing" title="从词表随机取一个">随机</button></span>
             <textarea id="appearance-clothing" rows="2" placeholder="生图时自动生成" title="双击查看详情"></textarea>
           </label>
           <div class="appearance-status" id="appearance-status"></div>
@@ -15413,15 +15460,24 @@
     tabs.style.setProperty("--tab-index", String(index));
   }
 
+  // 详情弹窗默认选中「第一个可见标签」（标签顺序：人物造型 → 同步剧情时间 → …）。
+  // 不写死某一项：正常 Bot 首位是人物造型；非 Bot 行藏了造型，首位自动落到同步时间。
+  function firstVisibleRoleDetailTab() {
+    var tabs = $("role-detail-tabs");
+    if (!tabs) { return "sync"; }
+    var first = Array.prototype.find.call(
+      tabs.querySelectorAll(".viewtab"), function (t) { return !t.hidden; });
+    return first ? (first.getAttribute("data-tab") || "sync") : "sync";
+  }
+
   function showRoleDetailTab(which) {
     var tabs = $("role-detail-tabs");
     var proactiveTab = tabs && tabs.querySelector('.viewtab[data-tab="proactive"]');
     var appearanceTab = tabs && tabs.querySelector('.viewtab[data-tab="appearance"]');
-    which = which || "sync";
-    // 傀儡 Bot 没有这个页：即使旧入口仍传 proactive，也退回同步页。
-    if (which === "proactive" && (!proactiveTab || proactiveTab.hidden)) { which = "sync"; }
-    // 非 Bot 行没有人物造型窗口（造型是 Bot 的私人信息）。
-    if (which === "appearance" && (!appearanceTab || appearanceTab.hidden)) { which = "sync"; }
+    which = which || firstVisibleRoleDetailTab();
+    // 傀儡 Bot 没有这个页 / 非 Bot 行没有人物造型窗口：目标不可见时退回首个可见标签。
+    if (which === "proactive" && (!proactiveTab || proactiveTab.hidden)) { which = firstVisibleRoleDetailTab(); }
+    if (which === "appearance" && (!appearanceTab || appearanceTab.hidden)) { which = firstVisibleRoleDetailTab(); }
     $("role-detail-sync-pane").hidden = which !== "sync";
     $("role-detail-reset-pane").hidden = which !== "reset";
     $("role-detail-proactive-pane").hidden = which !== "proactive";
@@ -15477,8 +15533,8 @@
       var appearanceTab = tabs.querySelector('.viewtab[data-tab="appearance"]');
       if (appearanceTab) { appearanceTab.hidden = !isBot; }
     }
-    if (isPuppet && which === "proactive") { which = "sync"; }
-    if (!isBot && which === "appearance") { which = "sync"; }
+    if (isPuppet && which === "proactive") { which = firstVisibleRoleDetailTab(); }
+    if (!isBot && which === "appearance") { which = firstVisibleRoleDetailTab(); }
     roleDetailMemberId = memberId || "";
     roleDetailDisplayName = displayName || "Bot";
     // 人设名（前端展示名）在上，Bot 本名（宿主侧 bot_name）在下
@@ -15495,11 +15551,15 @@
   var APPEARANCE_TEXT_FIELDS = ["body", "hair", "clothing"];
   var APPEARANCE_LABELS = { gender: "性别", age: "年龄", body: "身材", hair: "发型", clothing: "服装" };
   var APPEARANCE_AUTO = "生图时自动生成";
-  // 性别只有两项、默认女（2026-12-20 用户拍板）：下拉里**不设**「生图时自动生成」
-  var APPEARANCE_GENDERS = ["女性", "男性"];
-  // 年龄下拉是 6–40 的纯数字，**不显示「岁」**；「岁」由代码在保存时悄悄补上
-  var APPEARANCE_AGE_MIN = 6;
-  var APPEARANCE_AGE_MAX = 40;
+  // 2026-12-21：性别/年龄与控制台一致——内部存映射表 key，显示文本随「提示词最终语言」切换。
+  // value 恒定（female/male、child/teen/young/middle/elder），label 按语言取。
+  var APPEARANCE_GENDER_VALUES = ["female", "male"];
+  var APPEARANCE_AGE_VALUES = ["child", "teen", "young", "middle", "elder"];
+  var APPEARANCE_IDENTITY_LABELS = {
+    zh: { gender: ["女", "男"], age: ["儿童", "少年", "青年", "中年", "老年"], auto: "自动跟随剧情" },
+    en: { gender: ["female", "male"], age: ["child", "teenager", "young adult", "middle-aged", "elderly"], auto: "auto" }
+  };
+  var appearanceLanguage = "en";  // 由 bot_appearance_get 返回的语言刷新
   var appearanceSaveTimer = null;
 
   function appearanceField(field) { return $("appearance-" + field); }
@@ -15511,35 +15571,33 @@
     status.classList.toggle("is-error", !!isError);
   }
 
-  // 性别下拉：只有「女性 / 男性」两项；窗口里的值认不出来（旧数据）就按默认「女性」显示
+  // 性别下拉：value 恒为 female/male，显示文本随语言；认不出的值按默认「女/female」
   function fillAppearanceGender(select, current) {
     if (!select) { return; }
+    var dict = APPEARANCE_IDENTITY_LABELS[appearanceLanguage] || APPEARANCE_IDENTITY_LABELS.en;
     select.innerHTML = "";
-    APPEARANCE_GENDERS.forEach(function (value) {
+    APPEARANCE_GENDER_VALUES.forEach(function (value, i) {
       var opt = document.createElement("option");
       opt.value = value;
-      opt.textContent = value;
+      opt.textContent = dict.gender[i];
       select.appendChild(opt);
     });
-    select.value = APPEARANCE_GENDERS.indexOf(current) >= 0 ? current : APPEARANCE_GENDERS[0];
+    select.value = APPEARANCE_GENDER_VALUES.indexOf(current) >= 0 ? current : APPEARANCE_GENDER_VALUES[0];
   }
 
-  // 年龄下拉：生图时自动生成 + 6…40 的纯数字（界面上不写「岁」）。
-  // 窗口里已有的写法（词表随机出来的「二十出头」之类）不在 6–40 里 ⇒ 原样作为**唯一一个**特殊选项显示
+  // 年龄下拉：自动生成 + 五档；value 恒为 child/teen/young/middle/elder，显示文本随语言。
+  // 窗口里若有词表随机出来的非档位写法（如「二十出头」），原样作为唯一特殊选项显示。
   function fillAppearanceAge(select, current) {
     if (!select) { return; }
+    var dict = APPEARANCE_IDENTITY_LABELS[appearanceLanguage] || APPEARANCE_IDENTITY_LABELS.en;
     select.innerHTML = "";
     var auto = document.createElement("option");
     auto.value = "";
-    auto.textContent = APPEARANCE_AUTO;
+    auto.textContent = dict.auto;
     select.appendChild(auto);
 
     var raw = String(current || "").trim();
-    // 只有「N」或「N岁」且 N 在 6–40 里才落到数字选项上；其余写法一律走特殊选项
-    var match = raw.match(/^(\d{1,3})岁?$/);
-    var picked = match ? String(parseInt(match[1], 10)) : "";
-    if (picked && (Number(picked) < APPEARANCE_AGE_MIN || Number(picked) > APPEARANCE_AGE_MAX)) { picked = ""; }
-
+    var picked = APPEARANCE_AGE_VALUES.indexOf(raw) >= 0 ? raw : "";
     if (raw && !picked) {
       var special = document.createElement("option");
       special.value = raw;
@@ -15548,12 +15606,12 @@
       select.appendChild(special);
     }
 
-    for (var n = APPEARANCE_AGE_MIN; n <= APPEARANCE_AGE_MAX; n++) {
+    APPEARANCE_AGE_VALUES.forEach(function (value, i) {
       var opt = document.createElement("option");
-      opt.value = String(n);
-      opt.textContent = String(n);
+      opt.value = value;
+      opt.textContent = dict.age[i];
       select.appendChild(opt);
-    }
+    });
     select.value = raw ? (picked || raw) : "";
   }
 
@@ -15568,9 +15626,8 @@
     var ageOpt = ageEl && ageEl.options ? ageEl.options[ageEl.selectedIndex] : null;
     if (ageOpt && ageOpt.getAttribute("data-special") === "1") {
       payload.age = String(ageOpt.value || "").trim();
-    } else {
-      payload.age = payload.age ? payload.age + "岁" : "";
     }
+    // 2026-12-21：档位 value（child/teen/...）直接存，不再补「岁」。
     return payload;
   }
 
@@ -15581,6 +15638,7 @@
     enqueueQuery("bot_appearance_get", { member_id: memberId }).then(function (res) {
       if (!res || !res.ok) { throw new Error((res && res.error) || "读取失败"); }
       var data = res.appearance || {};
+      appearanceLanguage = res.prompt_language === "zh" ? "zh" : "en";
       fillAppearanceGender(appearanceField("gender"), String(data.gender || ""));
       fillAppearanceAge(appearanceField("age"), String(data.age || ""));
       APPEARANCE_TEXT_FIELDS.forEach(function (field) {
@@ -15721,6 +15779,24 @@
       if (!el) { return; }
       el.oninput = function () { scheduleAppearanceSave(600); };
       el.ondblclick = function () { showAppearanceEditor(field); };
+    });
+    // 造型「随机」按钮（2026-12-21）：从词表随机区取一个短语，回填后走同一套自动保存。
+    Array.prototype.forEach.call(document.querySelectorAll('#role-detail-overlay .appearance-random-btn'), function (btn) {
+      btn.onclick = function () {
+        var field = btn.getAttribute("data-random-field") || "";
+        var el = appearanceField(field);
+        if (!el || btn.disabled) { return; }
+        btn.disabled = true;
+        enqueueQuery("bot_appearance_random", { field: field }).then(function (res) {
+          if (!res || !res.ok) { throw new Error((res && res.error) || "随机失败"); }
+          el.value = String(res.value || "");
+          scheduleAppearanceSave(600);
+        }).catch(function (error) {
+          setAppearanceStatus("随机失败：" + (error && error.message ? error.message : error), true);
+        }).then(function () {
+          btn.disabled = false;
+        });
+      };
     });
   }
 
@@ -16182,6 +16258,8 @@
       decrypt: { model_id: "", save_dir: "" },
       promptLanguage: "en",
       promptStyle: "sfw",
+      promptGender: "",
+      promptAge: "",
       fields: {}, newModel: {},
       revision: "", workflowFiles: [],
       bots: [], botRoutes: {},
@@ -16623,6 +16701,8 @@
         defaults: imgState.defaults,
         prompt_language: imgState.promptLanguage,
         prompt_style: imgState.promptStyle,
+        prompt_gender: imgState.promptGender,
+        prompt_age: imgState.promptAge,
         decrypt: imgState.decrypt
       });
       imgState.saving = true;
@@ -16635,6 +16715,8 @@
           defaults: imgState.defaults,
           prompt_language: imgState.promptLanguage,
           prompt_style: imgState.promptStyle,
+          prompt_gender: imgState.promptGender,
+          prompt_age: imgState.promptAge,
           decrypt: imgState.decrypt
         });
         if (localNow === snapshot) { imgState.dirty = false; }
@@ -16668,8 +16750,11 @@
         imgState.fields = result.fields || {};
         imgState.promptLanguage = result.prompt_language || "en";
         imgState.promptStyle = result.prompt_style === "nsfw" ? "nsfw" : "sfw";
+        imgState.promptGender = result.prompt_gender || "";
+        imgState.promptAge = result.prompt_age || "";
         imgSyncLangRadios();
         imgSyncStyleRadios();
+        imgSyncIdentitySelects();
         imgState.decrypt = {
           model_id: (result.decrypt && result.decrypt.model_id) || "",
           save_dir: (result.decrypt && result.decrypt.save_dir) || ""
@@ -16747,6 +16832,7 @@
       radio.onchange = function () {
         if (!radio.checked) { return; }
         imgState.promptLanguage = radio.value === "zh" ? "zh" : "en";
+        if (typeof imgSyncIdentitySelects === "function") { imgSyncIdentitySelects(); }
         imgChanged();
       };
     });
@@ -16765,6 +16851,38 @@
         imgChanged();
       };
     });
+    // 2026-12-21：控制台性别/年龄下拉框 —— 显示文本随「提示词最终语言」切换，value 恒定。
+    var IDENTITY_LABELS = {
+      zh: { gender: ["空白", "女", "男"], age: ["空白", "儿童", "少年", "青年", "中年", "老年"],
+            gLabel: "性别", aLabel: "年龄" },
+      en: { gender: ["blank", "female", "male"], age: ["blank", "child", "teenager", "young adult", "middle-aged", "elderly"],
+            gLabel: "Gender", aLabel: "Age" }
+    };
+    function imgSyncIdentitySelects() {
+      var dict = IDENTITY_LABELS[imgState.promptLanguage] || IDENTITY_LABELS.zh;
+      var gSel = $("img-console-gender");
+      var aSel = $("img-console-age");
+      if (gSel) {
+        var gVals = ["", "female", "male"];
+        Array.prototype.forEach.call(gSel.options, function (opt, i) { opt.textContent = dict.gender[i]; });
+        gSel.value = gVals.indexOf(imgState.promptGender) >= 0 ? imgState.promptGender : "";
+      }
+      if (aSel) {
+        var aVals = ["", "child", "teen", "young", "middle", "elder"];
+        Array.prototype.forEach.call(aSel.options, function (opt, i) { opt.textContent = dict.age[i]; });
+        aSel.value = aVals.indexOf(imgState.promptAge) >= 0 ? imgState.promptAge : "";
+      }
+      var gLabel = $("img-label-console-gender"); if (gLabel) { gLabel.textContent = dict.gLabel; }
+      var aLabel = $("img-label-console-age"); if (aLabel) { aLabel.textContent = dict.aLabel; }
+    }
+    var genderSel = $("img-console-gender");
+    if (genderSel) {
+      genderSel.onchange = function () { imgState.promptGender = genderSel.value; imgChanged(); };
+    }
+    var ageSel = $("img-console-age");
+    if (ageSel) {
+      ageSel.onchange = function () { imgState.promptAge = ageSel.value; imgChanged(); };
+    }
     var uploadBtn = $("img-workflow-upload");
     var fileInput = $("img-workflow-file");
     if (uploadBtn && fileInput) {
@@ -16840,7 +16958,8 @@
       }
       box.hidden = false;
       rawEl.value = original;
-      finalEl.value = String(record.final_prompt || original);
+      // 2026-12-21：最终提示词只在 LLM 优化完成后才有值；没回填前留空，不回退显示原始输入。
+      finalEl.value = String(record.final_prompt || "");
     }
     // 2026-12-20：提示词复制按钮（iframe 沙箱下 navigator.clipboard 不可用，走离屏 textarea + execCommand）
     function imgCopyPrompt(inputId, btn) {
@@ -16958,7 +17077,9 @@
         size: "",
         optimize_prompt: !!optimize,
         prompt_language: langEl ? langEl.value : "en",
-        prompt_style: styleEl ? styleEl.value : (imgState.promptStyle || "sfw")
+        prompt_style: styleEl ? styleEl.value : (imgState.promptStyle || "sfw"),
+        prompt_gender: imgState.promptGender || "",
+        prompt_age: imgState.promptAge || ""
       };
       var requestId = imgRequestId();
       imgSyncTrialControls(true);
@@ -16998,6 +17119,32 @@
       startBtn.onclick = function () {
         if (imgTrial.running) { imgCancelTrial(); return; }
         imgStartTrial(false);
+      };
+    }
+    // 2026-12-21「随机生成提示词」：性别/年龄有值照取、没值后端随机；身材发型服装从词表随机。
+    var randomPromptBtn = $("img-random-prompt");
+    if (randomPromptBtn) {
+      randomPromptBtn.onclick = function () {
+        var genderEl = $("img-console-gender");
+        var ageEl = $("img-console-age");
+        var langEl = document.querySelector('input[name="img-prompt-language"]:checked');
+        var styleEl = document.querySelector('input[name="img-prompt-style"]:checked');
+        randomPromptBtn.disabled = true;
+        enqueueQuery("img_random_prompt", {
+          gender: genderEl ? genderEl.value : "",
+          age: ageEl ? ageEl.value : "",
+          prompt_style: styleEl ? styleEl.value : "sfw",
+          prompt_language: langEl ? langEl.value : "en"
+        }).then(function (res) {
+          if (!res || !res.success) { throw new Error((res && res.error) || "随机生成失败"); }
+          var promptEl = $("img-prompt");
+          if (promptEl) { promptEl.value = String(res.prompt || ""); }
+          imgMessage("已生成随机提示词。");
+        }).catch(function (error) {
+          imgMessage("随机生成失败：" + (error && error.message ? error.message : error), true);
+        }).then(function () {
+          randomPromptBtn.disabled = false;
+        });
       };
     }
 

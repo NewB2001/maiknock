@@ -148,6 +148,9 @@ class TrialRequest(BaseModel):
     prompt_language: Literal["zh", "en"] = "en"
     # 提示词风格：sfw → templates，nsfw → templates/NSFW（2026-12-20）
     prompt_style: Literal["sfw", "nsfw"] = "sfw"
+    # 控制台绘图性别/年龄（2026-12-21）：下拉框值，空=交 LLM 自行判断
+    prompt_gender: Literal["", "female", "male"] = ""
+    prompt_age: Literal["", "child", "teen", "young", "middle", "elder"] = ""
 
 
 @dataclass
@@ -365,8 +368,10 @@ class TrialManager:
             return {"success": False, "error": "绘图参数无效，请检查描述和尺寸。"}
         except ValueError as exc:
             return {"success": False, "error": str(exc)}
+        # 2026-12-21：final_prompt 初始留空——它代表 LLM 优化后的结果，必须等 _generate 回填。
+        # 之前填 request.prompt 会让「最终提示词」在开始绘图瞬间就显示原样输入，误导用户。
         self.job = TrialJob(
-            request_id, request, original_prompt=request.prompt, final_prompt=request.prompt,
+            request_id, request, original_prompt=request.prompt, final_prompt="",
             prompt_language=request.prompt_language, prompt_style=request.prompt_style,
         )
         # 2026-12-20：不再在启动时先写一条空图片记录；只有拿到图片才入账（见 _generate）。
@@ -382,7 +387,10 @@ class TrialManager:
                     prompt=job.request.prompt, model_id=job.request.model_id,
                     size=job.request.size, optimize_prompt=job.request.optimize_prompt,
                     prompt_language=job.request.prompt_language,
-                    prompt_style=job.request.prompt_style, record_history=False,
+                    prompt_style=job.request.prompt_style,
+                    prompt_gender=job.request.prompt_gender,
+                    prompt_age=job.request.prompt_age,
+                    record_history=False,
                 )
                 if not result.get("success"):
                     job.original_prompt = str(result.get("original_prompt") or job.original_prompt)

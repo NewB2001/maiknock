@@ -206,6 +206,21 @@ class ChatroomService:
     async def img_workflow_files(self) -> Dict[str, Any]:
         return self._imagegen().list_workflow_files()
 
+    async def img_random_prompt(
+        self, gender: str = "", age: str = "", prompt_style: str = "sfw", prompt_language: str = "zh"
+    ) -> Dict[str, Any]:
+        """控制台「随机生成提示词」：性别年龄有值照取、没值随机；身材发型服装从词表随机。"""
+        try:
+            from .imagegen.utils.prompt_optimizer import random_console_prompt
+
+            text = random_console_prompt(
+                gender=gender, age=age, prompt_style=prompt_style, prompt_language=prompt_language
+            )
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[聊天室][随机提示词] 生成失败：%r", exc)
+            return {"success": False, "error": "随机生成失败"}
+        return {"success": True, "prompt": text}
+
     async def img_upload_workflow(self, filename: str = "", content_b64: str = "") -> Dict[str, Any]:
         return self._imagegen().upload_workflow(filename, content_b64)
 
@@ -3559,7 +3574,41 @@ class ChatroomService:
         window = await self._alread(ledger.get_bot_appearance, bid)
         if not isinstance(window, dict):
             return {"ok": False, "error": "读取人物造型窗口失败"}
-        return {"ok": True, "bot_id": bid, "appearance": window}
+        # 2026-12-21：把「提示词最终语言」一并返回，供造型窗口按语言显示性别/年龄选项。
+        prompt_language = "en"
+        try:
+            models = self._imagegen().load_models()
+            lang = str(models.get("prompt_language", "")).strip().lower()
+            if lang in {"zh", "en"}:
+                prompt_language = lang
+        except Exception:
+            pass
+        return {"ok": True, "bot_id": bid, "appearance": window, "prompt_language": prompt_language}
+
+    async def shell_bot_appearance_random(self, field: str = "") -> Dict[str, Any]:
+        """人物造型窗口「随机」按钮：从对应字段的随机区取一个现成短语（不落盘，前端填框后自行保存）。"""
+        key = str(field or "").strip().lower()
+        if key not in {"body", "hair", "clothing"}:
+            return {"ok": False, "error": "只能随机身材 / 发型 / 服装"}
+        # 风格跟随控制台的「提示词风格」配置；与自动兜底随机同一套选区逻辑。
+        style = "sfw"
+        try:
+            models = self._imagegen().load_models()
+            cfg_style = str(models.get("prompt_style", "")).strip().lower()
+            if cfg_style in {"sfw", "nsfw"}:
+                style = cfg_style
+        except Exception:
+            pass
+        try:
+            from .imagegen.utils.prompt_optimizer import _random_pool, load_persona_keywords
+
+            pool = _random_pool(key, load_persona_keywords(), style)
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[聊天室][造型随机] 读词表失败：%r", exc)
+            return {"ok": False, "error": "读取词表失败"}
+        if not pool:
+            return {"ok": False, "error": "该字段词表为空"}
+        return {"ok": True, "field": key, "value": random.choice(pool)}
 
     async def shell_bot_appearance_save(
         self, member_id: str = "", appearance_json: str = ""

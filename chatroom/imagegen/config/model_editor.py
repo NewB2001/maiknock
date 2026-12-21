@@ -86,6 +86,8 @@ def load_editor(path: Path, schema: Dict[str, Any]) -> Dict[str, Any]:
         "defaults": {name: config["basic"][name] for name in DEFAULT_FIELDS},
         "prompt_language": config["basic"].get("prompt_language", "en"),
         "prompt_style": config["basic"].get("prompt_style", "sfw"),
+        "prompt_gender": config["basic"].get("prompt_gender", ""),
+        "prompt_age": config["basic"].get("prompt_age", ""),
         "decrypt": {
             "model_id": config.get("decrypt", {}).get("model_id", ""),
             "save_dir": config.get("decrypt", {}).get("save_dir", ""),
@@ -106,7 +108,7 @@ def save_editor(path: Path, payload: str, revision: str) -> Dict[str, Any]:
         if len(payload.encode("utf-8")) > 60000:
             raise ModelEditorError("模型配置过大，请减少模型数量或提示词长度。")
         patch = json.loads(payload)
-        if not isinstance(patch, dict) or not {"items", "defaults"} <= set(patch) or set(patch) - {"items", "defaults", "decrypt", "prompt_language", "prompt_style"}:
+        if not isinstance(patch, dict) or not {"items", "defaults"} <= set(patch) or set(patch) - {"items", "defaults", "decrypt", "prompt_language", "prompt_style", "prompt_gender", "prompt_age"}:
             raise ModelEditorError("模型配置结构无效。")
         if not isinstance(patch["items"], list) or not patch["items"]:
             raise ModelEditorError("请至少保留一个模型。")
@@ -118,6 +120,12 @@ def save_editor(path: Path, payload: str, revision: str) -> Dict[str, Any]:
         prompt_style = patch.get("prompt_style", "sfw")
         if prompt_style not in {"sfw", "nsfw"}:
             raise ModelEditorError("提示词风格只能是 sfw 或 nsfw。")
+        prompt_gender = patch.get("prompt_gender", "")
+        if prompt_gender not in {"", "female", "male"}:
+            raise ModelEditorError("控制台绘图性别只能是空、female 或 male。")
+        prompt_age = patch.get("prompt_age", "")
+        if prompt_age not in {"", "child", "teen", "young", "middle", "elder"}:
+            raise ModelEditorError("控制台绘图年龄档位无效。")
         decrypt_patch = patch.get("decrypt")
         decrypt_model_id = ""
         decrypt_save_dir = ""
@@ -170,6 +178,8 @@ def save_editor(path: Path, payload: str, revision: str) -> Dict[str, Any]:
             config["basic"].update(patch["defaults"])
             config["basic"]["prompt_language"] = prompt_language
             config["basic"]["prompt_style"] = prompt_style
+            config["basic"]["prompt_gender"] = prompt_gender
+            config["basic"]["prompt_age"] = prompt_age
             if decrypt_patch is not None:
                 config["decrypt"] = {"model_id": decrypt_model_id, "save_dir": decrypt_save_dir}
             normalized, _ = normalize_config_for_upgrade(config)
@@ -220,6 +230,8 @@ def save_editor(path: Path, payload: str, revision: str) -> Dict[str, Any]:
                 "defaults": {name: normalized["basic"][name] for name in DEFAULT_FIELDS},
                 "prompt_language": normalized["basic"].get("prompt_language", "en"),
                 "prompt_style": normalized["basic"].get("prompt_style", "sfw"),
+                "prompt_gender": normalized["basic"].get("prompt_gender", ""),
+                "prompt_age": normalized["basic"].get("prompt_age", ""),
                 "decrypt": {
                     "model_id": normalized["decrypt"]["model_id"],
                     "save_dir": normalized["decrypt"]["save_dir"],

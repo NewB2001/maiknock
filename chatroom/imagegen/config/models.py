@@ -76,6 +76,18 @@ class BasicSection(PluginConfigBase):
         description="提示词优化模板风格：sfw 走 templates，nsfw 走 templates/NSFW",
         json_schema_extra={"label": "提示词风格", "hidden": True, "order": 32},
     )
+    # 控制台绘图专用（2026-12-21）：性别/年龄下拉框，空白时交 LLM 自行判断。
+    # 只影响控制台绘图页，聊天室生图走人物造型窗口 + 人格配置，不读这两个值。
+    prompt_gender: Literal["", "female", "male"] = Field(
+        default="",
+        description="控制台绘图性别：空=交LLM判断，female/male=用户锁定",
+        json_schema_extra={"label": "控制台绘图性别", "hidden": True, "order": 33},
+    )
+    prompt_age: Literal["", "child", "teen", "young", "middle", "elder"] = Field(
+        default="",
+        description="控制台绘图年龄档位：空=交LLM判断，其余为用户锁定",
+        json_schema_extra={"label": "控制台绘图年龄", "hidden": True, "order": 34},
+    )
 
 
 # ==================== 模型管理 ====================

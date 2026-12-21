@@ -152,7 +152,7 @@ class ImageGenHost:
             return str(profile.get("personality") or "")
         return ""
 
-    async def resolve_appearance(self, description: str) -> Optional[Dict[str, str]]:
+    async def resolve_appearance(self, description: str, prompt_style: str = "") -> Optional[Dict[str, str]]:
         """这次生图若在画 Bot 自己 ⇒ 返回要套用的五要素（并已写回窗口）；否则 None。
 
         口径（需求文档《人物造型窗口》）：
@@ -208,6 +208,7 @@ class ImageGenHost:
             regex=regex,
             llm=decision.get("values") or {},
             seed_text=persona_text or bracket,
+            prompt_style=prompt_style,
         )
         try:
             await ledger.run(ledger.set_bot_appearance, bot_id, values)
@@ -238,6 +239,8 @@ class ImageGenHost:
         optimize_prompt: bool = False,
         prompt_language: str = "",
         prompt_style: str = "",
+        prompt_gender: str = "",
+        prompt_age: str = "",
         record_history: bool = True,
         include_image: bool = True,
         apply_appearance: bool = False,
@@ -259,6 +262,14 @@ class ImageGenHost:
         prompt_style = str(prompt_style or getattr(self.config.basic, "prompt_style", "sfw") or "sfw").strip().lower()
         if prompt_style not in {"sfw", "nsfw"}:
             return _generation_failure("prompt_style 仅支持 sfw 或 nsfw")
+        # 控制台绘图性别/年龄（2026-12-21）：只从调用参数取，不读 config 默认值——
+        # 聊天室链路不传这两个参数 ⇒ 恒空 ⇒ 不注入，造型仍走人物造型窗口 + 人格配置。
+        prompt_gender = str(prompt_gender or "").strip().lower()
+        if prompt_gender not in {"", "female", "male"}:
+            return _generation_failure("prompt_gender 仅支持空、female 或 male")
+        prompt_age = str(prompt_age or "").strip().lower()
+        if prompt_age not in {"", "child", "teen", "young", "middle", "elder"}:
+            return _generation_failure("prompt_age 年龄档位无效")
 
         if not prompt or not str(prompt).strip():
             return _generation_failure("prompt 不能为空")
@@ -281,6 +292,8 @@ class ImageGenHost:
             optimize_prompt=bool(optimize_prompt),
             prompt_language=prompt_language,
             prompt_style=prompt_style,
+            prompt_gender=prompt_gender,
+            prompt_age=prompt_age,
             apply_appearance=bool(apply_appearance),
         )
 

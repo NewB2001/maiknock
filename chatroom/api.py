@@ -607,6 +607,10 @@ class ChatroomApiMixin:
             "shell_bot_appearance_save", member_id=member_id, appearance_json=appearance_json
         )
 
+    @API("shell_bot_appearance_random", description="人物造型窗口随机按钮：从词表随机区取一个短语（身材/发型/服装）", version="1")
+    async def shell_bot_appearance_random(self, field: str = "") -> Dict[str, Any]:
+        return await self._svc_call("shell_bot_appearance_random", field=field)
+
     @API("shell_general_config_get", description="读取聊天室通用与语音配置", version="1")
     async def shell_general_config_get(self) -> Dict[str, Any]:
         return await self._svc_call("shell_general_config_get")
@@ -1140,6 +1144,15 @@ class ChatroomApiMixin:
     async def img_workflow_files(self) -> Dict[str, Any]:
         return await self._svc_call("img_workflow_files")
 
+    @API("img_random_prompt", description="控制台随机生成提示词（人物五要素，性别年龄可照取下拉值）", version="1")
+    async def img_random_prompt(
+        self, gender: str = "", age: str = "", prompt_style: str = "sfw", prompt_language: str = "zh"
+    ) -> Dict[str, Any]:
+        return await self._svc_call(
+            "img_random_prompt", gender=gender, age=age,
+            prompt_style=prompt_style, prompt_language=prompt_language,
+        )
+
     @API("img_save", description="保存图片标签页的模型配置（revision 乐观锁）", version="1")
     async def img_save(self, payload: str, revision: str) -> Dict[str, Any]:
         return await self._svc_call("img_save", payload, revision)
@@ -1204,13 +1217,18 @@ class ChatroomApiMixin:
         prompt_context: str = "general",
         optimize_prompt: bool = False,
         prompt_language: str = "",
+        prompt_style: str = "",
+        prompt_gender: str = "",
+        prompt_age: str = "",
         record_history: bool = True,
         include_image: bool = True,
     ) -> Dict[str, Any]:
         return await self._svc_call(
             "generate_image", prompt, model_id=model_id, size=size,
             prompt_context=prompt_context, optimize_prompt=optimize_prompt,
-            prompt_language=prompt_language, record_history=record_history,
+            prompt_language=prompt_language, prompt_style=prompt_style,
+            prompt_gender=prompt_gender, prompt_age=prompt_age,
+            record_history=record_history,
             include_image=include_image,
         )
 
