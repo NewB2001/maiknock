@@ -251,9 +251,29 @@
   #settings-image .img-section-title::before {
     content: ''; width: 3px; height: 12px; border-radius: 2px; background: var(--primary); opacity: .7;
   }
+  /* 2026-12-21：解密模型 / 导入工作流两个区块小标题用固定黄（与 NSFW 警告同色），避免宿主主题覆盖 */
+  #settings-image #img-label-decrypt-section,
+  #settings-image #img-label-workflow-section { color: #e8b84b !important; }
+  /* 2026-12-21：黄字标题旁的灰字说明（独立 span，切语言不覆盖） */
+  #settings-image .img-section-hint { color: #8a8a8a !important; font-size: 11px; font-weight: 400; margin-left: 2px; }
+  /* 2026-12-21：解密模型黄字标题进 grid 第一列当 label；不再撑高、不提高文字，消除标题与输入框间大间隙 */
+  /* 第一列加宽让长黄字标题单行放下，两标题都一行 ⇒ 文字对齐、间隙小、两输入框齐平 */
+  #settings-image #img-decrypt-grid { grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); }
+  #img-decrypt-grid .img-section-title { margin: 0; font-size: 12px; align-items: center; }
+  #img-decrypt-grid .img-section-title::before { margin-top: 0; }
+  /* 两标题文字对齐：若黄/白字有细微高低差，只压白字标题，不抬高黄字 */
+  #img-decrypt-grid #img-label-decrypt-save-dir { padding-top: 1px; }
   #settings-image .img-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 18px; }
-  /* 2026-12-21：主模型独占一行，性别/年龄两个一对左右并排 */
-  #img-defaults .img-field:first-child { grid-column: 1 / -1; }
+  /* 2026-12-21：分叉——前两列 90px 专给性别/年龄，第三列弹性留白撑满容器；
+     主模型跨三列拿满容器宽，50% 才是「容器一半」，不被 90px 列拖累 */
+  #settings-image #img-defaults { grid-template-columns: 90px 90px minmax(0, 1fr); column-gap: 10px; justify-content: start; }
+  #img-defaults .img-field:first-child { grid-column: 1 / -1; justify-self: stretch; }
+  #img-defaults .img-field:first-child .wx-select,
+  #img-defaults .img-field:first-child select { max-width: 50%; }
+  /* 性别/年龄选项只有 1~2 字：field 固定 90px、select 撑满，两列仅隔 10px */
+  #img-defaults .img-field:not(:first-child) { width: 90px; justify-self: start; }
+  #img-defaults .img-field:not(:first-child) .wx-select,
+  #img-defaults .img-field:not(:first-child) select { width: 100% !important; box-sizing: border-box; }
   #settings-image .img-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
   #settings-image .img-field.wide { grid-column: 1 / -1; }
   #settings-image .img-field label { font-size: 13px; }
@@ -268,7 +288,9 @@
   #settings-image .img-field textarea { min-height: 80px; resize: vertical; line-height: 1.6; }
   #settings-image .img-hint { color: var(--muted); font-size: 11px; line-height: 1.5; margin: 0; }
   #settings-image .img-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-  #settings-image .img-row input[type=file] { flex: 0 0 42%; min-width: 0; }
+  /* 2026-12-21：选文件按钮按内容宽度，紧贴「上传工作流」；「添加模型」与上传工作流拉开距离 */
+  #settings-image .img-row input[type=file] { flex: 0 0 auto; width: auto; min-width: 0; max-width: 260px; }
+  #settings-image .img-row #img-add-model { margin-left: 28px; }
   #settings-image .img-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 12px; }
   /* 2026-12-20：生图记录下拉框缩短到和「解密模型」同宽——与 .img-grid 用同样的两列口径 */
   #settings-image .img-history { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 18px; align-items: end; margin-top: 14px; }
@@ -311,7 +333,14 @@
   #settings-image .img-style-row { display: inline-flex; align-items: center; gap: 12px; }
   #settings-image .img-style-label { display: inline-flex; align-items: center; gap: 8px; }
   #settings-image .img-random-prompt-btn { padding: 2px 10px; font-size: 12px; line-height: 1.5; }
-  #settings-image .img-nsfw-warning { color: #e8b84b !important; line-height: 1.4; }
+  /* 2026-12-21：NSFW 警告仿 img-section-title 的绿色竖条左边框 */
+  #settings-image .img-nsfw-warning {
+    color: #e8b84b !important; line-height: 1.4;
+    display: inline-flex; align-items: center; gap: 8px;
+  }
+  #settings-image .img-nsfw-warning::before {
+    content: ''; width: 3px; height: 12px; border-radius: 2px; background: var(--primary); opacity: .7; flex: 0 0 auto;
+  }
   /* 2026-12-20：绘图操作行改成左右两个 div —— 左 div 装 2 个按钮，右 div 装 2 个 span（语言靠左、风格靠右） */
   #settings-image .img-actions { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-top: 12px; }
   #settings-image .img-actions-buttons { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
@@ -322,17 +351,28 @@
   /* 2026-12-20：提示词标签旁的复制按钮 */
   #settings-image .img-prompt-head { display: flex; align-items: center; gap: 8px; }
   #settings-image .img-prompt-copy { padding: 2px 10px; font-size: 12px; line-height: 1.5; }
-  /* 2026-12-20：Bot 的生图模型使用情况（只读输入框显示 Bot 名 + 下拉框选生图模型卡片） */
-  #settings-image .img-bot-row { display: grid; grid-template-columns: minmax(120px, 1fr) minmax(0, 2fr); gap: 8px; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--border); }
-  #settings-image .img-bot-row input[readonly],
+  /* 2026-12-20：Bot 的生图模型使用情况；2026-12-21：名字改纯文本，与语音页同格式、无背景 */
+  /* 2026-12-21：Bot 行一行三段——名字(auto) | 模型下拉框(弹性) | 语言+风格两组单选框(auto) */
+  #settings-image .img-bot-row { display: grid; grid-template-columns: auto minmax(105px, 262px) auto; justify-content: start; gap: 10px; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--border); }
+  #settings-image .img-bot-name { overflow-wrap: anywhere; white-space: nowrap; }
+  /* 2026-12-21：两组单选框紧跟下拉框同排，横向紧凑排列，不再换行成第二行 */
+  #settings-image .img-bot-prompt-opts {
+    display: flex; align-items: center; justify-content: flex-start;
+    gap: 14px; flex-wrap: nowrap; padding: 0; white-space: nowrap;
+  }
+  /* 2026-12-21：两组单选框各自加背景边框，避免看起来像连体人 */
+  #settings-image .img-bot-prompt-opts > .img-language {
+    border: 1px solid var(--border); border-radius: 6px;
+    background: rgba(127, 127, 127, .06); padding: 4px 8px;
+  }
   #settings-image .img-bot-row select {
     width: 100%; box-sizing: border-box; padding: 7px 10px; border: 1px solid var(--border);
     border-radius: 6px; color: var(--fg); background: var(--surface); font: inherit;
   }
-  #settings-image .img-bot-row input[readonly] { cursor: default; }
   #settings-image .img-bot-empty { color: var(--muted); font-size: 12px; padding: 4px 0; }
   @media (max-width: 600px) {
-    #settings-image .img-bot-row { grid-template-columns: 1fr; }
+    #settings-image .img-bot-row { grid-template-columns: 1fr; gap: 6px; }
+    #settings-image .img-bot-prompt-opts { flex-wrap: wrap; white-space: normal; }
   }
   @media (max-width: 720px) {
     #settings-image .img-grid { grid-template-columns: 1fr; }
@@ -3199,6 +3239,14 @@
   #roomlist li.is-current, #private-peers > li.is-current, #my-roles li.is-current {
     background: transparent !important;
   }
+  /* 2026-12-21：独苗行「时刻选中」兜底 —— 绿块 .row-slide 在列表隐藏期间 opacity=0，
+     行自身直接上绿底，不再依赖绿块重放。:only-of-type 排除 div.row-slide，只认唯一的 li。 */
+  #roomlist > li.is-current:only-of-type,
+  #private-peers > li.is-current:only-of-type,
+  #my-roles > li.is-current:only-of-type {
+    background: var(--primary) !important;
+    border-radius: 8px;
+  }
 
   /* ── 38. 行内按钮改成纯文字 + 竖线分隔（2026-12-05） ───────────── */
   /* 房间行的改名/导出/删除、群员行的替换/删除、我的角色行的上移/下移/删除、
@@ -3843,16 +3891,16 @@
                   <div class="voice-provider-rows" id="voice-provider-rows">
                     <div class="voice-row-group" id="voice-provider-add-group">
                       <div class="config-field-hint" id="voice-provider-add-label">已有服务商</div>
-                      <div class="config-field-control voice-actions voice-provider-add-row" id="voice-provider-add-row">
-                        <select id="voice-provider-add-select" data-placeholder="请选择" aria-label="选择要添加的服务商"></select>
-                        <button class="maibot-button maibot-button-plain" type="button" id="voice-provider-add">添加服务商</button>
+                      <div class="config-field-control voice-actions" id="voice-provider-manage-row">
+                        <select id="voice-provider-select" aria-label="管理服务商"></select>
+                        <button class="maibot-button maibot-button-plain" type="button" id="voice-provider-delete">删除服务商</button>
                       </div>
                     </div>
                     <div class="voice-row-group" id="voice-provider-manage-group">
                       <div class="config-field-hint" id="voice-provider-manage-label">添加服务商</div>
-                      <div class="config-field-control voice-actions" id="voice-provider-manage-row">
-                        <select id="voice-provider-select" aria-label="管理服务商"></select>
-                        <button class="maibot-button maibot-button-plain" type="button" id="voice-provider-delete">删除服务商</button>
+                      <div class="config-field-control voice-actions voice-provider-add-row" id="voice-provider-add-row">
+                        <select id="voice-provider-add-select" data-placeholder="请选择" aria-label="选择要添加的服务商"></select>
+                        <button class="maibot-button maibot-button-plain" type="button" id="voice-provider-add">添加服务商</button>
                       </div>
                     </div>
                   </div>
@@ -3880,16 +3928,16 @@
                   <div class="voice-model-rows" id="voice-model-rows">
                     <div class="voice-row-group" id="voice-model-add-group">
                       <div class="config-field-hint" id="voice-model-add-label">已有模型</div>
-                      <div class="config-field-control voice-actions" id="voice-model-add-row">
-                        <select id="voice-model-add-select" data-placeholder="请选择" aria-label="选择要添加的模型"></select>
-                        <button class="maibot-button maibot-button-plain" type="button" id="voice-model-add">添加模型</button>
+                      <div class="config-field-control voice-actions" id="voice-model-manage-row">
+                        <select id="voice-model-select" aria-label="管理模型"></select>
+                        <button class="maibot-button maibot-button-plain" type="button" id="voice-model-remove">删除模型</button>
                       </div>
                     </div>
                     <div class="voice-row-group" id="voice-model-manage-group">
                       <div class="config-field-hint" id="voice-model-manage-label">添加模型</div>
-                      <div class="config-field-control voice-actions" id="voice-model-manage-row">
-                        <select id="voice-model-select" aria-label="管理模型"></select>
-                        <button class="maibot-button maibot-button-plain" type="button" id="voice-model-remove">删除模型</button>
+                      <div class="config-field-control voice-actions" id="voice-model-add-row">
+                        <select id="voice-model-add-select" data-placeholder="请选择" aria-label="选择要添加的模型"></select>
+                        <button class="maibot-button maibot-button-plain" type="button" id="voice-model-add">添加模型</button>
                       </div>
                     </div>
                   </div>
@@ -3970,28 +4018,26 @@
           <section class="img-card" id="img-models-card">
             <h2 class="img-card-title" id="img-label-manage-models">管理模型</h2>
             <p class="img-card-sub" id="img-label-models-hint">这里先占位，具体内容还没定。</p>
-            <p class="img-section-title" id="img-label-decrypt-section">解密模型（如果主模型的产物是latent文件而不是图片的话，那这就是必填项！）</p>
-            <div class="img-grid">
+            <div class="img-grid" id="img-decrypt-grid">
               <div class="img-field">
-                <label for="img-decrypt-model" id="img-label-decrypt-model">解密模型</label>
-                <select id="img-decrypt-model"><option value="">不使用（关闭自动解密）</option></select>
+                <label class="img-section-title" id="img-label-decrypt-section" for="img-decrypt-model">解密模型（如果主模型的产物是latent文件而不是图片的话，那这就是必填项！）</label>
+                <select id="img-decrypt-model" aria-label="解密模型"><option value="">不使用（关闭自动解密）</option></select>
               </div>
               <div class="img-field">
-                <label for="img-decrypt-save-dir" id="img-label-decrypt-save-dir">加密文件保存地址</label>
+                <label for="img-decrypt-save-dir" id="img-label-decrypt-save-dir">解密模型读取文件的地方</label>
                 <input id="img-decrypt-save-dir" type="text" placeholder="例如本地 ComfyUI 的 input 目录">
               </div>
             </div>
-            <p class="img-hint" id="img-label-decrypt-hint">仅当工作流最终产物是 .latent 文件时才自动执行解密模型；输出图片时自动跳过。</p>
-            <p class="img-section-title" id="img-label-workflow-section">上传工作流json文件</p>
+            <p class="img-section-title" id="img-label-workflow-section">导入工作流json文件<span class="img-section-hint">先导入文件再添加模型，不然模型卡片里面没选项</span></p>
             <div class="img-row">
-              <input id="img-workflow-file" type="file" accept=".json,application/json" aria-label="上传工作流json文件">
+              <input id="img-workflow-file" type="file" accept=".json,application/json" aria-label="导入工作流json文件">
               <button class="maibot-button" type="button" id="img-workflow-upload">上传工作流</button>
               <button class="maibot-button" type="button" id="img-add-model">添加模型</button>
             </div>
           </section>
 
           <section class="img-card" id="img-draw-card">
-            <h2 class="img-card-title" id="img-label-drawing">绘图</h2>
+            <h2 class="img-card-title" id="img-label-drawing">快速绘图</h2>
             <!-- 2026-12-20：主模型从「管理模型」移入绘图区，改名「使用模型（主模型）」 -->
             <div class="img-grid" id="img-defaults">
               <div class="img-field">
@@ -4008,10 +4054,7 @@
                 </select>
               </div>
               <div class="img-field">
-                <div class="img-field-label-row">
-                  <label for="img-console-age" id="img-label-console-age">年龄</label>
-                  <span class="img-field-hint" id="img-label-console-age-hint">推荐使用此处来表示提示词的年龄，因为模型普遍约束不好。</span>
-                </div>
+                <label for="img-console-age" id="img-label-console-age">年龄</label>
                 <select id="img-console-age">
                   <option value="">空白</option>
                   <option value="child">儿童</option>
@@ -4033,7 +4076,7 @@
                 <button class="maibot-button" type="button" id="img-start">开始绘图-无提示词优化</button>
               </div>
               <div class="img-actions-options" id="img-actions-options">
-                <span class="img-language" id="img-prompt-language-choice">提示词最终使用的语言
+                <span class="img-language" id="img-prompt-language-choice">最终提示词语言
                   <label id="img-label-lang-zh"><input type="radio" name="img-prompt-language" value="zh">中文</label>
                   <label id="img-label-lang-en"><input type="radio" name="img-prompt-language" value="en" checked>英文</label>
                 </span>
@@ -15318,8 +15361,8 @@
     var sel = $("bot-edit-target");
     sel.innerHTML = "";
     updateBotEditSync();
-    // 2026-12-08：内容已搬进详情弹窗的「同步剧情时间」页
-    showRoleDetailTab("sync");
+    // 2026-12-21：不再写死切回 sync —— 打开弹窗选哪个标签由 openRoleDetail 决定，
+    // 这里只负责加载「同步剧情时间」页的数据，不再抢标签选中态。
     var detail = $("role-detail-overlay");
     if (detail) { detail.hidden = false; }
     try {
@@ -15487,6 +15530,7 @@
     });
     updateRoleDetailTabIndicator(which);
     if (which === "reset") { updateCleanupLock(); }
+    return which;  // 2026-12-21：返回归一化后的实际标签，供 openRoleDetail 驱动数据加载
   }
 
   function loadRoleDetailTab(which) {
@@ -15540,9 +15584,12 @@
     // 人设名（前端展示名）在上，Bot 本名（宿主侧 bot_name）在下
     $("role-detail-name").textContent = roleDetailDisplayName;
     $("role-detail-botname").textContent = botName || "";
-    showRoleDetailTab(which);
+    // 2026-12-21：用 showRoleDetailTab 归一化后的实际标签驱动数据加载。
+    // 原来这里直接传原始 which（默认 undefined）→ loadRoleDetailTab 走 else → openBotEdit
+    // 里面写死 showRoleDetailTab("sync")，把刚选好的第一个标签强行切回同步时间。
+    var activeTab = showRoleDetailTab(which);
     overlay.hidden = false;
-    loadRoleDetailTab(which);
+    loadRoleDetailTab(activeTab);
   }
 
   /* ── 人物造型窗口（2026-12-20）：五个字段；改完自动保存，不设保存按钮 ── */
@@ -16466,6 +16513,42 @@
     }
     // ── 2026-12-20：Bot 的生图模型使用情况（每 Bot 一行：只读输入框 Bot 名 + 下拉框模型卡片）──
     var imgRouteSaveQueue = Promise.resolve();
+    // 2026-12-21：Bot 提示词语言/风格单选框的串行保存队列（与模型保存队列独立，互不阻塞）
+    var imgPromptSaveQueue = Promise.resolve();
+    function imgCurrentBotPrompt(botId) {
+      var bot = (imgState.bots || []).find(function (b) {
+        return b && String(b.bot_id) === botId;
+      });
+      return {
+        lang: String((bot && bot.prompt_language) || "en"),
+        style: String((bot && bot.prompt_style) || "sfw")
+      };
+    }
+    function imgSaveBotPrompt(botId, lang, style) {
+      lang = (lang === "zh" || lang === "en") ? lang : "en";
+      style = (style === "sfw" || style === "nsfw") ? style : "sfw";
+      // 乐观更新本地状态：连续切换语言/风格时，第二次 onchange 读到的是第一次的新值
+      var bot = (imgState.bots || []).find(function (b) {
+        return b && String(b.bot_id) === botId;
+      });
+      var prev = bot ? { lang: bot.prompt_language, style: bot.prompt_style } : null;
+      if (bot) { bot.prompt_language = lang; bot.prompt_style = style; }
+      imgPromptSaveQueue = imgPromptSaveQueue.then(function () {
+        return enqueueAction("save_bot_image_prompt", {
+          bot_id: botId, prompt_language: lang, prompt_style: style
+        }).then(function (result) {
+          if (!result || !result.ok) {
+            throw new Error((result && result.error) || "保存失败");
+          }
+          imgMessage("已保存该 Bot 的最终提示词语言 / 风格。");
+        }).catch(function (error) {
+          // 失败回滚乐观更新，避免界面显示与实际配置不一致
+          if (bot && prev) { bot.prompt_language = prev.lang; bot.prompt_style = prev.style; }
+          imgRenderBotRoutes();
+          imgMessage("保存 Bot 提示词语言/风格失败：" + (error && error.message ? error.message : error), true);
+        });
+      });
+    }
     function imgApplyImageConfigured() {
       var configured = {};
       var decryptId = String((imgState.decrypt || {}).model_id || "");
@@ -16499,15 +16582,14 @@
         var row = document.createElement("div");
         row.className = "img-bot-row";
         row.setAttribute("data-bot-id", botId);
-        var nameInput = document.createElement("input");
-        nameInput.type = "text";
-        nameInput.readOnly = true;
-        nameInput.className = "img-bot-name";
-        nameInput.value = bot.bot_name || bot.peer_name || botId;
-        nameInput.title = nameInput.value;
-        nameInput.setAttribute("aria-label", "Bot 名字");
+        // 2026-12-21：与语音页同格式——纯文本名字，不要只读输入框的背景/边框
+        var nameLabel = document.createElement("div");
+        nameLabel.className = "img-bot-name";
+        nameLabel.textContent = formatBotUsageLabel(bot);
+        nameLabel.title = nameLabel.textContent;
+        nameLabel.setAttribute("aria-label", "Bot 名字");
         var select = document.createElement("select");
-        select.setAttribute("aria-label", nameInput.value + "生图模型");
+        select.setAttribute("aria-label", nameLabel.textContent + "生图模型");
         var placeholder = document.createElement("option");
         placeholder.value = "";
         placeholder.textContent = "请选择生图模型";
@@ -16530,8 +16612,60 @@
         }
         select.value = current;
         select.onchange = function () { imgSaveBotRoute(botId, select.value || ""); };
-        row.appendChild(nameInput);
+        row.appendChild(nameLabel);
         row.appendChild(select);
+        // 2026-12-21：模型下拉框后两组单选框（最终提示词语言 / 提示词风格）。
+        //   按 Bot 持久化：值来自 bot.prompt_language / bot.prompt_style（缺省 en/sfw），
+        //   onchange 立即调 save_bot_image_prompt 写回 config.toml，刷新/切窗口不丢。
+        //   name 带 botId 避免与绘图区同名 radio 全局互斥。
+        var opts = document.createElement("div");
+        opts.className = "img-bot-prompt-opts";
+        var langSpan = document.createElement("span");
+        langSpan.className = "img-language";
+        langSpan.textContent = "最终提示词语言";
+        var curLang = String(bot.prompt_language || "en");
+        var langGroup = [["zh", "中文"], ["en", "英文"]];
+        langGroup.forEach(function (pair) {
+          var lb = document.createElement("label");
+          var ri = document.createElement("input");
+          ri.type = "radio";
+          ri.name = "img-bot-lang-" + botId;
+          ri.value = pair[0];
+          ri.checked = (pair[0] === curLang);
+          ri.onchange = function () {
+            var cur = imgCurrentBotPrompt(botId);
+            imgSaveBotPrompt(botId, pair[0], cur.style);
+          };
+          lb.appendChild(ri);
+          lb.appendChild(document.createTextNode(pair[1]));
+          langSpan.appendChild(lb);
+        });
+        var styleSpan = document.createElement("span");
+        styleSpan.className = "img-language";
+        var styleLabel = document.createElement("span");
+        styleLabel.className = "img-style-label";
+        styleLabel.appendChild(document.createTextNode("提示词风格"));
+        var curStyle = String(bot.prompt_style || "sfw");
+        var styleGroup = [["sfw", "SFW"], ["nsfw", "NSFW"]];
+        styleGroup.forEach(function (pair) {
+          var lb = document.createElement("label");
+          var ri = document.createElement("input");
+          ri.type = "radio";
+          ri.name = "img-bot-style-" + botId;
+          ri.value = pair[0];
+          ri.checked = (pair[0] === curStyle);
+          ri.onchange = function () {
+            var cur = imgCurrentBotPrompt(botId);
+            imgSaveBotPrompt(botId, cur.lang, pair[0]);
+          };
+          lb.appendChild(ri);
+          lb.appendChild(document.createTextNode(pair[1]));
+          styleLabel.appendChild(lb);
+        });
+        styleSpan.appendChild(styleLabel);
+        opts.appendChild(langSpan);
+        opts.appendChild(styleSpan);
+        row.appendChild(opts);
         root.appendChild(row);
       });
     }
@@ -16820,7 +16954,7 @@
         imgChanged();
       };
     }
-    // 2026-12-20：提示词最终使用的语言 —— 与配置同步，切换即写入配置（img_save 带 prompt_language）
+    // 2026-12-20：最终提示词语言 —— 与配置同步，切换即写入配置（img_save 带 prompt_language）
     function imgSyncLangRadios() {
       var value = imgState.promptLanguage === "zh" ? "zh" : "en";
       var radios = document.querySelectorAll('input[name="img-prompt-language"]');
@@ -17642,6 +17776,26 @@
     });
   }
 
+  // 2026-12-21：语音页与图片页的 Bot 显示统一为「昵称-Bot名」。
+  //   图片页名单的 bot_name 被后端填成昵称 ⇒ 按 bot_id 从受管名单补回真 Bot 名。
+  //   必须定义在顶层作用域：图片页在嵌套作用域、语音页在顶层，两边都要能调到。
+  function formatBotUsageLabel(bot) {
+    var b = bot || {};
+    var peer = String(b.peer_name || "").trim();
+    var name = String(b.bot_name || "").trim();
+    if (name && name === peer) {
+      var managed = (state.managedBots || []).filter(function (m) {
+        return String(m.bot_id || "") === String(b.bot_id || "");
+      })[0];
+      var real = managed ? String(managed.bot_name || "").trim() : "";
+      if (real && real !== name) { name = real; }
+    }
+    var parts = [];
+    if (peer) { parts.push(peer); }
+    if (name && name !== peer) { parts.push(name); }
+    return parts.join("-") || String(b.bot_id || "");
+  }
+
   function voiceStudioRenderBotRoutes(bots) {
     var root = $("bot-voice-usage-rows");
     if (!root) { return; }
@@ -17674,7 +17828,7 @@
       row.setAttribute("data-bot-id", botId);
       var name = document.createElement("div");
       name.className = "bot-voice-name";
-      name.textContent = bot.bot_name || bot.peer_name || bot.bot_id;
+      name.textContent = formatBotUsageLabel(bot);
       name.title = name.textContent;
       var selects = document.createElement("div");
       selects.className = "bot-voice-selects";

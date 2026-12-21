@@ -843,6 +843,7 @@ _GENERAL_CONFIG_FIELDS: Dict[str, Dict[str, tuple]] = {
         "media_gate_voice_limit": ("int", 1, 64, None),
         "media_gate_voice_wait_seconds": ("int", 1, None, None),
         "bot_image_models_json": ("json", None, None, None),
+        "bot_image_prompt_json": ("json", None, None, None),
     },
     "voice": {
         "provider": ("str", None, None, None),
@@ -3521,6 +3522,24 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                         continue
                     routes[bot_id.strip()] = mid
                 return json.dumps(routes, ensure_ascii=False), None
+            if key == "bot_image_prompt_json":
+                # 2026-12-21：每 Bot 独立的生图语言/风格，与模型分流平行。
+                # 结构 {bot_id: {"prompt_language": "zh"|"en", "prompt_style": "sfw"|"nsfw"}}；
+                # 非法枚举归位缺省（en/sfw），不整条拒绝，避免一条坏数据毁掉全部配置。
+                prompts = {}
+                for bot_id, raw_val in raw.items():
+                    if not isinstance(bot_id, str) or not bot_id.strip():
+                        return None, f"{section}.{key} 的 Bot 路由格式不正确"
+                    if not isinstance(raw_val, dict):
+                        continue
+                    lang = str(raw_val.get("prompt_language") or "").strip().lower()
+                    style = str(raw_val.get("prompt_style") or "").strip().lower()
+                    lang = lang if lang in {"zh", "en"} else "en"
+                    style = style if style in {"sfw", "nsfw"} else "sfw"
+                    prompts[bot_id.strip()] = {
+                        "prompt_language": lang, "prompt_style": style,
+                    }
+                return json.dumps(prompts, ensure_ascii=False), None
             if key == "bot_routes_json":
                 routes = {}
                 for bot_id, route in raw.items():
@@ -7149,6 +7168,78 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             logger.warning("[MaiKnock][图片分流] 校验生图模型失败：%r", exc)
             return ""
         return mid
+
+    async def _resolve_bot_image_prompt(self, bot_id: str) -> tuple[str, str]:
+        """解析某 Bot 专属的生图语言/风格；未配置 / 损坏 / 非法 ⇒ ("en", "sfw")。
+
+        ★ 2026-12-21 按 Bot 分流提示词语言与风格：配置存于
+          [chatroom].bot_image_prompt_json（{bot_id: {prompt_language, prompt_style}}），
+          与 bot_image_models_json 平行，**不读 config.basic**——那是「快速绘图」控制台的
+          全局值，控制台一切换不该影响任何 Bot 的聊天室生图。
+        """
+        bid = str(bot_id or "").strip()
+        if not bid:
+            return "en", "sfw"
+        try:
+            raw_cfg = await self._plugin_config()
+            chat = raw_cfg.get("chatroom") if isinstance(raw_cfg, dict) else {}
+            raw = (chat or {}).get("bot_image_prompt_json", "{}")
+            routes = json.loads(raw or "{}") if isinstance(raw, str) else (raw or {})
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MaiKnock][提示词分流] 读取 Bot 生图语言/风格配置失败：%r", exc)
+            return "en", "sfw"
+        if not isinstance(routes, dict):
+            logger.warning("[MaiKnock][提示词分流] Bot 生图语言/风格配置损坏（非对象），按缺省 en/sfw 处理")
+            return "en", "sfw"
+        val = routes.get(bid)
+        if not isinstance(val, dict):
+            return "en", "sfw"
+        lang = str(val.get("prompt_language") or "").strip().lower()
+        style = str(val.get("prompt_style") or "").strip().lower()
+        if lang not in {"zh", "en"} or style not in {"sfw", "nsfw"}:
+            logger.warning(
+                "[MaiKnock][提示词分流] Bot %s 的生图语言/风格非法（language=%r style=%r），按缺省 en/sfw 处理",
+                bid[-6:], lang, style,
+            )
+            return "en", "sfw"
+        return lang, style
+
+    async def save_bot_image_prompt_config(self, mapping: Dict[str, Any]) -> bool:
+        """把 {bot_id: {prompt_language, prompt_style}} 写进 config.toml 的 [chatroom]。
+
+        复用保存配置页的同一套工具（_set_toml_key + 多副本 + 原子替换 + 备份），
+        只写 bot_image_prompt_json 一个键；不碰 bot_image_models_json。
+        """
+        if not isinstance(mapping, dict):
+            return False
+        # 2026-12-21：bot_image_prompt_json 在 TOML 里是「字符串」，不是裸 inline table。
+        # 必须双引号包裹 + 内部转义，跟 bot_image_models_json 同格式；
+        # 直接写 json.dumps(mapping) 会得到 {"k": {...}} 的裸字典，TOML 解析器报
+        # "Expected '=' after a key" ⇒ 插件「仅加载配置管理」、整个 WebUI 扩展消失。
+        token = json.dumps(json.dumps(mapping, ensure_ascii=False), ensure_ascii=False)
+        written: List[Path] = []
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        for path in self._general_config_paths():
+            try:
+                original = path.read_bytes().decode("utf-8")
+                text = self._set_toml_key(original, "chatroom", "bot_image_prompt_json", token)
+                if text == original:
+                    continue
+                backup = path.with_name(f"{path.name}.bak-webui-{stamp}")
+                shutil.copy2(path, backup)
+                tmp = path.with_name(f"{path.name}.tmp-webui")
+                tmp.write_bytes(text.encode("utf-8"))
+                os.replace(tmp, path)
+                written.append(path)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[MaiKnock][提示词分流] 写配置失败 %s：%r", path, exc)
+                if written:
+                    self._config_cache = None
+                    self._chatroom_cfg_cache = None
+                return False
+        self._config_cache = None
+        self._chatroom_cfg_cache = None
+        return True
 
     async def _chatroom_media_lease_guard(self, lease: Any, media: str) -> bool:
         """F-11：调下游 API 前确认闸门租约还在；失效就回退，别撞 421。"""

@@ -36,13 +36,13 @@ def set_local_imagegen(service: Any) -> None:
 
 async def _call_local_image_api(
     local: Any, prompt: str, *, prompt_context: str = "roleplay", prompt_language: str = "",
-    model_id: str = "",
+    prompt_style: str = "", model_id: str = "",
 ) -> Optional[Dict[str, Any]]:
     """本地直调内置生图（逻辑同原外部 API 返回契约）。"""
     try:
         payload = await local.generate_image(
             prompt, model_id=model_id, prompt_context=prompt_context, optimize_prompt=True,
-            prompt_language=prompt_language, include_image=False,
+            prompt_language=prompt_language, prompt_style=prompt_style, include_image=False,
             # 聊天里的生图：这条链路上 Bot 有可能是在画自己 ⇒ 交给人物造型窗口判断
             # （2026-12-20）。控制台 / 试生成走别的入口，不传这个开关。
             apply_appearance=True,
@@ -64,6 +64,7 @@ async def _call_local_image_api(
         "final_prompt": payload.get("final_prompt") or prompt,
         "prompt_context": payload.get("prompt_context") or prompt_context,
         "prompt_language": payload.get("prompt_language") or prompt_language,
+        "prompt_style": payload.get("prompt_style") or prompt_style,
         "history_job_id": history_job_id,
     }
 
@@ -232,9 +233,14 @@ async def discover_image_api(
 
 async def call_image_api(
     ctx: Any, prompt: str, *, preferred: str = "", timeout_ms: int = 300000,
-    prompt_context: str = "roleplay", prompt_language: str = "", model_id: str = "",
+    prompt_context: str = "roleplay", prompt_language: str = "", prompt_style: str = "",
+    model_id: str = "",
 ) -> Optional[Dict[str, Any]]:
     """发现 + 调用生图 API，仅返回绘图历史 ID 与提示词元数据。"""
+    prompt_style = str(prompt_style or "").strip().lower()
+    if prompt_style and prompt_style not in {"sfw", "nsfw"}:
+        _log.warning("[聊天室][生图] 忽略不支持的提示词风格：%r", prompt_style)
+        prompt_style = ""
     if _LOCAL_IMAGEGEN is not None:
         prompt_language = str(prompt_language or "").strip().lower()
         if prompt_language and prompt_language not in {"zh", "en"}:
@@ -242,7 +248,8 @@ async def call_image_api(
             prompt_language = ""
         return await _call_local_image_api(
             _LOCAL_IMAGEGEN, prompt, prompt_context=prompt_context,
-            prompt_language=prompt_language, model_id=str(model_id or "").strip(),
+            prompt_language=prompt_language, prompt_style=prompt_style,
+            model_id=str(model_id or "").strip(),
         )
     api = await discover_image_api(ctx, preferred)
     if not api or not api.get("api_name"):
@@ -256,7 +263,7 @@ async def call_image_api(
         api_args = {
             "prompt": prompt, "prompt_context": prompt_context,
             "optimize_prompt": True, "prompt_language": prompt_language,
-            "include_image": False,
+            "prompt_style": prompt_style, "include_image": False,
         }
         if str(model_id or "").strip():
             api_args["model_id"] = str(model_id).strip()
@@ -283,6 +290,7 @@ async def call_image_api(
         "final_prompt": payload.get("final_prompt") or prompt,
         "prompt_context": payload.get("prompt_context") or prompt_context,
         "prompt_language": payload.get("prompt_language") or prompt_language,
+        "prompt_style": payload.get("prompt_style") or prompt_style,
         "history_job_id": history_job_id,
     }
 

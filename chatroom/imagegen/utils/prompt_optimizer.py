@@ -71,10 +71,10 @@ def random_console_prompt(
     """控制台「随机生成提示词」：拼一段人物五要素描述（性别→年龄→身材→发型→服装）。
 
     规则（2026-12-21 用户拍板）：
+    - 人数：写死「单人」（画面构图级约束，放最前，CLIP 对开头权重最高）；
     - 性别 / 年龄：下拉有值就照取，没值从词表随机（性别 female/male，年龄档位五选一）；
     - 身材 / 发型 / 服装：都从词表随机区取；
-    - 身材 / 服装受提示词风格控制：nsfw 可含 sfw（两区合并），sfw 不含 nsfw（只 sfw 区）；
-      发型用户未要求风格控制，同样走两区合并以保丰富度。
+    - 身材 / 发型 / 服装受提示词风格控制：nsfw 可含 sfw（两区合并），sfw 不含 nsfw（只 sfw 区）；
     - 语言：性别年龄走映射表（英文合成词组、中文直连），其余词条来自词表（中文原值）。
     """
     cfg = keywords or _load_persona_keywords()
@@ -87,6 +87,8 @@ def random_console_prompt(
 
     sep = "，" if str(prompt_language).lower() != "en" else ", "
     parts: List[str] = []
+    # 人数写死单人（用户 2026-12-21 拍板），放最前做构图锚定
+    parts.append("单人" if str(prompt_language).lower() != "en" else "one person")
     ident = _resolve_identity(g, a, prompt_language).get("character_identity", "")
     if ident:
         parts.append(ident)
@@ -249,7 +251,12 @@ _DEFAULT_PERSONA_KEYWORDS: Dict[str, Dict[str, Any]] = {
                            "酒红", "银白", "雾灰", "长发", "短发", "齐肩发", "及腰发", "大波浪", "羊毛卷",
                            "齐刘海", "空气刘海", "高马尾", "双马尾", "丸子头", "盘发", "麻花辫", "公主切", "波波头"],
         "keywords": ["乌黑长直发", "浅棕大波浪", "栗色侧麻花辫", "亚麻金羊毛卷", "樱花粉双马尾"],
-        "nsfw_keywords": [],
+        # 2026-12-21：与 persona_keywords.toml 的 hair.nsfw_keywords 同步（TOML 加载失败时的兜底）
+        "nsfw_keywords": [
+            "被汗水打湿贴在脸颊的长发", "被弄得凌乱散落的黑发", "被扯散的双马尾",
+            "湿透后完全贴在后背的长发", "被汗水浸透的银白长发", "被弄乱的公主头",
+            "被从后面拽住的高马尾", "被汗水打湿后贴在锁骨上的发尾", "被弄湿后半透明的发梢",
+        ],
     },
     "clothing": {
         "match_keywords": ["连衣裙", "短裙", "长裙", "衬衫", "卫衣", "毛衣", "外套", "风衣", "大衣", "夹克",
@@ -530,7 +537,8 @@ def _fill_missing_profile(
         if pool:
             profile["body"] = rng.choice(pool)
     if not profile.get("hair"):
-        pool = _random_pool("hair", cfg, prompt_style)
+        # 2026-12-21：发型与身材/服装一致——NSFW 两区合并、SFW 只走 SFW 区
+        pool = _random_pool_all("hair", cfg, prompt_style)
         if pool:
             profile["hair"] = rng.choice(pool)
     if not profile.get("clothing"):

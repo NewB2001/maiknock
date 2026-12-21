@@ -3528,6 +3528,47 @@ class ChatroomService:
             if str(k or "").strip() and str(v or "").strip()
         }
 
+    async def _bot_image_prompt_map(self) -> Dict[str, Dict[str, str]]:
+        """读 [chatroom].bot_image_prompt_json → {bot_id: {prompt_language, prompt_style}}。
+
+        2026-12-21：与模型分流平行，缺省 en/sfw；非法枚举归位缺省，不整条拒绝。
+        """
+        plugin = getattr(self, "_plugin", None)
+        if plugin is None:
+            return {}
+        try:
+            cfg = await plugin._plugin_config()
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[聊天室][Bot生图] 读取 Bot 生图语言/风格配置失败：%r", exc)
+            return {}
+        chat = cfg.get("chatroom") if isinstance(cfg, dict) else {}
+        raw = (chat or {}).get("bot_image_prompt_json", "{}")
+        if isinstance(raw, str):
+            try:
+                raw = json.loads(raw or "{}")
+            except (TypeError, ValueError):
+                _log.warning("[聊天室][Bot生图] Bot 生图语言/风格配置不是合法 JSON，按缺省处理")
+                return {}
+        if not isinstance(raw, dict):
+            _log.warning("[聊天室][Bot生图] Bot 生图语言/风格配置损坏，按缺省处理")
+            return {}
+        out: Dict[str, Dict[str, str]] = {}
+        for bot_id, val in raw.items():
+            bid = str(bot_id or "").strip()
+            if not bid or not isinstance(val, dict):
+                continue
+            lang = str(val.get("prompt_language") or "").strip().lower()
+            style = str(val.get("prompt_style") or "").strip().lower()
+            if lang not in {"zh", "en"} or style not in {"sfw", "nsfw"}:
+                _log.warning(
+                    "[聊天室][Bot生图] Bot %s 的生图语言/风格非法（language=%r style=%r），按缺省 en/sfw",
+                    bid[-6:], lang, style,
+                )
+                lang = lang if lang in {"zh", "en"} else "en"
+                style = style if style in {"sfw", "nsfw"} else "sfw"
+            out[bid] = {"prompt_language": lang, "prompt_style": style}
+        return out
+
     async def _bot_image_routes_status(self) -> Dict[str, bool]:
         """每个 Bot 是否已配置可用的生图模型（模型卡片存在才算配置完成）。"""
         routes = await self._bot_image_routes_map()
@@ -3549,8 +3590,18 @@ class ChatroomService:
         return result
 
     async def shell_bot_image_routes(self) -> Dict[str, Any]:
-        """供图片设置页编辑的 Bot 名单（含傀儡 Bot）。"""
-        return {"ok": True, "bots": await self._image_bot_roster()}
+        """供图片设置页编辑的 Bot 名单（含傀儡 Bot）。
+
+        2026-12-21：每个 bot 附带 prompt_language / prompt_style（缺省 en/sfw），
+        供前端单选框回填；与模型分流字段并存，不改 bot_image_models_json 结构。
+        """
+        bots = await self._image_bot_roster()
+        prompt_map = await self._bot_image_prompt_map()
+        for bot in bots:
+            prefs = prompt_map.get(str(bot.get("bot_id") or ""), {})
+            bot["prompt_language"] = str(prefs.get("prompt_language") or "en")
+            bot["prompt_style"] = str(prefs.get("prompt_style") or "sfw")
+        return {"ok": True, "bots": bots}
 
     # ── 人物造型窗口（2026-12-20）：五要素按 Bot 一套 ──────────────────
     # 需求文档《人物造型窗口》：作用域**按 Bot**，跨房间 / 跨聊天流共用一份，
@@ -3644,6 +3695,54 @@ class ChatroomService:
             _log.warning("[聊天室][人物造型] 写入失败（bot=%s）：%r", bid[:12], exc)
             return {"ok": False, "error": f"写入人物造型窗口失败：{exc}"}
         return {"ok": True, "bot_id": bid, "appearance": window}
+
+    async def shell_bot_image_prompt_save(
+        self, bot_id: str = "", prompt_language: str = "", prompt_style: str = ""
+    ) -> Dict[str, Any]:
+        """保存某 Bot 专属的生图语言/风格（2026-12-21）。
+
+        ⚠️ 只改 bot_image_prompt_json 里这一只 Bot 的条目，不动模型分流配置。
+        """
+        bid = str(bot_id or "").strip()
+        if not bid:
+            return {"ok": False, "error": "bot_id 不能为空"}
+        lang = str(prompt_language or "").strip().lower()
+        style = str(prompt_style or "").strip().lower()
+        if lang not in {"zh", "en"}:
+            return {"ok": False, "error": "提示词语言仅支持 zh 或 en"}
+        if style not in {"sfw", "nsfw"}:
+            return {"ok": False, "error": "提示词风格仅支持 sfw 或 nsfw"}
+        plugin = getattr(self, "_plugin", None)
+        if plugin is None:
+            return {"ok": False, "error": "插件实例还没就绪，保存不了"}
+        try:
+            cfg = await plugin._plugin_config()
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[聊天室][Bot生图] 读配置失败，保存语言/风格中止：%r", exc)
+            return {"ok": False, "error": f"读取配置失败：{exc}"}
+        chat = cfg.get("chatroom") if isinstance(cfg, dict) else {}
+        raw = (chat or {}).get("bot_image_prompt_json", "{}")
+        if isinstance(raw, str):
+            try:
+                mapping = json.loads(raw or "{}")
+            except (TypeError, ValueError):
+                mapping = {}
+        else:
+            mapping = raw
+        if not isinstance(mapping, dict):
+            mapping = {}
+        mapping[bid] = {"prompt_language": lang, "prompt_style": style}
+        try:
+            save_fn = getattr(plugin, "save_bot_image_prompt_config", None)
+            if not callable(save_fn):
+                return {"ok": False, "error": "插件不支持保存生图语言/风格配置"}
+            ok = await save_fn(mapping)
+            if not ok:
+                return {"ok": False, "error": "写配置失败，详见插件日志"}
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[聊天室][Bot生图] 保存语言/风格失败：%r", exc)
+            return {"ok": False, "error": f"保存失败：{exc}"}
+        return {"ok": True, "bot_id": bid, "prompt_language": lang, "prompt_style": style}
 
     async def shell_general_config_get(self) -> Dict[str, Any]:
         """读取「使用页 → 通用」四个模块与语音标签页的当前值（宿主插件配置原始段）。"""
@@ -9853,6 +9952,14 @@ class ChatroomService:
                         model_id = await resolve_fn(bot_id)
                     except Exception:  # noqa: BLE001
                         model_id = ""
+                # ★ 2026-12-21 按 Bot 分流生图语言/风格：显式解析，与「快速绘图」全局值解耦。
+                prompt_language, prompt_style = "en", "sfw"
+                prompt_resolve_fn = getattr(plugin, "_resolve_bot_image_prompt", None)
+                if callable(prompt_resolve_fn):
+                    try:
+                        prompt_language, prompt_style = await prompt_resolve_fn(bot_id)
+                    except Exception:  # noqa: BLE001
+                        prompt_language, prompt_style = "en", "sfw"
                 if not model_id:
                     _log.info("[替我想] 当前 Bot 未配置生图模型，本次不带图（台词照常返回）")
                 else:
@@ -9887,8 +9994,8 @@ class ChatroomService:
                             if gate_ok:
                                 data_uri = await call_image_api(
                                     ctx, img_prompt, preferred=preferred, timeout_ms=300000,
-                                    prompt_context="roleplay", prompt_language="",
-                                    model_id=model_id,
+                                    prompt_context="roleplay", prompt_language=prompt_language,
+                                    prompt_style=prompt_style, model_id=model_id,
                                 )
                             else:
                                 _log.info(
@@ -9898,8 +10005,8 @@ class ChatroomService:
                     else:
                         data_uri = await call_image_api(
                             ctx, img_prompt, preferred=preferred, timeout_ms=300000,
-                            prompt_context="roleplay", prompt_language="",
-                            model_id=model_id,
+                            prompt_context="roleplay", prompt_language=prompt_language,
+                            prompt_style=prompt_style, model_id=model_id,
                         )
                 if data_uri:
                     task["__image_history_id"] = str(data_uri["history_job_id"])

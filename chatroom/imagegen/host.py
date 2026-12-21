@@ -256,10 +256,13 @@ class ImageGenHost:
         prompt_context = str(prompt_context or "general").strip().lower()
         if prompt_context not in {"general", "roleplay"}:
             return _generation_failure("prompt_context 仅支持 general 或 roleplay")
-        prompt_language = str(prompt_language or getattr(self.config.basic, "prompt_language", "en") or "en").strip().lower()
+        # 2026-12-21 解耦：语言/风格缺省固定 en/sfw，不再读 config.basic。
+        # config.basic 的那两个全局值由「快速绘图」控制台写入，只服务控制台自己；
+        # 聊天室生图已由 service 按 Bot 显式传值，public API 外部调用不传时也落到 en/sfw。
+        prompt_language = str(prompt_language or "en").strip().lower()
         if prompt_language not in {"zh", "en"}:
             return _generation_failure("prompt_language 仅支持 zh 或 en")
-        prompt_style = str(prompt_style or getattr(self.config.basic, "prompt_style", "sfw") or "sfw").strip().lower()
+        prompt_style = str(prompt_style or "sfw").strip().lower()
         if prompt_style not in {"sfw", "nsfw"}:
             return _generation_failure("prompt_style 仅支持 sfw 或 nsfw")
         # 控制台绘图性别/年龄（2026-12-21）：只从调用参数取，不读 config 默认值——

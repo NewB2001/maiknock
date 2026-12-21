@@ -592,6 +592,15 @@ class ChatroomApiMixin:
     async def shell_bot_image_routes(self) -> Dict[str, Any]:
         return await self._svc_call("shell_bot_image_routes")
 
+    @API("shell_bot_image_prompt_save", description="保存某只 Bot 专属的生图语言/风格（与快速绘图控制台解耦）", version="1")
+    async def shell_bot_image_prompt_save(
+        self, bot_id: str = "", prompt_language: str = "", prompt_style: str = ""
+    ) -> Dict[str, Any]:
+        return await self._svc_call(
+            "shell_bot_image_prompt_save", bot_id=bot_id,
+            prompt_language=prompt_language, prompt_style=prompt_style,
+        )
+
     # 人物造型窗口（2026-12-20）：五要素按 Bot 一套，跨房间 / 跨聊天流共用。
     # ⚠️ 不进 _MUTATING —— 它们只写账本自己的 bot_appearance 表，不碰房间 / 群员，
     #    不该触发「写前刷新 + 整份落盘」那条重路径。

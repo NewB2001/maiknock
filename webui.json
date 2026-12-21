@@ -1393,6 +1393,26 @@
               }
             }
           }
+        },
+        "save_bot_image_prompt": {
+          "api": "shell_bot_image_prompt_save",
+          "parameters": {
+            "bot_id": {
+              "type": "string",
+              "required": true,
+              "max_length": 128
+            },
+            "prompt_language": {
+              "type": "string",
+              "required": true,
+              "max_length": 8
+            },
+            "prompt_style": {
+              "type": "string",
+              "required": true,
+              "max_length": 8
+            }
+          }
         }
       }
     }
