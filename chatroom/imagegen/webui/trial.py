@@ -151,6 +151,8 @@ class TrialRequest(BaseModel):
     # 控制台绘图性别/年龄（2026-12-21）：下拉框值，空=交 LLM 自行判断
     prompt_gender: Literal["", "female", "male"] = ""
     prompt_age: Literal["", "child", "teen", "young", "middle", "elder"] = ""
+    # 2026-12-22：控制台「出图等待上限」覆盖（秒）：缺省/None=跟随模型卡片；0=无限制
+    wait_seconds: Optional[int] = Field(default=None, ge=0, le=600)
 
 
 @dataclass
@@ -378,11 +380,24 @@ class TrialManager:
         self.task = asyncio.create_task(self._generate(self.job), name=f"mais-art:trial:{request_id}")
         return {"success": True, "job": self.job.snapshot()}
 
+    def _request_wait_unlimited(self, request: TrialRequest) -> bool:
+        """本次绘图是否无等待上限（控制台覆盖 0，或未覆盖且模型卡片 wait_seconds=0）。"""
+        if request.wait_seconds is not None:
+            return int(request.wait_seconds) == 0
+        try:
+            from ..config import get_model_config
+            cfg = get_model_config(self.plugin, request.model_id or "") or {}
+            return float(cfg.get("wait_seconds", 120) or 0) <= 0
+        except Exception:  # noqa: BLE001
+            return False
+
     async def _generate(self, job: TrialJob) -> None:
         latent_path = ""
         try:
             # 包含排队、图像下载与结果校验；后台任务不能因页面 RPC 时限而中断。
-            async with asyncio.timeout(660):
+            # 2026-12-22：出图等待上限=0（无限制）时不再套 660 秒外层超时。
+            outer_timeout = None if self._request_wait_unlimited(job.request) else 660
+            async with asyncio.timeout(outer_timeout):
                 result = await self.plugin.api_generate_image(
                     prompt=job.request.prompt, model_id=job.request.model_id,
                     size=job.request.size, optimize_prompt=job.request.optimize_prompt,
@@ -390,6 +405,7 @@ class TrialManager:
                     prompt_style=job.request.prompt_style,
                     prompt_gender=job.request.prompt_gender,
                     prompt_age=job.request.prompt_age,
+                    wait_seconds=job.request.wait_seconds,
                     record_history=False,
                 )
                 if not result.get("success"):

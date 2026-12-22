@@ -206,20 +206,142 @@ class ChatroomService:
     async def img_workflow_files(self) -> Dict[str, Any]:
         return self._imagegen().list_workflow_files()
 
+    async def _console_optimize_prompt(
+        self,
+        prompt: str,
+        *,
+        prompt_language: str = "en",
+        prompt_style: str = "sfw",
+        prompt_gender: str = "",
+        prompt_age: str = "",
+        model_id: str = "",
+        log_prefix: str = "[控制台][提示词优化]",
+    ) -> Tuple[bool, str]:
+        """控制台专用的纯提示词优化（不生图）：与生图流水线 OptimizePrompt 同参。
+
+        2026-12-22：提示词优化从「开始绘图」解耦成独立按钮；随机生成提示词的第二层也走这里。
+        """
+        from .imagegen.config import get_model_config
+        from .imagegen.utils import optimize_prompt
+        from .imagegen.utils.workflow_guidance import read_workflow_guidance
+
+        host = self._imagegen().host
+        text = str(prompt or "").strip()
+        if not text:
+            return False, "请先填写想画什么。"
+        lang = str(prompt_language or "en").strip().lower()
+        if lang not in {"zh", "en"}:
+            lang = "en"
+        style = str(prompt_style or "sfw").strip().lower()
+        if style not in {"sfw", "nsfw"}:
+            style = "sfw"
+        gender = str(prompt_gender or "").strip().lower()
+        if gender not in {"", "female", "male"}:
+            gender = ""
+        age = str(prompt_age or "").strip().lower()
+        if age not in {"", "child", "teen", "young", "middle", "elder"}:
+            age = ""
+        # 与生图流水线一致：按当前（或默认）主模型读工作流画风指导
+        guidance: Dict[str, List[str]] = {"positive": [], "negative": []}
+        try:
+            cfg = get_model_config(host, str(model_id or "")) or {}
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[聊天室][提示词优化] 读取模型配置失败：%r", exc)
+            cfg = {}
+        if cfg:
+            try:
+                guidance = read_workflow_guidance(host.plugin_dir, str(cfg.get("model") or ""))
+            except (OSError, ValueError, TypeError) as exc:
+                _log.warning("[聊天室][提示词优化] 读取工作流指导失败：%r", exc)
+        basic = getattr(getattr(host, "config", None), "basic", None)
+        llm_task = str(getattr(basic, "llm_task_name", "") or "utils")
+        try:
+            timeout_seconds = float(getattr(basic, "llm_timeout_seconds", 45) or 45)
+        except (TypeError, ValueError):
+            timeout_seconds = 45.0
+        try:
+            return await optimize_prompt(
+                host.ctx,
+                text,
+                log_prefix=log_prefix,
+                llm_task=llm_task,
+                timeout_seconds=timeout_seconds,
+                api_format="comfyui",
+                prompt_syntax="auto",
+                is_img2img=False,
+                output_size="",
+                template_name="prompt_optimizer",
+                prompt_language=lang,
+                prompt_style=style,
+                workflow_guidance=guidance,
+                identity_gender=gender,
+                identity_age=age,
+            )
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("%s 提示词优化异常：%r", log_prefix, exc)
+            return False, f"提示词优化失败：{exc}"
+
+    async def img_optimize_prompt(
+        self,
+        prompt: str = "",
+        prompt_language: str = "en",
+        prompt_style: str = "sfw",
+        prompt_gender: str = "",
+        prompt_age: str = "",
+        model_id: str = "",
+    ) -> Dict[str, Any]:
+        """控制台「提示词优化」独立按钮：把输入框里的提示词交给辅助 LLM 润色（不生图）。"""
+        text = str(prompt or "").strip()
+        if not text:
+            return {"success": False, "error": "请先填写想画什么。"}
+        ok, result = await self._console_optimize_prompt(
+            text,
+            prompt_language=prompt_language,
+            prompt_style=prompt_style,
+            prompt_gender=prompt_gender,
+            prompt_age=prompt_age,
+            model_id=model_id,
+        )
+        if not ok:
+            return {"success": False, "error": result or "提示词优化失败"}
+        return {"success": True, "prompt": result, "original_prompt": text}
+
     async def img_random_prompt(
         self, gender: str = "", age: str = "", prompt_style: str = "sfw", prompt_language: str = "zh"
     ) -> Dict[str, Any]:
-        """控制台「随机生成提示词」：性别年龄有值照取、没值随机；身材发型服装从词表随机。"""
+        """控制台「随机生成提示词」：两层——先按词表随机取人物五要素，再交给辅助 LLM 润色。
+
+        2026-12-22：从「小按钮」搬到主按钮区，并补上第二层 LLM 润色；润色失败时明确
+        返回词表原词并带 ``optimized: false`` + warning，不伪装成已润色。
+        """
         try:
             from .imagegen.utils.prompt_optimizer import random_console_prompt
 
-            text = random_console_prompt(
+            raw = random_console_prompt(
                 gender=gender, age=age, prompt_style=prompt_style, prompt_language=prompt_language
             )
         except Exception as exc:  # noqa: BLE001
             _log.warning("[聊天室][随机提示词] 生成失败：%r", exc)
             return {"success": False, "error": "随机生成失败"}
-        return {"success": True, "prompt": text}
+        if not raw:
+            return {"success": False, "error": "随机生成失败"}
+        ok, result = await self._console_optimize_prompt(
+            raw,
+            prompt_language=prompt_language,
+            prompt_style=prompt_style,
+            # 词表原词里已经带了「单人/性别/年龄/身材/发型/服装」，不再传 identity_* 锁定，
+            # 否则优化结果会把性别年龄再前缀一遍（变成「男，少年，单人，男，少年…」）。
+            log_prefix="[控制台][随机提示词]",
+        )
+        if ok and result:
+            return {"success": True, "prompt": result, "raw_prompt": raw, "optimized": True}
+        return {
+            "success": True,
+            "prompt": raw,
+            "raw_prompt": raw,
+            "optimized": False,
+            "warning": str(result or "润色失败"),
+        }
 
     async def img_upload_workflow(self, filename: str = "", content_b64: str = "") -> Dict[str, Any]:
         return self._imagegen().upload_workflow(filename, content_b64)
@@ -3663,8 +3785,11 @@ class ChatroomService:
             pass
         return {"ok": True, "member_id": mid, "appearance": window, "prompt_language": prompt_language}
 
-    async def shell_bot_appearance_random(self, field: str = "") -> Dict[str, Any]:
-        """人物造型窗口「随机」按钮：从对应字段的随机区取一个现成短语（不落盘，前端填框后自行保存）。"""
+    async def shell_bot_appearance_random(self, field: str = "", gender: str = "") -> Dict[str, Any]:
+        """人物造型窗口「随机」按钮：从对应字段的随机区取一个现成短语（不落盘，前端填框后自行保存）。
+
+        2026-12-22：gender（female/male/空）用于性别分流——男性走 male 子表，女性/空走女池。
+        """
         key = str(field or "").strip().lower()
         if key not in {"body", "hair", "clothing"}:
             return {"ok": False, "error": "只能随机身材 / 发型 / 服装"}
@@ -3680,7 +3805,7 @@ class ChatroomService:
         try:
             from .imagegen.utils.prompt_optimizer import _random_pool, load_persona_keywords
 
-            pool = _random_pool(key, load_persona_keywords(), style)
+            pool = _random_pool(key, load_persona_keywords(), style, gender=gender)
         except Exception as exc:  # noqa: BLE001
             _log.warning("[聊天室][造型随机] 读词表失败：%r", exc)
             return {"ok": False, "error": "读取词表失败"}
@@ -5272,8 +5397,8 @@ class ChatroomService:
         plugin = getattr(self, "_plugin", None)
         from . import media_probability as mp
         image_p = mp.normalize_probability(
-            plugin._chatroom_media_probability("image_probability", 0.1) if plugin is not None else 0.1,
-            0.1,
+            plugin._chatroom_media_probability("image_probability", 0.05) if plugin is not None else 0.05,
+            0.05,
         )
         voice_p = mp.normalize_probability(
             plugin._chatroom_media_probability("voice_probability", 0.2) if plugin is not None else 0.2,
@@ -5346,7 +5471,7 @@ class ChatroomService:
             chat_cfg = cfg.get("chatroom") if isinstance(cfg, dict) else None
             chat_cfg = chat_cfg if isinstance(chat_cfg, dict) else {}
             from . import media_probability as mp
-            image_p = mp.normalize_probability(chat_cfg.get("image_probability", 0.1), 0.1)
+            image_p = mp.normalize_probability(chat_cfg.get("image_probability", 0.05), 0.05)
             voice_p = mp.normalize_probability(chat_cfg.get("voice_probability", 0.2), 0.2)
         except Exception as exc:  # noqa: BLE001
             out.update(ok=False, errors=[f"读概率配置失败：{exc!r}"])
@@ -5483,7 +5608,7 @@ class ChatroomService:
         img_state = mp.normalize_state(image_on)
         voice_state = mp.normalize_state(voice_on)
         modes = (
-            ("image_on", "生图片概率", mp.media_mode(prob("image_probability", 0.1), 0.1), img_state),
+            ("image_on", "生图片概率", mp.media_mode(prob("image_probability", 0.05), 0.05), img_state),
             ("voice_on", "生语音概率", mp.media_mode(prob("voice_probability", 0.2), 0.2), voice_state),
         )
         if any(mode != "custom" for _, _, mode, _ in modes):

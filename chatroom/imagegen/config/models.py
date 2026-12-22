@@ -10,7 +10,7 @@
 
 from maibot_sdk import Field, PluginConfigBase
 from pydantic import model_validator
-from typing import List, Literal
+from typing import List, Literal, Optional
 
 
 # ==================== 插件元信息 ====================
@@ -88,6 +88,15 @@ class BasicSection(PluginConfigBase):
         description="控制台绘图年龄档位：空=交LLM判断，其余为用户锁定",
         json_schema_extra={"label": "控制台绘图年龄", "hidden": True, "order": 34},
     )
+    # 控制台「快速绘图」专用出图等待上限（2026-12-22）：留空=跟随模型卡片；0=无限制。
+    # 聊天室出图不读这个字段，始终走所选模型的 wait_seconds（两边各有各的标准）。
+    console_wait_seconds: Optional[int] = Field(
+        default=None,
+        ge=0,
+        le=600,
+        description="控制台「快速绘图」专用出图等待上限（秒）：留空=跟随模型卡片；0=无限制",
+        json_schema_extra={"label": "控制台出图等待上限", "hidden": True, "order": 35},
+    )
 
 
 # ==================== 模型管理 ====================
@@ -163,9 +172,9 @@ class ModelConfig(PluginConfigBase):
     )
     wait_seconds: int = Field(
         default=120,
-        ge=30,
+        ge=0,
         le=600,
-        description="此模型的出图等待上限（秒）：提交工作流后等待出图的最长时间，超时按失败处理；外层 Tool / API 的 660 秒时限仍生效",
+        description="此模型的出图等待上限（秒）：提交工作流后等待出图的最长时间，超时按失败处理；0=无限制（外层 Tool / API 的 660 秒时限仍生效）",
         json_schema_extra={"label": "出图等待上限（秒）", "group": "params", "order": 8},
     )
 

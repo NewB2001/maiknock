@@ -306,6 +306,7 @@ class ImageGenHost:
         record_history: bool = True,
         include_image: bool = True,
         apply_appearance: bool = False,
+        wait_seconds: Optional[int] = None,
         **kwargs: Any,
     ) -> Dict[str, Any]:
         """生成图片并返回 base64，不发送到聊天流。
@@ -335,6 +336,17 @@ class ImageGenHost:
         prompt_age = str(prompt_age or "").strip().lower()
         if prompt_age not in {"", "child", "teen", "young", "middle", "elder"}:
             return _generation_failure("prompt_age 年龄档位无效")
+        # 2026-12-22：控制台「出图等待上限」覆盖（None=跟随模型卡片；0=无限制）。
+        # 聊天室链路不传 ⇒ None ⇒ 用模型卡片里的 wait_seconds。
+        if wait_seconds is not None:
+            if isinstance(wait_seconds, bool):
+                return _generation_failure("wait_seconds 必须是整数（0=无限制）")
+            try:
+                wait_seconds = int(wait_seconds)
+            except (TypeError, ValueError):
+                return _generation_failure("wait_seconds 必须是整数（0=无限制）")
+            if wait_seconds < 0 or wait_seconds > 600:
+                return _generation_failure("wait_seconds 必须在 0–600 秒之间（0=无限制）")
 
         if not prompt or not str(prompt).strip():
             return _generation_failure("prompt 不能为空")
@@ -360,6 +372,7 @@ class ImageGenHost:
             prompt_gender=prompt_gender,
             prompt_age=prompt_age,
             apply_appearance=bool(apply_appearance),
+            wait_seconds_override=wait_seconds,
         )
 
         pipeline = self._get_pipeline()

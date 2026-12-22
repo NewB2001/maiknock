@@ -171,6 +171,11 @@
               "type": "string",
               "required": true,
               "max_length": 32
+            },
+            "gender": {
+              "type": "string",
+              "required": false,
+              "max_length": 16
             }
           }
         },
@@ -293,6 +298,41 @@
               "type": "string",
               "required": false,
               "max_length": 64
+            }
+          }
+        },
+        "img_optimize_prompt": {
+          "api": "img_optimize_prompt",
+          "parameters": {
+            "prompt": {
+              "type": "string",
+              "required": true,
+              "max_length": 2000
+            },
+            "prompt_language": {
+              "type": "string",
+              "required": false,
+              "max_length": 8
+            },
+            "prompt_style": {
+              "type": "string",
+              "required": false,
+              "max_length": 16
+            },
+            "prompt_gender": {
+              "type": "string",
+              "required": false,
+              "max_length": 16
+            },
+            "prompt_age": {
+              "type": "string",
+              "required": false,
+              "max_length": 16
+            },
+            "model_id": {
+              "type": "string",
+              "required": false,
+              "max_length": 100
             }
           }
         }

@@ -150,11 +150,14 @@ class ComfyUIClient(BaseApiClient):
         else:
             # 显式传空 ProxyHandler：不走代理时真正直连，不继承系统/环境变量代理。
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        # 2026-12-22：0=无限制（不设轮询超时），不再把 0 吞成 120
         try:
-            wait_seconds = int(wait_seconds or 120)
+            wait_seconds = int(wait_seconds if wait_seconds is not None else 120)
         except (TypeError, ValueError):
             wait_seconds = 120
-        return opener, max(1, wait_seconds)
+        if wait_seconds < 0:
+            wait_seconds = 0
+        return opener, wait_seconds
 
     def _get_client_id(self) -> str:
         """ComfyUI 任务归属标识：同一 Bot 稳定、不同 Bot 互不相同。
@@ -437,11 +440,15 @@ class ComfyUIClient(BaseApiClient):
             return None, f"无法连接绘图服务（{type(e).__name__}: {e}）"
 
     def _poll_history_sync(self, base_url: str, prompt_id: str, opener: urllib.request.OpenerDirector, timeout: int = 600) -> Optional[ComfyOutputImage]:
-        """同步轮询 ComfyUI history，等待任务完成并返回输出图片定位信息。"""
+        """同步轮询 ComfyUI history，等待任务完成并返回输出图片定位信息。
+
+        timeout <= 0 表示不设等待上限（对应「出图等待上限=0 无限制」）。
+        """
         url = f"{base_url}/history/{prompt_id}"
         start = time.time()
+        unlimited = not timeout or timeout <= 0
 
-        while time.time() - start < timeout:
+        while unlimited or time.time() - start < timeout:
             try:
                 req = urllib.request.Request(url, method="GET")
                 with opener.open(req, timeout=10) as resp:

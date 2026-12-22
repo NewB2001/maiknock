@@ -254,26 +254,40 @@
   /* 2026-12-21：解密模型 / 导入工作流两个区块小标题用固定黄（与 NSFW 警告同色），避免宿主主题覆盖 */
   #settings-image #img-label-decrypt-section,
   #settings-image #img-label-workflow-section { color: #e8b84b !important; }
-  /* 2026-12-21：黄字标题旁的灰字说明（独立 span，切语言不覆盖） */
-  #settings-image .img-section-hint { color: #8a8a8a !important; font-size: 11px; font-weight: 400; margin-left: 2px; }
+  /* 2026-12-22：工作流标题与解密模型同款黄字大字号（解密那条被 .img-field label 提到 13px） */
+  #settings-image #img-label-workflow-section { font-size: 13px; }
+  /* 2026-12-22：导入工作流区下方三条灰字说明（两份词表位置 + 机制说明） */
+  #settings-image .img-workflow-hints { margin-top: 8px; }
+  #settings-image .img-workflow-hints p {
+    color: var(--muted); font-size: 12px; line-height: 1.5; margin: 0 0 4px; word-break: break-all;
+  }
+  /* 2026-12-22：语音「服务商」区下方两条灰字说明（情绪检测词表位置 + 机制说明），与图片区同款 */
+  #settings-voice .voice-emotion-hints { margin-top: 10px; }
+  #settings-voice .voice-emotion-hints p {
+    color: var(--muted); font-size: 12px; line-height: 1.5; margin: 0 0 4px; word-break: break-all;
+  }
   /* 2026-12-21：解密模型黄字标题进 grid 第一列当 label；不再撑高、不提高文字，消除标题与输入框间大间隙 */
   /* 第一列加宽让长黄字标题单行放下，两标题都一行 ⇒ 文字对齐、间隙小、两输入框齐平 */
-  #settings-image #img-decrypt-grid { grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); }
+  #settings-image #img-decrypt-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   #img-decrypt-grid .img-section-title { margin: 0; font-size: 12px; align-items: center; }
   #img-decrypt-grid .img-section-title::before { margin-top: 0; }
+  /* 2026-12-22：缩短第一列后标题换行 ⇒ 两个 label 等高，保证下拉框与输入框仍对齐 */
+  #img-decrypt-grid .img-field > label { min-height: 42px; }
   /* 两标题文字对齐：若黄/白字有细微高低差，只压白字标题，不抬高黄字 */
   #img-decrypt-grid #img-label-decrypt-save-dir { padding-top: 1px; }
   #settings-image .img-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 18px; }
-  /* 2026-12-21：分叉——前两列 90px 专给性别/年龄，第三列弹性留白撑满容器；
-     主模型跨三列拿满容器宽，50% 才是「容器一半」，不被 90px 列拖累 */
-  #settings-image #img-defaults { grid-template-columns: 90px 90px minmax(0, 1fr); column-gap: 10px; justify-content: start; }
-  #img-defaults .img-field:first-child { grid-column: 1 / -1; justify-self: stretch; }
-  #img-defaults .img-field:first-child .wx-select,
-  #img-defaults .img-field:first-child select { max-width: 50%; }
+  /* 2026-12-22：两行布局——第一行「主模型 + 出图等待上限」，第二行「性别 + 年龄」 */
+  #settings-image #img-defaults { display: flex; flex-direction: column; gap: 10px; }
+  #settings-image .img-defaults-line { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; }
+  #settings-image #img-defaults .img-default-model-field { flex: 1 1 260px; max-width: 50%; min-width: 180px; }
+  #settings-image #img-defaults .img-default-model-field select { width: 100%; }
+  #settings-image #img-defaults .img-console-wait-field { flex: 0 0 150px; width: 150px; }
+  #settings-image #img-defaults .img-console-wait-field input { width: 100%; box-sizing: border-box; }
   /* 性别/年龄选项只有 1~2 字：field 固定 90px、select 撑满，两列仅隔 10px */
-  #img-defaults .img-field:not(:first-child) { width: 90px; justify-self: start; }
-  #img-defaults .img-field:not(:first-child) .wx-select,
-  #img-defaults .img-field:not(:first-child) select { width: 100% !important; box-sizing: border-box; }
+  #settings-image #img-defaults .img-identity-field { flex: 0 0 90px; width: 90px; }
+  #settings-image #img-defaults .img-identity-field .wx-select,
+  #settings-image #img-defaults .img-identity-field select { width: 100% !important; box-sizing: border-box; }
+  #settings-image .img-field input.is-invalid { border-color: #e66; }
   #settings-image .img-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
   #settings-image .img-field.wide { grid-column: 1 / -1; }
   #settings-image .img-field label { font-size: 13px; }
@@ -328,17 +342,26 @@
   #settings-image .img-language { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; }
   #settings-image .img-language label { display: inline-flex; align-items: center; gap: 4px; }
   #settings-image .img-language input { width: auto; }
-  /* 2026-12-21：提示词风格区改纵向（随机按钮+风格一行，NSFW 黄字提示一行） */
-  #settings-image #img-prompt-style-choice { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+  /* 2026-12-21：提示词风格区改纵向（风格一行，NSFW 黄字提示一行）；2026-12-22 随机按钮移入主按钮区 */
+  #settings-image #img-prompt-style-choice,
+  #settings-image #img-prompt-language-choice { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+  /* 2026-12-22：语言 / 风格两块加背景，做法同「Bot 的生图模型使用情况」卡片 */
+  #settings-image #img-prompt-style-choice,
+  #settings-image #img-prompt-language-choice {
+    background: rgba(127, 127, 127, .05);
+    border: 1px solid var(--border); border-radius: var(--radius);
+    padding: 8px 10px;
+  }
   #settings-image .img-style-row { display: inline-flex; align-items: center; gap: 12px; }
   #settings-image .img-style-label { display: inline-flex; align-items: center; gap: 8px; }
-  #settings-image .img-random-prompt-btn { padding: 2px 10px; font-size: 12px; line-height: 1.5; }
-  /* 2026-12-21：NSFW 警告仿 img-section-title 的绿色竖条左边框 */
-  #settings-image .img-nsfw-warning {
+  /* 2026-12-21：NSFW 警告仿 img-section-title 的绿色竖条左边框；2026-12-22 语言说明同款 */
+  #settings-image .img-nsfw-warning,
+  #settings-image .img-language-hint {
     color: #e8b84b !important; line-height: 1.4;
     display: inline-flex; align-items: center; gap: 8px;
   }
-  #settings-image .img-nsfw-warning::before {
+  #settings-image .img-nsfw-warning::before,
+  #settings-image .img-language-hint::before {
     content: ''; width: 3px; height: 12px; border-radius: 2px; background: var(--primary); opacity: .7; flex: 0 0 auto;
   }
   /* 2026-12-20：绘图操作行改成左右两个 div —— 左 div 装 2 个按钮，右 div 装 2 个 span（语言靠左、风格靠右） */
@@ -525,7 +548,8 @@
   #settings-voice .voice-manage-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
   #settings-voice #bot-voice-usage { margin-bottom: 12px; }
   #settings-voice #bot-voice-usage-title { font-size: 15px; font-weight: 600; margin: 0 0 8px; }
-  #settings-voice .bot-voice-row { display: grid; grid-template-columns: minmax(120px, 1fr) minmax(0, 2fr); gap: 8px; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--border); }
+  /* 2026-12-22：与图片页对齐——名字按内容宽、整行靠左，操作区紧跟名字（原 1fr 撑满名字列，把下拉框顶到最右） */
+  #settings-voice .bot-voice-row { display: grid; grid-template-columns: auto minmax(0, 520px); justify-content: start; gap: 10px; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--border); }
   #settings-voice .bot-voice-name { overflow-wrap: anywhere; }
   #settings-voice .bot-voice-selects { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
   #settings-voice .bot-voice-selects select { width: 100%; min-width: 0; }
@@ -3028,7 +3052,7 @@
   /* 24c. 2026-12-08：原「时光机」改名「注入旁白」，移到发送按钮右边，
      去掉时钟图标，改成方框按钮（无圆角） */
   #time-machine-btn, #time-machine-private-btn {
-    font-weight: 400 !important;
+    font-weight: 700 !important;
     margin-left: 0;
     border-radius: 0 !important;
   }
@@ -3937,6 +3961,10 @@
                   <div class="config-field-control" id="voice-api-key-control"><input id="voice-api-key" type="text" autocomplete="off" spellcheck="false" /></div>
                 </div>
               </div>
+              <div class="voice-emotion-hints">
+                <p>情绪检测词表：MaiBot\plugins\maiknock\chatroom\prompts\tts_emotion\templates\tts_emotion_keywords.toml</p>
+                <p>采用了先正则匹配后LLM兜底的机制，这份词表是正则匹配的规则，你可以改成自己想要的风格，但前提是遵守格式。</p>
+              </div>
             </div>
           </details>
 
@@ -4051,11 +4079,16 @@
                 <input id="img-decrypt-save-dir" type="text" placeholder="例如本地 ComfyUI 的 input 目录">
               </div>
             </div>
-            <p class="img-section-title" id="img-label-workflow-section">导入工作流json文件<span class="img-section-hint">先导入文件再添加模型，不然模型卡片里面没选项</span></p>
+            <p class="img-section-title" id="img-label-workflow-section">导入工作流json文件（先导入文件再添加模型，不然模型卡片里面没选项）</p>
             <div class="img-row">
               <input id="img-workflow-file" type="file" accept=".json,application/json" aria-label="导入工作流json文件">
               <button class="maibot-button" type="button" id="img-workflow-upload">上传工作流</button>
               <button class="maibot-button" type="button" id="img-add-model">添加模型</button>
+            </div>
+            <div class="img-workflow-hints">
+              <p>随机造型素材库：MaiBot\plugins\maiknock\chatroom\imagegen\prompts\templates\persona_keywords.toml</p>
+              <p>造型变更检测词表：MaiBot\plugins\maiknock\chatroom\imagegen\prompts\templates\appearance_change_keywords.toml</p>
+              <p>采用了先正则匹配后LLM兜底的机制，这两份词表是正则匹配的规则，你可以改成自己想要的风格，但前提是遵守格式。</p>
             </div>
           </section>
 
@@ -4063,56 +4096,70 @@
             <h2 class="img-card-title" id="img-label-drawing">快速绘图</h2>
             <!-- 2026-12-20：主模型从「管理模型」移入绘图区，改名「使用模型（主模型）」 -->
             <div class="img-grid" id="img-defaults">
-              <div class="img-field">
-                <label for="img-default-model" id="img-label-default-model">使用模型（主模型）</label>
-                <select id="img-default-model"><option value="">请选择模型</option></select>
+              <div class="img-defaults-line">
+                <div class="img-field img-default-model-field">
+                  <label for="img-default-model" id="img-label-default-model">使用模型（主模型）</label>
+                  <select id="img-default-model"><option value="">请选择模型</option></select>
+                </div>
+                <!-- 2026-12-22：控制台专用出图等待上限（优先级高于模型卡片；留空=跟随模型卡片；0=无限制） -->
+                <div class="img-field img-console-wait-field">
+                  <label for="img-console-wait" id="img-label-console-wait">出图等待上限（秒）</label>
+                  <input id="img-console-wait" type="number" min="0" max="600" step="1" placeholder="跟随模型卡片" title="留空=跟随模型卡片；0=无限制">
+                </div>
               </div>
-              <!-- 2026-12-21：控制台绘图性别/年龄（留空=交 LLM 自行判断；随提示词语言切换显示文本） -->
-              <div class="img-field">
-                <label for="img-console-gender" id="img-label-console-gender">性别</label>
-                <select id="img-console-gender">
-                  <option value="">空白</option>
-                  <option value="female">女</option>
-                  <option value="male">男</option>
-                </select>
-              </div>
-              <div class="img-field">
-                <label for="img-console-age" id="img-label-console-age">年龄</label>
-                <select id="img-console-age">
-                  <option value="">空白</option>
-                  <option value="child">儿童</option>
-                  <option value="teen">少年</option>
-                  <option value="young">青年</option>
-                  <option value="middle">中年</option>
-                  <option value="elder">老年</option>
-                </select>
+              <div class="img-defaults-line">
+                <!-- 2026-12-21：控制台绘图性别/年龄（留空=交 LLM 自行判断；随提示词语言切换显示文本） -->
+                <div class="img-field img-identity-field">
+                  <label for="img-console-gender" id="img-label-console-gender">性别</label>
+                  <select id="img-console-gender">
+                    <option value="">空白</option>
+                    <option value="female">女</option>
+                    <option value="male">男</option>
+                  </select>
+                </div>
+                <div class="img-field img-identity-field">
+                  <label for="img-console-age" id="img-label-console-age">年龄</label>
+                  <select id="img-console-age">
+                    <option value="">空白</option>
+                    <option value="child">儿童</option>
+                    <option value="teen">少年</option>
+                    <option value="young">青年</option>
+                    <option value="middle">中年</option>
+                    <option value="elder">老年</option>
+                  </select>
+                </div>
               </div>
             </div>
             <div class="img-grid">
               <div class="img-field wide">
-                <textarea id="img-prompt" maxlength="2000" placeholder="例如：雨后的街角，一只撑着伞的小猫" rows="5" aria-label="想画什么"></textarea>
+                <textarea id="img-prompt" maxlength="2000" placeholder="画一个爱国敬业好青年！鼓足干劲，力争上游，为祖国繁荣富强而奋斗！" rows="5" aria-label="想画什么"></textarea>
               </div>
             </div>
             <div class="img-actions">
               <div class="img-actions-buttons" id="img-actions-buttons">
-                <button class="maibot-button" type="button" id="img-start-optimized">开始绘图-提示词优化</button>
-                <button class="maibot-button" type="button" id="img-start">开始绘图-无提示词优化</button>
+                <button class="maibot-button" type="button" id="img-start">开始绘图</button>
+                <button class="maibot-button" type="button" id="img-random-prompt" title="先从词表随机取人物五要素，再交给 LLM 润色">随机生成提示词</button>
+                <button class="maibot-button" type="button" id="img-optimize-prompt" title="把输入框里的提示词交给 LLM 润色（不生图）">提示词优化</button>
               </div>
               <div class="img-actions-options" id="img-actions-options">
-                <span class="img-language" id="img-prompt-language-choice">最终提示词语言
-                  <label id="img-label-lang-zh"><input type="radio" name="img-prompt-language" value="zh">中文</label>
-                  <label id="img-label-lang-en"><input type="radio" name="img-prompt-language" value="en" checked>英文</label>
+                <span class="img-language" id="img-prompt-language-choice">
+                  <span class="img-style-row">
+                    <span class="img-style-label">最终提示词语言
+                      <label id="img-label-lang-zh"><input type="radio" name="img-prompt-language" value="zh">中文</label>
+                      <label id="img-label-lang-en"><input type="radio" name="img-prompt-language" value="en" checked>英文</label>
+                    </span>
+                  </span>
+                  <span class="img-language-hint">选中文或英文，决定最终交给绘图模型的提示词语言。</span>
                 </span>
                 <!-- 2026-12-20：提示词风格（SFW → templates，NSFW → templates/NSFW） -->
                 <span class="img-language" id="img-prompt-style-choice">
                   <span class="img-style-row">
-                    <button class="maibot-button img-random-prompt-btn" type="button" id="img-random-prompt" title="从词表随机生成人物五要素">随机生成提示词</button>
                     <span class="img-style-label">提示词风格
                       <label id="img-label-style-sfw"><input type="radio" name="img-prompt-style" value="sfw" checked>SFW</label>
                       <label id="img-label-style-nsfw"><input type="radio" name="img-prompt-style" value="nsfw">NSFW</label>
                     </span>
                   </span>
-                  <span class="img-nsfw-warning">NSFW受 宿主侧-模型-工具 影响，如果那里的模型尺度很小，那等于没效果，甚至是反驳</span>
+                  <span class="img-nsfw-warning">NSFW 要看宿主侧工具模型的脸色——如果那边尺度保守，这里选了也白选，甚至可能被反驳。</span>
                 </span>
               </div>
             </div>
@@ -4466,7 +4513,7 @@
     // 全局概率三档：off=全关锁定 / on=全开锁定 / custom=按行内开关
     mediaModes: {},
     // 2026-12-20：概率原始值（0~1）——custom 档的开关悬浮提示要显示「当前的概率是N%」
-    mediaProbabilities: { image: 0.1, voice: 0.2 }
+    mediaProbabilities: { image: 0.05, voice: 0.2 }
   };
   var roomClockStatusCache = {};
 
@@ -6366,7 +6413,7 @@
       var data = await enqueueQuery("media_prefs");
       if (data && data.prefs) {
         state.mediaModes = {
-          image: mediaProbabilityMode(data.image_probability, 0.1),
+          image: mediaProbabilityMode(data.image_probability, 0.05),
           voice: mediaProbabilityMode(data.voice_probability, 0.2)
         };
         // 2026-12-20：留原始概率供悬浮提示显示 N%（配置保存后会重拉本函数，提示跟着变）
@@ -6375,7 +6422,7 @@
           return isFinite(p) ? Math.max(0, Math.min(1, p)) : fallback;
         }
         state.mediaProbabilities = {
-          image: probOr(data.image_probability, 0.1),
+          image: probOr(data.image_probability, 0.05),
           voice: probOr(data.voice_probability, 0.2)
         };
         applyMediaPrefs(data.prefs);
@@ -11728,6 +11775,9 @@
       var bar = document.createElement("div");
       bar.className = "voice-bar";
       bar.setAttribute("data-mk-msg", String(message.message_id || ""));  // 跨重绘保活用
+      // 2026-12-22：像图片气泡的提示词一样，鼠标悬浮显示这条语音的 emotion 留档
+      var emotionTip = voiceEmotionTooltip(message.voice_emotion);
+      if (emotionTip) { bar.title = emotionTip; }
 
       // —— 播放/暂停键（描边三角/双竖线，18px，同宿主图标体量）——
       var ICON_PLAY = '<svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M5 3.5v11l9-5.5z"/></svg>';
@@ -11979,6 +12029,38 @@
         if (openMenu) { closeMenu(); return; }
         var menu = document.createElement("div");
         menu.className = "voice-menu";
+        // 2026-12-22：复制「情绪标签 + 自然口语」到剪贴板（在下载上面）。
+        // iframe 沙箱禁了 clipboard API ⇒ 沿用离屏 textarea + execCommand 通路。
+        var copyBtn = document.createElement("button");
+        copyBtn.type = "button";
+        copyBtn.className = "voice-menu-item";
+        copyBtn.textContent = "复制";
+        copyBtn.addEventListener("click", function () {
+          var text = voiceCopyText(message.voice_emotion, message);
+          if (!text) {
+            copyBtn.textContent = "无可复制内容";
+            setTimeout(function () { copyBtn.textContent = "复制"; }, 1500);
+            return;
+          }
+          try {
+            var area = document.createElement("textarea");
+            area.value = text;
+            area.setAttribute("readonly", "");
+            area.style.position = "fixed";
+            area.style.left = "-9999px";   // 离屏但可 focus/select（display:none 时 execCommand 不生效）
+            document.body.appendChild(area);
+            area.focus();
+            area.select();
+            var copied = document.execCommand("copy");
+            document.body.removeChild(area);
+            copyBtn.textContent = copied ? "已复制" : "复制失败";
+          } catch (error) {
+            copyBtn.textContent = "复制失败";
+          }
+          setTimeout(function () { copyBtn.textContent = "复制"; }, 1500);
+          closeMenu();
+        });
+        menu.appendChild(copyBtn);
         var dl = document.createElement("a");
         dl.className = "voice-menu-item";
         dl.textContent = "下载";
@@ -12071,6 +12153,94 @@
     } catch (error) {
       return null;
     }
+  }
+
+  // 2026-12-22：语音情绪留档解析（和生图提示词一样，数据落账本、页面只做悬浮提示）
+  function voiceEmotionRecord(value) {
+    if (!value) { return null; }
+    try {
+      var record = (typeof value === "string") ? JSON.parse(value) : value;
+      return {
+        emotion: String(record.emotion || ""),
+        label: String(record.label || ""),
+        source: String(record.source || ""),
+        applied: record.applied === true,
+        spoken: String(record.spoken || ""),
+        segments: Array.isArray(record.segments) ? record.segments : [],
+        provider: String(record.provider || ""),
+        model: String(record.model || ""),
+        voice: String(record.voice || "")
+      };
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function voiceEmotionTooltip(value) {
+    var rec = voiceEmotionRecord(value);
+    if (!rec) { return ""; }
+    var lines = [];
+    var segLabels = [];
+    Array.prototype.forEach.call(rec.segments || [], function (s) {
+      if (s && String(s.label || "")) { segLabels.push(String(s.label)); }
+    });
+    if (segLabels.length > 1) {
+      lines.push("语音情绪：" + segLabels.join(" → "));
+    } else if (rec.emotion) {
+      lines.push("语音情绪：" + (rec.label ? rec.label + "（" + rec.emotion + "）" : rec.emotion));
+    } else if (rec.source === "unsupported") {
+      lines.push("语音情绪：自动（当前模型不支持情绪参数）");
+    } else if (rec.source === "disabled") {
+      lines.push("语音情绪：自动（情绪优化已关闭）");
+    } else if (rec.source === "error") {
+      lines.push("语音情绪：自动（判定失败，模型自动匹配）");
+    } else {
+      lines.push("语音情绪：自动（模型自动匹配）");
+    }
+    var sourceNames = {
+      rule: "词表规则", llm: "LLM 判定", auto: "未指定",
+      disabled: "已关闭", unsupported: "模型不支持", error: "判定异常"
+    };
+    if (rec.source && sourceNames[rec.source] && rec.emotion && segLabels.length <= 1) {
+      lines.push("判定来源：" + sourceNames[rec.source]);
+    }
+    var tail = [];
+    if (rec.model) { tail.push("模型：" + rec.model); }
+    if (rec.voice) { tail.push("音色：" + rec.voice); }
+    if (tail.length) { lines.push(tail.join(" · ")); }
+    return lines.join("\n");
+  }
+
+  // 2026-12-22：语音复制 —— 把「情绪标签 + 自然口语」贴到 fish.audio 等站点。
+  // 老留档没有 spoken 字段 ⇒ 从消息正文按同款规则剥掉【内心】/（）动作兜底。
+  function voiceSpokenFromMessage(message) {
+    var text = String((message && message.content) || "")
+      .replace(/【[^】]*】/g, " ")
+      .replace(/（[^）]*）/g, " ")
+      .replace(/\([^)]*\)/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    return text.slice(0, 600);
+  }
+
+  function voiceCopyText(record, message) {
+    var rec = voiceEmotionRecord(record);
+    var segs = rec ? rec.segments : [];
+    if (segs && segs.length) {
+      var parts = [];
+      Array.prototype.forEach.call(segs, function (s) {
+        var text = String((s && s.text) || "").trim();
+        if (!text) { return; }
+        var label = String((s && s.label) || "").trim();
+        parts.push((label ? "[" + label + "]" : "") + text);
+      });
+      if (parts.length) { return parts.join(" "); }
+    }
+    var spoken = rec ? rec.spoken : "";
+    if (!spoken) { spoken = voiceSpokenFromMessage(message); }
+    if (!spoken) { return ""; }
+    var label = rec ? rec.label : "";
+    return (label ? "[" + label + "]" : "") + spoken;
   }
 
   // 这条消息**带不带媒体**（图 / 表情包 / 语音）。
@@ -15950,7 +16120,9 @@
         var el = appearanceField(field);
         if (!el || btn.disabled) { return; }
         btn.disabled = true;
-        enqueueQuery("bot_appearance_random", { field: field }).then(function (res) {
+        // 2026-12-22：按当前性别分流（男性走男池、女性/空走女池）
+        var genderEl = appearanceField("gender");
+        enqueueQuery("bot_appearance_random", { field: field, gender: genderEl ? genderEl.value : "" }).then(function (res) {
           if (!res || !res.ok) { throw new Error((res && res.error) || "随机失败"); }
           el.value = String(res.value || "");
           scheduleAppearanceSave(600);
@@ -16139,8 +16311,8 @@
         hint: "回复中保留【内心想法】。" },
       { key: "动作环境", label: "动作描写", type: "bool", default: true,
         hint: "回复中保留（动作或环境描写）。" },
-      { key: "回复篇幅", label: "回复篇幅", type: "enum", default: "超短（50~150字）",
-        options: ["超短（50~150字）", "简短（70~170字）", "适中（90~190字）", "详细（110~210字）", "自由"],
+      { key: "回复篇幅", label: "回复篇幅", type: "enum", default: "超短（50~110字）",
+        options: ["超短（50~110字）", "简短（90~150字）", "适中（130~190字）", "详细（170~230字）", "自由"],
         hint: "选择回复字数档位。" }
     ],
     chatroom: [
@@ -16148,16 +16320,16 @@
         min: 0, max: 1, step: 0.05, hint: "每条回复附带表情包的概率。" },
       { key: "voice_probability", label: "生语音概率", type: "float", default: 0.2,
         min: 0, max: 1, step: 0.05, hint: "0=全局关闭，1=全局开启，中间值=按钮开必生成、关则按此概率。" },
-      { key: "image_probability", label: "生图片概率", type: "float", default: 0.1,
+      { key: "image_probability", label: "生图片概率", type: "float", default: 0.05,
         min: 0, max: 1, step: 0.05, hint: "0=全局关闭，1=全局开启，中间值=按钮开必生成、关则按此概率。" },
       { key: "media_gate_image_limit", label: "生图并发数", type: "int", default: 1,
         min: 1, max: 8, hint: "基于同一生图 API Key 的前提：同一模型卡片下的生图任务共用这个并发数，超出会排队；不同模型卡片各自独立。" },
       { key: "media_gate_image_wait_seconds", label: "生图排队超时（秒）", type: "int", default: 150,
         min: 1, hint: "生图排队最多等待多久。" },
       { key: "media_gate_voice_limit", label: "语音并发数", type: "int", default: 10,
-        min: 1, max: 64, hint: "同时进行的语音任务数。" },
-      { key: "media_gate_voice_wait_seconds", label: "语音排队超时（秒）", type: "int", default: 45,
-        min: 1, hint: "语音排队最多等待多久。" }
+        min: 1, max: 64, hint: "一条语音回复可能有多个情绪标签，每个情绪标签都算一次并发任务。" },
+      { key: "media_gate_voice_wait_seconds", label: "语音生成超时（秒）", type: "int", default: 30,
+        min: 1, hint: "从排队到拿到最终语音的总时限；逐句并发合成也算在内，超时回退纯文字。" }
     ],
     memory_cross: [
       { key: "enable_response_post_process", storeSection: "reply_format", label: "回复后处理", type: "bool", default: true,
@@ -16417,13 +16589,14 @@
       ["local", "本地 ComfyUI"]
     ];
     var imgState = {
-      loaded: false, busy: false, saving: false, dirty: false,
+      loaded: false, busy: false, saving: false, dirty: false, promptBusy: false,
       items: [], defaults: { default_txt2img_model: "" },
       decrypt: { model_id: "", save_dir: "" },
       promptLanguage: "en",
       promptStyle: "sfw",
       promptGender: "",
       promptAge: "",
+      consoleWaitSeconds: null,
       fields: {}, newModel: {},
       revision: "", workflowFiles: [],
       bots: [], botRoutes: {},
@@ -16436,6 +16609,14 @@
       if (!el) { return; }
       el.textContent = text || "";
       el.className = isError ? "is-error" : "";
+    }
+    // 2026-12-22：出图等待上限输入解析（0=无限制；>600 或负数/小数视为非法；空串单独标记）
+    function imgParseWaitSeconds(raw) {
+      var text = String(raw == null ? "" : raw).trim();
+      if (text === "") { return { empty: true, value: null }; }
+      var n = Number(text);
+      if (!isFinite(n) || Math.floor(n) !== n || n < 0 || n > 600) { return { empty: false, value: null }; }
+      return { empty: false, value: n };
     }
     function imgModelTitle(item, index) {
       return String((item && item.name) || "").trim() || ("模型 " + (index + 1));
@@ -16579,11 +16760,26 @@
         } else if (f[0] === "wait_seconds") {
           wrap = imgField(index, "wait_seconds", "出图等待上限（秒）", "number", null);
           var waitInput = wrap.querySelector("input");
-          waitInput.min = "30"; waitInput.max = "600";
+          // 2026-12-22：必须 >=0（0=无限制），负数/非整数不写入，失焦回正
+          waitInput.min = "0"; waitInput.max = "600";
           waitInput.value = item.wait_seconds == null ? "120" : String(item.wait_seconds);
+          waitInput.title = "0=无限制，其余 0–600 秒";
           waitInput.oninput = function () {
-            var n = Number(waitInput.value);
-            item.wait_seconds = isFinite(n) && n > 0 ? Math.round(n) : 120;
+            var parsed = imgParseWaitSeconds(waitInput.value);
+            if (parsed.empty || parsed.value === null) {
+              waitInput.classList.add("is-invalid");
+              return;
+            }
+            waitInput.classList.remove("is-invalid");
+            item.wait_seconds = parsed.value;
+            imgChanged();
+          };
+          waitInput.onblur = function () {
+            var parsed = imgParseWaitSeconds(waitInput.value);
+            var next = parsed.value === null ? (item.wait_seconds == null ? 120 : item.wait_seconds) : parsed.value;
+            item.wait_seconds = next;
+            waitInput.value = String(next);
+            waitInput.classList.remove("is-invalid");
             imgChanged();
           };
           // 2026-12-20：被选为解密模型的卡片 → 出图等待上限置灰（解密是寄生工作流，不单独计时）
@@ -16981,6 +17177,7 @@
         prompt_style: imgState.promptStyle,
         prompt_gender: imgState.promptGender,
         prompt_age: imgState.promptAge,
+        console_wait_seconds: imgState.consoleWaitSeconds,
         decrypt: imgState.decrypt
       });
       imgState.saving = true;
@@ -16995,6 +17192,7 @@
           prompt_style: imgState.promptStyle,
           prompt_gender: imgState.promptGender,
           prompt_age: imgState.promptAge,
+          console_wait_seconds: imgState.consoleWaitSeconds,
           decrypt: imgState.decrypt
         });
         if (localNow === snapshot) { imgState.dirty = false; }
@@ -17030,6 +17228,12 @@
         imgState.promptStyle = result.prompt_style === "nsfw" ? "nsfw" : "sfw";
         imgState.promptGender = result.prompt_gender || "";
         imgState.promptAge = result.prompt_age || "";
+        imgState.consoleWaitSeconds = (typeof result.console_wait_seconds === "number") ? result.console_wait_seconds : null;
+        var consoleWaitEl = $("img-console-wait");
+        if (consoleWaitEl) {
+          consoleWaitEl.value = imgState.consoleWaitSeconds == null ? "" : String(imgState.consoleWaitSeconds);
+          consoleWaitEl.classList.remove("is-invalid");
+        }
         imgSyncLangRadios();
         imgSyncStyleRadios();
         imgSyncIdentitySelects();
@@ -17077,6 +17281,33 @@
       defaultSel.onchange = function () {
         imgState.defaults.default_txt2img_model = defaultSel.value;
         imgChanged();
+      };
+    }
+    // 2026-12-22：控制台专用「出图等待上限」（留空=跟随模型卡片；0=无限制；优先级高于模型卡片）
+    var consoleWaitInput = $("img-console-wait");
+    if (consoleWaitInput) {
+      consoleWaitInput.oninput = function () {
+        var parsed = imgParseWaitSeconds(consoleWaitInput.value);
+        if (parsed.empty) {
+          consoleWaitInput.classList.remove("is-invalid");
+          imgState.consoleWaitSeconds = null;
+          imgChanged();
+          return;
+        }
+        if (parsed.value === null) {
+          consoleWaitInput.classList.add("is-invalid");
+          return;
+        }
+        consoleWaitInput.classList.remove("is-invalid");
+        imgState.consoleWaitSeconds = parsed.value;
+        imgChanged();
+      };
+      consoleWaitInput.onblur = function () {
+        var parsed = imgParseWaitSeconds(consoleWaitInput.value);
+        if (!parsed.empty && parsed.value === null) {
+          consoleWaitInput.value = imgState.consoleWaitSeconds == null ? "" : String(imgState.consoleWaitSeconds);
+          consoleWaitInput.classList.remove("is-invalid");
+        }
       };
     }
     var decryptSel = $("img-decrypt-model");
@@ -17263,18 +17494,19 @@
       setTimeout(function () { btn.textContent = old; }, 1500);
     }
     function imgSyncTrialControls(submitting) {
-      var optBtn = $("img-start-optimized");
       var startBtn = $("img-start");
+      var randomBtn = $("img-random-prompt");
+      var optimizeBtn = $("img-optimize-prompt");
       var busy = imgTrial.running || imgTrial.cancelling || !!submitting;
-      if (optBtn) {
-        optBtn.disabled = busy;
-        // 生图进行中只显示「停止绘图」，不再露出一个禁用的「开始绘图-提示词优化」
-        optBtn.style.display = imgTrial.running ? "none" : "";
-      }
+      var promptBusy = !!imgState.promptBusy;
       if (startBtn) {
-        startBtn.textContent = imgTrial.running ? "停止绘图" : "开始绘图-无提示词优化";
-        startBtn.disabled = imgTrial.cancelling || !!submitting;
+        // 2026-12-22：两个「开始绘图」合并为一个；提示词优化已解耦成独立按钮
+        startBtn.textContent = imgTrial.running ? "停止绘图" : "开始绘图";
+        startBtn.disabled = imgTrial.cancelling || !!submitting || (promptBusy && !imgTrial.running);
       }
+      // 随机/优化是写提示词的按钮：生图进行中、提交中或正在处理提示词时禁用
+      if (randomBtn) { randomBtn.disabled = busy || promptBusy; }
+      if (optimizeBtn) { optimizeBtn.disabled = busy || promptBusy; }
     }
     function imgDecodeBlob(encoded, mime) {
       var content = atob(encoded);
@@ -17357,7 +17589,8 @@
         prompt_language: langEl ? langEl.value : "en",
         prompt_style: styleEl ? styleEl.value : (imgState.promptStyle || "sfw"),
         prompt_gender: imgState.promptGender || "",
-        prompt_age: imgState.promptAge || ""
+        prompt_age: imgState.promptAge || "",
+        wait_seconds: imgState.consoleWaitSeconds == null ? null : imgState.consoleWaitSeconds
       };
       var requestId = imgRequestId();
       imgSyncTrialControls(true);
@@ -17390,38 +17623,80 @@
         imgSyncTrialControls();
       }
     }
-    var optBtn = $("img-start-optimized");
     var startBtn = $("img-start");
-    if (optBtn) { optBtn.onclick = function () { imgStartTrial(true); }; }
     if (startBtn) {
       startBtn.onclick = function () {
         if (imgTrial.running) { imgCancelTrial(); return; }
         imgStartTrial(false);
       };
     }
-    // 2026-12-21「随机生成提示词」：性别/年龄有值照取、没值后端随机；身材发型服装从词表随机。
+    // 2026-12-22：写提示词与生图解耦——随机生成提示词（词表随机 + LLM 润色）、提示词优化各自独立
+    function imgPromptOptions() {
+      var genderEl = $("img-console-gender");
+      var ageEl = $("img-console-age");
+      var langEl = document.querySelector('input[name="img-prompt-language"]:checked');
+      var styleEl = document.querySelector('input[name="img-prompt-style"]:checked');
+      return {
+        gender: genderEl ? genderEl.value : "",
+        age: ageEl ? ageEl.value : "",
+        prompt_style: styleEl ? styleEl.value : "sfw",
+        prompt_language: langEl ? langEl.value : "en"
+      };
+    }
+    function imgSetPromptBusy(busy) {
+      imgState.promptBusy = !!busy;
+      imgSyncTrialControls();
+    }
     var randomPromptBtn = $("img-random-prompt");
     if (randomPromptBtn) {
       randomPromptBtn.onclick = function () {
-        var genderEl = $("img-console-gender");
-        var ageEl = $("img-console-age");
-        var langEl = document.querySelector('input[name="img-prompt-language"]:checked');
-        var styleEl = document.querySelector('input[name="img-prompt-style"]:checked');
-        randomPromptBtn.disabled = true;
-        enqueueQuery("img_random_prompt", {
-          gender: genderEl ? genderEl.value : "",
-          age: ageEl ? ageEl.value : "",
-          prompt_style: styleEl ? styleEl.value : "sfw",
-          prompt_language: langEl ? langEl.value : "en"
-        }).then(function (res) {
+        if (imgState.promptBusy || imgTrial.running) { return; }
+        var promptEl = $("img-prompt");
+        imgSetPromptBusy(true);
+        imgMessage("正在从词表随机并交给 LLM 润色，请稍候…");
+        enqueueQuery("img_random_prompt", imgPromptOptions()).then(function (res) {
           if (!res || !res.success) { throw new Error((res && res.error) || "随机生成失败"); }
-          var promptEl = $("img-prompt");
           if (promptEl) { promptEl.value = String(res.prompt || ""); }
-          imgMessage("已生成随机提示词。");
+          if (res.optimized === false) {
+            imgMessage("已从词表随机（LLM 润色失败，填入的是词表原词）：" + String(res.warning || ""), true);
+          } else {
+            imgMessage("已生成随机提示词并完成润色。");
+          }
         }).catch(function (error) {
           imgMessage("随机生成失败：" + (error && error.message ? error.message : error), true);
         }).then(function () {
-          randomPromptBtn.disabled = false;
+          imgSetPromptBusy(false);
+        });
+      };
+    }
+    var optimizePromptBtn = $("img-optimize-prompt");
+    if (optimizePromptBtn) {
+      optimizePromptBtn.onclick = function () {
+        if (imgState.promptBusy || imgTrial.running) { return; }
+        var promptEl = $("img-prompt");
+        var text = promptEl ? promptEl.value.trim() : "";
+        if (!text) { imgMessage("请先填写想画什么。", true); if (promptEl) { promptEl.focus(); } return; }
+        var modelEl = $("img-default-model");
+        var opts = imgPromptOptions();
+        // 注意参数名：img_optimize_prompt 声明的是 prompt_gender / prompt_age（img_random_prompt 才是 gender / age）
+        var payload = {
+          prompt: text,
+          prompt_language: opts.prompt_language,
+          prompt_style: opts.prompt_style,
+          prompt_gender: opts.gender,
+          prompt_age: opts.age,
+          model_id: modelEl ? modelEl.value : ""
+        };
+        imgSetPromptBusy(true);
+        imgMessage("正在优化提示词，请稍候…");
+        enqueueQuery("img_optimize_prompt", payload).then(function (res) {
+          if (!res || !res.success) { throw new Error((res && res.error) || "提示词优化失败"); }
+          if (promptEl) { promptEl.value = String(res.prompt || ""); }
+          imgMessage("提示词优化完成。");
+        }).catch(function (error) {
+          imgMessage("提示词优化失败：" + (error && error.message ? error.message : error), true);
+        }).then(function () {
+          imgSetPromptBusy(false);
         });
       };
     }

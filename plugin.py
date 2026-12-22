@@ -582,19 +582,20 @@ class ReplyFormatConfig(PluginConfigBase):
         description="宿主开关快捷入口（对应 [response_post_process] remove_bracket_content）。"
                     "⚠️ 开启会清掉（）里的动作/环境描写，残掉本插件的「小说体格式」，建议保持关闭。",
         json_schema_extra={"label": "宿主·清理括号内容（开启会破坏小说体）"})
-    # 2026-12-16 用户重定档位：超短 50~150 / 简短 70~170 / 适中 90~190 / 详细 110~210，
-    # 后一档比前一档上下限各 +20；「自由」不变。改档位名须同步 reply_length.py 的 PRESETS。
+    # 2026-12-22 用户重定梯度：每档宽60字、中点差40字、相邻重叠20字——
+    # 超短 50~110 / 简短 90~150 / 适中 130~190 / 详细 170~230，「自由」不变。
+    # 改档位名须同步 reply_length.py 的 PRESETS + webui/index.html 下拉 + config.example.toml。
     回复篇幅: Literal[
-        "超短（50~150字）",
-        "简短（70~170字）",
-        "适中（90~190字）",
-        "详细（110~210字）",
+        "超短（50~110字）",
+        "简短（90~150字）",
+        "适中（130~190字）",
+        "详细（170~230字）",
         "自由",
     ] = Field(
-        default="简短（70~170字）",
+        default="简短（90~150字）",
         description="选一个档位决定麦麦一条回复的篇幅。字数按全文算（含【】内心和（）动作），"
-        "上限是硬性的。超短=50到150字，简短=70到170字，适中=90到190字，"
-        "详细=110到210字，自由=不限制、麦麦自己决定。",
+        "是软性篇幅目标。超短=50到110字，简短=90到150字，适中=130到190字，"
+        "详细=170到230字，自由=不限制、麦麦自己决定。",
         json_schema_extra={"label": "回复篇幅（一句话选档位）"})
 
 
@@ -620,7 +621,7 @@ class ChatroomConfig(PluginConfigBase):
         description="每条回复附带语音的概率。",
         json_schema_extra={"label": "生语音概率", "step": 0.05})
     image_probability: float = Field(
-        default=0.1, ge=0.0, le=1.0,
+        default=0.05, ge=0.0, le=1.0,
         description="每条回复附带图片的概率。",
         json_schema_extra={"label": "生图片概率", "step": 0.05})
     media_gate_image_limit: int = Field(
@@ -634,13 +635,15 @@ class ChatroomConfig(PluginConfigBase):
         json_schema_extra={"label": "生图排队超时（秒）"})
     media_gate_voice_limit: int = Field(
         default=10, ge=1, le=64,
-        description="语音合成并发槽数（默认 10：腾讯云最低默认并发 10，硅基流动按 RPM/TPM 限流）。"
-        "排不到队时回退纯文字。",
+        description="语音合成并发槽数（默认 10：TokenHub MiniMax 语音文档未明示并发数，"
+        "腾讯云传统 TTS 的 20 路是另一套产品、不适用；10 为保守值。硅基流动按 RPM/TPM 限流）。"
+        "排不到队时回退纯文字（黄字强制语音则整条不发）。",
         json_schema_extra={"label": "语音并发数"})
     media_gate_voice_wait_seconds: int = Field(
-        default=45, ge=1,
-        description="语音排队最多等多少秒，超时则回退纯文字。",
-        json_schema_extra={"label": "语音排队超时（秒）"})
+        default=30, ge=1,
+        description="单条语音从开始到拿到最终音频的总时限（秒），排队和合成都算在内，"
+        "超时算失败（黄字强制语音则整条不发）。",
+        json_schema_extra={"label": "语音生成超时（秒）"})
 
 
 class MemoryCrossConfig(PluginConfigBase):
@@ -778,6 +781,12 @@ class VoiceConfig(PluginConfigBase):
         default=20, ge=1, le=100,
         description="单条音频大小上限（MiB）。",
         json_schema_extra={"hidden": True})
+    # 2026-12-22：语音情绪自动判定（被动技能）总开关；默认开启，不显示在配置窗口。
+    # 服务商/模型不支持 emotion 时即使开启也会自动跳过；关掉则完全按模型默认自动语气。
+    emotion_optimize_enabled: bool = Field(
+        default=True,
+        description="语音情绪自动判定（被动技能）：正则词表先行 + LLM 兜底；服务商/模型不支持时自动跳过。",
+        json_schema_extra={"hidden": True})
 
 
 class MaiknockConfig(PluginConfigBase):
@@ -831,8 +840,8 @@ _GENERAL_CONFIG_FIELDS: Dict[str, Dict[str, tuple]] = {
         "enable_response_post_process": ("bool", None, None, None),
         "remove_bracket_content": ("bool", None, None, None),
         "回复篇幅": ("enum", None, None, (
-            "超短（50~150字）", "简短（70~170字）", "适中（90~190字）",
-            "详细（110~210字）", "自由",
+            "超短（50~110字）", "简短（90~150字）", "适中（130~190字）",
+            "详细（170~230字）", "自由",
         )),
     },
     "chatroom": {
@@ -898,6 +907,7 @@ _VOICE_PENDING_TTL = 300.0
 #: 必须共用一份预算，不能各自 90s/180s/180s 地加。留 8s 给钩子调度与消息组装。
 _VOICE_HOOK_BUDGET_S = 172.0
 _VOICE_FETCH_RESERVE_S = 3.0
+
 
 
 def _voice_text_from_reply(text: str) -> str:
@@ -6459,6 +6469,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             "scene": scene,
             "image_on": bool(pref.get("image_on")),
             "voice_on": bool(pref.get("voice_on")),
+            "voice_forced": bool(pref.get("voice_forced")),
             "captured_at": time.time(),
         }
         if len(snapshots) > 128:
@@ -7081,14 +7092,20 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                     rolls = dict(list(rolls.items())[-32:])
                 self._chatroom_media_prob_rolls = rolls
             for field, key, default, roll_field in (
-                ("image_on", "image_probability", 0.1, "image"),
+                ("image_on", "image_probability", 0.05, "image"),
                 ("voice_on", "voice_probability", 0.2, "voice"),
             ):
+                # 黄字 = 该流强制开（STATE_ON）或全局概率 1；只有黄字才禁止回退。
+                probability = self._chatroom_media_probability(key, default)
+                forced = mp.display_state(
+                    probability, pref.get(field), default,
+                ) == mp.STATE_ON
                 # 输出 bool（给 hook 判"这一条要不要生成"）；输入三挡整数不能被 bool() 压扁。
                 pref[field] = bool(mp.effective_media_on(
-                    self._chatroom_media_probability(key, default),
-                    mp.normalize_state(pref.get(field)), entry.get(roll_field), default,
+                    probability, mp.normalize_state(pref.get(field)), entry.get(roll_field), default,
                 ))
+                if field == "voice_on":
+                    pref["voice_forced"] = bool(forced) and pref[field]
         # ★ 2026-12-20：没配生图模型的 Bot，图片概率固定为 0%（行内按钮也被前端禁用）
         image_configured = getattr(self, "_chatroom_image_configured", None) or {}
         if not image_configured.get(str(bot_id), False):
@@ -7123,12 +7140,12 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         """(并发槽数, 最长等待秒数)。配置键（[chatroom]，都可省略）：
 
         - ``media_gate_image_limit``（默认 1）/ ``media_gate_voice_limit``（默认 10）
-        - ``media_gate_image_wait_seconds``（默认 150）/ ``media_gate_voice_wait_seconds``（默认 45）
+        - ``media_gate_image_wait_seconds``（默认 150）/ ``media_gate_voice_wait_seconds``（默认 30）
         """
         cfg = getattr(self, "_chatroom_cfg_cache", None) or {}
         gate_mod = getattr(mk_chatroom, "media_gate", None) if mk_chatroom is not None else None
         if str(gate or "") == "voice":
-            default_wait = float(getattr(gate_mod, "DEFAULT_WAIT_VOICE", 45.0))
+            default_wait = float(getattr(gate_mod, "DEFAULT_WAIT_VOICE", 30.0))
             default_limit = int(getattr(gate_mod, "DEFAULT_VOICE_LIMIT", 10))
             limit_key, wait_key = "media_gate_voice_limit", "media_gate_voice_wait_seconds"
         else:
@@ -7646,6 +7663,8 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             "text": text,
             "caption": response.strip(),
             "created": time.time(),
+            # 黄字强制语音：失败时不回退纯文字（用户拍板 2026-12-22）
+            "forced": bool(pref.get("voice_forced")),
         }
         self._chatroom_voice_pending = pending
         logger.info(
@@ -7765,9 +7784,27 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         caption = str(item.get("caption") or "") or spoken
         if not spoken:
             return {"action": "continue"}
-        audio_b64 = await self._chatroom_fetch_voice_audio(spoken)
+        audio_b64 = await self._chatroom_fetch_voice_audio(spoken, context=caption)
         if not audio_b64:
-            logger.warning("[MaiKnock][媒体开关] 语音合成失败，本轮回退为文字消息")
+            # 2026-12-22：取合成层留下的**真实失败原因**（429 限流 / 连接失败 / 超时），
+            # 不再一律写成「超时」。取完即清，避免串到下一条消息。
+            failure_reason = str(getattr(self, "_chatroom_voice_failure_reason", "") or "").strip()
+            self._chatroom_voice_failure_reason = ""
+            why = failure_reason or "合成未能完成"
+            # ★ 2026-12-22：黄字（强制语音）业务语义 = 下一次回复必须携带语音。
+            #   失败不回退纯文字 ⇒ abort 整条消息，宁可这轮不出声也不发文字。
+            if bool(item.get("forced")):
+                logger.warning(
+                    "[MaiKnock][媒体开关] 强制语音（黄字）生成失败，本轮不回退文字、整条不发（session=%s，原因=%s）",
+                    session_id[:12], why,
+                )
+                # 不能沉默：像图片超时一样，在聊天流里发一条说明**真实原因**的提示气泡。
+                await self._chatroom_send_media_failure(session_id, "语音", why)
+                return {
+                    "action": "abort",
+                    "custom_result": {"reason": "强制语音生成失败（%s），未回退纯文字" % why},
+                }
+            logger.warning("[MaiKnock][媒体开关] 语音合成失败（%s），本轮回退为文字消息", why)
             return {"action": "continue"}
         segment = {
             "type": "voice",
@@ -7789,51 +7826,66 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         )
         return {"action": "continue", "modified_kwargs": dict(kwargs, message=updated, set_reply=False)}
 
-    async def _chatroom_fetch_voice_audio(self, text: str) -> str:
+    def _chatroom_voice_fail(self, reason: str) -> str:
+        """记下本次语音的**真实失败原因**并返回空串（调用方据此发气泡/回退）。
+
+        2026-12-22：以前所有失败都被吞成 `return ""`，hook 只能一律写「超时」，
+        实机出现 HTTP 429 却提示超时。这里把原因暂存，hook 取完即清。
+        """
+        self._chatroom_voice_failure_reason = str(reason or "合成未能完成").strip()[:120]
+        return ""
+
+    async def _chatroom_fetch_voice_audio(self, text: str, context: str = "") -> str:
         """向 TTS 插件要一段语音（Base64）—— 过跨 Bot 语音闸门后再合成。
 
+        ``context``：整条回复原文（含【内心】和（）动作），只用于自动判定 emotion，
+        不会进入朗读文本（朗读仍只用 ``text``）。
         ★ 2026-12-15：语音闸门与生图闸门同理（共享账本 FIFO 队列 + 限并发），
           多 Bot 共用一个 TTS 账号/Key 时不至于同时合成撞限流。
-          在发送前钩子里（超时 180s）等待，排队上限默认 45s；
-          排不到就返回空串 ⇒ 调用方回退为普通文字消息（不卡死、不发失败气泡）。
-        ★ F-13：等待、合成、取音频共用一份 172s 预算，避免排队 45s 后
-          再各花 180s 导致整条钩子超时。
+          在发送前钩子里（超时 180s）等槽 + 合成，只有「语音生成超时」一个总时限
+          （2026-12-22：等槽、并发合成、拼接都算在内，超时算失败）。
+        ★ F-13：等槽、合成、取音频共用这一份预算，不在各阶段各自重置。
         """
         started = time.monotonic()
+        g_limit, g_wait = self._chatroom_media_gate_settings("voice")
+        # 2026-12-22：只有「语音生成超时」这一个时限，等槽也用它，没有第二个超时。
+        total_budget = max(1.0, min(float(g_wait), _VOICE_HOOK_BUDGET_S - _VOICE_FETCH_RESERVE_S))
         gate_mgr = self._chatroom_media_gate_mgr()
         if gate_mgr is None:
             return await self._chatroom_fetch_voice_audio_unlocked(
-                text, timeout_ms=int(_VOICE_HOOK_BUDGET_S * 1000)
+                text, timeout_ms=int(total_budget * 1000), context=context,
+                max_concurrency=g_limit,
             )
-        g_limit, g_wait = self._chatroom_media_gate_settings("voice")
-        g_wait = min(g_wait, max(5.0, _VOICE_HOOK_BUDGET_S - _VOICE_FETCH_RESERVE_S - 5.0))
         gate_label = "语音 文本=%s" % str(text or "")[:40]
         async with gate_mgr.slot(
-            "voice", limit=g_limit, label=gate_label, wait_timeout=g_wait
+            "voice", limit=g_limit, label=gate_label, wait_timeout=total_budget
         ) as gate_ok:
             if not gate_ok:
-                logger.warning(
-                    "[MaiKnock][媒体开关] 语音合成排队超时（等了 %.0fs 仍未轮到，本轮回退文字）",
-                    g_wait,
-                )
-                return ""
+                why = "语音生成超时（%.0fs 内未拿到合成名额）" % total_budget
+                logger.warning("[MaiKnock][媒体开关] %s，本轮失败", why)
+                return self._chatroom_voice_fail(why)
             if not await self._chatroom_media_lease_guard(gate_ok, "语音"):
-                return ""
-            remaining = _VOICE_HOOK_BUDGET_S - (time.monotonic() - started) - _VOICE_FETCH_RESERVE_S
+                return self._chatroom_voice_fail("未能取得语音合成许可")
+            remaining = total_budget - (time.monotonic() - started) - _VOICE_FETCH_RESERVE_S
             if remaining <= 1.0:
-                logger.warning("[MaiKnock][媒体开关] 语音预算已耗尽，本轮回退文字")
-                return ""
+                why = "语音生成超时（排队后预算用尽）"
+                logger.warning("[MaiKnock][媒体开关] %s，本轮失败", why)
+                return self._chatroom_voice_fail(why)
             return await self._chatroom_fetch_voice_audio_unlocked(
-                text, timeout_ms=int(remaining * 1000)
+                text, timeout_ms=int(remaining * 1000), context=context,
+                max_concurrency=g_limit,
             )
 
     async def _chatroom_fetch_voice_audio_unlocked(
-        self, text: str, timeout_ms: Optional[int] = None
+        self, text: str, timeout_ms: Optional[int] = None, context: str = "",
+        max_concurrency: int = 10,
     ) -> str:
         """向 TTS 插件要一段语音（Base64）—— 合成与音频格式都由它负责。
 
         ``timeout_ms`` 不给时按旧口径 180s；给了则合成与**所有**取块调用
         共用这一份预算，不再每块重置（F-13）。
+        ``max_concurrency``：逐句并发请求数，直接取配置里的「语音并发数」，
+        不再另设一套上限（2026-12-22 用户要求）。
         """
         budget_s = max(1.0, float(timeout_ms or 180000) / 1000.0)
         deadline = time.monotonic() + budget_s
@@ -7845,27 +7897,173 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         #   这样外部插件尚未卸载时也不会突然没声音。
         local_tts = getattr(mk_chatroom, "tts", None) if mk_chatroom is not None else None
         voice_cfg: Dict[str, Any] = {}
+        voice_section: Dict[str, Any] = {}
         if local_tts is not None:
             try:
                 raw_cfg = await self._plugin_config()
                 section = raw_cfg.get("voice") if isinstance(raw_cfg, dict) else None
                 section = dict(section) if isinstance(section, dict) else {}
+                voice_section = section
                 voice_cfg = local_tts.resolve_bot_route(section, self._chatroom_bot_id)
             except Exception as exc:  # noqa: BLE001
                 logger.warning("[MaiKnock][语音] 当前 Bot 的音色配置无效，本轮仅发送文字：%r", exc)
-                return ""
+                return self._chatroom_voice_fail("语音配置无效：%s" % exc)
             try:
                 settings = local_tts.settings_from_config(voice_cfg)
                 if not settings.ready:
                     logger.warning("[MaiKnock][语音] 当前 Bot 的专属服务商配置未就绪，本轮仅发送文字")
-                    return ""
-                audio = await local_tts.synthesize(
-                    text, voice_cfg, data_dir=self._ensure_data_dir(), timeout_s=budget_s
-                )
+                    return self._chatroom_voice_fail("语音服务商配置未就绪")
+                # 2026-12-22：语音情绪自动判定（被动技能）。服务商/模型不支持时 allowed 为空，
+                # 整段逻辑自动跳过（完全兼容不支持 emotion 的服务商与模型）。
+                # 同时攒一份可追溯留档，合成成功后按音频 sha256 落账本。
+                route_for_tts: Dict[str, Any] = voice_cfg
+                emotion_meta: Dict[str, Any] = {
+                    "emotion": "", "label": "", "source": "auto", "applied": False,
+                    # 2026-12-22：可复制出去的「自然口语」= 真正念出来的台词（不含内心/动作）
+                    "spoken": str(text or ""),
+                    # 逐句情绪：[{text, emotion, label, source}, ...]
+                    "segments": [],
+                }
+                multi_segments: List[Dict[str, Any]] = []
+                try:
+                    if not bool(voice_section.get("emotion_optimize_enabled", True)):
+                        emotion_meta["source"] = "disabled"
+                    else:
+                        allowed_fn = getattr(local_tts, "allowed_emotions", None)
+                        allowed = list(allowed_fn(voice_cfg) or []) if callable(allowed_fn) else []
+                        emotion_meta["allowed"] = allowed
+                        if not allowed:
+                            # 服务商/模型不支持 emotion ⇒ 完全跳过判定与传参
+                            emotion_meta["source"] = "unsupported"
+                        else:
+                            emotion_mod = getattr(mk_chatroom, "tts_emotion", None)
+                            analyze_fn = getattr(emotion_mod, "analyze_emotions", None) if emotion_mod else None
+                            if callable(analyze_fn):
+                                # 2026-12-22：按中文句末标点拆句，逐句正则/LLM 判定
+                                rows = await analyze_fn(
+                                    getattr(self, "ctx", None),
+                                    reply=str(context or text or ""),
+                                    spoken=text,
+                                    allowed=allowed,
+                                ) or []
+                                label_fn = getattr(local_tts, "emotion_label", None)
+                                segs: List[Dict[str, Any]] = []
+                                for row in rows:
+                                    emo = str(row.get("emotion") or "").strip().lower()
+                                    label = str(label_fn(emo) or "") if (emo and callable(label_fn)) else ""
+                                    segs.append({
+                                        "text": str(row.get("text") or ""),
+                                        "emotion": emo,
+                                        "label": label,
+                                        "source": str(row.get("source") or ""),
+                                    })
+                                emotion_meta["segments"] = segs
+                                applied = [item for item in segs if item["emotion"]]
+                                if applied:
+                                    dominant = applied[0]
+                                    emotion_meta.update({
+                                        "emotion": dominant["emotion"],
+                                        "label": dominant["label"],
+                                        "applied": True,
+                                        "source": dominant["source"] or "rule",
+                                        "mode": "multi" if len(applied) > 1 else "single",
+                                    })
+                                    route_for_tts = dict(voice_cfg)
+                                    route_for_tts["emotion"] = dominant["emotion"]
+                                    if len(applied) > 1:
+                                        multi_segments = segs
+                                else:
+                                    emotion_meta["source"] = "auto"
+                                logger.info(
+                                    "[MaiKnock][语音情绪] 逐句语气=%s（总体=%s，模型支持=%s）",
+                                    ",".join(
+                                        "%s:%s" % (item["emotion"] or "auto", item["source"] or "-")
+                                        for item in segs
+                                    ) or "无",
+                                    emotion_meta["source"], ",".join(allowed),
+                                )
+                            elif emotion_mod is not None:
+                                # 老模块兜底：整段单情绪
+                                emotion, emotion_source = await emotion_mod.analyze_emotion(
+                                    getattr(self, "ctx", None),
+                                    reply=str(context or text or ""),
+                                    spoken=text,
+                                    allowed=allowed,
+                                )
+                                emotion_meta["source"] = emotion_source or "auto"
+                                if emotion:
+                                    route_for_tts = dict(voice_cfg)
+                                    route_for_tts["emotion"] = emotion
+                                    emotion_meta.update({
+                                        "emotion": emotion, "applied": True,
+                                        "source": emotion_source or "rule",
+                                    })
+                                    label_fn = getattr(local_tts, "emotion_label", None)
+                                    emotion_meta["label"] = str(
+                                        label_fn(emotion) or ""
+                                    ) if callable(label_fn) else ""
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("[MaiKnock][语音情绪] 自动判定失败，按模型自动语气合成：%r", exc)
+                    route_for_tts = voice_cfg
+                    emotion_meta.update({"emotion": "", "label": "", "applied": False, "source": "error"})
+                    multi_segments = []
+
+                # 2026-12-22：逐句合成。请求节奏由 tts.py 的全局节流器控制
+                # （固定间隔 + 429 退避重试），不在这里按字数砍句——展示多标签
+                # 就必须真发多请求，绝不能出现「提示多情绪、实际单情绪」的阴阳合同。
+                if multi_segments:
+                    # 一句一次请求，并发跑 ⇒ 墙钟时间约等于最慢的一次请求，不是累加。
+                    # 并发上限直接用配置里的「语音并发数」，不另起一套（2026-12-22 用户要求）。
+                    try:
+                        try:
+                            limit = max(1, min(64, int(max_concurrency)))
+                        except (TypeError, ValueError):
+                            limit = 10
+                        semaphore = asyncio.Semaphore(limit)
+                        async def _synthesize_segment(seg: Dict[str, Any]) -> bytes:
+                            async with semaphore:
+                                seg_cfg = dict(voice_cfg)
+                                if seg.get("emotion"):
+                                    seg_cfg["emotion"] = seg["emotion"]
+                                return await local_tts.synthesize(
+                                    str(seg.get("text") or text), seg_cfg,
+                                    data_dir=self._ensure_data_dir(), timeout_s=budget_s,
+                                )
+                        chunks = await asyncio.gather(*[_synthesize_segment(item) for item in multi_segments])
+                        fmt = str(voice_cfg.get("response_format") or "wav").lower()
+                        concat_fn = getattr(local_tts, "concat_audio", None)
+                        audio = concat_fn(chunks, fmt) if callable(concat_fn) else b""
+                        if not audio:
+                            raise RuntimeError("逐句音频拼接失败（格式=%s）" % fmt)
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning("[MaiKnock][语音情绪] 逐句合成失败，回退整段单请求：%r", exc)
+                        emotion_meta["mode"] = "single-fallback"
+                        audio = await local_tts.synthesize(
+                            text, route_for_tts, data_dir=self._ensure_data_dir(), timeout_s=budget_s
+                        )
+                else:
+                    audio = await local_tts.synthesize(
+                        text, route_for_tts, data_dir=self._ensure_data_dir(), timeout_s=budget_s
+                    )
+                # 2026-12-22：语音情绪落盘。合成时还不知道宿主 message_id，
+                # 先按音频 sha256 暂存；collector 回读到这条语音时再挂到消息行。
+                try:
+                    emotion_meta["provider"] = str(route_for_tts.get("provider") or "")
+                    emotion_meta["model"] = str(route_for_tts.get("model") or "")
+                    emotion_meta["voice"] = str(route_for_tts.get("voice") or "")
+                    ledger = getattr(self, "_chatroom_ledger", None)
+                    if ledger is not None:
+                        await ledger.run(
+                            ledger.save_voice_emotion,
+                            hashlib.sha256(audio).hexdigest(),
+                            json.dumps(emotion_meta, ensure_ascii=False),
+                        )
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("[MaiKnock][语音情绪] 留档失败（不影响发声）：%r", exc)
                 return base64.b64encode(audio).decode("ascii")
             except Exception as exc:  # noqa: BLE001
                 logger.warning("[MaiKnock][语音] 当前 Bot 的专属 TTS 合成失败：%r", exc)
-                return ""
+                return self._chatroom_voice_fail(str(exc))
 
         try:
             result = await self.ctx.call_capability(
@@ -8105,7 +8303,8 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 "文字回复已照常发出，改完再发一句就能重试。"
             )
         else:
-            text = f"⚠️ {label}这次没出来：{why}。文字回复已照常发出，稍后再试即可。"
+            # 黄字强制语音：文字也不发 ⇒ 提示里不能说「文字已照常发出」。
+            text = f"⚠️ {label}这次没出来：{why}。这条回复按「必须带语音」设置整条取消，稍后再试即可。"
         try:
             await self.ctx.send.text(text, session_id)
         except Exception as exc:  # noqa: BLE001

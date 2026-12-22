@@ -37,6 +37,9 @@ class GenerationRequest:
     apply_appearance: bool = False
     model_id: str = ""
     size: str = ""
+    # 2026-12-22：控制台专用出图等待上限覆盖（秒）；None=跟随模型卡片；0=无限制。
+    # 聊天室出图不传（None），始终用模型卡片里的 wait_seconds。
+    wait_seconds_override: Optional[int] = None
 
     # ==================== 行为开关（各 Step 自查短路） ====================
     send_image: bool = True

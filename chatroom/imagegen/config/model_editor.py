@@ -88,6 +88,7 @@ def load_editor(path: Path, schema: Dict[str, Any]) -> Dict[str, Any]:
         "prompt_style": config["basic"].get("prompt_style", "sfw"),
         "prompt_gender": config["basic"].get("prompt_gender", ""),
         "prompt_age": config["basic"].get("prompt_age", ""),
+        "console_wait_seconds": config["basic"].get("console_wait_seconds"),
         "decrypt": {
             "model_id": config.get("decrypt", {}).get("model_id", ""),
             "save_dir": config.get("decrypt", {}).get("save_dir", ""),
@@ -108,7 +109,7 @@ def save_editor(path: Path, payload: str, revision: str) -> Dict[str, Any]:
         if len(payload.encode("utf-8")) > 60000:
             raise ModelEditorError("模型配置过大，请减少模型数量或提示词长度。")
         patch = json.loads(payload)
-        if not isinstance(patch, dict) or not {"items", "defaults"} <= set(patch) or set(patch) - {"items", "defaults", "decrypt", "prompt_language", "prompt_style", "prompt_gender", "prompt_age"}:
+        if not isinstance(patch, dict) or not {"items", "defaults"} <= set(patch) or set(patch) - {"items", "defaults", "decrypt", "prompt_language", "prompt_style", "prompt_gender", "prompt_age", "console_wait_seconds"}:
             raise ModelEditorError("模型配置结构无效。")
         if not isinstance(patch["items"], list) or not patch["items"]:
             raise ModelEditorError("请至少保留一个模型。")
@@ -126,6 +127,13 @@ def save_editor(path: Path, payload: str, revision: str) -> Dict[str, Any]:
         prompt_age = patch.get("prompt_age", "")
         if prompt_age not in {"", "child", "teen", "young", "middle", "elder"}:
             raise ModelEditorError("控制台绘图年龄档位无效。")
+        # 2026-12-22：控制台专用出图等待上限。None/空=跟随模型卡片；0=无限制；其余 1–600。
+        console_wait_seconds = patch.get("console_wait_seconds")
+        if console_wait_seconds is not None:
+            if isinstance(console_wait_seconds, bool) or not isinstance(console_wait_seconds, int):
+                raise ModelEditorError("控制台出图等待上限必须是整数（留空=跟随模型卡片，0=无限制）。")
+            if console_wait_seconds < 0 or console_wait_seconds > 600:
+                raise ModelEditorError("控制台出图等待上限必须在 0–600 秒之间（0=无限制）。")
         decrypt_patch = patch.get("decrypt")
         decrypt_model_id = ""
         decrypt_save_dir = ""
@@ -169,6 +177,13 @@ def save_editor(path: Path, payload: str, revision: str) -> Dict[str, Any]:
             item["proxy_url"] = proxy_url or "http://127.0.0.1:7897"
             if not isinstance(item.get("model"), str):
                 raise ModelEditorError(f"第 {index} 个模型的工作流文件无效。")
+            # 2026-12-22：出图等待上限必须 >=0（0=无限制），负数/非整数一律拒绝
+            wait_value = item.get("wait_seconds", 120)
+            if isinstance(wait_value, bool) or not isinstance(wait_value, int):
+                raise ModelEditorError(f"第 {index} 个模型的「出图等待上限（秒）」必须是整数。")
+            if wait_value < 0 or wait_value > 600:
+                raise ModelEditorError(f"第 {index} 个模型的「出图等待上限（秒）」必须在 0–600 之间（0=无限制）。")
+            item["wait_seconds"] = wait_value
 
         with _SAVE_LOCK:
             config, raw = _read_config(path)
@@ -180,6 +195,7 @@ def save_editor(path: Path, payload: str, revision: str) -> Dict[str, Any]:
             config["basic"]["prompt_style"] = prompt_style
             config["basic"]["prompt_gender"] = prompt_gender
             config["basic"]["prompt_age"] = prompt_age
+            config["basic"]["console_wait_seconds"] = console_wait_seconds
             if decrypt_patch is not None:
                 config["decrypt"] = {"model_id": decrypt_model_id, "save_dir": decrypt_save_dir}
             normalized, _ = normalize_config_for_upgrade(config)
@@ -232,6 +248,7 @@ def save_editor(path: Path, payload: str, revision: str) -> Dict[str, Any]:
                 "prompt_style": normalized["basic"].get("prompt_style", "sfw"),
                 "prompt_gender": normalized["basic"].get("prompt_gender", ""),
                 "prompt_age": normalized["basic"].get("prompt_age", ""),
+                "console_wait_seconds": normalized["basic"].get("console_wait_seconds"),
                 "decrypt": {
                     "model_id": normalized["decrypt"]["model_id"],
                     "save_dir": normalized["decrypt"]["save_dir"],

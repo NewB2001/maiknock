@@ -21,17 +21,25 @@ logger = logging.getLogger("plugin.mais_art_journal.pipeline")
 
 
 def _generation_deadline_seconds(ctx: "PipelineContext", req: "GenerationRequest") -> float:
-    """生图总时限：取本次命中模型自己的 wait_seconds，超时即按失败处理。
+    """生图等待上限（秒）：控制台覆盖值 > 模型卡片 wait_seconds；0 = 无限制。
 
+    2026-12-22：控制台「快速绘图」可单独设「出图等待上限」，优先级高于模型卡片；
+    聊天室出图不传覆盖值（None），始终按模型卡片的 wait_seconds。
     此时 ResolveModel 尚未执行，故按与它相同的优先级手动解析目标模型：
     显式 model_id → 默认模型。外层 Tool / API 的 660 秒时限由组件声明独立兜底。
     """
+    override = getattr(req, "wait_seconds_override", None)
+    if override is not None:
+        try:
+            return max(0.0, float(override))
+        except (TypeError, ValueError):
+            pass
     try:
         from ..config import get_model_config, resolve_txt2img_model
 
         model_id = req.model_id or resolve_txt2img_model(ctx.plugin)
         config = get_model_config(ctx.plugin, model_id)
-        return float(config.get("wait_seconds", 120))
+        return max(0.0, float(config.get("wait_seconds", 120)))
     except (AttributeError, TypeError, ValueError):
         return 120.0
 
@@ -51,9 +59,15 @@ class Pipeline:
         """统一期限内执行生图流水线。"""
         deadline_seconds = _generation_deadline_seconds(ctx, req)
         # 解密等后续步骤与主工作流共用同一个执行周期，按此绝对截止时间计算剩余预算。
-        req.extras["pipeline_deadline"] = time.monotonic() + deadline_seconds
+        # 2026-12-22：0 = 无限制（不设 asyncio 超时，解密同样按无限制处理）。
+        if deadline_seconds > 0:
+            req.extras["pipeline_deadline"] = time.monotonic() + deadline_seconds
+            timeout_seconds = deadline_seconds
+        else:
+            req.extras["pipeline_deadline"] = None
+            timeout_seconds = None
         try:
-            async with asyncio.timeout(deadline_seconds):
+            async with asyncio.timeout(timeout_seconds):
                 return await self._run_steps(req, ctx)
         except TimeoutError:
             req.success = False

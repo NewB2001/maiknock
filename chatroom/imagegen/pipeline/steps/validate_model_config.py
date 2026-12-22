@@ -45,6 +45,12 @@ class ValidateModelConfig(BaseStep):
                 user_message="请为此模型填写 RunningHub API 密钥，或把服务来源改为本地 ComfyUI。",
             )
 
+        # 2026-12-22：控制台「出图等待上限」覆盖模型卡片值（0=无限制）；
+        # 覆盖值同时传给客户端轮询，保证「客户端轮询超时」与流水线预算口径一致。
+        override = getattr(req, "wait_seconds_override", None)
+        if override is not None:
+            cfg = dict(cfg)
+            cfg["wait_seconds"] = int(override)
         req.resolved_model_config = cfg
         try:
             req.workflow_guidance = read_workflow_guidance(

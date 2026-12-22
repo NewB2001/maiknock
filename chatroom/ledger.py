@@ -395,6 +395,7 @@ SCHEMA: Tuple[str, ...] = (
         emoji_data        TEXT NOT NULL DEFAULT '',   -- 表情包/图片 data URI（kind 仍 reply）
         image_prompt     TEXT NOT NULL DEFAULT '',   -- 生图使用提示词 JSON（完整留档）
         voice_id          TEXT NOT NULL DEFAULT '',   -- 语音附件 id（音频在 voice_blob 表）
+        voice_emotion     TEXT NOT NULL DEFAULT '',   -- 语音情绪留档 JSON（2026-12-22）
         created_at        TEXT NOT NULL DEFAULT '',
         story_offset_sec  REAL,
         voided            INTEGER NOT NULL DEFAULT 0
@@ -407,6 +408,15 @@ SCHEMA: Tuple[str, ...] = (
         image_hash  TEXT PRIMARY KEY,
         prompt_json TEXT NOT NULL DEFAULT '',
         created_at  REAL NOT NULL DEFAULT 0
+    )
+    """,
+    # 2026-12-22：语音情绪留档（按音频 sha256 索引；collector 回读时挂到 message.voice_emotion）。
+    # 合成时还不知道宿主 message_id，所以先按音频哈希暂存，回读时再取。
+    """
+    CREATE TABLE IF NOT EXISTS voice_emotion_record (
+        audio_hash   TEXT PRIMARY KEY,
+        emotion_json TEXT NOT NULL DEFAULT '',
+        created_at   REAL NOT NULL DEFAULT 0
     )
     """,
     # ── 投递任务（跨 Bot 的工作单）───────────────────────────────────────
@@ -666,6 +676,8 @@ MIGRATIONS: Dict[str, Dict[str, str]] = {
         # ⚠️ 语音附件 id（2026-11-28）：音频本体存 voice_blob 表，按需 API 取，
         #    timeline 只带这个 id（不能把音频塞进 bootstrap）。
         "voice_id": "TEXT NOT NULL DEFAULT ''",
+        # 2026-12-22：语音情绪留档 JSON（前端播放条悬浮提示 + 可追溯数据）。
+        "voice_emotion": "TEXT NOT NULL DEFAULT ''",
     },
     "bot_status": {
         # ⚠️ Bot 头像 data URI（2026-11-28）：各 Bot 实例把自己的头像写进共享账本，
@@ -4252,6 +4264,32 @@ class ChatroomLedger:
             ).fetchone()
         return str(row["data_uri"]) if row else None
 
+    def save_voice_emotion(self, audio_hash: str, record_json: str) -> bool:
+        """按音频 sha256 暂存语音情绪留档 JSON；同音频重试时更新。"""
+        digest = str(audio_hash or "").strip().lower()
+        payload = str(record_json or "")
+        if len(digest) != 64 or not payload:
+            return False
+        with self.write() as conn:
+            conn.execute(
+                "INSERT INTO voice_emotion_record(audio_hash, emotion_json, created_at) VALUES (?,?,?) "
+                "ON CONFLICT(audio_hash) DO UPDATE SET emotion_json=excluded.emotion_json, created_at=excluded.created_at",
+                (digest, payload, time.time()),
+            )
+        return True
+
+    def get_voice_emotion(self, audio_hash: str) -> str:
+        """按音频 sha256 取语音情绪留档 JSON；没有返回空串。"""
+        digest = str(audio_hash or "").strip().lower()
+        if len(digest) != 64:
+            return ""
+        with self.read() as conn:
+            row = conn.execute(
+                "SELECT emotion_json FROM voice_emotion_record WHERE audio_hash = ?",
+                (digest,),
+            ).fetchone()
+        return str(row["emotion_json"] or "") if row else ""
+
     def get_message(self, message_id: str) -> Optional[Dict[str, Any]]:
         """按 message_id 取一条消息（大图分片取用时反查 emoji_data）。"""
         if not message_id:
@@ -4389,14 +4427,16 @@ class ChatroomLedger:
             )
         return bool(cur.rowcount)
 
-    def attach_voice(self, message_id: str, voice_id: str) -> None:
+    def attach_voice(self, message_id: str, voice_id: str, voice_emotion: str = "") -> None:
         """把语音 id 挂到一条消息上（声音本体在 voice_blob 表）。"""
         if not message_id or not voice_id:
             return
         with self.write() as conn:
             conn.execute(
-                "UPDATE message SET voice_id = ? WHERE message_id = ?",
-                (str(voice_id), str(message_id)),
+                "UPDATE message SET voice_id = ?,"
+                " voice_emotion = CASE WHEN ? != '' THEN ? ELSE voice_emotion END"
+                " WHERE message_id = ?",
+                (str(voice_id), str(voice_emotion or ""), str(voice_emotion or ""), str(message_id)),
             )
 
     def record_merged_message(self, message_id: str, target_id: str) -> bool:
@@ -4522,6 +4562,7 @@ class ChatroomLedger:
         with self.write() as conn:
             emoji_data = str(message.get("emoji_data") or "")
             image_prompt = str(message.get("image_prompt") or "")
+            voice_emotion = str(message.get("voice_emotion") or "")
             if not image_prompt and emoji_data:
                 image_hash = self._image_digest(emoji_data)
                 if image_hash:
@@ -4533,7 +4574,7 @@ class ChatroomLedger:
             cur = conn.execute(
                 "INSERT OR IGNORE INTO message(message_id, segment_id, room_id,"
                 " speaker_member_id, speaker_name, kind, content, quote, emoji_data, image_prompt,"
-                " created_at, voided) VALUES (?,?,?,?,?,?,?,?,?,?,?,0)",
+                " voice_emotion, created_at, voided) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0)",
                 (
                     message_id,
                     segment_id,
@@ -4545,21 +4586,24 @@ class ChatroomLedger:
                     str(message.get("quote") or ""),
                     emoji_data,
                     image_prompt,
+                    voice_emotion,
                     str(message.get("created_at") or ""),
                 ),
             )
             if cur.rowcount:
                 return True
-            # 已收过 ⇒ 更新归属（自愈）+ 补写 quote / emoji_data（后加的字段）
+            # 已收过 ⇒ 更新归属（自愈）+ 补写 quote / emoji_data / voice_emotion（后加的字段）
             conn.execute(
                 "UPDATE message SET segment_id = ?, room_id = ?,"
                 " quote = CASE WHEN ? != '' THEN ? ELSE quote END,"
                 " emoji_data = CASE WHEN ? != '' THEN ? ELSE emoji_data END,"
-                " image_prompt = CASE WHEN ? != '' THEN ? ELSE image_prompt END"
+                " image_prompt = CASE WHEN ? != '' THEN ? ELSE image_prompt END,"
+                " voice_emotion = CASE WHEN ? != '' THEN ? ELSE voice_emotion END"
                 " WHERE message_id = ?",
                 (segment_id, room_id,
                  str(message.get("quote") or ""), str(message.get("quote") or ""),
-                 emoji_data, emoji_data, image_prompt, image_prompt, message_id),
+                 emoji_data, emoji_data, image_prompt, image_prompt,
+                 voice_emotion, voice_emotion, message_id),
             )
             return False
 
@@ -4621,6 +4665,7 @@ class ChatroomLedger:
             # ⚠️ 表情包图片（2026-11-28）：前端据此渲染图片而非情感标签
             "emoji_data": emoji if is_inline(emoji) else "",
             "voice_id": m.get("voice_id") or "",
+            "voice_emotion": str(m.get("voice_emotion") or ""),
             "time": _page_clock(m.get("created_at")),
             "story_offset_sec": m.get("story_offset_sec"),
         }

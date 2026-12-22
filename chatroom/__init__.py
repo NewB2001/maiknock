@@ -54,6 +54,7 @@ from . import (
     talkrules,
     talkvalve,
     tts,
+    tts_emotion,
     worker,
 )
 from .gateway import GatewayPool, MaimConnection, build_envelope
@@ -98,6 +99,7 @@ __all__ = [
     "talkrules",
     "talkvalve",
     "tts",
+    "tts_emotion",
     "virtual_group_id",
     "worker",
 ]

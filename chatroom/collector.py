@@ -364,6 +364,28 @@ def voice_data_uri(message: Dict[str, Any], instance_root: Optional[Path] = None
     return None
 
 
+def voice_audio_hash(message: Dict[str, Any], voice_uri: Optional[str]) -> str:
+    """取语音音频 sha256（语音情绪留档的索引键）。
+
+    优先用宿主 voice 段自带的 hash（插件合成时写的就是音频 sha256）；
+    宿主清空 hash 时退回从 data URI 里的 base64 现算。
+    """
+    raw = message.get("raw_message")
+    if isinstance(raw, list):
+        for component in raw:
+            if isinstance(component, dict) and component.get("type") == "voice":
+                digest = str(component.get("hash") or "").strip().lower()
+                if len(digest) == 64 and all(c in "0123456789abcdef" for c in digest):
+                    return digest
+    text = str(voice_uri or "")
+    if "," not in text:
+        return ""
+    try:
+        return hashlib.sha256(base64.b64decode(text.split(",", 1)[1])).hexdigest()
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def voice_component_text(message: Dict[str, Any]) -> str:
     """取语音组件**自带的文字**（TTS 语音的 data 就是台词本身）。
 
@@ -1197,6 +1219,16 @@ class ReplyCollector:
                 # ⚠️ 语音组件要在**剥引用之前**取好：剥引用可能把正文吃空
                 #    （见下），那时再取就晚了。
                 voice_uri = voice_data_uri(message, self._instance_root)
+                # 2026-12-22：语音情绪留档（合成时按音频 sha256 暂存，这里挂到消息上）
+                voice_emotion = ""
+                voice_hash = voice_audio_hash(message, voice_uri) if voice_uri else ""
+                if voice_hash:
+                    try:
+                        voice_emotion = await self._ledger.run(
+                            self._ledger.get_voice_emotion, voice_hash
+                        ) or ""
+                    except Exception as exc:  # noqa: BLE001
+                        self._log.warning("[聊天室] 语音情绪留档读取失败：%r", exc)
                 quoted = ""     # 被引原文（剥壳时填；存进 message.quote 给前端画引用块）
                 # 归属段：这条回复回应的是**哪一段**的投递
                 # ⚠️ 用 find_delivery_for_reply（多返回 turn_id / wave）⇒
@@ -1264,7 +1296,7 @@ class ReplyCollector:
                                 self._ledger.save_voice, voice_id, voice_uri
                             )
                             await self._ledger.run(
-                                self._ledger.attach_voice, existing_id, voice_id
+                                self._ledger.attach_voice, existing_id, voice_id, voice_emotion
                             )
                             self._log.info(
                                 "[聊天室] 语音补到同文回复（message=%s），未新建重复气泡",
@@ -1493,6 +1525,7 @@ class ReplyCollector:
                         "quote": quoted,
                         "created_at": message_time(message),
                         "emoji_data": sticker_data or "",
+                        "voice_emotion": voice_emotion,
                     },
                 )
                 # ⚠️ 语音（2026-11-28）：音频本体存 voice_blob 表、消息只挂 voice_id，
@@ -1505,7 +1538,7 @@ class ReplyCollector:
                         self._ledger.save_voice, voice_id, voice_uri
                     )
                     await self._ledger.run(
-                        self._ledger.attach_voice, message_id, voice_id
+                        self._ledger.attach_voice, message_id, voice_id, voice_emotion
                     )
                 elif text:
                     # ⚠️ 文本回复（还没带语音）写好后，多盯 30 秒别停读

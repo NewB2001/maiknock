@@ -92,6 +92,16 @@
     {
      "id": "minimax-speech-2.8-turbo",
      "name": "MiniMax Speech 2.8 Turbo",
+     "emotions": [
+      "happy",
+      "sad",
+      "angry",
+      "fearful",
+      "disgusted",
+      "surprised",
+      "calm",
+      "fluent"
+     ],
      "voices": [
       {
        "id": "hinata-tencent",

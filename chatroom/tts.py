@@ -15,12 +15,16 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import io
 import json
 import mimetypes
+import random
+import time
 import urllib.error
 import urllib.request
+import wave
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 _MAX_TEXT_CHARS = 4096
 _MAX_REFERENCE_BYTES = 4 * 1024 * 1024
@@ -30,9 +34,111 @@ _AUDIO_MIME_ALLOWED = {
 }
 _JSON_CONTENT_TYPES = ("application/json", "text/json")
 
+# 2026-12-22：情绪（emotion）能力。
+# - 情绪值全集按 MiniMax/TokenHub 协议定义；某模型实际支持哪些由 capability 决定。
+# - 各服务商协议把情绪参数放在哪，登记在这里；未登记的服务商不会收到情绪参数。
+#   新增服务商支持情绪时，只需在表里加一行 + 在 _build_payload 里准备好对应容器。
+_EMOTION_VALUES: Tuple[str, ...] = (
+    "happy", "sad", "angry", "fearful", "disgusted",
+    "surprised", "calm", "fluent", "whisper",
+)
+_EMOTION_PROVIDER_TARGETS: Dict[str, Tuple[str, str]] = {
+    "tencenthub": ("voice_setting", "emotion"),
+}
+#: 情绪值 → 中文标签（落盘留档与页面提示用）。
+_EMOTION_LABELS: Dict[str, str] = {
+    "happy": "高兴", "sad": "悲伤", "angry": "愤怒", "fearful": "害怕",
+    "disgusted": "厌恶", "surprised": "惊讶", "calm": "平静",
+    "fluent": "生动", "whisper": "低语",
+}
+
+
+def emotion_label(emotion: str) -> str:
+    """取情绪的中文标签；未知值返回空串。"""
+    return _EMOTION_LABELS.get(str(emotion or "").strip().lower(), "")
+
+
+def concat_audio(chunks: Sequence[bytes], response_format: str) -> bytes:
+    """把逐句合成的音频拼成一条（WAV 无损重封装，MP3 直接拼接）。
+
+    不支持的格式 / 参数不一致时返回空串，调用方应回退整段单请求。
+    """
+    data = [bytes(item) for item in (chunks or ()) if item]
+    if not data:
+        return b""
+    fmt = str(response_format or "").strip().lower()
+    if fmt == "wav":
+        try:
+            params = None
+            frames: List[bytes] = []
+            for item in data:
+                with wave.open(io.BytesIO(item), "rb") as reader:
+                    current = (
+                        reader.getnchannels(), reader.getsampwidth(),
+                        reader.getframerate(), reader.getcomptype(),
+                    )
+                    if params is None:
+                        params = current
+                    elif current != params:
+                        return b""
+                    frames.append(reader.readframes(reader.getnframes()))
+            if params is None:
+                return b""
+            buffer = io.BytesIO()
+            with wave.open(buffer, "wb") as writer:
+                writer.setnchannels(params[0])
+                writer.setsampwidth(params[1])
+                writer.setframerate(params[2])
+                writer.writeframes(b"".join(frames))
+            return buffer.getvalue()
+        except Exception:  # noqa: BLE001
+            return b""
+    if fmt in ("mp3", "mpeg"):
+        return b"".join(data)
+    return b""
+
 
 class TTSError(RuntimeError):
     """TTS 配置或上游响应不可用（消息里不含 API Key）。"""
+
+    def __init__(self, message: str, *, status: int = 0) -> None:
+        super().__init__(message)
+        #: 上游 HTTP 状态码（仅 429 等限流场景会带，便于调用方区分"限流"与"真超时"）。
+        self.status = int(status or 0)
+
+
+# 2026-12-22：上游 429 限流治理（成熟方案 = 漏桶节流 + 指数退避重试）。
+# 实机：7 路瞬时并发全部撞 429；429 看的是**请求数**不是字数。
+# ① 全局节流：相邻两次 TTS 请求至少间隔 _MIN_REQUEST_INTERVAL_S，把「瞬时并发」
+#    摊成「有间隔的伪并发」。用 asyncio.Lock 串行化取号，保证多协程/多 Bot 都守约。
+# ② 退避重试：单个请求遇 429 做指数退避 + 抖动（见 _post_json）。
+_MIN_REQUEST_INTERVAL_S = 0.15
+_request_lock: Optional[asyncio.Lock] = None
+_next_request_at: float = 0.0
+
+
+async def _throttle_request() -> None:
+    """全局请求节流：任意两次 TTS 请求的发起间隔 ≥ _MIN_REQUEST_INTERVAL_S。
+
+    这样即使上层把 7 句用 gather 并发打过来，底层也会错峰发出，
+    不再是「同一瞬间 7 个请求」。这是漏桶的简化实现，锁内只做取号+等待，
+    真正的网络请求在锁外并发，所以墙钟时间只增加 (N-1)×间隔，不是累加请求耗时。
+    """
+    global _request_lock, _next_request_at
+    if _request_lock is None:
+        _request_lock = asyncio.Lock()
+    async with _request_lock:
+        now = time.monotonic()
+        wait = _next_request_at - now
+        if wait > 0:
+            await asyncio.sleep(wait)
+        # 取号：本次请求之后，下一个请求最早的时间点。
+        _next_request_at = max(now, _next_request_at) + _MIN_REQUEST_INTERVAL_S
+
+
+_RETRY_429_CODES = (429,)
+_RETRY_429_ATTEMPTS = 3
+_RETRY_429_BASE_S = 0.4
 
 
 def _default_tree() -> Dict[str, Any]:
@@ -66,11 +172,56 @@ def _normalize_model(raw: Any) -> Dict[str, Any]:
         if voice["id"] and voice["id"] not in seen:
             seen.add(voice["id"])
             voices.append(voice)
-    return {
+    model: Dict[str, Any] = {
         "id": str(data.get("id") or "").strip(),
         "name": str(data.get("name") or "").strip(),
         "voices": voices,
     }
+    # 2026-12-22：模型条目可显式声明支持的 emotion 列表（空列表=明确不支持）；
+    # 没有该键时由 allowed_emotions() 按服务商+模型名推断。
+    if isinstance(data.get("emotions"), list):
+        model["emotions"] = _normalize_emotion_list(data.get("emotions"))
+    return model
+
+
+def _normalize_emotion_list(values: Any) -> List[str]:
+    result: List[str] = []
+    for item in values if isinstance(values, list) else []:
+        value = str(item or "").strip().lower()
+        if value in _EMOTION_VALUES and value not in result:
+            result.append(value)
+    return result
+
+
+def _infer_model_emotions(provider: str, model_id: str) -> List[str]:
+    """按服务商协议 + 模型名推断支持的情绪；未登记服务商返回空（自动跳过）。"""
+    kind = str(provider or "").strip().lower()
+    if kind not in _EMOTION_PROVIDER_TARGETS:
+        return []
+    mid = str(model_id or "").strip().lower()
+    if "minimax" not in mid and "speech" not in mid:
+        # 非 MiniMax 语音模型：协议未确认支持情绪，保守返回空（不传 emotion）。
+        return []
+    if "2.8" in mid:
+        # 2.8 系列：支持情绪控制，但不支持 whisper（腾讯云 TokenHub 文档）
+        return [item for item in _EMOTION_VALUES if item != "whisper"]
+    if "2.6" in mid:
+        return list(_EMOTION_VALUES)
+    if "02" in mid or "01" in mid:
+        # 早期 02/01 系列：只支持基础情绪（无 fluent / whisper）
+        return ["happy", "sad", "angry", "fearful", "disgusted", "surprised", "calm"]
+    return [item for item in _EMOTION_VALUES if item != "whisper"]
+
+
+def allowed_emotions(cfg: Optional[Mapping[str, Any]] = None) -> List[str]:
+    """当前服务商/模型支持的情绪列表；不支持返回空列表。"""
+    data = dict(cfg or {})
+    provider = str(data.get("provider") or "").strip().lower()
+    if provider not in _EMOTION_PROVIDER_TARGETS:
+        return []
+    if isinstance(data.get("emotions"), list):
+        return _normalize_emotion_list(data.get("emotions"))
+    return _infer_model_emotions(provider, str(data.get("model") or ""))
 
 
 def _normalize_provider(raw: Any) -> Dict[str, Any]:
@@ -170,7 +321,7 @@ def resolve_route(
         raise TTSError(f"模型「{model['name'] or model['id']}」还没有音色")
     want_voice = str(voice_id or data.get("active_voice") or data.get("voice") or "").strip()
     voice = next((v for v in voices if v["id"] == want_voice), None) or voices[0]
-    return {
+    route: Dict[str, Any] = {
         "provider": provider["kind"],
         "api_key": provider["api_key"],
         "endpoint": provider["endpoint"],
@@ -184,6 +335,9 @@ def resolve_route(
         "timeout_seconds": data.get("timeout_seconds", 90),
         "max_audio_size_mb": data.get("max_audio_size_mb", 20),
     }
+    # 解析结果附带「当前服务商/模型支持的情绪列表」；不支持时为空列表。
+    route["emotions"] = allowed_emotions(route)
+    return route
 
 
 def resolve_bot_route(cfg: Optional[Mapping[str, Any]], bot_id: str) -> Dict[str, Any]:
@@ -315,10 +469,11 @@ def _success(value: Any) -> bool:
 
 def _build_payload(
     settings: VoiceSettings, text: str, reference_uri: Optional[str] = None,
+    emotion: str = "",
 ) -> Dict[str, Any]:
     if settings.provider == "tencenthub":
         # 与工作台里 tencenthub profile 的 custom 协议保持一致。
-        return {
+        payload: Dict[str, Any] = {
             "model": settings.model,
             "text": text,
             "voice_setting": {
@@ -330,17 +485,24 @@ def _build_payload(
             "audio_setting": {"sample_rate": 32000},
             "format": settings.response_format,
         }
-    payload: Dict[str, Any] = {
-        "model": settings.model,
-        "input": text,
-        "voice": settings.voice,
-        "response_format": settings.response_format,
-        "speed": settings.speed,
-    }
-    if reference_uri:
-        # 本地素材音色：用参考音频 + 原文替代云端音色 ID。
-        payload.pop("voice", None)
-        payload["references"] = [{"audio": reference_uri, "text": settings.reference_text}]
+    else:
+        payload = {
+            "model": settings.model,
+            "input": text,
+            "voice": settings.voice,
+            "response_format": settings.response_format,
+            "speed": settings.speed,
+        }
+        if reference_uri:
+            # 本地素材音色：用参考音频 + 原文替代云端音色 ID。
+            payload.pop("voice", None)
+            payload["references"] = [{"audio": reference_uri, "text": settings.reference_text}]
+    # 2026-12-22：情绪参数按服务商协议落点写入；未登记/不支持的模型不会走到这里。
+    if emotion:
+        target = _EMOTION_PROVIDER_TARGETS.get(settings.provider)
+        container = payload.get(target[0]) if target else None
+        if target and isinstance(container, dict):
+            container[target[1]] = emotion
     return payload
 
 
@@ -370,25 +532,44 @@ def _post_json(
     endpoint: str, headers: Mapping[str, str], payload: Mapping[str, Any],
     timeout: float, max_bytes: int,
 ) -> Tuple[int, bytes, str]:
-    """同步 POST；在事件循环里由 asyncio.to_thread 调用，避免阻塞宿主。"""
+    """同步 POST；在事件循环里由 asyncio.to_thread 调用，避免阻塞宿主。
+
+    2026-12-22：上游返回 429 时做**有界退避重试**（带随机抖动，避免并发请求
+    同时重试再撞限流）。重试总耗时算在 ``timeout`` 预算内，不突破调用方给的时限。
+    """
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     request = urllib.request.Request(
         endpoint, data=body, method="POST",
         headers=dict(headers, **{"Content-Type": "application/json"}),
     )
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            status = int(response.getcode() or 0)
-            content_type = str(response.headers.get("Content-Type") or "")
-            raw = response.read(max_bytes + 1)
-    except urllib.error.HTTPError as exc:
-        # 只读错误码，不读响应体：上游可能把请求参数回显出来。
-        if exc.code in (401, 403):
-            raise TTSError("API Key 无效或无权使用该服务，请检查并重新填写。") from None
-        raise TTSError(f"语音接口请求失败（HTTP {exc.code}），请稍后重试或检查服务商配置。") from None
-    except Exception:
-        raise TTSError("语音接口连接失败，请检查网络和服务商地址后重试。") from None
-    return status, raw, content_type
+    deadline = time.monotonic() + max(1.0, float(timeout))
+    for attempt in range(_RETRY_429_ATTEMPTS):
+        try:
+            with urllib.request.urlopen(request, timeout=max(1.0, deadline - time.monotonic())) as response:
+                status = int(response.getcode() or 0)
+                content_type = str(response.headers.get("Content-Type") or "")
+                raw = response.read(max_bytes + 1)
+            return status, raw, content_type
+        except urllib.error.HTTPError as exc:
+            # 只读错误码，不读响应体：上游可能把请求参数回显出来。
+            if exc.code in (401, 403):
+                raise TTSError("API Key 无效或无权使用该服务，请检查并重新填写。", status=exc.code) from None
+            if exc.code in _RETRY_429_CODES and attempt + 1 < _RETRY_429_ATTEMPTS:
+                delay = _RETRY_429_BASE_S * (2 ** attempt) + random.uniform(0, _RETRY_429_BASE_S)
+                if time.monotonic() + delay < deadline:
+                    time.sleep(delay)
+                    continue
+                # 预算不够再等 ⇒ 直接把 429 抛给调用方（真实原因不再伪装成超时）。
+                raise TTSError(
+                    f"语音接口限流（HTTP {exc.code}），重试预算不足。", status=exc.code
+                ) from None
+            raise TTSError(
+                f"语音接口请求失败（HTTP {exc.code}），请稍后重试或检查服务商配置。",
+                status=exc.code,
+            ) from None
+        except Exception:
+            raise TTSError("语音接口连接失败，请检查网络和服务商地址后重试。") from None
+    raise TTSError("语音接口限流（HTTP 429），请稍后重试。", status=429)
 
 
 def _validate_audio(data: bytes, settings: VoiceSettings) -> None:
@@ -436,8 +617,16 @@ async def synthesize(
     reference_uri: Optional[str] = None
     if settings.provider == "siliconflow" and settings.reference_file:
         reference_uri = await asyncio.to_thread(_reference_data_uri, settings, data_dir)
-    payload = _build_payload(settings, spoken, reference_uri)
+    # 2026-12-22：情绪必须同时满足「服务商协议支持 + 当前模型支持」，否则静默忽略。
+    allowed = allowed_emotions(cfg)
+    emotion = str((cfg or {}).get("emotion") or "").strip().lower()
+    if emotion not in allowed:
+        emotion = ""
+    payload = _build_payload(settings, spoken, reference_uri, emotion)
     post = post_json or _post_json
+    # 2026-12-22：发请求前先过全局节流（相邻请求错峰 ≥150ms），把瞬时并发摊开。
+    # 429 的内部退避重试在 _post_json 里，不重复节流。
+    await _throttle_request()
     status, raw, content_type = await asyncio.to_thread(
         post, settings.endpoint, headers, payload, budget, limit
     )

@@ -60,25 +60,34 @@ class DecryptArtifact(BaseStep):
             return fail(f"加密文件未能保存到「{where}」，无法交给解密模型；请检查「加密文件保存地址」是否有效、可写。")
 
         # 解密模型是「寄生者」：没有独立的出图等待上限，耗时全部计入主工作流剩余预算。
-        deadline = req.extras.get("pipeline_deadline") if isinstance(req.extras, dict) else None
-        remaining = (float(deadline) - time.monotonic()) if isinstance(deadline, (int, float)) else None
+        # 2026-12-22：主模型等待上限=0（无限制）时 pipeline_deadline 为 None ⇒ 解密同样不设上限。
+        extras = req.extras if isinstance(req.extras, dict) else {}
+        deadline = extras.get("pipeline_deadline")
         decrypt_config = dict(decrypt_config)
-        if remaining is None:
-            # 兜底（正常 pipeline 一定会写入 deadline）：沿用主模型的等待上限
+        if isinstance(deadline, (int, float)):
+            remaining = float(deadline) - time.monotonic()
+        elif "pipeline_deadline" in extras:
+            remaining = None  # 显式无限制
+        else:
+            # 兜底（正常 pipeline 一定会写入 deadline 键）：沿用主模型的等待上限
             main_cfg = req.resolved_model_config or {}
             try:
-                remaining = float(main_cfg.get("wait_seconds") or 120)
+                main_wait = float(main_cfg.get("wait_seconds", 120))
             except (TypeError, ValueError):
-                remaining = 120.0
-        if remaining < 3:
-            return fail("主工作流已用完全部等待时间，没有剩余时间执行解密（可适当调大主模型的「出图等待上限」）。")
-        decrypt_config["wait_seconds"] = max(1, int(remaining) - 1)
+                main_wait = 120.0
+            remaining = None if main_wait <= 0 else main_wait
+        if remaining is None:
+            decrypt_config["wait_seconds"] = 0  # 0=无限制
+        else:
+            if remaining < 3:
+                return fail("主工作流已用完全部等待时间，没有剩余时间执行解密（可适当调大主模型的「出图等待上限」）。")
+            decrypt_config["wait_seconds"] = max(1, int(remaining) - 1)
 
         filename = Path(saved_path).name
         placeholders = {"latent": filename, "latent_file": filename, "latent_path": saved_path}
         logger.info(
             f"{req.log_prefix} 解密环节开始: model={decrypt_model_id}, latent={filename}, "
-            f"剩余预算={'未知' if remaining is None else f'{remaining:.1f}s'}"
+            f"剩余预算={'无限制' if remaining is None else f'{remaining:.1f}s'}"
         )
         try:
             client = ctx.client_factory(req.api_format)

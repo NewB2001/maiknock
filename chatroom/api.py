@@ -618,9 +618,9 @@ class ChatroomApiMixin:
             "shell_bot_appearance_save", member_id=member_id, appearance_json=appearance_json
         )
 
-    @API("shell_bot_appearance_random", description="人物造型窗口随机按钮：从词表随机区取一个短语（身材/发型/服装）", version="1")
-    async def shell_bot_appearance_random(self, field: str = "") -> Dict[str, Any]:
-        return await self._svc_call("shell_bot_appearance_random", field=field)
+    @API("shell_bot_appearance_random", description="人物造型窗口随机按钮：从词表随机区取一个短语（身材/发型/服装，按性别分流）", version="1")
+    async def shell_bot_appearance_random(self, field: str = "", gender: str = "") -> Dict[str, Any]:
+        return await self._svc_call("shell_bot_appearance_random", field=field, gender=gender)
 
     @API("shell_general_config_get", description="读取聊天室通用与语音配置", version="1")
     async def shell_general_config_get(self) -> Dict[str, Any]:
@@ -1156,13 +1156,24 @@ class ChatroomApiMixin:
     async def img_workflow_files(self) -> Dict[str, Any]:
         return await self._svc_call("img_workflow_files")
 
-    @API("img_random_prompt", description="控制台随机生成提示词（人物五要素，性别年龄可照取下拉值）", version="1")
+    @API("img_random_prompt", description="控制台随机生成提示词（词表随机 + 辅助 LLM 润色，人物五要素）", version="1")
     async def img_random_prompt(
         self, gender: str = "", age: str = "", prompt_style: str = "sfw", prompt_language: str = "zh"
     ) -> Dict[str, Any]:
         return await self._svc_call(
             "img_random_prompt", gender=gender, age=age,
             prompt_style=prompt_style, prompt_language=prompt_language,
+        )
+
+    @API("img_optimize_prompt", description="控制台提示词优化：把输入框里的提示词交给辅助 LLM 润色（不生图）", version="1")
+    async def img_optimize_prompt(
+        self, prompt: str = "", prompt_language: str = "en", prompt_style: str = "sfw",
+        prompt_gender: str = "", prompt_age: str = "", model_id: str = "",
+    ) -> Dict[str, Any]:
+        return await self._svc_call(
+            "img_optimize_prompt", prompt=prompt, prompt_language=prompt_language,
+            prompt_style=prompt_style, prompt_gender=prompt_gender,
+            prompt_age=prompt_age, model_id=model_id,
         )
 
     @API("img_save", description="保存图片标签页的模型配置（revision 乐观锁）", version="1")

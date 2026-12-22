@@ -93,7 +93,8 @@ def random_console_prompt(
     if ident:
         parts.append(ident)
     for section in ("body", "hair", "clothing"):
-        pool = _random_pool_all(section, cfg, prompt_style)
+        # 2026-12-22：性别分流——男性抽男池，女性抽原女池
+        pool = _random_pool_all(section, cfg, prompt_style, gender=g)
         if pool:
             parts.append(random.choice(pool))
     return sep.join(parts)
@@ -530,6 +531,11 @@ _DEFAULT_PERSONA_KEYWORDS: Dict[str, Dict[str, Any]] = {
         # 2026-12-21：每条自带主语（身形/身段/体态），串进整句能一眼认出是身材；与 persona_keywords.toml 一致。
         "keywords": ["纤细高挑的身形", "苗条匀称的身形", "修长匀称的体态", "娇小玲珑的身段", "高挑纤瘦的身形"],
         "nsfw_keywords": [],
+        # 2026-12-22：男性随机区（性别分流；占位，与 persona_keywords.toml 的 [body.male] 一致）
+        "male": {
+            "keywords": ["清瘦修长的身形", "肩宽腰窄的挺拔身形", "匀称结实的体魄", "高挑精瘦的身形", "偏瘦的挺拔体态"],
+            "nsfw_keywords": [],
+        },
     },
     "hair": {
         "match_keywords": ["乌黑", "漆黑", "浅棕", "深棕", "栗棕", "香槟金", "铂金色", "樱花粉", "香芋紫", "雾蓝",
@@ -542,6 +548,11 @@ _DEFAULT_PERSONA_KEYWORDS: Dict[str, Dict[str, Any]] = {
             "湿透后完全贴在后背的长发", "被汗水浸透的银白长发", "被弄乱的公主头",
             "被从后面拽住的高马尾", "被汗水打湿后贴在锁骨上的发尾", "被弄湿后半透明的发梢",
         ],
+        # 2026-12-22：男性随机区（性别分流；占位，与 persona_keywords.toml 的 [hair.male] 一致）
+        "male": {
+            "keywords": ["黑色短发", "利落的寸头", "深棕微卷短发", "银白短发", "黑色背头"],
+            "nsfw_keywords": [],
+        },
     },
     "clothing": {
         "match_keywords": ["连衣裙", "短裙", "长裙", "衬衫", "卫衣", "毛衣", "外套", "风衣", "大衣", "夹克",
@@ -549,6 +560,11 @@ _DEFAULT_PERSONA_KEYWORDS: Dict[str, Dict[str, Any]] = {
                            "和服", "旗袍", "汉服", "古装", "洛丽塔", "水手服", "JK制服", "丝袜", "黑丝", "蕾丝"],
         "keywords": ["白色碎花连衣裙", "浅蓝色衬衫配牛仔裤", "米色针织开衫配短裙", "黑色高领毛衣", "深蓝水手服"],
         "nsfw_keywords": [],
+        # 2026-12-22：男性随机区（性别分流；占位，与 persona_keywords.toml 的 [clothing.male] 一致）
+        "male": {
+            "keywords": ["白色衬衫配黑色长裤", "黑色T恤配牛仔裤", "灰色卫衣配运动裤", "深色西装套装", "米色针织衫配休闲裤"],
+            "nsfw_keywords": [],
+        },
     },
 }
 _KEYWORDS_CACHE: Dict[str, Any] = {"path": "", "mtime": None, "data": None}
@@ -566,6 +582,33 @@ def persona_keywords_mtime() -> float:
         return 0.0
 
 
+def _merge_subtable(default: Dict[str, Any], loaded: Dict[str, Any]) -> Dict[str, Any]:
+    """合并性别子表（如 [body.male]）：缺的键沿用内置默认值，不原地改默认词表。"""
+    out: Dict[str, Any] = {}
+    for key, dval in default.items():
+        value = loaded.get(key)
+        if isinstance(dval, list):
+            out[key] = (
+                [str(item).strip() for item in value if str(item).strip()]
+                if isinstance(value, list)
+                else list(dval)
+            )
+        elif isinstance(dval, str):
+            out[key] = value.strip() if isinstance(value, str) else dval
+        elif isinstance(dval, bool):
+            out[key] = bool(value) if key in loaded else dval
+        else:
+            out[key] = dval
+    for key, value in loaded.items():
+        if key in default:
+            continue
+        if isinstance(value, list):
+            out[key] = [str(item).strip() for item in value if str(item).strip()]
+        elif isinstance(value, str):
+            out[key] = value.strip()
+    return out
+
+
 def _merge_keywords(base: Dict[str, Dict[str, Any]], raw: Dict[str, Any]) -> None:
     for section, defaults in base.items():
         loaded = raw.get(section)
@@ -575,7 +618,11 @@ def _merge_keywords(base: Dict[str, Dict[str, Any]], raw: Dict[str, Any]) -> Non
             if key not in loaded:
                 continue
             value = loaded[key]
-            if isinstance(default, bool):
+            if isinstance(default, dict):
+                # 2026-12-22：性别子表（male）单独合并
+                if isinstance(value, dict):
+                    base[section][key] = _merge_subtable(default, value)
+            elif isinstance(default, bool):
                 base[section][key] = bool(value)
             elif isinstance(default, list) and isinstance(value, list):
                 base[section][key] = [str(item).strip() for item in value if str(item).strip()]
@@ -591,7 +638,18 @@ def _load_persona_keywords() -> Dict[str, Dict[str, Any]]:
     if cached["data"] is not None and cached["path"] == str(path) and cached["mtime"] == mtime:
         return cached["data"]
     base = {
-        section: {key: (list(value) if isinstance(value, list) else value) for key, value in values.items()}
+        section: {
+            key: (
+                list(value)
+                if isinstance(value, list)
+                else (
+                    {k: (list(v) if isinstance(v, list) else v) for k, v in value.items()}
+                    if isinstance(value, dict)
+                    else value
+                )
+            )
+            for key, value in values.items()
+        }
         for section, values in _DEFAULT_PERSONA_KEYWORDS.items()
     }
     if mtime and tomllib is not None:
@@ -764,12 +822,29 @@ def extract_persona_clothing(text: str, keywords: Dict[str, Any] | None = None) 
     return "，".join(clauses)[:_BODY_MAX_LENGTH]
 
 
-def _random_pool(section: str, cfg: Dict[str, Any], prompt_style: str) -> list[str]:
+def _is_male_gender(gender: str) -> bool:
+    """性别值归一：男性（male / 男性 / 男 / 他）→ True；其余（含空串、女性）→ False。"""
+    return str(gender or "").strip().lower() in {"male", "男性", "男", "m", "他"}
+
+
+def _gender_section(sec: Dict[str, Any], gender: str) -> Dict[str, Any]:
+    """2026-12-22 性别分流：男性走 sec["male"] 子表（不回落女池，避免男扮女装）。
+
+    女池（keywords / nsfw_keywords）保持原样，空性别按女性处理。
+    男池为空/未配置时返回空表 ⇒ 该字段不随机（不塞女性向短语）。
+    """
+    if not _is_male_gender(gender):
+        return sec
+    male = sec.get("male")
+    return male if isinstance(male, dict) else {}
+
+
+def _random_pool(section: str, cfg: Dict[str, Any], prompt_style: str, gender: str = "") -> list[str]:
     """按提示词风格挑随机区：nsfw 优先 nsfw_keywords，空则回退 sfw 的 keywords。
 
     仅用于**前台「随机」按钮**（用户手动点、要跟随提示词风格）。
     """
-    sec = cfg.get(section, {}) or {}
+    sec = _gender_section(cfg.get(section, {}) or {}, gender)
     if str(prompt_style or "").strip().lower() == "nsfw":
         nsfw = [str(w) for w in (sec.get("nsfw_keywords") or []) if str(w).strip()]
         if nsfw:
@@ -777,16 +852,19 @@ def _random_pool(section: str, cfg: Dict[str, Any], prompt_style: str) -> list[s
     return [str(w) for w in (sec.get("keywords") or []) if str(w).strip()]
 
 
-def _random_pool_all(section: str, cfg: Dict[str, Any], prompt_style: str) -> list[str]:
-    """身材 / 服装的**后台兜底随机**：
+def _random_pool_all(
+    section: str, cfg: Dict[str, Any], prompt_style: str, gender: str = ""
+) -> list[str]:
+    """身材 / 发型 / 服装的**后台兜底随机**：
 
     - NSFW 模式：SFW + NSFW 两区合并、去重、保序（底模在 nsfw 下喂 sfw 词也画得很色，
       分流反而限制丰富度，所以两区一起随机）；
-    - SFW 模式：只走 SFW 区（keywords）。
+    - SFW 模式：只走 SFW 区（keywords）；
+    - 性别分流（2026-12-22）：男性走 sec["male"] 子表，女性/空走原女池。
 
     风格分流只合并不限缩在 nsfw 一侧——sfw 侧保持干净，不被 nsfw 词污染。
     """
-    sec = cfg.get(section, {}) or {}
+    sec = _gender_section(cfg.get(section, {}) or {}, gender)
     pool = [str(w) for w in (sec.get("keywords") or []) if str(w).strip()]
     if str(prompt_style or "").strip().lower() == "nsfw":
         pool += [str(w) for w in (sec.get("nsfw_keywords") or []) if str(w).strip()]
@@ -802,7 +880,7 @@ def _fill_missing_profile(
     - 身材：NSFW 模式从 body 的 SFW+NSFW 两区合并随机（保丰富度），SFW 模式只走 SFW 区；
     - 发型/发色：从 hair 的随机区取一个现成短语（按 prompt_style 选区，NSFW 区空则回退 SFW）；
     - 服装：NSFW 模式从 clothing 的 SFW+NSFW 两区合并随机，SFW 模式只走 SFW 区；
-    - 性别：默认「女性」。
+    - 性别：默认「女性」；2026-12-22 起身材/发型/服装按性别分流，男性走各节 male 子表（不回落女池）。
 
     身材 / 服装只在 NSFW 模式放开两区；SFW 模式保持干净。前台「随机」按钮始终按风格分流。
 
@@ -812,22 +890,24 @@ def _fill_missing_profile(
     """
     seed = int.from_bytes(hashlib.sha256((text or "").encode("utf-8")).digest()[:8], "big")
     rng = random.Random(seed)
+    # 2026-12-22：性别分流——先看已识别的性别，男性走男池，女性/未识别走女池
+    gender = str(profile.get("gender") or "").strip()
 
     if not profile.get("age"):
         pool = [str(w) for w in cfg.get("age", {}).get("random_pool", []) if str(w).strip()]
         if pool:
             profile["age"] = rng.choice(pool)
     if not profile.get("body"):
-        pool = _random_pool_all("body", cfg, prompt_style)
+        pool = _random_pool_all("body", cfg, prompt_style, gender=gender)
         if pool:
             profile["body"] = rng.choice(pool)
     if not profile.get("hair"):
         # 2026-12-21：发型与身材/服装一致——NSFW 两区合并、SFW 只走 SFW 区
-        pool = _random_pool_all("hair", cfg, prompt_style)
+        pool = _random_pool_all("hair", cfg, prompt_style, gender=gender)
         if pool:
             profile["hair"] = rng.choice(pool)
     if not profile.get("clothing"):
-        pool = _random_pool_all("clothing", cfg, prompt_style)
+        pool = _random_pool_all("clothing", cfg, prompt_style, gender=gender)
         if pool:
             profile["clothing"] = rng.choice(pool)
     if not profile.get("gender"):
