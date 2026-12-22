@@ -25,9 +25,9 @@
   },
   "53": {
     "inputs": {
-      "seed": 542846197659132,
-      "steps": 10,
-      "cfg": 1,
+      "seed": 172896850505034,
+      "steps": 20,
+      "cfg": 1.2,
       "sampler_name": "euler",
       "scheduler": "simple",
       "denoise": 1,
@@ -66,7 +66,7 @@
   },
   "76": {
     "inputs": {
-      "text": "卡通，动漫，插画，绘画，3D 渲染，CGI，塑料质感皮肤，蜡质皮肤，过度平滑，磨皮过重，畸形，扭曲，异变，多余肢体，多余手指，肢体缺失，手指粘连，人体结构错误，手部崩坏，脚部崩坏，丑陋，模糊，低分辨率，低画质，JPG 噪点，水印，文字，logo，色彩过艳，阴影生硬，平光，面部特写，近景特写，画中画，重复人物，分屏，拼贴，双重曝光",
+      "text": "卡通，动漫，插画，绘画，3D 渲染，CGI，塑料质感皮肤，蜡质皮肤，过度平滑，磨皮过重，畸形，扭曲，异变，多余肢体，多余手指，肢体缺失，手指粘连，人体结构错误，手部崩坏，脚部崩坏，丑陋，模糊，JPG 噪点，阴影生硬，平光，面部特写，近景特写，画中画，重复人物，分屏，拼贴，双重曝光，多人",
       "clip": [
         "56",
         0
@@ -94,7 +94,7 @@
   "85": {
     "inputs": {
       "lora_name": "PornMaster_Krea2_Age_Slider_V2.safetensors",
-      "strength_model": -0.1,
+      "strength_model": -0.15,
       "model": [
         "107",
         0
@@ -138,7 +138,7 @@
       "lora_name": "PornMaster_Krea2_Detail_Background_Slider_V1.safetensors",
       "strength_model": -0.1,
       "model": [
-        "89",
+        "97",
         0
       ]
     },
@@ -147,52 +147,10 @@
       "title": "背景细节"
     }
   },
-  "89": {
-    "inputs": {
-      "lora_name": "PornMaster_Krea2_Low_Resolution_Slider_V2.safetensors",
-      "strength_model": 0.1,
-      "model": [
-        "91",
-        0
-      ]
-    },
-    "class_type": "LoraLoaderModelOnly",
-    "_meta": {
-      "title": "低清质感"
-    }
-  },
-  "91": {
-    "inputs": {
-      "lora_name": "PornMaster_Krea2_Movie_stills_slider_V1.safetensors",
-      "strength_model": 0.1,
-      "model": [
-        "97",
-        0
-      ]
-    },
-    "class_type": "LoraLoaderModelOnly",
-    "_meta": {
-      "title": "电影感"
-    }
-  },
-  "92": {
-    "inputs": {
-      "lora_name": "PornMaster_Krea2_Shot_Size_Slider_V1.safetensors",
-      "strength_model": 0.1,
-      "model": [
-        "88",
-        0
-      ]
-    },
-    "class_type": "LoraLoaderModelOnly",
-    "_meta": {
-      "title": "镜头焦距/广角"
-    }
-  },
   "93": {
     "inputs": {
       "lora_name": "PornMaster_krea2_skin_texture_Slider_V1.safetensors",
-      "strength_model": 0.3,
+      "strength_model": 0.1,
       "model": [
         "87",
         0
@@ -206,7 +164,7 @@
   "94": {
     "inputs": {
       "lora_name": "PornMaster_krea2_Flat_chest_&_Innie_pussy_V2.safetensors",
-      "strength_model": 0.05,
+      "strength_model": 0.1,
       "model": [
         "99",
         0
@@ -220,7 +178,7 @@
   "97": {
     "inputs": {
       "lora_name": "PornMaster_Krea2_Asian_slider_V2.safetensors",
-      "strength_model": 0.25,
+      "strength_model": 0.2,
       "model": [
         "93",
         0
@@ -231,26 +189,12 @@
       "title": "东亚五官倾向"
     }
   },
-  "98": {
-    "inputs": {
-      "lora_name": "PornMaster_Krea2_Differential_Face_To_Same_Face_Slider_V1.safetensors",
-      "strength_model": 0,
-      "model": [
-        "92",
-        0
-      ]
-    },
-    "class_type": "LoraLoaderModelOnly",
-    "_meta": {
-      "title": "脸一致性"
-    }
-  },
   "99": {
     "inputs": {
       "lora_name": "Pornmaster_Krea2_Cum_V1.safetensors",
-      "strength_model": 0.05,
+      "strength_model": 0.25,
       "model": [
-        "98",
+        "88",
         0
       ]
     },
@@ -285,7 +229,7 @@
   },
   "109": {
     "inputs": {
-      "text": "写实摄影，色调自然，画面细节丰富，高分辨率；人物数量严格以主体描述为准，只画描述中出现的人物，不额外增加人物",
+      "text": "写实摄影，色调自然，画面细节丰富，高分辨率",
       "clip": [
         "56",
         0

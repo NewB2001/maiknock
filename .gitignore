@@ -38,9 +38,6 @@ persona_keywords - *.toml
 # 词表草稿副本（qq.txt 等手工草稿，正式版是 appearance_change_keywords.toml）
 chatroom/imagegen/prompts/templates/qq.txt
 
-# 工作流手工变体（尚未定稿，如 krea2_fineporn_v6_txt2img_api - 多人.json）
-chatroom/imagegen/recommended_workflows/runninghub-intl/* - *.json
-
 # 本机运维脚本：无运行引用，不随插件分发
 tools/
 
