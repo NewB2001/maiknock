@@ -10931,15 +10931,35 @@
     refreshReplayDisabled();   // 2026-12-06：插入 DOM 后再判一次全禁言，防止建按钮时数据还没就绪
   }
 
-  // 把确认气泡挪进时间线的可视区（尽量少挪）
+  // 把确认气泡挪进时间线的可视区（2026-12-22 二修，彻底重做）
+  // 症状：点「回到此处」后气泡有时贴着时间线顶部、按钮被滚出视口 ⇒ 看着像"向上展开"。
+  // 根因：旧逻辑以"气泡自身可见"为目标，遇到气泡底部超出视口就往下滚（scrollTop 增大），
+  //       把按钮从视口上沿顶出去。按钮在气泡**上方**，两者相距不过几十像素，
+  //       任何"往下滚让气泡露出来"的操作都会把按钮顶没。
+  // 新策略：以**按钮**为锚，绝不往下滚（scrollTop 只减不增），只把按钮拉回视口上部固定位。
+  //   · 按钮在视口上方（被顶没）⇒ 往上滚，把按钮带回距顶 48px；
+  //   · 按钮在视口下方且下方空间不够气泡展开 ⇒ 同样往上滚到距顶 48px；
+  //   · 按钮已在视口中部且下方空间充足 ⇒ 一动不动，气泡就地向下展开。
+  // scrollTop 只减不增 ⇒ 内容只会下移、气泡只会往**下**走，绝不会"向上跑"。
   function revealCard(card, host) {
     var hostRect = host.getBoundingClientRect();
-    var rect = card.getBoundingClientRect();
-    if (rect.top >= hostRect.top && rect.bottom <= hostRect.bottom) { return; }
-    var delta = rect.top < hostRect.top
-      ? rect.top - hostRect.top - 8
-      : rect.bottom - hostRect.bottom + 8;
-    host.scrollTop += delta;
+    var wrap = card.parentNode;
+    var btn = wrap ? wrap.querySelector(".beat-jump:not(.beat-fold)") : null;
+    var ANCHOR = 48;   // 按钮锚定在视口顶部往下 48px —— 气泡有足够空间在下方展开
+    if (!btn) {
+      // 兜底（气泡被插到 host 末尾）：只往上滚让气泡顶部进入视口，绝不往下滚
+      var r = card.getBoundingClientRect();
+      if (r.top < hostRect.top) { host.scrollTop += r.top - hostRect.top - 8; }
+      return;
+    }
+    var br = btn.getBoundingClientRect();
+    var top = br.top - hostRect.top;
+    // 只处理"按钮贴顶 / 被顶出视口"：scrollTop 只减不增 ⇒ 内容只下移、气泡只往下走。
+    // 按钮在视口下方时**刻意不滚** —— 往下滚（scrollTop 增大）会把内容整体上移，
+    // 那正是用户看到的"向上跑"。此时气泡在按钮下方，用户自己滚一下即可看到。
+    if (top < ANCHOR) {
+      host.scrollTop += top - ANCHOR;   // 负数：内容下移，按钮回到距顶 48px
+    }
   }
 
   // 注：旧版这里还有个 beatDivider(seq)，它调用的 jumpToBeat 从来没定义过，
@@ -11744,6 +11764,23 @@
       bubble.appendChild(pic);
     } else {
       bubble.textContent = message.content;
+      // 2026-12-22：文本气泡双击复制正文；iframe 沙箱无 clipboard API，走 execCommand
+      // （同「复制故障清单 / 复制提示词」的老做法）。复制内容取气泡实际显示的文本。
+      bubble.title = "双击复制";
+      bubble.addEventListener("dblclick", function () {
+        var text = bubble.textContent || "";
+        if (!text) { return; }
+        var area = document.createElement("textarea");
+        area.value = text;
+        area.setAttribute("readonly", "");
+        area.style.position = "fixed";
+        area.style.left = "-9999px";
+        document.body.appendChild(area);
+        area.focus();
+        area.select();
+        try { document.execCommand("copy"); } catch (error) { /* 复制失败留给用户手动选 */ }
+        document.body.removeChild(area);
+      });
     }
     // ⚠️ 语音（2026-11-28，2026-11-29 重做播放条）：消息带 voice_id ⇒ 挂一条语音。
     //    音频不在页面数据里（会撑爆加载）：渲染时按需取一次（shell_voice 查询），
@@ -12061,16 +12098,48 @@
           closeMenu();
         });
         menu.appendChild(copyBtn);
-        var dl = document.createElement("a");
+        // 2026-12-23：语音下载走「快速绘图-保存图片」同一套方案 —— 后端弹系统
+        // 「另存为」窗口让用户自己选路径（choose=true），不替用户决定、不自动复制。
+        // 宿主 iframe 没有 allow-downloads ⇒ <a download> 被拦，故走 action 分片。
+        var dl = document.createElement("button");
+        dl.type = "button";
         dl.className = "voice-menu-item";
         dl.textContent = "下载";
-        if (audio.src) {
-          dl.href = audio.src;
-          dl.download = "maimai-voice" + voiceExt(audio.src);
-        } else {
-          dl.style.opacity = "0.5";
-          dl.addEventListener("click", function (ev) { ev.preventDefault(); });
-        }
+        dl.addEventListener("click", async function () {
+          closeMenu();  // 与原版 <a download> 一致：点完下载菜单即收起
+          dl.disabled = true;
+          try {
+            var uri = String(audio.src || "");
+            if (uri.indexOf("data:audio/") !== 0) {
+              // 语音懒加载：没点过播放时 src 为空 ⇒ 先触发取回，轮询等 src
+              audio.__voiceRetries = 0;
+              clearVoiceFail();
+              loadVoice(false);
+              for (var w = 0; w < 50 && String(audio.src || "").indexOf("data:audio/") !== 0; w += 1) {
+                await new Promise(function (r) { setTimeout(r, 200); });
+              }
+              uri = String(audio.src || "");
+              if (uri.indexOf("data:audio/") !== 0) { return; }
+            }
+            // 发完分片后端弹系统「另存为」窗口，页面不再加任何提示（用户红线）。
+            var CHUNK = 60000;
+            var uid = "voice-save-" + Date.now() + "-" + Math.random().toString(36).slice(2, 8);
+            var total = Math.max(1, Math.ceil(uri.length / CHUNK));
+            for (var i = 0; i < total; i += 1) {
+              var result = await enqueueAction("save_image", {
+                upload_id: uid, index: i, total: total,
+                chunk: uri.slice(i * CHUNK, (i + 1) * CHUNK),
+                choose: true
+              });
+              var fail = businessError(result);
+              if (fail) { throw new Error(fail); }
+            }
+          } catch (error) {
+            // 静默：不写顶部提示/绿 toast
+          } finally {
+            dl.disabled = false;
+          }
+        });
         menu.appendChild(dl);
         var label = document.createElement("div");
         label.className = "voice-menu-label";
@@ -12181,10 +12250,15 @@
     if (!rec) { return ""; }
     var lines = [];
     var segLabels = [];
+    var segInstr = [];
     Array.prototype.forEach.call(rec.segments || [], function (s) {
-      if (s && String(s.label || "")) { segLabels.push(String(s.label)); }
+      if (s && String(s.instruction || "")) { segInstr.push(String(s.instruction)); }
+      else if (s && String(s.label || "")) { segLabels.push(String(s.label)); }
     });
-    if (segLabels.length > 1) {
+    if (segInstr.length) {
+      lines.push("语音语气：" + segInstr[0].slice(0, 40));
+      if (segInstr.length > 1) { lines.push("（逐句微调 " + segInstr.length + " 处）"); }
+    } else if (segLabels.length > 1) {
       lines.push("语音情绪：" + segLabels.join(" → "));
     } else if (rec.emotion) {
       lines.push("语音情绪：" + (rec.label ? rec.label + "（" + rec.emotion + "）" : rec.emotion));
@@ -12231,8 +12305,26 @@
       Array.prototype.forEach.call(segs, function (s) {
         var text = String((s && s.text) || "").trim();
         if (!text) { return; }
-        var label = String((s && s.label) || "").trim();
-        parts.push((label ? "[" + label + "]" : "") + text);
+        // Qwen：instruction 是中文语气描述（轻吟/娇喘/撒娇埋怨），优先用它，
+        // 复制成 [轻软娇嗔的语气，气息湿润]台词，贴合 fish.audio 自由标签；
+        // 没有 instruction 时才退回英文 tags；MiniMax 仍用中文 label 单标签。
+        var instr = String((s && s.instruction) || "").trim();
+        var tags = Array.isArray(s && s.tags) ? s.tags : [];
+        var prefix = "";
+        if (instr) {
+          prefix = "[" + instr + "]";
+        } else if (tags.length) {
+          var joined = [];
+          Array.prototype.forEach.call(tags, function (t) {
+            var v = String(t || "").trim();
+            if (v) { joined.push("[" + v + "]"); }
+          });
+          prefix = joined.join("");
+        } else {
+          var label = String((s && s.label) || "").trim();
+          prefix = label ? "[" + label + "]" : "";
+        }
+        parts.push(prefix + text);
       });
       if (parts.length) { return parts.join(" "); }
     }

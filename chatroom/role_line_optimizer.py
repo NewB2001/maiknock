@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from pathlib import Path
 from typing import Any, List, Optional, Tuple
 
@@ -22,10 +23,27 @@ logger = logging.getLogger("plugin.maiknock.webui_companion")
 
 LLM_TASK = "utils"
 LLM_TEMPERATURE = 0.8
-LLM_MAX_TOKENS = 512
+#: 2026-12-22：512 太小——NSFW 模板要求 200 字，abliterated 模型常撞上限被截断，
+#: 输出变成空响应或半个【】，表现为「【】空空如也」或「点了没反应」。
+#: 从 512→1024→2048：thinking 模型（qwen4-35b-abliterated）思考链会先吃一部分预算，
+#: 1024 仍可能撞满，对齐语音情绪/旁白的 2048。日志 05:07、19:37 有 512 撞满的实锤。
+LLM_MAX_TOKENS = 2048
 LLM_TIMEOUT_SECONDS = 40.0
 MAX_INPUT_CHARS = 2000
 MAX_OUTPUT_CHARS = 600
+#: 空响应/截断/空【】时最多重试几次（第二次降温度）。
+_LLM_ATTEMPTS = 2
+
+
+def _valid_novel_format(text: str) -> bool:
+    """小说体：必须有非空【内心】（2026-12-22 修「【】空空如也」）。
+
+    LLM 撞 token 上限时会输出截断的「【...」或空「【】」，都不能回填给用户。
+    """
+    match = re.search(r"【([^】]*)】", text)
+    if not match:
+        return False
+    return bool(match.group(1).strip())
 
 _TEMPLATES_DIR = Path(__file__).resolve().parent / "prompts" / "role_line" / "templates"
 _TEMPLATE_FILES = {
@@ -114,25 +132,37 @@ async def optimize_role_line(
         "%s 开始（风格=%s，小说体=%s，输入%d字，参考幕数=%d）",
         log_prefix, style_key.upper(), bool(novel_style), len(raw), len(recent_beats),
     )
-    try:
-        result = await llm.generate(
-            prompt=messages,
-            model=LLM_TASK,
-            temperature=LLM_TEMPERATURE,
-            max_tokens=LLM_MAX_TOKENS,
-            timeout_ms=int(timeout_seconds * 1000),
-        )
-        if not isinstance(result, dict) or result.get("success") is False:
-            error_text = str((result or {}).get("error") or "LLM 调用失败")
-            raise RuntimeError(error_text)
-        response = result.get("response", result.get("content", ""))
-        if not isinstance(response, str) or not response.strip():
-            raise ValueError("LLM 返回空响应")
-        cleaned = _clean_text(response)
-        if not cleaned or cleaned.startswith(("{", "[")) or len(cleaned) > MAX_OUTPUT_CHARS:
-            raise ValueError("LLM 返回无效台词")
-        logger.info("%s 完成（%d 字）", log_prefix, len(cleaned))
-        return True, cleaned
-    except Exception as exc:  # noqa: BLE001
-        logger.exception("%s 失败", log_prefix)
-        return False, f"帮你想台词失败：{exc}"
+    last_error = ""
+    for attempt in range(_LLM_ATTEMPTS):
+        # 2026-12-22：第二次降温度，减少整流空响应/格式漂移。
+        temperature = LLM_TEMPERATURE if attempt == 0 else LLM_TEMPERATURE * 0.6
+        try:
+            result = await llm.generate(
+                prompt=messages,
+                model=LLM_TASK,
+                temperature=temperature,
+                max_tokens=LLM_MAX_TOKENS,
+                timeout_ms=int(timeout_seconds * 1000),
+            )
+            if not isinstance(result, dict) or result.get("success") is False:
+                error_text = str((result or {}).get("error") or "LLM 调用失败")
+                raise RuntimeError(error_text)
+            response = result.get("response", result.get("content", ""))
+            if not isinstance(response, str) or not response.strip():
+                raise ValueError("LLM 返回空响应")
+            cleaned = _clean_text(response)
+            if not cleaned or cleaned.startswith(("{", "[")) or len(cleaned) > MAX_OUTPUT_CHARS:
+                raise ValueError("LLM 返回无效台词")
+            # 2026-12-22：小说体要求【】内心非空。空【】/截断的半个【】都判无效，
+            # 触发重试；别把「【】空空如也」的草稿回填给用户。
+            if novel_style and not _valid_novel_format(cleaned):
+                raise ValueError("台词缺少有效的【内心】部分")
+            if attempt:
+                logger.info("%s 第 %d 次重试成功", log_prefix, attempt + 1)
+            logger.info("%s 完成（%d 字）", log_prefix, len(cleaned))
+            return True, cleaned
+        except Exception as exc:  # noqa: BLE001
+            last_error = str(exc)
+            logger.warning("%s 第 %d/%d 次失败：%s", log_prefix, attempt + 1, _LLM_ATTEMPTS, last_error)
+    logger.error("%s 最终失败：%s", log_prefix, last_error)
+    return False, f"帮你想台词失败：{last_error}"

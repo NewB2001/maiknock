@@ -7937,9 +7937,12 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                             emotion_meta["source"] = "unsupported"
                         else:
                             emotion_mod = getattr(mk_chatroom, "tts_emotion", None)
-                            analyze_fn = getattr(emotion_mod, "analyze_emotions", None) if emotion_mod else None
+                            # 2026-12-22：Qwen 走纯 LLM 语气导演（instruction），
+                            # 不走正则词表；MiniMax 照旧正则先行+LLM 兜底。
+                            is_qwen = str(voice_cfg.get("provider") or "").strip().lower() == "qwen"
+                            fn_name = "analyze_instructions" if is_qwen else "analyze_emotions"
+                            analyze_fn = getattr(emotion_mod, fn_name, None) if emotion_mod else None
                             if callable(analyze_fn):
-                                # 2026-12-22：按中文句末标点拆句，逐句正则/LLM 判定
                                 rows = await analyze_fn(
                                     getattr(self, "ctx", None),
                                     reply=str(context or text or ""),
@@ -7951,37 +7954,62 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                                 for row in rows:
                                     emo = str(row.get("emotion") or "").strip().lower()
                                     label = str(label_fn(emo) or "") if (emo and callable(label_fn)) else ""
+                                    tags_raw = str(row.get("tags") or "")
+                                    tags = [t.strip().lower() for t in tags_raw.split(",") if t.strip()]
                                     segs.append({
                                         "text": str(row.get("text") or ""),
                                         "emotion": emo,
                                         "label": label,
                                         "source": str(row.get("source") or ""),
+                                        "tags": tags,
+                                        "instruction": str(row.get("instruction") or ""),
                                     })
                                 emotion_meta["segments"] = segs
-                                applied = [item for item in segs if item["emotion"]]
+                                # Qwen 的 instruction 也算「已应用」（可能没有标签但有语气描述）
+                                applied = [item for item in segs
+                                           if item["emotion"] or item["instruction"]]
                                 if applied:
                                     dominant = applied[0]
                                     emotion_meta.update({
                                         "emotion": dominant["emotion"],
                                         "label": dominant["label"],
                                         "applied": True,
-                                        "source": dominant["source"] or "rule",
+                                        "source": dominant["source"] or ("llm" if is_qwen else "rule"),
                                         "mode": "multi" if len(applied) > 1 else "single",
                                     })
+                                    if is_qwen:
+                                        emotion_meta["instruction"] = dominant["instruction"]
                                     route_for_tts = dict(voice_cfg)
-                                    route_for_tts["emotion"] = dominant["emotion"]
-                                    if len(applied) > 1:
+                                    fallback_tags = dominant.get("tags") or []
+                                    route_for_tts["emotion"] = list(fallback_tags) if fallback_tags else dominant["emotion"]
+                                    if dominant.get("instruction"):
+                                        route_for_tts["instruction"] = dominant["instruction"]
+                                    # 2026-12-23：Qwen 精简后大量句子 instruction 留空（保持基调），
+                                    # 不能再按 applied>1 决定是否逐句合成——否则「只有 1 句有差异」
+                                    # 会把那一句的指令套到整段，造成复制标签与实际语音不一致。
+                                    # Qwen 只要多句就逐句合成（空的走模型自然语气）；MiniMax 口径不变。
+                                    if len(segs) > 1 and (is_qwen or len(applied) > 1):
                                         multi_segments = segs
                                 else:
                                     emotion_meta["source"] = "auto"
-                                logger.info(
-                                    "[MaiKnock][语音情绪] 逐句语气=%s（总体=%s，模型支持=%s）",
-                                    ",".join(
-                                        "%s:%s" % (item["emotion"] or "auto", item["source"] or "-")
-                                        for item in segs
-                                    ) or "无",
-                                    emotion_meta["source"], ",".join(allowed),
-                                )
+                                if is_qwen:
+                                    logger.info(
+                                        "[MaiKnock][语音情绪] Qwen 语气导演：基调=%s；逐句=%s",
+                                        str(emotion_meta.get("instruction") or "")[:60],
+                                        " | ".join(
+                                            (item["instruction"] or item["emotion"] or "auto")[:40]
+                                            for item in segs
+                                        ) or "无",
+                                    )
+                                else:
+                                    logger.info(
+                                        "[MaiKnock][语音情绪] 逐句语气=%s（总体=%s，模型支持=%s）",
+                                        ",".join(
+                                            "%s:%s" % (item["emotion"] or "auto", item["source"] or "-")
+                                            for item in segs
+                                        ) or "无",
+                                        emotion_meta["source"], ",".join(allowed),
+                                    )
                             elif emotion_mod is not None:
                                 # 老模块兜底：整段单情绪
                                 emotion, emotion_source = await emotion_mod.analyze_emotion(
@@ -8023,8 +8051,15 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                         async def _synthesize_segment(seg: Dict[str, Any]) -> bytes:
                             async with semaphore:
                                 seg_cfg = dict(voice_cfg)
-                                if seg.get("emotion"):
+                                # Qwen：把该句的全部标签叠加写进文本（稳定+可变维度）；
+                                # MiniMax：仍是单情绪字符串（互斥单选）。
+                                tags = seg.get("tags") or []
+                                if tags:
+                                    seg_cfg["emotion"] = list(tags)
+                                elif seg.get("emotion"):
                                     seg_cfg["emotion"] = seg["emotion"]
+                                if seg.get("instruction"):
+                                    seg_cfg["instruction"] = seg["instruction"]
                                 return await local_tts.synthesize(
                                     str(seg.get("text") or text), seg_cfg,
                                     data_dir=self._ensure_data_dir(), timeout_s=budget_s,

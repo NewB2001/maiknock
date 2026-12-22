@@ -29,11 +29,21 @@ logger = logging.getLogger("plugin.maiknock.tts_emotion")
 _PROMPTS_DIR = Path(__file__).resolve().parent / "prompts" / "tts_emotion" / "templates"
 _KEYWORDS_PATH = _PROMPTS_DIR / "tts_emotion_keywords.toml"
 _PROMPT_PATH = _PROMPTS_DIR / "tts_emotion.md"
+# 2026-12-22：Qwen 是「表演指令」体系（23 标签 + 自然语言 instruction），
+# 不适合正则词表；走独立的 instruction 导演模板，纯 LLM 判定。
+_INSTRUCTION_PROMPT_PATH = _PROMPTS_DIR / "tts_emotion_instruction.md"
 
-# 情绪优先级（同分时靠前者胜出）
+# 情绪优先级（同分时靠前者胜出）。
+# 前 9 个是 MiniMax 全集，后 23 个是 Qwen-Audio-TTS 行内标签。
+# 两组靠 allowed 白名单隔离：MiniMax 时 Qwen 标签不参与计分（换回 MiniMax 不会报错）。
 _EMOTION_ORDER: Tuple[str, ...] = (
     "happy", "sad", "angry", "fearful", "disgusted",
     "surprised", "calm", "fluent", "whisper",
+    "amazed", "deep and loud shouting", "trembling", "excited",
+    "sarcastic", "curious", "like dracula", "bored", "tired",
+    "scornful", "shouting", "asmr", "panicked", "mischievously",
+    "empathetic", "whispers", "reluctantly", "crying", "serious",
+    "very slowly", "very fast",
 )
 
 # 否定前缀：命中词前面带这些前缀时不算命中（例如「不开心」不算 happy）
@@ -52,6 +62,14 @@ _ALIASES: Dict[str, str] = {
     "厌恶": "disgusted", "讨厌": "disgusted",
     "惊讶": "surprised", "吃惊": "surprised",
     "低语": "whisper", "耳语": "whisper",
+    # Qwen 行内标签别名
+    "惊叹": "amazed", "震惊": "amazed", "颤抖": "trembling", "发抖": "trembling",
+    "兴奋": "excited", "讽刺": "sarcastic", "好奇": "curious",
+    "无聊": "bored", "疲倦": "tired", "轻蔑": "scornful",
+    "大喊": "shouting", "轻声": "asmr", "惊慌": "panicked", "恐慌": "panicked",
+    "调皮": "mischievously", "共情": "empathetic", "低声耳语": "whispers",
+    "不情愿": "reluctantly", "哭泣": "crying", "严肃": "serious",
+    "非常缓慢": "very slowly", "非常快速": "very fast",
 }
 
 _cache: Tuple[int, Dict[str, Dict[str, List[str]]]] = (-1, {})
@@ -178,6 +196,11 @@ def detect_rule(text: str, allowed: Sequence[str]) -> str:
     table = _load_keywords()
     entries: List[Tuple[str, str, int]] = []
     for emotion, groups in table.items():
+        # 2026-12-22：只让当前模型支持的情绪参与匹配。跨情绪组的词（MiniMax vs
+        # Qwen）不能互相占用文本片段——否则 MiniMax 的"太好了"会挡住 Qwen 的
+        # "太好了"，导致切到 Qwen 后判不出 excited。
+        if emotion not in allowed_set:
+            continue
         for word in groups.get("keywords", ()):
             if word:
                 entries.append((emotion, word, 2))
@@ -215,6 +238,79 @@ def detect_rule(text: str, allowed: Sequence[str]) -> str:
             best_key = key
             best_emotion = emotion
     return best_emotion
+
+
+def detect_rule_multi(text: str, allowed: Sequence[str]) -> Dict[str, str]:
+    """词表匹配：按维度各取一个命中的标签（Qwen 23 标签用）。
+
+    与 detect_rule 的区别：detect_rule 全表只取一个最高分（适合 MiniMax 互斥
+    情绪）；Qwen 的标签分维度、可叠加，所以这里按维度分组、每个维度取最高分
+    标签，返回 {维度: 标签}。稳定维度（音量/语速/音色）不该逐句变，调用方
+    会只对整段调用一次本函数、把结果广播到所有句子。
+    """
+    source = str(text or "")
+    allowed_set = {str(item).strip().lower() for item in (allowed or ()) if str(item).strip()}
+    if not source.strip() or not allowed_set:
+        return {}
+    dim_of = _qwen_dim_of()
+    if not dim_of:
+        return {}
+    table = _load_keywords()
+    entries: List[Tuple[str, str, int]] = []
+    for emotion, groups in table.items():
+        if emotion not in allowed_set or emotion not in dim_of:
+            continue
+        for word in groups.get("keywords", ()):
+            if word:
+                entries.append((emotion, word, 2))
+        for word in groups.get("actions", ()):
+            if word:
+                entries.append((emotion, word, 1))
+    if not entries:
+        return {}
+    entries.sort(key=lambda item: (-len(item[1]), -item[2]))
+    consumed = [False] * len(source)
+    scores: Dict[str, int] = {}
+    for emotion, word, weight in entries:
+        start = 0
+        while True:
+            index = source.find(word, start)
+            if index < 0:
+                break
+            end = index + len(word)
+            if not any(consumed[index:end]) and not _is_negated(source, index):
+                for pos in range(index, end):
+                    consumed[pos] = True
+                scores[emotion] = scores.get(emotion, 0) + weight
+            start = end
+    result: Dict[str, str] = {}
+    for emotion, score in scores.items():
+        if score <= 0:
+            continue
+        dim = dim_of[emotion]
+        prev = result.get(dim)
+        prev_score = scores.get(prev, 0) if prev else 0
+        # 同维度取最高分；平分取 _EMOTION_ORDER 靠前者（稳定可复现）
+        if prev is None or score > prev_score or (
+            score == prev_score
+            and _EMOTION_ORDER.index(emotion) < _EMOTION_ORDER.index(prev)
+        ):
+            result[dim] = emotion
+    return result
+
+
+def _qwen_dim_of() -> Dict[str, str]:
+    """从 tts 模块读 Qwen 标签的维度表（延迟导入，避免循环依赖）。"""
+    try:
+        from . import tts as _tts
+        getter = getattr(_tts, "qwen_dimension", None)
+        if not callable(getter):
+            return {}
+        # 通过全集反查每个标签的维度
+        values = getattr(_tts, "_QWEN_EMOTION_VALUES", ())
+        return {tag: getter(tag) for tag in values if getter(tag)}
+    except Exception:  # noqa: BLE001
+        return {}
 
 
 def _parse_llm_choice(response: Any, allowed: Sequence[str]) -> str:
@@ -404,30 +500,58 @@ async def analyze_emotions(
     llm_task: str = "utils",
     timeout_seconds: float = 15.0,
 ) -> List[Dict[str, str]]:
-    """逐句判定情绪，返回 [{text, emotion, source}, ...]。
+    """逐句判定，返回 [{text, emotion, source, tags}, ...]。
 
-    正则先行；所有未命中的句子合并成**一次** LLM 调用兜底。任何失败都只让
-    对应句子变成不指定情绪，不影响其它句子，也永不抛异常。
+    - MiniMax（8 个互斥情绪）：沿用以往逻辑，每句一个 emotion，tags 等价单标签。
+    - Qwen（23 个表演指令）：分维度、可叠加。
+      * 稳定维度（音量/语速/音色）：整段只判一次，广播到所有句子；
+      * 可变维度（情绪/生理）：逐句判定，句句可不同；
+      * 每句 tags = 稳定标签 + 该句可变标签，合成时拼成多个行内前缀。
+    正则先行，未命中的句子合并成一次 LLM 兜底；任何失败都不抛异常。
     """
     allowed_list = [str(item).strip().lower() for item in (allowed or ()) if str(item).strip()]
     segments = segment_contexts(reply, spoken)
     if not allowed_list or not segments:
         return []
-    results: List[Dict[str, str]] = [
-        {"text": seg["text"], "emotion": "", "source": ""} for seg in segments
-    ]
-    pending: List[Dict[str, Any]] = []
-    for index, seg in enumerate(segments):
-        emotion = detect_rule(seg["context"], allowed_list)
-        if emotion:
-            results[index] = {"text": seg["text"], "emotion": emotion, "source": "rule"}
+
+    dim_of = _qwen_dim_of()
+    is_qwen = bool(dim_of)
+    stable_tags: List[str] = []
+    if is_qwen:
+        # 稳定维度只看整段全文，一次定调、全句共用——避免耳语/大吼逐句跳变。
+        stable_map = detect_rule_multi(str(reply or spoken), allowed_list)
+        stable_tags = [tag for dim, tag in stable_map.items()
+                       if dim in ("volume", "speed", "timbre")]
+
+    results: List[Dict[str, str]] = []
+    for seg in segments:
+        base = {"text": seg["text"], "emotion": "", "source": "", "tags": ""}
+        if is_qwen:
+            var_map = detect_rule_multi(seg["context"], allowed_list)
+            var_tags = [tag for dim, tag in var_map.items()
+                        if dim in ("emotion", "physical")]
+            all_tags = stable_tags + var_tags
+            base["tags"] = ",".join(all_tags)
+            base["emotion"] = var_tags[0] if var_tags else (stable_tags[0] if stable_tags else "")
+            base["source"] = "rule" if var_tags or stable_tags else ""
         else:
-            pending.append({"index": index, "context": seg["context"], "text": seg["text"]})
+            emotion = detect_rule(seg["context"], allowed_list)
+            base["emotion"] = emotion
+            base["source"] = "rule" if emotion else ""
+            base["tags"] = emotion
+        # 标记该句是否还需要 LLM 兜底（可变维度未命中）
+        base["_need_llm"] = "1" if not base["emotion"] else ""
+        results.append(base)
+
+    pending: List[Dict[str, Any]] = [
+        {"index": i, "context": seg["context"], "text": seg["text"]}
+        for i, seg in enumerate(segments) if results[i].get("_need_llm")
+    ]
     if not pending:
-        return results
+        return [{k: v for k, v in r.items() if k != "_need_llm"} for r in results]
     llm = getattr(ctx, "llm", None)
     if llm is None or not hasattr(llm, "generate"):
-        return results
+        return [{k: v for k, v in r.items() if k != "_need_llm"} for r in results]
     try:
         response = await llm.generate(
             prompt=_build_batch_messages(
@@ -440,9 +564,9 @@ async def analyze_emotions(
         )
     except Exception as exc:  # noqa: BLE001
         logger.warning("语音情绪逐句 LLM 判定失败：%r", exc)
-        return results
+        return [{k: v for k, v in r.items() if k != "_need_llm"} for r in results]
     if not isinstance(response, dict) or response.get("success") is False:
-        return results
+        return [{k: v for k, v in r.items() if k != "_need_llm"} for r in results]
     raw = response.get("response", response.get("content", ""))
     choices: List[Any] = []
     try:
@@ -464,7 +588,113 @@ async def analyze_emotions(
         if isinstance(value, dict):
             value = value.get("emotion", value.get("label", ""))
         chosen = _parse_llm_choice(value, allowed_list)
-        results[item["index"]]["emotion"] = chosen
-        results[item["index"]]["source"] = "llm"
-    return results
+        row = results[item["index"]]
+        row["emotion"] = chosen
+        row["source"] = "llm"
+        if is_qwen and chosen:
+            # LLM 只补可变维度标签；稳定维度已在正则阶段锁定
+            all_tags = stable_tags + [chosen]
+            row["tags"] = ",".join(all_tags)
+    return [{k: v for k, v in r.items() if k != "_need_llm"} for r in results]
 
+
+
+async def analyze_instructions(
+    ctx: Any,
+    *,
+    reply: str,
+    spoken: str,
+    allowed: Sequence[str],
+    llm_task: str = "utils",
+    timeout_seconds: float = 15.0,
+) -> List[Dict[str, str]]:
+    """Qwen 专用：纯 LLM 语气导演，不走正则词表。
+
+    返回 [{text, instruction, tags, source}, ...]，instruction 是整段基调 +
+    逐句微调合成的中文自然语言指令（写进 Qwen 的 input.instruction），
+    tags 是 0~2 个粗粒度行内标签。任何失败都安全降级（instruction 空、标签空），
+    永不抛异常。
+    """
+    allowed_list = [str(item).strip().lower() for item in (allowed or ()) if str(item).strip()]
+    segments = segment_contexts(reply, spoken)
+    if not allowed_list or not segments:
+        return []
+    empty = [{
+        "text": seg["text"], "instruction": "", "tags": "", "source": ""
+    } for seg in segments]
+    llm = getattr(ctx, "llm", None)
+    if llm is None or not hasattr(llm, "generate"):
+        logger.warning("Qwen 语气导演：无 LLM，跳过情绪优化")
+        return empty
+
+    payload = [
+        {"index": item["index"], "context": item["context"], "text": item["text"]}
+        for item in [
+            {"index": i, "context": seg["context"], "text": seg["text"]}
+            for i, seg in enumerate(segments)
+        ]
+    ]
+    system_prompt = _render_prompt(
+        _INSTRUCTION_PROMPT_PATH,
+        allowed=", ".join(allowed_list),
+        reply=str(reply or spoken),
+        items=json.dumps(payload, ensure_ascii=False),
+    )
+    if not system_prompt:
+        logger.warning("Qwen 语气导演：模板读不到，跳过情绪优化")
+        return empty
+    try:
+        response = await llm.generate(
+            prompt=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": json.dumps(
+                    {"reply": str(reply or spoken), "lines": payload}, ensure_ascii=False)},
+            ],
+            model=str(llm_task or "utils"),
+            temperature=0.1,
+            max_tokens=2048,
+            timeout_ms=int(max(1.0, float(timeout_seconds)) * 1000),
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Qwen 语气导演 LLM 调用失败：%r", exc)
+        return empty
+    if not isinstance(response, dict) or response.get("success") is False:
+        return empty
+    raw = response.get("response", response.get("content", ""))
+    text = str(raw or "").strip()
+    parsed: Optional[Dict[str, Any]] = None
+    try:
+        start, end = text.find("{"), text.rfind("}")
+        if start >= 0 and end > start:
+            candidate = json.loads(text[start:end + 1])
+            if isinstance(candidate, dict):
+                parsed = candidate
+    except Exception:  # noqa: BLE001
+        parsed = None
+    if parsed is None:
+        logger.warning("Qwen 语气导演：LLM 输出不是 JSON，跳过：%s", text[:120])
+        return empty
+
+    # 2026-12-23：base 只供 LLM 内部统一整段基调，不再拼进逐句 instruction；
+    # 只有确实与基调有差异的句子才给 4-10 字微调，其余留空让 Qwen 自己按台词读。
+    lines = parsed.get("lines") or []
+    if not isinstance(lines, list):
+        lines = []
+    allowed_set = set(allowed_list)
+    out: List[Dict[str, str]] = []
+    for index, seg in enumerate(segments):
+        row = {"text": seg["text"], "instruction": "", "tags": "", "source": "llm"}
+        if index < len(lines) and isinstance(lines[index], dict):
+            item = lines[index]
+            micro = str(item.get("instruction") or "").strip()[:12]
+            if micro and micro not in ("保持基调", "保持原样", "无", "none", "auto", "保持"):
+                row["instruction"] = micro[:12]
+            tags: List[str] = []
+            for value in (item.get("tags") or []):
+                tag = str(value or "").strip().lower()
+                mapped = _ALIASES.get(tag, tag)
+                if mapped in allowed_set and mapped not in tags:
+                    tags.append(mapped)
+            row["tags"] = ",".join(tags[:2])
+        out.append(row)
+    return out

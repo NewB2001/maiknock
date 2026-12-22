@@ -33,7 +33,9 @@ _DRAFT_FROM_BEATS_HINT = (
 
 LLM_TASK = "utils"
 LLM_TEMPERATURE = 0.7
-LLM_MAX_TOKENS = 1024
+# 2026-12-22：1024 对 thinking 模型（qwen4-35b-abliterated）偏小——思考链会先吃掉
+# 一部分预算，正文可能撞上限被截断成空响应，表现为「点了优化旁白没反应」。对齐 2048。
+LLM_MAX_TOKENS = 2048
 LLM_TIMEOUT_SECONDS = 40.0
 MAX_NARRATION_OUTPUT_CHARS = 4000
 

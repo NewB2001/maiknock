@@ -42,14 +42,83 @@ _EMOTION_VALUES: Tuple[str, ...] = (
     "happy", "sad", "angry", "fearful", "disgusted",
     "surprised", "calm", "fluent", "whisper",
 )
+# 2026-12-22：Qwen-Audio-TTS 的情绪标签（写进文本的行内标签，不是 JSON 字段）。
+# 与 MiniMax 的 9 个**分组隔离**：allowed_emotions 只返回当前服务商那一组，
+# 换回 MiniMax 时这 23 个标签完全不进入请求体，不会报错。
+_QWEN_EMOTION_VALUES: Tuple[str, ...] = (
+    "sad", "amazed", "deep and loud shouting", "trembling", "angry", "excited",
+    "sarcastic", "curious", "like dracula", "bored", "tired", "scornful",
+    "shouting", "asmr", "panicked", "mischievously", "empathetic", "whispers",
+    "reluctantly", "crying", "serious", "very slowly", "very fast",
+)
 _EMOTION_PROVIDER_TARGETS: Dict[str, Tuple[str, str]] = {
     "tencenthub": ("voice_setting", "emotion"),
 }
+# Qwen 的情绪不是 JSON 字段，而是行内标签前缀写进 text；这里登记目标为文本。
+_EMOTION_TEXT_PROVIDERS = frozenset({"qwen"})
+
+# 2026-12-22：Qwen 的 23 个标签是「表演指令」，分属不同维度，可叠加（不是互斥单选）。
+# - 可变维度：逐句判定、逐句不同——情绪的流动本来就该跟随台词。
+# - 稳定维度：整段只取一个、全句共用——一个人一段话里不会忽耳语忽大吼、忽快忽慢。
+#   稳定维度若逐句切换，听感就是「判若两人」，这正是维度化改造要治的病。
+_QWEN_DIMENSIONS: Dict[str, Tuple[str, ...]] = {
+    "emotion": (
+        "sad", "amazed", "angry", "excited", "sarcastic", "curious",
+        "bored", "tired", "scornful", "panicked", "mischievously",
+        "empathetic", "reluctantly", "crying", "serious",
+    ),
+    "physical": ("trembling",),
+    "volume": ("whispers", "shouting", "asmr", "deep and loud shouting"),
+    "speed": ("very slowly", "very fast"),
+    "timbre": ("like dracula",),
+}
+_QWEN_STABLE_DIMS = ("volume", "speed", "timbre")
+_QWEN_DIM_OF: Dict[str, str] = {
+    tag: dim for dim, tags in _QWEN_DIMENSIONS.items() for tag in tags
+}
+
+
+def qwen_dimension(tag: str) -> str:
+    """返回标签所属维度；非 Qwen 标签返回空串。"""
+    return _QWEN_DIM_OF.get(str(tag or "").strip().lower(), "")
+
+
+def qwen_stable_tags(tags: Sequence[str]) -> List[str]:
+    """从一堆(整段聚合的)命中标签里，每个稳定维度只保留一个。
+
+    同一个维度里出现多个（如 whispers 与 shouting 同时命中）时，取出现次数
+    最多的；次数相同取在全文中最先出现的那个，保证结果稳定、可复现。
+    """
+    counts: Dict[str, int] = {}
+    first_pos: Dict[str, int] = {}
+    for pos, tag in enumerate(tags or ()):
+        value = str(tag or "").strip().lower()
+        if not value or qwen_dimension(value) not in _QWEN_STABLE_DIMS:
+            continue
+        counts[value] = counts.get(value, 0) + 1
+        first_pos.setdefault(value, pos)
+    chosen: Dict[str, str] = {}
+    for value in counts:
+        dim = qwen_dimension(value)
+        prev = chosen.get(dim)
+        if prev is None or counts[value] > counts[prev] or (
+            counts[value] == counts[prev] and first_pos[value] < first_pos[prev]
+        ):
+            chosen[dim] = value
+    return list(chosen.values())
 #: 情绪值 → 中文标签（落盘留档与页面提示用）。
 _EMOTION_LABELS: Dict[str, str] = {
     "happy": "高兴", "sad": "悲伤", "angry": "愤怒", "fearful": "害怕",
     "disgusted": "厌恶", "surprised": "惊讶", "calm": "平静",
     "fluent": "生动", "whisper": "低语",
+    # Qwen-Audio-TTS 行内标签
+    "amazed": "惊叹", "deep and loud shouting": "深沉大喊", "trembling": "颤抖",
+    "excited": "兴奋", "sarcastic": "讽刺", "curious": "好奇",
+    "like dracula": "吸血鬼语气", "bored": "无聊", "tired": "疲倦",
+    "scornful": "轻蔑", "shouting": "大喊", "asmr": "ASMR轻声",
+    "panicked": "惊慌", "mischievously": "调皮", "empathetic": "共情",
+    "whispers": "低声耳语", "reluctantly": "不情愿", "crying": "哭泣",
+    "serious": "严肃", "very slowly": "非常缓慢", "very fast": "非常快速",
 }
 
 
@@ -185,10 +254,12 @@ def _normalize_model(raw: Any) -> Dict[str, Any]:
 
 
 def _normalize_emotion_list(values: Any) -> List[str]:
+    # 两组全集都认：配置里显式写 Qwen 标签时不能被丢掉。
+    known = set(_EMOTION_VALUES) | set(_QWEN_EMOTION_VALUES)
     result: List[str] = []
     for item in values if isinstance(values, list) else []:
         value = str(item or "").strip().lower()
-        if value in _EMOTION_VALUES and value not in result:
+        if value in known and value not in result:
             result.append(value)
     return result
 
@@ -196,6 +267,9 @@ def _normalize_emotion_list(values: Any) -> List[str]:
 def _infer_model_emotions(provider: str, model_id: str) -> List[str]:
     """按服务商协议 + 模型名推断支持的情绪；未登记服务商返回空（自动跳过）。"""
     kind = str(provider or "").strip().lower()
+    # Qwen：23 个行内标签，独立一组，不与 MiniMax 混。
+    if kind == "qwen":
+        return list(_QWEN_EMOTION_VALUES) if "qwen-audio" in str(model_id or "").lower() else []
     if kind not in _EMOTION_PROVIDER_TARGETS:
         return []
     mid = str(model_id or "").strip().lower()
@@ -217,7 +291,7 @@ def allowed_emotions(cfg: Optional[Mapping[str, Any]] = None) -> List[str]:
     """当前服务商/模型支持的情绪列表；不支持返回空列表。"""
     data = dict(cfg or {})
     provider = str(data.get("provider") or "").strip().lower()
-    if provider not in _EMOTION_PROVIDER_TARGETS:
+    if provider not in _EMOTION_PROVIDER_TARGETS and provider not in _EMOTION_TEXT_PROVIDERS:
         return []
     if isinstance(data.get("emotions"), list):
         return _normalize_emotion_list(data.get("emotions"))
@@ -469,7 +543,7 @@ def _success(value: Any) -> bool:
 
 def _build_payload(
     settings: VoiceSettings, text: str, reference_uri: Optional[str] = None,
-    emotion: str = "",
+    emotion: str = "", instruction: str = "",
 ) -> Dict[str, Any]:
     if settings.provider == "tencenthub":
         # 与工作台里 tencenthub profile 的 custom 协议保持一致。
@@ -485,6 +559,27 @@ def _build_payload(
             "audio_setting": {"sample_rate": 32000},
             "format": settings.response_format,
         }
+    elif settings.provider == "qwen":
+        # 千问 AI 平台非实时 TTS：input 嵌套结构，情绪是写进 text 的行内标签。
+        # 23 个标签是表演指令、可叠加：[whispers][trembling]台词（已实测 HTTP 200）。
+        # emotion 可传单个字符串或标签列表；列表时按维度顺序拼成多个前缀。
+        if isinstance(emotion, (list, tuple)):
+            tags = [str(t).strip() for t in emotion if str(t or "").strip()]
+        else:
+            tags = [str(emotion).strip()] if str(emotion or "").strip() else []
+        spoken_text = "".join("[%s]" % t for t in tags) + text if tags else text
+        instruction_text = str(instruction or "").strip()
+        qwen_input: Dict[str, Any] = {
+            "text": spoken_text,
+            "voice": settings.voice,
+            "format": settings.response_format,
+            "sample_rate": 24000,
+        }
+        # 2026-12-22：自然语言语气指令——细腻语气（轻吟/娇喘/撒娇埋怨）靠它，
+        # 23 个固定标签只是粗粒度补充。实测 instruction 生效且出合法音频。
+        if instruction_text:
+            qwen_input["instruction"] = instruction_text
+        payload = {"model": settings.model, "input": qwen_input}
     else:
         payload = {
             "model": settings.model,
@@ -572,6 +667,20 @@ def _post_json(
     raise TTSError("语音接口限流（HTTP 429），请稍后重试。", status=429)
 
 
+def _fetch_audio_url(url: str, timeout: float, max_bytes: int) -> bytes:
+    """下载 Qwen 返回的音频 URL（同步，由 asyncio.to_thread 调用）。"""
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as response:
+            media = str(response.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+            if media and not media.startswith("audio/") and media not in _AUDIO_MIME_ALLOWED:
+                raise TTSError("音频下载链接返回的不是音频（%s）" % media[:40])
+            return response.read(max_bytes + 1)
+    except TTSError:
+        raise
+    except Exception as exc:
+        raise TTSError("下载音频失败：%s" % exc) from None
+
+
 def _validate_audio(data: bytes, settings: VoiceSettings) -> None:
     if not data:
         raise TTSError("语音接口返回了空音频")
@@ -618,11 +727,26 @@ async def synthesize(
     if settings.provider == "siliconflow" and settings.reference_file:
         reference_uri = await asyncio.to_thread(_reference_data_uri, settings, data_dir)
     # 2026-12-22：情绪必须同时满足「服务商协议支持 + 当前模型支持」，否则静默忽略。
+    # Qwen 是多标签（列表），逐标签过滤；MiniMax 仍是单字符串（互斥单选）。
     allowed = allowed_emotions(cfg)
-    emotion = str((cfg or {}).get("emotion") or "").strip().lower()
-    if emotion not in allowed:
-        emotion = ""
-    payload = _build_payload(settings, spoken, reference_uri, emotion)
+    raw_emotion = (cfg or {}).get("emotion") or ""
+    if isinstance(raw_emotion, (list, tuple)):
+        allowed_set = set(allowed)
+        filtered = [str(t).strip().lower() for t in raw_emotion
+                    if str(t or "").strip().lower() in allowed_set]
+        if settings.provider == "qwen":
+            emotion = filtered
+        else:
+            # 2026-12-23：MiniMax 侧（腾讯云 TokenHub 等）voice_setting.emotion 是单字符串，
+            # 传数组会被 Go 结构拒为 HTTP 400。plugin 传来的 tags 列表在此归一为单值。
+            emotion = filtered[0] if filtered else ""
+    else:
+        emotion = str(raw_emotion).strip().lower()
+        if emotion not in allowed:
+            emotion = ""
+    # Qwen 的自然语言语气指令；MiniMax 忽略此字段。
+    instruction = str((cfg or {}).get("instruction") or "").strip() if settings.provider == "qwen" else ""
+    payload = _build_payload(settings, spoken, reference_uri, emotion, instruction)
     post = post_json or _post_json
     # 2026-12-22：发请求前先过全局节流（相邻请求错峰 ≥150ms），把瞬时并发摊开。
     # 429 的内部退避重试在 _post_json 里，不重复节流。
@@ -647,6 +771,18 @@ async def synthesize(
             audio = binascii.unhexlify(encoded)
         except (ValueError, binascii.Error):
             raise TTSError("语音接口返回的音频不是有效 Hex") from None
+    elif settings.provider == "qwen":
+        # 千问返回的是音频 URL，需要二次下载（在剩余预算内）。
+        try:
+            decoded = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            raise TTSError("语音接口返回的不是 JSON") from None
+        audio_url = _pointer(decoded, "/output/audio/url")
+        if not isinstance(audio_url, str) or not audio_url:
+            raise TTSError("语音接口返回里没有音频 URL")
+        audio = await asyncio.to_thread(
+            _fetch_audio_url, audio_url, max(1.0, budget - 2.0), limit
+        )
     else:
         media = content_type.split(";", 1)[0].strip().lower()
         if media and not media.startswith("audio/") and media not in _AUDIO_MIME_ALLOWED \

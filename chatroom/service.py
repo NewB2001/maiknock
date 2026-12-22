@@ -16,7 +16,11 @@ import os
 import random
 import re
 import sqlite3
+import subprocess
+import tempfile
+import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -98,6 +102,11 @@ MAX_UPLOAD_CHUNKS = 220
 #: 同时在暂存里的 upload 个数上限（防内存膨胀）
 MAX_UPLOADS_LIVE = 24
 
+# ── 原生「另存为」窗口（2026-12-23）：语音下载复用图片保存那套 ─────────
+# 2026-12-23 提速：不再每次冷启动 PowerShell 跑 WinForms（约 1.2 秒），改由
+# _ask_media_save_path 在进程内直接调用 Win32 GetSaveFileNameW（同一个系统
+# 「另存为」对话框，实测弹出约 0.19 秒）。
+
 
 class ChatroomService:
     """聊天室的业务逻辑（S1：全部演示数据）。"""
@@ -162,6 +171,9 @@ class ChatroomService:
 
         # 内置生图服务（2026-12-20 合并自画图插件；懒建，见 _imagegen）
         self._imagegen_service: Any = None
+        # 语音另存为窗口（2026-12-23）：后台线程弹窗 + 前端轮询 dialog_id
+        self._save_dialogs: Dict[str, Any] = {}
+        self._save_dialog_lock = threading.RLock()
 
     # ── 内置生图（2026-12-20 合并自画图插件）────────────────────
 
@@ -8188,15 +8200,20 @@ class ChatroomService:
         total: int = 1,
         chunk: str = "",
         target_dir: str = "",
+        choose: bool = False,
     ) -> Dict[str, Any]:
-        """图片查看器「保存图片」的分片落盘（2026-12-07）。
+        """图片查看器「保存图片」/语音下载的分片落盘。
 
         宿主 iframe 没有 allow-downloads ⇒ 前端 <a download> 被拦；且 args JSON
         上限 65536 字节 ⇒ 整张 data URI 一次传不过来。前端按 60000 字符切片，
         这里攒进独立的 self._image_saves（不碰发图用的 _uploads——那个会被
-        submit 消费掉），最后一片到齐时 base64 解码写到下载目录。
+        submit 消费掉），最后一片到齐时 base64 解码。
 
-        路径约束同 shell_export_save：只允许写进系统下载目录及其子目录。
+        ``choose=False``：旧行为，直接写到下载目录（图片查看器保存走这条）。
+        ``choose=True``：2026-12-23 语音下载——弹系统「另存为」窗口让用户自己
+        选路径，返回 pending + dialog_id，由 shell_save_media_status 轮询结果
+        （与「快速绘图」的 img_trial_save_image 同一套交互，宿主 action 有 11 秒
+        硬超时，不能同步等用户选完）。
         """
         uid = str(upload_id or "").strip()
         if not uid or len(uid) > 64:
@@ -8226,23 +8243,39 @@ class ChatroomService:
             return {"ok": True, "done": False, "received": len(entry["chunks"]), "total": total}
         assembled = "".join(entry["chunks"].get(i, "") for i in range(total))
         self._image_saves.pop(uid, None)
-        if not assembled.startswith("data:image/"):
-            return {"ok": False, "error": "拼出来的不是 data:image"}
+        # 2026-12-22：语音下载复用本接口（图片走同一条保存链路），放行 data:audio/
+        if not (assembled.startswith("data:image/") or assembled.startswith("data:audio/")):
+            return {"ok": False, "error": "拼出来的不是 data:image/data:audio"}
         head, sep, payload = assembled.partition(",")
         if not sep or ";base64" not in head:
-            return {"ok": False, "error": "图片数据不是 base64 编码"}
+            return {"ok": False, "error": "媒体数据不是 base64 编码"}
         mime = head[5:head.find(";")] if ";" in head else "image/png"
         ext_map = {
             "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif",
             "image/webp": "webp", "image/avif": "avif", "image/bmp": "bmp",
+            "audio/wav": "wav", "audio/x-wav": "wav", "audio/wave": "wav",
+            "audio/mpeg": "mp3", "audio/mp3": "mp3", "audio/mp4": "m4a",
+            "audio/ogg": "ogg", "audio/webm": "webm",
         }
         ext = ext_map.get(mime)
         if not ext:
-            return {"ok": False, "error": "不支持的图片格式：" + mime}
+            return {"ok": False, "error": "不支持的媒体格式：" + mime}
         try:
             blob = base64.b64decode(payload)
         except Exception as exc:
             return {"ok": False, "error": f"图片解码失败：{exc}"}
+        kind = "voice" if mime.startswith("audio/") else "image"
+        if kind == "voice":
+            # 与原版 <a download="maimai-voice.ext"> 保持同一个默认文件名
+            filename = "maimai-voice." + ext
+        else:
+            filename = "maiknock-" + kind + "-" + time.strftime("%Y%m%d-%H%M%S") + "-" + \
+                hashlib.md5(blob).hexdigest()[:6] + "." + ext
+        if choose:
+            # 2026-12-23：语音下载——弹系统「另存为」窗口，让用户自己选保存位置。
+            # 与快速绘图 img_trial_save_image 同一套交互，不替用户决定路径；
+            # 不依赖下载目录是否存在。
+            return self._start_media_save_dialog(blob, filename, ext, kind)
         base = self._system_downloads_dir()
         raw = str(entry.get("target_dir") or "").strip()
         dest_dir = base
@@ -8258,8 +8291,6 @@ class ChatroomService:
                 return {"ok": False, "error": "只能保存到系统下载目录内"}
         if not dest_dir.is_dir():
             return {"ok": False, "error": "保存路径不是有效目录"}
-        filename = "maiknock-image-" + time.strftime("%Y%m%d-%H%M%S") + "-" + \
-            hashlib.md5(blob).hexdigest()[:6] + "." + ext
         target = dest_dir / filename
         try:
             target.write_bytes(blob)
@@ -8269,6 +8300,153 @@ class ChatroomService:
             "ok": True, "done": True, "path": str(target),
             "filename": filename, "bytes": len(blob),
         }
+
+    # ── 语音「另存为」窗口（2026-12-23，复用快速绘图那套）──────────────
+    def _start_media_save_dialog(
+        self, blob: bytes, filename: str, extension: str, kind: str
+    ) -> Dict[str, Any]:
+        """后台线程弹原生另存为窗口；同一时刻只允许一个保存窗口。"""
+        with self._save_dialog_lock:
+            for existing in self._save_dialogs.values():
+                if existing.get("state") == "pending":
+                    return {"ok": False, "error": "已有一个保存窗口打开，请先完成或关闭它。"}
+            dialog_id = "dlg-" + uuid.uuid4().hex[:16]
+            dialog: Dict[str, Any] = {
+                "id": dialog_id, "kind": kind, "state": "pending",
+                "path": "", "error": "", "started_at": time.time(),
+            }
+            self._save_dialogs[dialog_id] = dialog
+            if len(self._save_dialogs) > 5:
+                finished = sorted(
+                    (key for key, item in self._save_dialogs.items() if item.get("state") != "pending"),
+                    key=lambda key: self._save_dialogs[key]["started_at"],
+                )
+                for key in finished[: len(self._save_dialogs) - 5]:
+                    self._save_dialogs.pop(key, None)
+        threading.Thread(
+            target=self._run_media_save_dialog, args=(dialog, blob, filename, extension),
+            daemon=True, name="maiknock:media-save-dialog:" + dialog_id,
+        ).start()
+        return {"ok": True, "pending": True, "dialog_id": dialog_id}
+
+    def _run_media_save_dialog(
+        self, dialog: Dict[str, Any], blob: bytes, filename: str, extension: str
+    ) -> None:
+        try:
+            chosen = self._ask_media_save_path(filename, extension, dialog.get("kind"))
+        except subprocess.TimeoutExpired:
+            dialog["state"] = "failed"
+            dialog["error"] = "保存窗口等待超时，已取消。"
+            return
+        except Exception:  # noqa: BLE001
+            _log.exception("打开语音保存窗口失败")
+            dialog["state"] = "failed"
+            dialog["error"] = "无法打开保存窗口，请查看插件日志。"
+            return
+        if not chosen:
+            dialog["state"] = "cancelled"
+            return
+        try:
+            target = Path(chosen)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(blob)
+        except OSError:
+            _log.exception("保存语音到所选路径失败：%s", chosen)
+            dialog["state"] = "failed"
+            dialog["error"] = "保存失败，请检查目标路径是否可写。"
+            return
+        dialog["path"] = str(target)
+        dialog["state"] = "done"
+
+    def _ask_media_save_path(self, filename: str, extension: str, kind: str = "voice") -> str:
+        """弹系统「另存为」窗口（进程内 Win32 原生对话框），返回所选路径；取消返回空串。"""
+        if os.name != "nt":
+            raise RuntimeError("保存窗口仅支持 Windows")
+        import ctypes
+        from ctypes import wintypes
+
+        ext = str(extension or "wav").lstrip(".").lower()
+        if kind == "voice":
+            labels = {"wav": "WAV 音频", "mp3": "MP3 音频", "m4a": "M4A 音频", "ogg": "OGG 音频", "webm": "WebM 音频"}
+            title = "保存语音"
+        else:
+            labels = {"png": "PNG 图片", "jpg": "JPEG 图片", "webp": "WebP 图片", "gif": "GIF 图片"}
+            title = "保存图片"
+        label = labels.get(ext, ext.upper())
+        others = "|".join(
+            f"{labels[key]} (*.{key})|*.{key}" for key in labels if key != ext
+        )
+        filter_text = f"{label} (*.{ext})|*.{ext}|{others}|所有文件 (*.*)|*.*"
+        filter_buffer = ctypes.create_unicode_buffer(
+            "".join(part + "\0" for part in filter_text.split("|")) + "\0"
+        )
+        file_buffer = ctypes.create_unicode_buffer(
+            str(filename or ("audio." + ext)), 4096
+        )
+        initial_dir = str(self._system_downloads_dir() or "")
+        if initial_dir and not initial_dir.endswith(("\\", "/")):
+            initial_dir += "\\"
+
+        class _OpenFileNameW(ctypes.Structure):
+            _fields_ = [
+                ("lStructSize", wintypes.DWORD),
+                ("hwndOwner", wintypes.HWND),
+                ("hInstance", wintypes.HINSTANCE),
+                ("lpstrFilter", ctypes.c_void_p),
+                ("lpstrCustomFilter", ctypes.c_void_p),
+                ("nMaxCustFilter", wintypes.DWORD),
+                ("nFilterIndex", wintypes.DWORD),
+                ("lpstrFile", ctypes.c_void_p),
+                ("nMaxFile", wintypes.DWORD),
+                ("lpstrFileTitle", ctypes.c_void_p),
+                ("nMaxFileTitle", wintypes.DWORD),
+                ("lpstrInitialDir", wintypes.LPCWSTR),
+                ("lpstrTitle", wintypes.LPCWSTR),
+                ("Flags", wintypes.DWORD),
+                ("nFileOffset", wintypes.WORD),
+                ("nFileExtension", wintypes.WORD),
+                ("lpstrDefExt", wintypes.LPCWSTR),
+                ("lCustData", wintypes.LPARAM),
+                ("lpfnHook", ctypes.c_void_p),
+                ("lpTemplateName", wintypes.LPCWSTR),
+                ("pvReserved", ctypes.c_void_p),
+                ("dwReserved", wintypes.DWORD),
+                ("FlagsEx", wintypes.DWORD),
+            ]
+
+        ofn = _OpenFileNameW()
+        ofn.lStructSize = ctypes.sizeof(_OpenFileNameW)
+        ofn.lpstrFilter = ctypes.cast(filter_buffer, ctypes.c_void_p)
+        ofn.lpstrFile = ctypes.cast(file_buffer, ctypes.c_void_p)
+        ofn.nMaxFile = len(file_buffer)
+        ofn.lpstrInitialDir = initial_dir or None
+        ofn.lpstrTitle = title
+        ofn.lpstrDefExt = ext
+        # OFN_EXPLORER | OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_HIDEREADONLY
+        ofn.Flags = 0x00080000 | 0x00000002 | 0x00000800 | 0x00000008 | 0x00000004
+
+        ole32 = ctypes.windll.ole32
+        hr = ole32.CoInitializeEx(None, 2)  # COINIT_APARTMENTTHREADED
+        try:
+            ok = ctypes.windll.comdlg32.GetSaveFileNameW(ctypes.byref(ofn))
+        finally:
+            if hr in (0, 1):  # S_OK / S_FALSE
+                ole32.CoUninitialize()
+        if not ok:
+            return ""
+        return str(file_buffer.value or "").strip()
+
+    def shell_save_media_status(self, dialog_id: str = "") -> Dict[str, Any]:
+        """轮询语音另存为窗口的结果（pending/done/cancelled/failed）。"""
+        with getattr(self, "_save_dialog_lock", threading.RLock()):
+            dialogs = getattr(self, "_save_dialogs", {})
+            if dialog_id:
+                dialog = dialogs.get(dialog_id)
+            else:
+                dialog = max(dialogs.values(), key=lambda item: item["started_at"], default=None)
+        if dialog is None:
+            return {"ok": False, "error": "保存窗口已失效。"}
+        return {"ok": True, "dialog": dict(dialog)}
 
     async def shell_export_room(self, room_id: str, fmt: str = "markdown") -> Dict[str, Any]:
         """导出某个房间的剧情（S12）。

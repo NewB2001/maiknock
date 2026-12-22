@@ -335,6 +335,16 @@
               "max_length": 100
             }
           }
+        },
+        "save_media_status": {
+          "api": "shell_save_media_status",
+          "parameters": {
+            "dialog_id": {
+              "type": "string",
+              "required": false,
+              "max_length": 64
+            }
+          }
         }
       },
       "actions": {
@@ -1165,6 +1175,10 @@
               "type": "string",
               "required": false,
               "max_length": 1024
+            },
+            "choose": {
+              "type": "boolean",
+              "required": false
             }
           }
         },
