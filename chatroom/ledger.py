@@ -37,7 +37,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
-from .mediaref import is_inline, pack_media
+from .mediaref import media_chunk_count, pack_media
 from .mock_data import NARRATOR
 from .textfmt import ensure_inner_paragraph_breaks
 
@@ -1766,6 +1766,25 @@ class ChatroomLedger:
                     " LIMIT 1",
                     (room_id,),
                 ).fetchone()
+                # 2026-12-24：线程列表改为纯元数据（不再带 segments）⇒ 顺手带一条
+                # 末条消息预览，供未读判断与列表排序（正文截 200 字，不含任何媒体数据）。
+                mrow = conn.execute(
+                    "SELECT message_id, speaker_member_id, speaker_name, kind, content, created_at"
+                    " FROM message WHERE room_id = ? AND voided = 0"
+                    " AND message_id NOT IN (SELECT message_id FROM merged_message)"
+                    " ORDER BY rowid DESC LIMIT 1",
+                    (room_id,),
+                ).fetchone()
+                last_message: Dict[str, Any] = {}
+                if mrow:
+                    last_message = {
+                        "message_id": str(mrow["message_id"] or ""),
+                        "speaker_member_id": str(mrow["speaker_member_id"] or ""),
+                        "speaker_name": str(mrow["speaker_name"] or ""),
+                        "kind": str(mrow["kind"] or ""),
+                        "content": str(mrow["content"] or "")[:200],
+                        "time": _page_clock(mrow["created_at"]),
+                    }
                 out.append(
                     {
                         "thread_id": room_id,
@@ -1773,6 +1792,7 @@ class ChatroomLedger:
                         "seg_count": int(row["seg_count"] or 0),
                         "peer_bot_id": str(drow["target_bot_id"]) if drow else "",
                         "my_member_id": str(drow["sender_member_id"]) if drow else "",
+                        "last_message": last_message,
                     }
                 )
         return out
@@ -2553,13 +2573,23 @@ class ChatroomLedger:
         return out
 
     def list_messages(
-        self, room_id: str, segment_id: str = "", include_voided: bool = False
+        self,
+        room_id: str,
+        segment_id: str = "",
+        include_voided: bool = False,
+        segment_ids: Optional[List[str]] = None,
     ) -> List[Dict[str, Any]]:
         sql = "SELECT * FROM message WHERE room_id = ?"
         params: List[Any] = [room_id]
         if segment_id:
             sql += " AND segment_id = ?"
             params.append(segment_id)
+        if segment_ids is not None:
+            ids = [str(sid) for sid in segment_ids if str(sid)]
+            if not ids:
+                return []
+            sql += " AND segment_id IN (" + ",".join("?" for _ in ids) + ")"
+            params.extend(ids)
         if not include_voided:
             sql += " AND voided = 0"
         # ⚠️ 双胞胎去重（2026-12-01）：被并入另一条的消息（merged_message 表
@@ -4314,6 +4344,13 @@ class ChatroomLedger:
             ).fetchone()
         return dict(row) if row else None
 
+    def get_message_thumb(self, message_id: str) -> str:
+        """按 message_id 取这张图的缩略图 data URI（``thumb:<id>`` 分片用）。"""
+        msg = self.get_message(message_id)
+        if not msg:
+            return ""
+        return _thumb_uri(str(msg.get("emoji_data") or ""))
+
     def find_recent_same_image_reply(
         self, room_id: str, speaker_member_id: str,
         image_md5: str, created_after: str,
@@ -4658,7 +4695,13 @@ class ChatroomLedger:
 
     @staticmethod
     def _page_message(m: Dict[str, Any], with_thumb: bool = True) -> Dict[str, Any]:
-        """一条消息的页面形状；附带按图片哈希找到的提示词记录。"""
+        """一条消息的页面形状；附带按图片哈希找到的提示词记录。
+
+        2026-12-24（经典三层分离，媒体按引用传）：
+        任何响应都不再内联图片 base64 —— ``emoji_data`` 恒空，有图消息一律带
+        ``emoji_ref`` + ``emoji_chunks``（原图）与 ``emoji_thumb_ref`` +
+        ``emoji_thumb_chunks``（缩略图），前端按 ID 走 ``shell_media_chunk`` 分片取。
+        """
         mid = m.get("message_id")
         emoji = str(m.get("emoji_data") or "")
         image_prompt = str(m.get("image_prompt") or m.get("_image_prompt_json") or "")
@@ -4676,20 +4719,21 @@ class ChatroomLedger:
             "content": content,
             "quote": m.get("quote") or "",
             "image_prompt": image_prompt,
-            # ⚠️ 表情包图片（2026-11-28）：前端据此渲染图片而非情感标签
-            "emoji_data": emoji if is_inline(emoji) else "",
+            # ⚠️ 表情包图片（2026-11-28）：前端据此渲染图片而非情感标签。
+            # 2026-12-24：不再内联（哪怕小图也走引用），确保响应里没有图片 base64。
+            "emoji_data": "",
             "voice_id": m.get("voice_id") or "",
             "voice_emotion": str(m.get("voice_emotion") or ""),
             "time": _page_clock(m.get("created_at")),
             "story_offset_sec": m.get("story_offset_sec"),
         }
-        if emoji and not is_inline(emoji):
+        if emoji:
             row.update(pack_media(emoji, f"msg:{mid}", prefix="emoji_"))
-            # 2026-12-20：开屏即出图的小图（体积超预算则不带，前端走旧的分片路径）
-            if with_thumb:
-                thumb = _thumb_uri(emoji)
-                if thumb:
-                    row["emoji_thumb"] = thumb
+            # 2026-12-24：缩略图也按引用提供（只带 ref + 分片数，base64 走 media_chunk）
+            thumb = _thumb_uri(emoji)
+            if thumb:
+                row["emoji_thumb_ref"] = f"thumb:{mid}"
+                row["emoji_thumb_chunks"] = media_chunk_count(thumb)
         return row
 
     def list_timeline(self, room_id: str, include_voided: bool = True) -> List[Dict[str, Any]]:
@@ -4706,16 +4750,11 @@ class ChatroomLedger:
         for msg in messages:
             grouped.setdefault(str(msg.get("segment_id") or ""), []).append(msg)
         timeline: List[Dict[str, Any]] = []
-        thumb_budget = [THUMB_TOTAL_BUDGET]   # 整条时间线小图总字符预算，超了就不带
         for segment in segments:
             segment_id = str(segment.get("segment_id") or "")
             page_messages: List[Dict[str, Any]] = []
             for m in grouped.get(segment_id, []):
-                row = self._page_message(m, with_thumb=thumb_budget[0] > 0)
-                thumb = row.get("emoji_thumb") or ""
-                if thumb:
-                    thumb_budget[0] -= len(thumb)
-                page_messages.append(row)
+                page_messages.append(self._page_message(m))
             timeline.append(
                 {
                     "segment_id": segment_id,
@@ -4729,6 +4768,85 @@ class ChatroomLedger:
                 }
             )
         return timeline
+
+    def list_timeline_page(
+        self,
+        room_id: str,
+        limit: int = 20,
+        before_seq: Optional[int] = None,
+        include_voided: bool = True,
+    ) -> Dict[str, Any]:
+        """一个房间的时间线分页（2026-12-24，游标分页）。
+
+        - 不传 ``before_seq``：返回**最近** ``limit`` 幕（按 seq 升序）。
+        - 传 ``before_seq``：返回 ``seq < before_seq`` 的最近 ``limit`` 幕。
+        - 返回 ``{segments, has_more, next_before_seq, total}``；``next_before_seq``
+          是当前页最小 seq（仅在 ``has_more=True`` 时有值），前端用它继续向上翻。
+        纯读；只查这一页的 segment 与 message，不把全房间消息拉进内存/响应。
+        """
+        try:
+            page_limit = int(limit)
+        except (TypeError, ValueError):
+            page_limit = 20
+        page_limit = max(1, min(page_limit, 30))
+        before = 0
+        if before_seq is not None:
+            try:
+                before = int(before_seq)
+            except (TypeError, ValueError):
+                before = 0
+        with self.read() as conn:
+            total_row = conn.execute(
+                "SELECT COUNT(*) FROM segment WHERE room_id = ?", (room_id,)
+            ).fetchone()
+            total = int(total_row[0] or 0) if total_row else 0
+            sql = "SELECT * FROM segment WHERE room_id = ?"
+            params: List[Any] = [room_id]
+            if not include_voided:
+                sql += " AND voided = 0"
+            if before > 0:
+                sql += " AND seq < ?"
+                params.append(before)
+            sql += " ORDER BY seq DESC LIMIT ?"
+            params.append(page_limit + 1)
+            rows = conn.execute(sql, params).fetchall()
+        has_more = len(rows) > page_limit
+        picked = [dict(row) for row in rows[:page_limit]]
+        picked.reverse()
+        seg_ids = [str(seg.get("segment_id") or "") for seg in picked]
+        messages = self.list_messages(
+            room_id, include_voided=include_voided, segment_ids=seg_ids
+        )
+        grouped: Dict[str, List[Dict[str, Any]]] = {}
+        for msg in messages:
+            grouped.setdefault(str(msg.get("segment_id") or ""), []).append(msg)
+        segments: List[Dict[str, Any]] = []
+        for segment in picked:
+            segment_id = str(segment.get("segment_id") or "")
+            page_messages = [self._page_message(m) for m in grouped.get(segment_id, [])]
+            segments.append(
+                {
+                    "segment_id": segment_id,
+                    "seq": segment.get("seq"),
+                    "kind": segment.get("kind") or "normal",
+                    "voided": bool(segment.get("voided")),
+                    "created_at": segment.get("created_at") or "",
+                    "story_offset_sec": segment.get("story_offset_sec"),
+                    "messages": page_messages,
+                }
+            )
+        next_before = None
+        if has_more and segments:
+            try:
+                next_before = int(segments[0].get("seq"))
+            except (TypeError, ValueError):
+                next_before = None
+        return {
+            "segments": segments,
+            "has_more": has_more,
+            "next_before_seq": next_before,
+            "total": total,
+        }
 
     # ── 聊天室状态快照（房间 / 群员 / 两个上游名单）────────────────────
     # ⚠️ 为什么用「整体快照」而不是逐表增量：这套状态很小（几个房间 + 十几个群员），

@@ -15,6 +15,7 @@
 * ``mock-img-N`` / ``mock-voice-N`` / ``mock-emoji-N`` —— mock 素材池第 N 张/段
   （1-based；emoji 池是真实表情包库 ``data/emoji/``）；
 * ``msg:<message_id>`` —— 真消息的 emoji_data（账本 message 表）；
+* ``thumb:<message_id>`` —— 真消息图片的缩略图（由账本 emoji_data 现算并缓存）；
 * ``voice:<voice_id>`` —— 真语音（voice_blob 表）；``tts-preview:<hash>`` —— 10 分钟内有效的临时试听媒体。
 """
 from __future__ import annotations
@@ -73,6 +74,7 @@ def parse_media_id(media_id: str) -> Optional[Tuple[str, str]]:
     * ``mock-voice-1`` -> ``("mock-voice", "1")``
     * ``mock-emoji-2`` -> ``("mock-emoji", "2")``
     * ``msg:abc``      -> ``("msg", "abc")``
+    * ``thumb:abc``    -> ``("thumb", "abc")``
     * ``voice:abc``    -> ``("voice", "abc")``
     * ``tts-preview:abc`` -> ``("tts-preview", "abc")``
     * ``art-history:<job_id>`` -> 绘图插件总账中的历史图片。
@@ -90,6 +92,9 @@ def parse_media_id(media_id: str) -> Optional[Tuple[str, str]]:
     if mid.startswith("msg:"):
         rest = mid[len("msg:"):]
         return ("msg", rest) if rest else None
+    if mid.startswith("thumb:"):
+        rest = mid[len("thumb:"):]
+        return ("thumb", rest) if rest else None
     if mid.startswith("tts-preview:"):
         rest = mid[len("tts-preview:"):]
         return ("tts-preview", rest) if rest else None

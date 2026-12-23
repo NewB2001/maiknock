@@ -4478,8 +4478,13 @@
     //   切行/切角色/8s轮询时刷新；不一致 ⇒ 禁用当前私聊流右侧窗口。
     privateTimeConsistency: {},
     timeline: {},
+    // 2026-12-24：时间线游标分页状态（按房间 / 私聊对记 hasMore / loadingMore / initialized）
+    timelinePaging: {},
+    privateTimelinePaging: {},
     roomHasChat: {},   // 2026-12-11：房间是否有聊天记录（决定「导出」按钮显隐）
     privateThreads: [],
+    privateThreadsLoaded: false,   // 2026-12-24：私聊线程元数据是否已拉过（防误判空态）
+    privateThreadsMetaOnly: false, // 2026-12-24：线程列表是否为纯元数据（新后端）
     currentRoomId: null,
     currentThreadId: null,
     currentView: "stage",
@@ -4627,14 +4632,32 @@
 
   function peerMessages(peerId, myRoleId) {
     var out = [];
+    var key = peerPairKey(peerId, myRoleId);
+    // 2026-12-24：线程列表改为元数据（不带 segments）⇒ 已加载的时间线从
+    // privateTimeline 取；其余线程用末条消息预览兜底判未读（有 message_id 即可去重）。
+    (state.privateTimeline[key] || []).forEach(function (segment) {
+      if (segment.voided) { return; }
+      (segment.messages || []).forEach(function (m) { out.push(m); });
+    });
+    // 兼容旧后端/探针：线程里若仍内联了 segments，照旧计入
+    if (!out.length) {
+      (state.privateThreads || []).forEach(function (thread) {
+        if (thread.peer_member_id !== peerId) { return; }
+        // 2026-12-12：传了角色就只看这一对（未读按对计）；不传 = 兼容旧口径的拍平
+        if (myRoleId && thread.my_member_id !== myRoleId) { return; }
+        (thread.segments || []).forEach(function (segment) {
+          if (segment.voided) { return; }
+          (segment.messages || []).forEach(function (m) { out.push(m); });
+        });
+      });
+    }
     (state.privateThreads || []).forEach(function (thread) {
       if (thread.peer_member_id !== peerId) { return; }
-      // 2026-12-12：传了角色就只看这一对（未读按对计）；不传 = 兼容旧口径的拍平
       if (myRoleId && thread.my_member_id !== myRoleId) { return; }
-      (thread.segments || []).forEach(function (segment) {
-        if (segment.voided) { return; }
-        (segment.messages || []).forEach(function (m) { out.push(m); });
-      });
+      var last = thread.last_message;
+      if (!last || !last.message_id) { return; }
+      var dup = out.some(function (m) { return m && m.message_id === last.message_id; });
+      if (!dup) { out.push(last); }
     });
     return out;
   }
@@ -4654,7 +4677,7 @@
     return (state.myRoles || []).some(function (role) { return role.member_id === id; });
   }
 
-  function syncUnread(kind, key, messages) {
+  function syncUnread(kind, key, messages, markOnly) {
     if (!key) { return; }
     var seen = seenMessages[kind][key];
     if (!seen) {
@@ -4667,7 +4690,8 @@
       var k = messageKey(m);
       if (!k || seen[k]) { return; }
       seen[k] = true;
-      if (!isOwnMessage(kind, m)) { fresh += 1; }
+      // 2026-12-24：分页加载的更早历史只记 seen，不算新未读（避免一拉旧页就弹气泡）
+      if (!markOnly && !isOwnMessage(kind, m)) { fresh += 1; }
     });
     if (fresh) {
       // 当前会话 + 窗口贴底：用户正看着，直接算已读，不弹泡
@@ -4688,16 +4712,18 @@
     }
   }
 
-  function syncUnreadRoom(roomId) { syncUnread("room", roomId, roomMessages(roomId)); }
+  function syncUnreadRoom(roomId, markOnly) {
+    syncUnread("room", roomId, roomMessages(roomId), markOnly);
+  }
   // 2026-12-12：按「对方 × 我的角色」逐对同步（传 myRoleId 只同步那一对）
-  function syncUnreadPeer(peerId, myRoleId) {
+  function syncUnreadPeer(peerId, myRoleId, markOnly) {
     var id = String(peerId || "");
     if (!id) { return; }
     (state.privateThreads || []).forEach(function (thread) {
       if (String(thread.peer_member_id || "") !== id) { return; }
       if (myRoleId && thread.my_member_id !== myRoleId) { return; }
       syncUnread("peer", peerPairKey(thread.peer_member_id, thread.my_member_id),
-        peerMessages(thread.peer_member_id, thread.my_member_id));
+        peerMessages(thread.peer_member_id, thread.my_member_id), markOnly);
     });
   }
 
@@ -5359,11 +5385,17 @@
     return null;
   }
   // 某一对私聊的时间线段（按对定位 ⇒ 不受当前选择影响）
+  // 2026-12-24：新后端线程列表不带 segments ⇒ 由 loadPrivateTimeline 按需拉取并
+  // 写入 state.privateTimeline；这里保留旧内联 segments 的兼容回退（探针/旧后端）。
   function privateSegmentsOf(peerId, myRoleId) {
     var key = privatePairKey(peerId, myRoleId);
     if (!state.privateTimeline[key]) {
       var thread = findPrivateThread(peerId, myRoleId);
-      state.privateTimeline[key] = thread ? (thread.segments || []).map(cloneSegment) : [];
+      if (thread && Array.isArray(thread.segments) && thread.segments.length) {
+        state.privateTimeline[key] = thread.segments.map(cloneSegment);
+      } else {
+        return [];
+      }
     }
     return state.privateTimeline[key];
   }
@@ -8788,6 +8820,14 @@
       renderPrivate();
       renderPrivateTurnState();
       updateSubmitButtons();
+      // 2026-12-24：切角色 = 换一对私聊 ⇒ 拉这一对的时间线（分页最近一页）
+      var loadPeer = state.currentPeerId;
+      var loadRole = state.privateSpeaker;
+      loadPrivateTimeline(loadPeer, loadRole, false, true).then(function () {
+        if (state.currentPeerId === loadPeer && state.privateSpeaker === loadRole) {
+          renderPrivate();
+        }
+      });
     };
 
     // 2026-12-21：所有「我的角色」头像单击都开详情弹窗（Bot / 傀儡Bot / 纯我的角色一致）。
@@ -8996,7 +9036,7 @@
           // ⚠️ 删角色后必须清私聊缓存 + 重拉 bootstrap（2026-11-30 实测）：
           //    否则中间聊天窗口还在画旧角色的 timeline、左侧宿主「所有对话」
           //    还是删之前的快照 —— 用户得手动 F5 才对。
-          state.privateTimeline = {};
+          clearPrivateTimelineCache();
           state.privateThreads = [];
           enqueueQuery("bootstrap").then(function (fresh) {
             state.peers = fresh.peers || state.peers;
@@ -9004,7 +9044,7 @@
             state.managedBots = fresh.managed_bots || state.managedBots;
             state.rooms = fresh.rooms || state.rooms;
             state.privateThreads = fresh.private_threads || [];
-            state.privateTimeline = {};
+            clearPrivateTimelineCache();
             state.currentPeerId = (fresh.managed_bots || []).length
               ? fresh.managed_bots[0].peer_member_id
               : null;
@@ -9012,6 +9052,8 @@
             renderMyRoles();
             renderPrivate();
             renderTimeline();
+            // 2026-12-24：bootstrap 的 private_threads 恒为空表 ⇒ 重新按需拉线程 + 当前对时间线
+            loadPrivateThreads();
           }).catch(function () { /* 刷新失败不覆盖当前视图 */ });
           renderMyRoles();
           renderMembers();
@@ -9109,44 +9151,132 @@
     return JSON.stringify(a) === JSON.stringify(b);
   }
 
+  // ── 2026-12-24：时间线游标分页（经典 REST 三层分离）──────────────────
+  // 后端 shell_timeline 默认只回最近 TIMELINE_PAGE_SIZE 幕 + has_more；
+  // 向上滚动用 before_seq=已加载最小 seq 逐页补更早的幕；轮询只合并最新页，
+  // **不丢弃已加载的更早页**。私聊历史复用同一查询（room_id = thread_id）。
+  var TIMELINE_PAGE_SIZE = 20;
+
+  function clearPrivateTimelineCache() {
+    state.privateTimeline = {};
+    state.privateTimelinePaging = {};
+  }
+
+  function timelinePagingFor(map, key) {
+    if (!map[key]) {
+      map[key] = { hasMore: false, loadingMore: false, initialized: false };
+    }
+    return map[key];
+  }
+
+  function timelineQueryArgs(roomId, beforeSeq) {
+    var args = { room_id: roomId, limit: TIMELINE_PAGE_SIZE };
+    if (beforeSeq) { args.before_seq = Number(beforeSeq) || 0; }
+    return args;
+  }
+
+  function mergeTimelineSegments(existing, incoming) {
+    var byKey = {};
+    var order = 0;
+    function keyOf(seg, fallback) {
+      if (seg && seg.seq !== undefined && seg.seq !== null && seg.seq !== "") {
+        return "s:" + String(seg.seq);
+      }
+      if (seg && seg.segment_id) { return "id:" + String(seg.segment_id); }
+      return "i:" + String(fallback);
+    }
+    (existing || []).forEach(function (seg, i) {
+      if (!seg) { return; }
+      byKey[keyOf(seg, "e" + i)] = seg;
+    });
+    (incoming || []).forEach(function (seg, i) {
+      if (!seg) { return; }
+      byKey[keyOf(seg, "n" + i)] = cloneSegment(seg);
+    });
+    var out = Object.keys(byKey).map(function (k) {
+      var item = { seg: byKey[k], ord: order };
+      order += 1;
+      return item;
+    }).sort(function (a, b) {
+      var sa = Number(a.seg && a.seg.seq);
+      var sb = Number(b.seg && b.seg.seq);
+      if (isFinite(sa) && isFinite(sb) && sa !== sb) { return sa - sb; }
+      return a.ord - b.ord;
+    }).map(function (item) { return item.seg; });
+    return out;
+  }
+
+  function earliestTimelineSeq(segments) {
+    var min = 0;
+    (segments || []).forEach(function (seg) {
+      var n = Number(seg && seg.seq);
+      if (!isFinite(n) || n <= 0) { return; }
+      if (!min || n < min) { min = n; }
+    });
+    return min;
+  }
+
+  function privateThreadIdOf(peerId, myRoleId) {
+    var thread = findPrivateThread(peerId, myRoleId);
+    if (thread && thread.thread_id) { return String(thread.thread_id); }
+    return "private_" + String(peerId || "") + "_" + String(myRoleId || "");
+  }
+
   // noRender：切对象时用 —— 线程拉完由 switchPeer 统一渲染一次，避免二次重绘
   async function loadPrivateThreads(force, noRender) {
-    // 拉私聊线程列表；失败时不影响群聊
+    // 拉私聊线程列表（纯元数据）+ 当前对的时间线；失败时不影响群聊
     try {
       var data = await enqueueQuery("private_threads");
       var fresh = (data && data.private_threads) || [];
+      state.privateThreadsLoaded = true;
+      var metaOnly = state.privateThreadsMetaOnly;
+      if (fresh.length) {
+        metaOnly = fresh.every(function (t) {
+          return !Object.prototype.hasOwnProperty.call(t || {}, "segments");
+        });
+        state.privateThreadsMetaOnly = metaOnly;
+      }
       // ⚠️ 数据没变就别重绘（2026-12-01）：重绘会重建正在播的 <audio>，
       //    把私聊语音进度打断、归零。
       //    ★ 2026-12-05：force=true 时**必须重绘** —— 「编辑·剧情时间线对齐」
       //    刚扫掉一批幕，旧缓存必须作废，不能被 timelinesEqual 早退挡住。
       //    ★ 2026-12-16：iframe 重建后恢复出来的在途对，线程懒加载到达时
       //    若被 timelinesEqual 早退挡住，等待条/禁用态就没人重算 ⇒ 早退。
-      if (!force && timelinesEqual(state.privateThreads, fresh)
-          && !restoredInflightStillRunning()) { return; }
-      // ⚠️ 先清 segmentsOf 的缓存再写线程列表（2026-11-27）：
-      //    页面切走再回来 iframe 重建时，renderPrivate() 可能在线程列表到达前
-      //    就用空 threads 建过缓存 ⇒ 不清的话「还没有聊天记录」会一直显示，
-      //    直到用户手动刷新/再发一条消息（实测 bug）。
-      state.privateTimeline = {};
-      state.privateThreads = fresh;
-      // 2026-12-12：按「对方 × 我的角色」逐对同步未读（旧口径按 peer 去重，会把
-      //   别的线程里的新回复算到当前正看着的那一对头上）
-      fresh.forEach(function (thread) {
-        if (!thread.peer_member_id) { return; }
-        syncUnreadPeer(thread.peer_member_id, thread.my_member_id);
-      });
-      // 首屏 bootstrap 时 private_threads 是懒加载空表，那次 firstManagedPeer 拿不到数据
-      // 会回退到名单第一个。线程到达后补一次「当前角色最近聊过、且仍在麦麦Bot名单里的 Bot」。
-      // ★ 2026-12-12：这里原本用 latestPeerFor，线程一到就把已变傀儡的伊伊抢回来
-      //   （首屏明明选了雏田、一秒后又跳回自己跟自己的窗口）——改用 firstManagedPeer 排除。
-      // 只在尚未自动选成功过时补，且用户手动切过 peer 就不再抢（state.peerPickedByUser）。
-      // ★ 2026-12-16：有从账本恢复出来的在途对时也不要抢 —— 它才是用户
-      //   离开页面前真正看着、而且还在等的那一对。
-      if (!state.peerPickedByUser && !restoredInflightStillRunning()) {
-        var firstRecent = firstManagedPeer(state.privateSpeaker);
-        if (firstRecent) { state.currentPeerId = firstRecent; }
+      var changed = force || !timelinesEqual(state.privateThreads, fresh)
+        || restoredInflightStillRunning();
+      if (changed) {
+        // 旧后端/探针仍把 segments 内联在线程里 ⇒ 清缓存让它从 thread.segments 重建；
+        // 新后端是纯元数据，**不清 timeline 缓存**（避免丢已挂载的历史页/闪空）。
+        if (!metaOnly) { clearPrivateTimelineCache(); }
+        state.privateThreads = fresh;
+        // 2026-12-12：按「对方 × 我的角色」逐对同步未读（旧口径按 peer 去重，会把
+        //   别的线程里的新回复算到当前正看着的那一对头上）
+        fresh.forEach(function (thread) {
+          if (!thread.peer_member_id) { return; }
+          syncUnreadPeer(thread.peer_member_id, thread.my_member_id);
+        });
+        // 首屏 bootstrap 时 private_threads 是懒加载空表，那次 firstManagedPeer 拿不到数据
+        // 会回退到名单第一个。线程到达后补一次「当前角色最近聊过、且仍在麦麦Bot名单里的 Bot」。
+        // ★ 2026-12-12：这里原本用 latestPeerFor，线程一到就把已变傀儡的伊伊抢回来
+        //   （首屏明明选了雏田、一秒后又跳回自己跟自己的窗口）——改用 firstManagedPeer 排除。
+        // 只在尚未自动选成功过时补，且用户手动切过 peer 就不再抢（state.peerPickedByUser）。
+        // ★ 2026-12-16：有从账本恢复出来的在途对时也不要抢 —— 它才是用户
+        //   离开页面前真正看着、而且还在等的那一对。
+        if (!state.peerPickedByUser && !restoredInflightStillRunning()) {
+          var firstRecent = firstManagedPeer(state.privateSpeaker);
+          if (firstRecent) { state.currentPeerId = firstRecent; }
+        }
       }
-      if (!noRender) {
+      var timelineChanged = false;
+      if (metaOnly && state.currentPeerId && state.privateSpeaker) {
+        // 即使线程元数据没变也要刷新当前对的时间线：回复常追加进已存在的幕里
+        //（segment 的 created_at/seg_count 不变，只有 message 变了）。
+        var tl = await loadPrivateTimeline(
+          state.currentPeerId, state.privateSpeaker, force, true
+        );
+        timelineChanged = !!(tl && tl.changed);
+      }
+      if (!noRender && (changed || force || timelineChanged)) {
         renderPrivatePeers(); renderPrivate();
         // 恢复轮等待期间，线程列表每次到达都要把顶部等待条和发送按钮状态
         // 重新算一次；否则 firstManagedPeer/重绘会把它冲掉，用户就看到「等待中」消失。
@@ -9158,27 +9288,145 @@
       }
     } catch (error) {
       /* 拉不到就先用已有的 */
+      // 2026-12-24：失败也要收口「加载中…」，避免空态一直转圈
+      state.privateThreadsLoaded = true;
+    }
+  }
+
+  // 拉一对私聊的时间线（新后端：room_id = thread_id）；返回 {segments, changed}
+  // noRender：调用方稍后统一渲染；beforeSeq：向上加载更早一页
+  async function loadPrivateTimeline(peerId, myRoleId, force, noRender, beforeSeq) {
+    if (!peerId || !myRoleId) { return { segments: [], changed: false }; }
+    var key = privatePairKey(peerId, myRoleId);
+    var roomId = privateThreadIdOf(peerId, myRoleId);
+    var paging = timelinePagingFor(state.privateTimelinePaging, key);
+    var older = !!beforeSeq;
+    if (older && paging.loadingMore) { return { segments: state.privateTimeline[key] || [], changed: false }; }
+    if (older) { paging.loadingMore = true; }
+    try {
+      var data = await enqueueQuery("timeline", timelineQueryArgs(roomId, beforeSeq));
+      var incoming = (data && data.segments) || [];
+      var old = state.privateTimeline[key] || [];
+      var wasInitialized = paging.initialized;
+      var firstPage = force || !wasInitialized;
+      var merged;
+      if (older) { merged = mergeTimelineSegments(old, incoming); }
+      else if (firstPage) { merged = incoming.map(cloneSegment); }
+      else { merged = mergeTimelineSegments(old, incoming); }
+      if (firstPage || older) { paging.hasMore = !!(data && data.has_more); }
+      paging.initialized = true;
+      var changed = force || older || !timelinesEqual(old, merged);
+      state.privateTimeline[key] = merged;
+      syncUnreadPeer(peerId, myRoleId, older || !wasInitialized);
+      var isCurrent = privatePairKey(state.currentPeerId, state.privateSpeaker) === key;
+      if (isCurrent && !noRender && changed) { renderPrivate(); }
+      return { segments: merged, changed: changed };
+    } catch (error) {
+      return { segments: state.privateTimeline[key] || [], changed: false };
+    } finally {
+      if (older) { paging.loadingMore = false; }
     }
   }
 
   // noRender：切房间时用 —— 数据先加载完，由 switchRoom 统一渲染一次，避免二次重绘
-  async function loadRoomTimeline(roomId, force, noRender) {
+  // beforeSeq：向上滚动加载更早一页
+  async function loadRoomTimeline(roomId, force, noRender, beforeSeq) {
     // 拉某个房间的时间线；失败时保留旧内容，不打断界面
+    var paging = timelinePagingFor(state.timelinePaging, "room:" + roomId);
+    var older = !!beforeSeq;
+    if (older && paging.loadingMore) { return null; }
+    if (older) { paging.loadingMore = true; }
     try {
-      var data = await enqueueQuery("timeline", { room_id: roomId });
-      var segments = (data && data.segments) || [];
-      // ⚠️ 数据没变就别重绘（2026-12-01）：重绘会重建正在播的 <audio>，
-      //    把语音进度打断、归零（1s/8s 轮询都会触发）。
-      //    ★ 2026-12-05：force=true 时**必须重绘**（对齐刚扫掉一批幕）。
-      if (!force && timelinesEqual(state.timeline[roomId], segments)) { return; }
-      state.timeline[roomId] = segments;
-      state.roomHasChat[roomId] = segments.length > 0;
-      syncUnreadRoom(roomId);
-      if (state.currentRoomId === roomId && !noRender) { renderTimeline(); }
-      return segments;
+      var data = await enqueueQuery("timeline", timelineQueryArgs(roomId, beforeSeq));
+      var incoming = (data && data.segments) || [];
+      var old = state.timeline[roomId] || [];
+      var firstPage = force || !paging.initialized;
+      var merged;
+      if (older) { merged = mergeTimelineSegments(old, incoming); }
+      else if (firstPage) { merged = incoming.map(cloneSegment); }
+      else { merged = mergeTimelineSegments(old, incoming); }
+      if (firstPage || older) { paging.hasMore = !!(data && data.has_more); }
+      paging.initialized = true;
+      var changed = force || older || !timelinesEqual(old, merged);
+      state.timeline[roomId] = merged;
+      state.roomHasChat[roomId] = merged.length > 0;
+      syncUnreadRoom(roomId, older);
+      if (state.currentRoomId === roomId && !noRender && changed) { renderTimeline(); }
+      return merged;
     } catch (error) {
       /* 拉不到就先用已有的，别把界面搞崩 */
       return null;
+    } finally {
+      if (older) { paging.loadingMore = false; }
+    }
+  }
+
+  // 2026-12-24：向上滚到顶（≤80px）时用 before_seq 拉更早一页，并钉住视口锚点，
+  // 让新增的更早内容垫在视口上方而不跳。群聊 / 私聊共用同一套逻辑。
+  var timelineOlderLoading = false;
+  async function maybeLoadOlderTimeline(box) {
+    if (!box || !box.clientHeight || timelineOlderLoading) { return; }
+    if (box.scrollTop > 80) { return; }
+    var isPrivate = box.id === "private-timeline";
+    var pairKey = "";
+    var roomId = "";
+    var paging = null;
+    var segments = [];
+    var beforeSeq = 0;
+    if (isPrivate) {
+      if (!state.currentPeerId || !state.privateSpeaker) { return; }
+      pairKey = privatePairKey(state.currentPeerId, state.privateSpeaker);
+      paging = state.privateTimelinePaging[pairKey];
+      if (!paging || !paging.initialized || !paging.hasMore || paging.loadingMore) { return; }
+      segments = state.privateTimeline[pairKey] || [];
+      beforeSeq = earliestTimelineSeq(segments);
+      if (!beforeSeq) { return; }
+    } else {
+      roomId = state.currentRoomId;
+      if (!roomId) { return; }
+      paging = state.timelinePaging["room:" + roomId];
+      if (!paging || !paging.initialized || !paging.hasMore || paging.loadingMore) { return; }
+      segments = state.timeline[roomId] || [];
+      beforeSeq = earliestTimelineSeq(segments);
+      if (!beforeSeq) { return; }
+    }
+    timelineOlderLoading = true;
+    try {
+      if (isPrivate) {
+        await loadPrivateTimeline(state.currentPeerId, state.privateSpeaker, false, true, beforeSeq);
+      } else {
+        await loadRoomTimeline(roomId, false, true, beforeSeq);
+      }
+      // 加载期间换了会话/对象 ⇒ 不重绘、不动滚动
+      if (isPrivate) {
+        if (privatePairKey(state.currentPeerId, state.privateSpeaker) !== pairKey) { return; }
+      } else if (state.currentRoomId !== roomId) {
+        return;
+      }
+      var prevCount = segments.length;
+      var nowSegments = isPrivate
+        ? (state.privateTimeline[pairKey] || [])
+        : (state.timeline[roomId] || []);
+      if (nowSegments.length <= prevCount) { return; }   // 没拿到更早的幕（失败/空页）
+      var prevHeight = box.scrollHeight;
+      var prevTop = box.scrollTop;
+      var st = boxScrollState(box);
+      st.stick = false;
+      st.valid = true;
+      st.top = prevTop;
+      if (isPrivate) { renderPrivate(); } else { renderTimeline(); }
+      var delta = box.scrollHeight - prevHeight;
+      var targetTop = prevTop + Math.max(0, delta);
+      if (box.clientHeight) { box.scrollTop = targetTop; }
+      st.top = targetTop;
+      st.valid = true;
+      st.stick = !userScrollingBack(box);
+      syncBottomFloat(box);
+      refreshUnreadBadges();
+    } catch (error) {
+      /* 加载更早的幕失败：保留现状，下次滚到顶再试 */
+    } finally {
+      timelineOlderLoading = false;
     }
   }
 
@@ -11151,29 +11399,39 @@
   //    timeline / private_threads，和图片分片抢宿主桥的并发槽 ⇒ 分片被拒。
   //    旧逻辑被拒后直接把气泡改成 message.content（[图片：…]）且**不再重试**，
   //    要等下一次时间线变化才重绘。这里退避重试 3 次；仍失败给一个可点提示。
+  // 2026-12-24：缩略图也按引用传（emoji_thumb_ref=thumb:<message_id>），先经
+  // media_chunk 取缩略图显示，滚到可见再按 emoji_ref 取原图；响应里不再有内联图片。
   function loadChunkedImage(pic, bubble, message, ref, chunks, isEmojiPic) {
     var cache = window.__maiknockMediaCache || (window.__maiknockMediaCache = {});
-    if (cache[ref]) {
+    if (ref && cache[ref]) {
       pic.__fullUri = cache[ref];
       pic.src = cache[ref];
       return;
     }
-    // 2026-12-20：开屏即出图 —— 账本随消息带一张小图（285×525 WebP），气泡直接用它，
-    // 原图等点开放大时才按片取（QQ / 微信同款：先看小图，点开再变清晰）。
-    // 没有小图（超预算 / 老数据）才走下面的旧按片路径。
-    var thumb = String((message && message.emoji_thumb) || "");
-    if (thumb.indexOf("data:image/") === 0) {
-      pic.src = thumb;
-      pic.__fullUri = thumb;          // 查看器先用小图秒开，随后异步补原图
+    function showThumbOnly(uri) {
+      pic.src = uri;
+      pic.__fullUri = uri;            // 查看器先用小图秒开，随后异步补原图
       pic.__thumbOnly = true;
       pic.__fullRef = ref;
       pic.__fullChunks = chunks;
       // 2026-12-20：滚到可见才自动补原图，不一口气全拉。
       // 此刻 img 还没插进时间线，closest() 找不到容器 ⇒ 等下一帧再注册观察器。
       setTimeout(function () { observeThumb(pic); }, 0);
-      return;                          // 首屏不发任何 media_chunk 请求
+    }
+    // 兼容旧后端/旧缓存：内联小图仍在 emoji_thumb（新后端不再下发）
+    var inlineThumb = String((message && message.emoji_thumb) || "");
+    if (inlineThumb.indexOf("data:image/") === 0) {
+      showThumbOnly(inlineThumb);
+      return;
+    }
+    var thumbRef = String((message && message.emoji_thumb_ref) || "");
+    var thumbChunks = (message && message.emoji_thumb_chunks) | 0;
+    if (thumbRef && cache[thumbRef]) {
+      showThumbOnly(cache[thumbRef]);
+      return;
     }
     var attempt = 0;
+    var thumbFailed = false;
     var hint = null;
     var hintTimer = null;
     pic.style.visibility = "hidden";   // 没小图也别闪破图图标 + alt 文字
@@ -11191,7 +11449,18 @@
       }, 600);
     }
 
+    function clearHint() {
+      if (hintTimer) { clearTimeout(hintTimer); hintTimer = null; }
+      if (hint) { hint.remove(); hint = null; }
+    }
+
     function showRetry() {
+      if (hintTimer) { clearTimeout(hintTimer); hintTimer = null; }
+      if (!hint && pic.isConnected) {
+        hint = document.createElement("span");
+        hint.className = "media-hint";
+        bubble.appendChild(hint);
+      }
       if (!hint) { return; }
       hint.classList.add("is-retry");
       hint.textContent = "图片加载失败，点此重试";
@@ -11200,11 +11469,12 @@
         hint.classList.remove("is-retry");
         hint.textContent = "图片加载中…";
         attempt = 0;
-        tryLoad();
+        thumbFailed = false;
+        startLoad();
       };
     }
 
-    function tryLoad() {
+    function tryLoadFull() {
       attempt += 1;
       ensureHint();
       resolveMedia(ref, chunks).then(function (uri) {
@@ -11213,16 +11483,41 @@
         pic.src = uri;
         pic.style.visibility = "";
         pic.alt = isEmojiPic ? "表情包" : "图片";
-        if (hintTimer) { clearTimeout(hintTimer); hintTimer = null; }
-        if (hint) { hint.remove(); hint = null; }
+        clearHint();
       }, function () {
         if (!pic.isConnected) { return; }
-        if (attempt < 3) { setTimeout(tryLoad, attempt * 600); }
+        if (attempt < 3) { setTimeout(tryLoadFull, attempt * 600); }
         else { showRetry(); }
       });
     }
 
-    tryLoad();
+    function tryLoadThumb() {
+      attempt += 1;
+      ensureHint();
+      resolveMedia(thumbRef, thumbChunks).then(function (uri) {
+        if (!pic.isConnected) { return; }
+        showThumbOnly(uri);
+        pic.style.visibility = "";
+        pic.alt = isEmojiPic ? "表情包" : "图片";
+        clearHint();
+      }, function () {
+        if (!pic.isConnected) { return; }
+        if (attempt < 3) { setTimeout(tryLoadThumb, attempt * 600); }
+        else {
+          // 缩略图取不到 ⇒ 退回原图分片路径（图仍能显示）
+          thumbFailed = true;
+          attempt = 0;
+          tryLoadFull();
+        }
+      });
+    }
+
+    function startLoad() {
+      if (thumbRef && !thumbFailed) { tryLoadThumb(); }
+      else { tryLoadFull(); }
+    }
+
+    startLoad();
   }
 
   // 2026-12-20：可见即加载 —— 只对滚到的图片发分片请求，避免聊天记录变多时被
@@ -12779,6 +13074,8 @@
         st.stick = !userScrollingBack(box);
         st.valid = true;
         syncBottomFloat(box);   // 2026-12-05：回看历史时显示「回到底部」箭头
+        // 2026-12-24：滚到顶按游标拉更早一页
+        if (box.scrollTop <= 80) { maybeLoadOlderTimeline(box); }
       });
       // 图片后加载把高度撑大：贴底时重新贴底，别把视图顶在半路
       box.addEventListener("load", function (event) {
@@ -12874,12 +13171,24 @@
     if (!segments.length) {
       var empty2 = document.createElement("div");
       empty2.className = "empty";
-      // ⚠️ **空态**（2026-11-26 用户拍板）：没有可用私聊对象 ⇒ 给出明确指引
-      empty2.textContent = !(state.managedBots || []).length
-        ? "无可用聊天，麦麦Bot区域无可用对象。"
-        : (peer
-          ? "和「" + peer.display_name + "」还没有聊天记录。"
-          : "还没有私聊线程。");
+      // 2026-12-24：线程元数据/当前对时间线还在按需加载时，别误报「还没有聊天记录」
+      //（历史数据一直在账本里，只是懒加载 + 分页拉取尚未返回）。
+      var pairKeyForLoading = privatePairKey(state.currentPeerId, state.privateSpeaker);
+      var pagingForLoading = state.privateTimelinePaging[pairKeyForLoading] || null;
+      var threadForLoading = findPrivateThread(state.currentPeerId, state.privateSpeaker);
+      var timelineLoading = (state.currentPeerId && state.privateSpeaker)
+        && (!state.privateThreadsLoaded
+          || (threadForLoading && !(pagingForLoading && pagingForLoading.initialized)));
+      if (timelineLoading) {
+        empty2.textContent = "加载中…";
+      } else {
+        // ⚠️ **空态**（2026-11-26 用户拍板）：没有可用私聊对象 ⇒ 给出明确指引
+        empty2.textContent = !(state.managedBots || []).length
+          ? "无可用聊天，麦麦Bot区域无可用对象。"
+          : (peer
+            ? "和「" + peer.display_name + "」还没有聊天记录。"
+            : "还没有私聊线程。");
+      }
       box.appendChild(empty2);
       renderTruncateBubble("private");  // 同群聊：重绘后恢复确认气泡
       restorePlayingVoices(box);
@@ -12909,40 +13218,41 @@
     syncFreezeUi();   // 2026-12-06：重绘后重施冻结（新画的「回到此处」要重新禁掉）
   }
 
-  // 「最近和当前操作角色聊过」的时间：取该线程最后一条消息的 time（HH:MM:SS），
-  // 没聊过返回空串 —— 排序时空串沉底，再按首字母兜底。
+  // 「最近和当前操作角色聊过」的时间：新后端线程元数据带 last_at（完整时刻），
+  // 旧后端/探针兜底仍从内联 segments 的最后一条消息 time 取；没聊过返回空串。
+  function threadLastStamp(thread) {
+    if (!thread) { return ""; }
+    if (thread.last_at) { return String(thread.last_at); }
+    var msgs = [];
+    (thread.segments || []).forEach(function (seg) {
+      (seg.messages || []).forEach(function (msg) { msgs.push(msg); });
+    });
+    if (!msgs.length) { return ""; }
+    return String(msgs[msgs.length - 1].time || "");
+  }
+
   function lastChatTime(peerMemberId) {
     var myId = state.privateSpeaker;
     if (!myId) { return ""; }
     var latest = "";
     (state.privateThreads || []).forEach(function (thread) {
       if (thread.peer_member_id !== peerMemberId || thread.my_member_id !== myId) { return; }
-      var msgs = [];
-      (thread.segments || []).forEach(function (seg) {
-        (seg.messages || []).forEach(function (msg) { msgs.push(msg); });
-      });
-      if (!msgs.length) { return; }
-      var t = msgs[msgs.length - 1].time || "";
+      var t = threadLastStamp(thread);
       if (t > latest) { latest = t; }
     });
     return latest;
   }
 
-  // 「当前操作的角色最近聊过哪个 Bot」：取该角色名下所有私聊线程里最后一条消息
-  // 时刻最晚的那个 peer；没聊过返回空串（调用方保持当前选择不变）。
-  // 与 lastChatTime 同口径（HH:MM:SS 字典序），但显式按传入角色算，不依赖 state.privateSpeaker。
+  // 「当前操作的角色最近聊过哪个 Bot」：取该角色名下所有私聊线程里最后活动时刻
+  // 最晚的那个 peer；没聊过返回空串（调用方保持当前选择不变）。
   function latestPeerFor(myRoleId) {
     if (!myRoleId) { return ""; }
     var bestPeer = "";
     var bestTime = "";
     (state.privateThreads || []).forEach(function (thread) {
       if (thread.my_member_id !== myRoleId || !thread.peer_member_id) { return; }
-      var msgs = [];
-      (thread.segments || []).forEach(function (seg) {
-        (seg.messages || []).forEach(function (msg) { msgs.push(msg); });
-      });
-      if (!msgs.length) { return; }
-      var t = msgs[msgs.length - 1].time || "";
+      var t = threadLastStamp(thread);
+      if (!t) { return; }
       if (!bestPeer || t > bestTime) {
         bestPeer = thread.peer_member_id;
         bestTime = t;
@@ -12969,7 +13279,7 @@
       if (data.peers) { state.peers = data.peers; }
       if (data.private_threads && data.private_threads.length) {
         state.privateThreads = data.private_threads;
-        state.privateTimeline = {}; // 线程快照变了，旧的重绘缓存作废
+        clearPrivateTimelineCache(); // 线程快照变了，旧的重绘缓存作废
       }
       // 当前对方：还在名单里就保留，否则回退到第一个
       var ids = (state.managedBots || []).map(function (b) { return b.peer_member_id; });
@@ -12985,7 +13295,7 @@
       renderMembers();          // 群员下拉的候选（state.peers）也变了 ⇒ 重建添加组件
       renderPrivateTurnState();
       // ⚠️ 真模式下私聊线程要单独拉（bootstrap 的 private_threads 是懒加载空表）
-      state.privateTimeline = {};
+      clearPrivateTimelineCache();
       await loadPrivateThreads();
       clearPrivateError();
     } catch (error) {
@@ -13044,8 +13354,13 @@
         if (state.currentPeerId) { savePrivateDraft(); }
         state.currentPeerId = autoId;
         loadPrivateDraft();
-        state.privateTimeline = {};
         refreshPrivateTimeConsistency();
+        (function (newPeer) {
+          if (!newPeer || !state.privateSpeaker) { return; }
+          loadPrivateTimeline(newPeer, state.privateSpeaker, false, true).then(function () {
+            if (state.currentPeerId === newPeer) { renderPrivate(); }
+          });
+        })(autoId);
       }
     } else if (state.currentPeerId && isPeerUnavailable(state.currentPeerId)) {
       // 2026-12-05：当前选中的 Bot 若被禁用 ⇒ 自动转移给名单里下一个可用 Bot，
@@ -13055,8 +13370,13 @@
         savePrivateDraft();
         state.currentPeerId = next.member_id;
         loadPrivateDraft();
-        state.privateTimeline = {};
         refreshPrivateTimeConsistency();
+        (function (newPeer) {
+          if (!newPeer || !state.privateSpeaker) { return; }
+          loadPrivateTimeline(newPeer, state.privateSpeaker, false, true).then(function () {
+            if (state.currentPeerId === newPeer) { renderPrivate(); }
+          });
+        })(next.member_id);
       }
     }
     $("private-peer-count").textContent = bots.length + " 个";
@@ -14820,8 +15140,12 @@
     var _imgWaitSince = 0;
     var timeoutNote = "";
     while (token === ps.token && Date.now() < deadline) {
-      state.privateTimeline = {};          // 清缓存 ⇒ 下次 segmentsOf 重建
+      // 2026-12-24：不再清整个私聊时间线缓存（会丢分页历史）；改为拉当前对 +
+      // 若已切走则补拉发起时那一对的时间线（合并进缓存）。
       await loadPrivateThreads();
+      if (!privatePairIsCurrent(peerId, myRoleId)) {
+        await loadPrivateTimeline(peerId, myRoleId, false, true);
+      }
       // 2026-12-06：读**发起时那一对**的线程（不是「当前选择」的那一对）⇒
       //   用户切走期间也不会把别人的旧回复当成这一轮的回复（判据见 privateTurnReplyOf）。
       // 只验本次提交打开的幕；旧幕已经有文字/图片，不能被当成本次回复。
@@ -14889,8 +15213,11 @@
     var timeoutNote = "";
     // 先查一次再睡：回复在重载前就已经入账的情况下，不必白等 1 秒才解锁。
     while (token === ps.token && ps.turn === turnInfo) {
-      state.privateTimeline = {};   // 清缓存 ⇒ privateTurnReplyOf 读最新 thread.segments
+      // 2026-12-24：保留已加载分页历史，按需刷新当前对/发起对的时间线
       await loadPrivateThreads();
+      if (!privatePairIsCurrent(peerId, myRoleId)) {
+        await loadPrivateTimeline(peerId, myRoleId, false, true);
+      }
       if (token !== ps.token || ps.turn !== turnInfo) { return; }
       var reply = privateTurnReplyOf(peerId, myRoleId, turnInfo.segment_id);
       hasRealReply = reply.hasRealReply;
@@ -15515,7 +15842,7 @@
           // ★ 2026-12-16 修：这里和下面的后台刷新都在 suggestIsPrivate() 所在 IIFE 内，
           //   不能调另一个 IIFE 的 isPrivateView()（实测 ReferenceError，触发 F-33 连续失败提示）。
           if (suggestIsPrivate() && !anyPrivateTurnRunning()) {
-            state.privateTimeline = {};
+            // 2026-12-24：不清 privateTimeline（分页历史保留），按已加载数据重绘
             renderPrivate(true);
           }
         }
@@ -16370,7 +16697,7 @@
     // ⚠️ 不整体清空 state.timeline / state.privateThreads：拉取失败时会把手上的
     //    旧内容也一起丢掉（窗口直接变空白）。改成「当前房间 + 私聊线程强制重拉」，
     //    别的房间切过去时 loadRoomTimeline 自然会比对新旧数据并重绘。
-    state.privateTimeline = {};
+    clearPrivateTimelineCache();
     try {
       if (state.currentRoomId) { await loadRoomTimeline(state.currentRoomId, true); }
     } catch (error) { /* 拉不到就保留旧内容，别把界面搞崩 */ }
@@ -19022,7 +19349,16 @@
     }
     saveUnread();
     // ⚠️ **私聊线程懒加载**：bootstrap 一次带全部线程会超过宿主 API 上限（512 KiB）
-    if (isPrivate && !(state.privateThreads || []).length) { loadPrivateThreads(); }
+    if (isPrivate) {
+      if (!(state.privateThreads || []).length) {
+        loadPrivateThreads();
+      } else {
+        // 2026-12-24：切回私聊时补拉当前对的时间线（分页后只按需拉）
+        loadPrivateThreads(false, true).then(function () {
+          if (state.currentView === "private") { renderPrivate(); }
+        });
+      }
+    }
     // 换视图时把还开着的确认气泡收掉（两个视图各有一份，别串场）
     state.truncateTarget = null;
     // 2026-12-08：只认真正的视图拨片（带 data-view）。角色弹窗也用 .viewtab 做拨片，
@@ -20495,7 +20831,7 @@
           renderRooms();
         });
       });
-      state.privateTimeline = {};
+      clearPrivateTimelineCache();
       // 2026-12-04：先从账本读折叠态，再收敛 —— 顺序不能反，
       // 否则空态 prune 会把已存的有效状态当孤儿清掉。
       await loadVoidedFolded();

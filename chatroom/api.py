@@ -454,14 +454,16 @@ class ChatroomApiMixin:
         """
         return await self._svc().shell_private_threads()
 
-    @API("shell_timeline", description="读取某个房间的时间线（按房间懒加载）", version="1")
-    async def shell_timeline(self, room_id: str) -> Dict[str, Any]:
-        """一个房间的时间线。
+    @API("shell_timeline", description="读取某个房间/私聊线程的时间线（游标分页）", version="1")
+    async def shell_timeline(
+        self, room_id: str, limit: int = 20, before_seq: int = 0
+    ) -> Dict[str, Any]:
+        """一个房间/私聊线程的时间线（默认最近 20 幕，`before_seq` 向上翻页）。
 
-        ⚠️ **按房间懒加载**：一次把全部房间的完整正文塞进 bootstrap
+        ⚠️ **按房间懒加载 + 分页**：一次把全部正文塞进 bootstrap/响应
         会超过宿主的 API 上限（512 KiB，实测报「JSON 超过 512 KiB」）。
         """
-        return await self._svc().shell_timeline(room_id)
+        return await self._svc().shell_timeline(room_id, limit=limit, before_seq=before_seq)
 
     @API("shell_downloads_dir", description="读取系统下载目录（导出保存路径默认值）", version="1")
     async def shell_downloads_dir(self) -> Dict[str, Any]:

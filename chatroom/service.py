@@ -7946,7 +7946,9 @@ class ChatroomService:
             peer = pool.get(peer_mid) if peer_mid else None
             my = pool.get(str(row.get("my_member_id") or ""))
             thread_id = str(row.get("thread_id") or "")
-            segments = await self._alread(ledger.list_timeline, thread_id) or []
+            # 2026-12-24（经典三层分离）：列表只返回元数据，**不再带 segments**
+            #（全量 segments 曾让响应涨到 542 KiB ⇒ 超宿主 512 KiB 上限报 502）。
+            # 消息历史由前端切到该线程时走 shell_timeline(room_id=thread_id) 分页拉。
             threads.append(
                 {
                     "thread_id": thread_id,
@@ -7959,7 +7961,8 @@ class ChatroomService:
                     "my_member_id": str(row.get("my_member_id") or ""),
                     "my_name": (my or {}).get("display_name") or "",
                     "last_at": str(row.get("last_at") or ""),
-                    "segments": segments,
+                    "seg_count": int(row.get("seg_count") or 0),
+                    "last_message": row.get("last_message") or {},
                 }
             )
         return {"private_threads": threads}
@@ -8072,6 +8075,11 @@ class ChatroomService:
                 return {"ok": False, "error": "账本未开"}
             msg = await self._alread(ledger.get_message, arg) or {}
             uri = msg.get("emoji_data") or ""
+        elif kind == "thumb":
+            ledger = self._ledger()
+            if ledger is None:
+                return {"ok": False, "error": "账本未开"}
+            uri = await self._alread(ledger.get_message_thumb, arg) or ""
         elif kind == "voice":
             ledger = self._ledger()
             if ledger is None:
@@ -8561,21 +8569,35 @@ class ChatroomService:
             "messages": msg_count,
         }
 
-    async def shell_timeline(self, room_id: str) -> Dict[str, Any]:
-        """一个房间的时间线（页面切房间时拉）。
+    async def shell_timeline(
+        self, room_id: str, limit: int = 20, before_seq: int = 0
+    ) -> Dict[str, Any]:
+        """一个房间/私聊线程的时间线（2026-12-24 改游标分页）。
 
-        ⚠️ **按房间懒加载**：一次把全部房间的完整正文塞进 bootstrap 会超过
-        宿主的 API 上限（512 KiB，实测踩过）。
+        ⚠️ **按房间/线程懒加载 + 分页**：默认只返回最近 ``limit`` 幕（上限 30），
+        更早的幕由前端用 ``before_seq=已加载最小 seq`` 向上滚动逐页拉取；
+        避免全量塞进一条 JSON 顶爆宿主 512 KiB 上限。
+        私聊历史复用本查询：``room_id = thread_id``（``private_<peer>_<me>``）。
         """
         # 时间线一律读真实账本，不再拿出厂假数据补空。
         ledger = self._ledger()
-        segments: List[Dict[str, Any]] = []
         if ledger is not None:
-            segments = await self._alread(ledger.list_timeline, room_id) or []
-        return {"room_id": room_id, "segments": segments}
+            page = await self._alread(
+                ledger.list_timeline_page, room_id, limit=limit, before_seq=before_seq
+            ) or {}
+        else:
+            page = {}
+        segments = page.get("segments") or []
+        return {
+            "room_id": room_id,
+            "segments": segments,
+            "has_more": bool(page.get("has_more")),
+            "next_before_seq": page.get("next_before_seq"),
+            "total": int(page.get("total") or 0),
+        }
 
     async def _timeline_for_page(self, first_only: bool = False) -> Dict[str, Any]:
-        """页面要的时间线：统一从共享账本读，只返回真实存在的段。"""
+        """页面要的时间线：统一从共享账本读，只返回真实存在的段（首屏只取最近一页）。"""
         ledger = self._ledger()
         if ledger is None:
             return {}
@@ -8587,7 +8609,8 @@ class ChatroomService:
                 continue
             if first_only and index > 0:
                 continue          # ⚠️ 只带第一个房间（见 bootstrap 处的说明）
-            segments = await self._alread(ledger.list_timeline, room_id) or []
+            page = await self._alread(ledger.list_timeline_page, room_id) or {}
+            segments = page.get("segments") or []
             if segments:
                 timeline[room_id] = segments
         return timeline
