@@ -649,6 +649,8 @@ SCHEMA: Tuple[str, ...] = (
         body        TEXT NOT NULL DEFAULT '',
         hair        TEXT NOT NULL DEFAULT '',
         clothing    TEXT NOT NULL DEFAULT '',
+        -- 2026-12-24：造型窗口自带的提示词风格（sfw / nsfw），仅控制本角色造型随机尺度，与生图风格解耦
+        prompt_style TEXT NOT NULL DEFAULT 'sfw',
         source      TEXT NOT NULL DEFAULT '',        -- manual=用户手填 / chat=聊天自动更新 / legacy=迁移
         updated_at  TEXT NOT NULL DEFAULT ''
     )
@@ -659,6 +661,10 @@ SCHEMA: Tuple[str, ...] = (
 #: ⚠️ 表结构会随开发演进 ⇒ 必须有迁移，否则老账本会一直缺列。
 #:    格式：{表名: {列名: "列定义"}}
 MIGRATIONS: Dict[str, Dict[str, str]] = {
+    "character_appearance": {
+        # 2026-12-24：人物造型窗口自带的提示词风格（与生图提示词风格解耦）
+        "prompt_style": "TEXT NOT NULL DEFAULT 'sfw'",
+    },
     "member": {
         # 2026-12-12 傀儡Bot：旧账本没有这列，补上（0=普通成员，1=已剪切进我的角色窗口）
         "puppet": "INTEGER NOT NULL DEFAULT 0",
@@ -1408,9 +1414,10 @@ class ChatroomLedger:
     # ── 角色造型（2026-12-21）：按 member_id，Bot / 傀儡Bot / 纯我的角色统一 ──
 
     def get_character_appearance(self, member_id: str) -> Dict[str, str]:
-        """读某角色的造型；从没写过 ⇒ 五字段全空。返回值永远五键齐全。"""
+        """读某角色的造型；从没写过 ⇒ 五字段全空、风格缺省 sfw。返回值恒含五字段 + prompt_style。"""
         mid = str(member_id or "").strip()
         out: Dict[str, str] = {field: "" for field in APPEARANCE_FIELDS}
+        out["prompt_style"] = "sfw"
         if not mid:
             return out
         with self.read() as conn:
@@ -1420,6 +1427,8 @@ class ChatroomLedger:
         if row is not None:
             for field in APPEARANCE_FIELDS:
                 out[field] = str(row[field] or "").strip()
+            style = str(row["prompt_style"] or "").strip().lower() if "prompt_style" in row.keys() else ""
+            out["prompt_style"] = style if style in {"sfw", "nsfw"} else "sfw"
         return out
 
     def set_character_appearance(
@@ -1427,6 +1436,7 @@ class ChatroomLedger:
     ) -> Dict[str, str]:
         """部分写入角色造型：只动 ``fields`` 里出现过的键（区分「没传」与「传空串」）。
 
+        ``prompt_style`` 单独一列（仅接受 sfw / nsfw，缺省 sfw），与五字段一起部分写入。
         ``source`` 仅作来源标记（manual / chat / legacy），供前端与冲突仲裁参考。
         """
         mid = str(member_id or "").strip()
@@ -1437,6 +1447,10 @@ class ChatroomLedger:
             for field in APPEARANCE_FIELDS
             if field in (fields or {})
         }
+        if "prompt_style" in (fields or {}):
+            style = str((fields or {}).get("prompt_style") or "").strip().lower()
+            if style in {"sfw", "nsfw"}:
+                patch["prompt_style"] = style
         src = str(source or "manual").strip() or "manual"
         with self.write() as conn:
             conn.execute(

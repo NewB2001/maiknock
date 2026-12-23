@@ -176,6 +176,11 @@
               "type": "string",
               "required": false,
               "max_length": 16
+            },
+            "prompt_style": {
+              "type": "string",
+              "required": false,
+              "max_length": 16
             }
           }
         },

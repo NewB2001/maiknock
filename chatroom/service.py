@@ -58,7 +58,7 @@ from . import warmup as warmup_mod
 from .errorscan import describe_report
 from .hostinfo import (
     bot_working_dir, default_imagegen_data_dir, default_ledger_path,
-    find_workspace_root, read_bot_config, read_bots,
+    find_workspace_root, pick_bot_member, read_bot_config, read_bots,
 )
 from .identity import (
     DEFAULT_PLATFORM, account_of, session_id_for_group,
@@ -3815,6 +3815,10 @@ class ChatroomService:
         window = await self._alread(ledger.get_character_appearance, mid)
         if not isinstance(window, dict):
             return {"ok": False, "error": "读取人物造型窗口失败"}
+        # 2026-12-24：人物造型窗口自带的提示词风格（sfw/nsfw，缺省 sfw），
+        #   只控制本角色造型随机尺度，与生图提示词风格解耦。
+        if str(window.get("prompt_style") or "").strip().lower() not in {"sfw", "nsfw"}:
+            window["prompt_style"] = "sfw"
         # 2026-12-21：把「提示词最终语言」一并返回，供造型窗口按语言显示性别/年龄选项。
         prompt_language = "en"
         try:
@@ -3826,23 +3830,21 @@ class ChatroomService:
             pass
         return {"ok": True, "member_id": mid, "appearance": window, "prompt_language": prompt_language}
 
-    async def shell_bot_appearance_random(self, field: str = "", gender: str = "") -> Dict[str, Any]:
+    async def shell_bot_appearance_random(
+        self, field: str = "", gender: str = "", prompt_style: str = ""
+    ) -> Dict[str, Any]:
         """人物造型窗口「随机」按钮：从对应字段的随机区取一个现成短语（不落盘，前端填框后自行保存）。
 
         2026-12-22：gender（female/male/空）用于性别分流——男性走 male 子表，女性/空走女池。
+        2026-12-24：prompt_style（sfw/nsfw）由本角色造型窗口的「提示词风格」开关传入，
+        不再读取控制台/生图的提示词风格（造型不是生图专属）。
         """
         key = str(field or "").strip().lower()
         if key not in {"body", "hair", "clothing"}:
             return {"ok": False, "error": "只能随机身材 / 发型 / 服装"}
-        # 风格跟随控制台的「提示词风格」配置；与自动兜底随机同一套选区逻辑。
-        style = "sfw"
-        try:
-            models = self._imagegen().load_models()
-            cfg_style = str(models.get("prompt_style", "")).strip().lower()
-            if cfg_style in {"sfw", "nsfw"}:
-                style = cfg_style
-        except Exception:
-            pass
+        style = str(prompt_style or "").strip().lower()
+        if style not in {"sfw", "nsfw"}:
+            style = "sfw"
         try:
             from .imagegen.utils.prompt_optimizer import _random_pool, load_persona_keywords
 
@@ -3879,6 +3881,12 @@ class ChatroomService:
             name = str(key or "").strip()
             if name in APPEARANCE_FIELDS:
                 patch[name] = str(value or "").strip()
+            elif name == "prompt_style":
+                # 2026-12-24：造型窗口的提示词风格（仅 sfw / nsfw，随本角色存）
+                style = str(value or "").strip().lower()
+                if style not in {"sfw", "nsfw"}:
+                    return {"ok": False, "error": "提示词风格仅支持 sfw 或 nsfw"}
+                patch[name] = style
             else:
                 unknown.append(name)
         if unknown:
@@ -3998,18 +4006,13 @@ class ChatroomService:
         bot_id = str(getattr(plugin, "_chatroom_bot_id", "") or "")
         if not bot_id or not text:
             return
-        # 本 Bot 在成员表里可能有多个 member（本体 / 傀儡副本），造型按 member_id 存。
-        # Bot 自己说的话 ⇒ 更新本体成员（kind=bot、puppet=0）；找不到就跳过。
-        mid = ""
-        for member_id, member in (self._member_map() or {}).items():
-            if str(member.get("bot_id") or "") != bot_id:
-                continue
-            if str(member.get("kind") or "") == "bot" and not member.get("puppet"):
-                mid = str(member_id)
-                break
+        # 2026-12-23：傀儡 Bot 也是 Bot —— 转傀儡只是同一成员行翻 puppet=1。
+        # 旧条件「kind=bot 且 puppet=0」会让傀儡的回复永远进不了造型自动更新；
+        # 按 bot_id 认（含傀儡行），与其他造型链路同一套选择逻辑。
+        mid, name = pick_bot_member(self._member_map() or {}, bot_id)
         if not mid:
             return
-        self.note_chat_appearance(mid, text, str((self._member_map() or {}).get(mid, {}).get("display_name") or ""))
+        self.note_chat_appearance(mid, text, name)
 
     async def _async_chat_appearance(self, member_id: str, text: str, speaker_name: str) -> None:
         """后台：读当前造型 → LLM 判断 → 明确变化才写回 character_appearance。"""
@@ -10330,6 +10333,34 @@ class ChatroomService:
         return out
 
     async def shell_puppet_image_info(self, image_history_id: str) -> Dict[str, Any]:
+        """读取替我想配图的绘图历史元数据（分片数与 mime）。
+
+        ★ 2026-12-23 修复：聊天室 2026-12-20 已内置生图，历史账本就在本插件内；
+        旧实现仍在调外部 API「1021143806.mais_art_journal.trial_history_item」
+        （绘卷独立插件的名字，合并后早已不存在）⇒ 静默失败 ⇒ status 不带
+        image_ref ⇒ 图已生成（ComfyUI/控制台生图记录都看得到）却挂不进消息窗
+        附件区。改为本地账本优先，旧外部 API 仅作兼容回退。
+        """
+        job_id = str(image_history_id or "").strip()
+        if not job_id:
+            return {"ok": False, "error": "绘图历史图片编号为空"}
+        try:
+            local = self._imagegen()
+            meta = await asyncio.to_thread(local.trial_history_item, job_id)
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[聊天室] 本地读取生图历史元数据失败：%r", exc)
+            meta = None
+        item = meta.get("item") if isinstance(meta, dict) and meta.get("success") else None
+        if isinstance(item, dict):
+            size = int(item.get("image_size") or 0)
+            mime = str(item.get("image_mime") or "image/png")
+            if size > 0:
+                chunk_bytes = CHUNK_SIZE // 4 * 3
+                return {
+                    "ok": True,
+                    "chunks": max(1, math.ceil(size / chunk_bytes)),
+                    "mime": mime,
+                }
         ctx = getattr(self._plugin, "ctx", None)
         if ctx is None:
             return {"ok": False, "error": "绘图插件不可用"}
@@ -10337,7 +10368,7 @@ class ChatroomService:
             result = await ctx.call_capability(
                 "api.call", timeout_ms=10000,
                 api_name="1021143806.mais_art_journal.trial_history_item", version="1",
-                args={"job_id": str(image_history_id or "")},
+                args={"job_id": job_id},
             )
         except Exception as exc:
             _log.warning("[聊天室] 读取绘图历史图片元数据失败：%r", exc)
@@ -10355,17 +10386,34 @@ class ChatroomService:
         }
 
     async def shell_puppet_image_chunk(self, image_history_id: str, index: int = 0) -> Dict[str, Any]:
+        job_id = str(image_history_id or "").strip()
+        if not isinstance(index, int) or isinstance(index, bool) or index < 0:
+            return {"ok": False, "error": "图片分片编号无效"}
+        info = await self.shell_puppet_image_info(job_id)
+        if not info.get("ok"):
+            return info
+        # 本地历史账本优先（与 shell_puppet_image_info 同口径），旧外部 API 回退
+        try:
+            local = self._imagegen()
+            part = await asyncio.to_thread(local.trial_history_result, job_id, index)
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[聊天室] 本地分片读取生图历史失败：%r", exc)
+            part = None
+        if isinstance(part, dict) and part.get("success"):
+            data = str(part.get("data") or "")
+            if not data:
+                return {"ok": False, "error": "绘图历史图片分片为空"}
+            if index == 0:
+                data = f"data:{info['mime']};base64," + data
+            return {"ok": True, "data": data, "chunks": info["chunks"]}
         ctx = getattr(self._plugin, "ctx", None)
         if ctx is None:
             return {"ok": False, "error": "绘图插件不可用"}
-        info = await self.shell_puppet_image_info(image_history_id)
-        if not info.get("ok"):
-            return info
         try:
             result = await ctx.call_capability(
                 "api.call", timeout_ms=10000,
                 api_name="1021143806.mais_art_journal.trial_history_result", version="1",
-                args={"job_id": str(image_history_id or ""), "index": index},
+                args={"job_id": job_id, "index": index},
             )
         except Exception as exc:
             _log.warning("[聊天室] 分片读取绘图历史图片失败：%r", exc)
@@ -10450,6 +10498,21 @@ class ChatroomService:
                 "chat_type": "group",
                 "group_id": virtual_group_id(room_id),
             }
+
+        # ★ 2026-12-23（用户拍板）：傀儡 Bot 的生图失败/模型配置错误走**顶部通知栏**，
+        #   不能再只写日志静默（傀儡没有自己的回复气泡可挂提示 ⇒ 写共享账本 media_notice，
+        #   页面轮询后显示在对应聊天窗口顶部；文案分类见 medianotice）。
+        async def _push_puppet_image_notice(raw: str) -> None:
+            try:
+                push = getattr(plugin, "_chatroom_push_media_notice", None)
+                if callable(push):
+                    await push(
+                        str(raw or "").strip() or "生图失败（未返回原因）",
+                        session_id=str(stream_id or ""),
+                        scope="private" if scope_s == "private" else "room",
+                    )
+            except Exception as exc:  # noqa: BLE001
+                _log.warning("[替我想] 写顶部生图提示失败：%r", exc)
 
         # 1b) 确认宿主会话存在（幂等）：maisaka.reply.generate 要求流已建。
         #    ⚠️ 只确认**上面那条真流**（私聊 = 对端账号流；群聊 = 虚拟群流）。
@@ -10576,6 +10639,7 @@ class ChatroomService:
                         prompt_language, prompt_style = "en", "sfw"
                 if not model_id:
                     _log.info("[替我想] 当前 Bot 未配置生图模型，本次不带图（台词照常返回）")
+                    await _push_puppet_image_notice("未配置生图模型")
                 else:
                     # ★ 2026-12-15 跨 Bot 生图闸门：按模型卡片分流（image:<模型id>），
                     #   同一模型卡片下的任务共用配置的并发槽数，不同卡片互不排队。
@@ -10591,6 +10655,8 @@ class ChatroomService:
                             )
                             self._media_gate_mgr = gate_mgr
                     gate_key = image_gate_key(model_id)
+                    error_out: Dict[str, str] = {}
+                    gate_timed_out = False
                     if gate_mgr is not None:
                         g_limit, g_wait = 1, 60.0
                         settings_fn = getattr(plugin, "_chatroom_media_gate_settings", None)
@@ -10610,22 +10676,87 @@ class ChatroomService:
                                     ctx, img_prompt, preferred=preferred, timeout_ms=300000,
                                     prompt_context="roleplay", prompt_language=prompt_language,
                                     prompt_style=prompt_style, model_id=model_id,
+                                    error_out=error_out,
                                 )
                             else:
+                                gate_timed_out = True
                                 _log.info(
                                     "[替我想] 生图排队超时（等了 %.0fs），本次不带图（台词照常返回）",
                                     g_wait,
+                                )
+                                await _push_puppet_image_notice(
+                                    "生图排队超时（等了 %.0fs 仍未轮到）" % g_wait
                                 )
                     else:
                         data_uri = await call_image_api(
                             ctx, img_prompt, preferred=preferred, timeout_ms=300000,
                             prompt_context="roleplay", prompt_language=prompt_language,
                             prompt_style=prompt_style, model_id=model_id,
+                            error_out=error_out,
                         )
+                    if data_uri is None and not gate_timed_out:
+                        why = error_out.get("error") or "生图失败（未返回原因）"
+                        _log.warning("[替我想] 生图未返回图片（台词照常返回）：%s", why)
+                        await _push_puppet_image_notice(why)
                 if data_uri:
-                    task["__image_history_id"] = str(data_uri["history_job_id"])
+                    history_job_id = str(data_uri["history_job_id"])
+                    task["__image_history_id"] = history_job_id
+                    # ★ 2026-12-23：替我想生成的图也必须享受正常 Bot 的待遇 ——
+                    #   按图片 SHA-256 落一条提示词留档（与正常 Bot 补图链路同口径）
+                    #   ⇒ 图片进消息窗口后，鼠标悬浮能看生图提示词、放大窗能复制提示词。
+                    #   只写留档，失败不影响出图与台词。
+                    try:
+                        original_prompt = str(data_uri.get("original_prompt") or "")
+                        final_prompt = str(data_uri.get("final_prompt") or "")
+                        image_hash = ""
+                        local = self._imagegen()
+                        meta = await asyncio.to_thread(local.trial_history_item, history_job_id)
+                        item = meta.get("item") if isinstance(meta, dict) and meta.get("success") else None
+                        if isinstance(item, dict):
+                            image_hash = str(item.get("output_sha256") or "").strip().lower()
+                            original_prompt = original_prompt or str(item.get("original_prompt") or "")
+                            final_prompt = final_prompt or str(item.get("final_prompt") or "")
+                        if len(image_hash) != 64:
+                            # 兜底：历史记录没带哈希时按真实图片字节现算（与前端存图同源）
+                            raw_uri = await fetch_image_history(ctx, history_job_id)
+                            if raw_uri and "," in raw_uri:
+                                image_hash = hashlib.sha256(
+                                    base64.b64decode(raw_uri.split(",", 1)[1], validate=True)
+                                ).hexdigest()
+                        ledger_prompt = self._ledger()
+                        if (
+                            ledger_prompt is not None
+                            and len(image_hash) == 64
+                            and (original_prompt or final_prompt)
+                        ):
+                            prompt_record = json.dumps(
+                                {"original": original_prompt, "final": final_prompt},
+                                ensure_ascii=False,
+                            )
+                            saved = await self._alwrite(
+                                ledger_prompt.save_image_prompt, image_hash, prompt_record
+                            )
+                            if not saved:
+                                _log.warning(
+                                    "[替我想] 图片提示词留档写入失败：hash=%s", image_hash[:12]
+                                )
+                        else:
+                            _log.warning(
+                                "[替我想] 图片提示词留档缺少关键字段，跳过：hash=%r has_original=%s has_final=%s",
+                                image_hash[:12], bool(original_prompt), bool(final_prompt),
+                            )
+                    except Exception as exc:  # noqa: BLE001
+                        _log.warning("[替我想] 保存图片提示词留档失败（不影响出图）：%r", exc)
+                    # 出图成功 ⇒ 清掉上一条红色失败提示，别让陈旧提示挂着
+                    clear_fn = getattr(plugin, "_chatroom_clear_media_notice", None)
+                    if callable(clear_fn):
+                        try:
+                            await clear_fn()
+                        except Exception as exc:  # noqa: BLE001
+                            _log.warning("[替我想] 清除生图失败提示失败：%r", exc)
             except Exception as exc:  # noqa: BLE001
                 _log.warning("[替我想] 生图失败（台词照常返回）：%r", exc)
+                await _push_puppet_image_notice("生图异常：%s" % exc)
         return text
 
     async def shell_submit_beat(

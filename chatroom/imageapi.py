@@ -37,8 +37,13 @@ def set_local_imagegen(service: Any) -> None:
 async def _call_local_image_api(
     local: Any, prompt: str, *, prompt_context: str = "roleplay", prompt_language: str = "",
     prompt_style: str = "", model_id: str = "",
+    error_out: Optional[Dict[str, str]] = None,
 ) -> Optional[Dict[str, Any]]:
-    """本地直调内置生图（逻辑同原外部 API 返回契约）。"""
+    """本地直调内置生图（逻辑同原外部 API 返回契约）。
+
+    ``error_out``（2026-12-23）：可选字典，失败时回填 ``error_out["error"]`` =
+    下游失败原文 ⇒ 调用方（如傀儡「替我想」）能把原因写进顶部通知栏，不再静默。
+    """
     try:
         payload = await local.generate_image(
             prompt, model_id=model_id, prompt_context=prompt_context, optimize_prompt=True,
@@ -49,15 +54,21 @@ async def _call_local_image_api(
         )
     except Exception as exc:  # noqa: BLE001
         _log.warning("[聊天室][内置生图] 调内置生图失败：%r", exc)
+        if isinstance(error_out, dict):
+            error_out["error"] = f"调内置生图失败：{exc}"
         return None
     if not isinstance(payload, dict) or not payload.get("success"):
         err = payload.get("error") if isinstance(payload, dict) else ""
         if err:
             _log.warning("[聊天室][内置生图] 生图失败：%s", str(err)[:200])
+        if isinstance(error_out, dict):
+            error_out["error"] = str(err or "生图失败（未返回原因）")
         return None
     history_job_id = str(payload.get("history_job_id") or "")
     if not history_job_id:
         _log.warning("[聊天室][内置生图] 生图未返回历史任务 ID，放弃保存/展示图片")
+        if isinstance(error_out, dict):
+            error_out["error"] = "生图未返回历史任务 ID"
         return None
     return {
         "original_prompt": payload.get("original_prompt") or prompt,
@@ -234,9 +245,13 @@ async def discover_image_api(
 async def call_image_api(
     ctx: Any, prompt: str, *, preferred: str = "", timeout_ms: int = 300000,
     prompt_context: str = "roleplay", prompt_language: str = "", prompt_style: str = "",
-    model_id: str = "",
+    model_id: str = "", error_out: Optional[Dict[str, str]] = None,
 ) -> Optional[Dict[str, Any]]:
-    """发现 + 调用生图 API，仅返回绘图历史 ID 与提示词元数据。"""
+    """发现 + 调用生图 API，仅返回绘图历史 ID 与提示词元数据。
+
+    ``error_out``（2026-12-23）：可选字典；失败时回填 ``error_out["error"]`` =
+    下游失败原文（成功不写）。默认 None ⇒ 老调用方行为完全不变。
+    """
     prompt_style = str(prompt_style or "").strip().lower()
     if prompt_style and prompt_style not in {"sfw", "nsfw"}:
         _log.warning("[聊天室][生图] 忽略不支持的提示词风格：%r", prompt_style)
@@ -249,11 +264,13 @@ async def call_image_api(
         return await _call_local_image_api(
             _LOCAL_IMAGEGEN, prompt, prompt_context=prompt_context,
             prompt_language=prompt_language, prompt_style=prompt_style,
-            model_id=str(model_id or "").strip(),
+            model_id=str(model_id or "").strip(), error_out=error_out,
         )
     api = await discover_image_api(ctx, preferred)
     if not api or not api.get("api_name"):
         _log.warning("[聊天室][生图解耦] 没发现可用的生图 API（配置=%r），本次不出图", preferred)
+        if isinstance(error_out, dict):
+            error_out["error"] = "未发现可用的生图接口（绘图插件未启用或未注册生图 API）"
         return None
     prompt_language = str(prompt_language or "").strip().lower()
     if prompt_language and prompt_language not in {"zh", "en"}:
@@ -276,14 +293,22 @@ async def call_image_api(
         )
     except Exception as exc:  # noqa: BLE001
         _log.warning("[聊天室][生图解耦] 调生图 API %s 失败：%r", api["api_name"], exc)
+        if isinstance(error_out, dict):
+            error_out["error"] = f"调生图接口失败：{exc}"
         return None
 
     payload = _unwrap_api_payload(result)
     if not isinstance(payload, dict) or not payload.get("success"):
+        if isinstance(error_out, dict):
+            error_out["error"] = str(
+                (payload or {}).get("error") or "生图失败（未返回原因）"
+            ) if isinstance(payload, dict) else "生图失败（未返回原因）"
         return None
     history_job_id = str(payload.get("history_job_id") or "")
     if not history_job_id:
         _log.warning("[聊天室][生图解耦] 生图 API 未返回绘图历史任务 ID，放弃保存/展示图片")
+        if isinstance(error_out, dict):
+            error_out["error"] = "生图未返回历史任务 ID"
         return None
     return {
         "original_prompt": payload.get("original_prompt") or prompt,

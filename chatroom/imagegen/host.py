@@ -153,12 +153,15 @@ class ImageGenHost:
         return ""
 
     async def _self_member(self) -> tuple:
-        """本 Bot 在成员表里的**本体**成员 (member_id, display_name)；找不到 ⇒ ("", "")。
+        """本 Bot 在成员表里的成员 (member_id, display_name)；找不到 ⇒ ("", "")。
 
         2026-12-21：造型已统一按 member_id 存（character_appearance），
         旧表 bot_appearance 只读兼容、不再写 —— 这里负责 bot_id → member_id 的换算。
         2026-12-22：连显示名一起返回 —— 多人场景要把「自己」并进统一的出场角色清单，
         清单里每个角色都得有名字/代词，不能只剩一个光秃秃的「女」字。
+        2026-12-23：**傀儡 Bot 也是 Bot** —— 转傀儡只是把同一成员行翻 puppet=1，
+        旧条件 ``not puppet`` 会让傀儡永远认不出自己 ⇒ 生图时造型窗口整段被跳过。
+        现在按 bot_id 认（含傀儡行），选择逻辑统一在 ``hostinfo.pick_bot_member``。
         """
         bot_id = str(getattr(self._plugin, "_chatroom_bot_id", "") or "").strip()
         if not bot_id:
@@ -168,12 +171,9 @@ class ImageGenHost:
         except Exception:  # noqa: BLE001
             logger.exception("读取成员表失败，人物造型窗口本次不可用")
             return "", ""
-        for member_id, member in (member_map or {}).items():
-            if str((member or {}).get("bot_id") or "") != bot_id:
-                continue
-            if str((member or {}).get("kind") or "") == "bot" and not (member or {}).get("puppet"):
-                return str(member_id), str((member or {}).get("display_name") or "").strip()
-        return "", ""
+        from ..hostinfo import pick_bot_member
+
+        return pick_bot_member(member_map or {}, bot_id)
 
     async def _self_member_id(self) -> str:
         mid, _ = await self._self_member()
@@ -202,6 +202,11 @@ class ImageGenHost:
         window = await ledger.run(ledger.get_character_appearance, mid)
         if not isinstance(window, dict):
             window = {field: "" for field in APPEARANCE_FIELDS}
+        # 2026-12-24：造型补齐/兜底随机的尺度只认本角色造型窗口自己保存的「提示词风格」，
+        #   不再跟随生图提示词风格（造型不是生图专属；入参 prompt_style 保留兼容但不采用）。
+        appearance_style = str(window.get("prompt_style") or "").strip().lower()
+        if appearance_style not in {"sfw", "nsfw"}:
+            appearance_style = "sfw"
 
         # 窗口五个字段都有值 ⇒ 根本不用读人设（省一次宿主调用）。
         need_persona = any(not str(window.get(field) or "").strip() for field in APPEARANCE_FIELDS)
@@ -241,7 +246,7 @@ class ImageGenHost:
             regex=regex,
             llm=decision.get("values") or {},
             seed_text=persona_text or bracket,
-            prompt_style=prompt_style,
+            prompt_style=appearance_style,
         )
         try:
             # source='auto'：人设【】提取 / 词表兜底这一路写回（与 manual / chat 区分）。

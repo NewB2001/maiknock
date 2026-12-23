@@ -1909,6 +1909,7 @@
   }
   .confirm-card .cf-title { font-weight: 600; margin-bottom: 6px; }
   .confirm-card .cf-detail { color: var(--muted); font-size: 12px; margin-bottom: 14px; }
+  .confirm-card .cf-detail:empty { display: none; }
   /* 2026-12-20：可选清单块（房间解散）——样式对齐旧 .cleanup-body，仍在同一张简单确认卡里 */
   .confirm-card .cf-body {
     max-height: 40vh; overflow: auto;
@@ -2029,10 +2030,13 @@
   }
   /* ── 人物造型窗口（2026-12-20）：性别+年龄一行下拉，其余三项双击开详情框 ── */
   #role-detail-overlay .appearance-form { display: flex; flex-direction: column; gap: 10px; }
-  #role-detail-overlay .appearance-hint {
-    margin: 0; padding: 0; line-height: 1.5;
-    color: #e8b84b !important;
+  /* 2026-12-24：提示词风格开关（只控制本角色造型随机尺度，与生图提示词风格无关） */
+  #role-detail-overlay .appearance-row.appearance-style-row { display: flex; align-items: center; gap: 10px; }
+  #role-detail-overlay .appearance-style-row label {
+    display: inline-flex; align-items: center; gap: 4px;
+    color: var(--fg); font-size: 12px; cursor: pointer; white-space: nowrap;
   }
+  #role-detail-overlay .appearance-style-row input[type="radio"] { margin: 0; }
   #role-detail-overlay .appearance-field { display: flex; flex-direction: column; gap: 4px; }
   #role-detail-overlay .appearance-label { color: var(--fg); font-size: 12px; white-space: nowrap; }
   /* 造型「随机」按钮：无边框、跟在 label 文字右边，平时次要色、hover 才明显 */
@@ -4315,7 +4319,11 @@
       <!-- 2026-12-20：人物造型窗口 —— 五个字段默认为空，有值就套用，留空则生图时自动生成。 -->
       <div class="role-detail-pane" id="role-detail-appearance-pane" hidden>
         <div class="appearance-form">
-          <p class="appearance-hint">会影响到文生图功能</p>
+          <div class="appearance-row appearance-style-row">
+            <span class="appearance-label">提示词风格</span>
+            <label><input type="radio" name="appearance-prompt-style" value="sfw" checked>SFW</label>
+            <label><input type="radio" name="appearance-prompt-style" value="nsfw">NSFW</label>
+          </div>
           <div class="appearance-row">
             <span class="appearance-label">性别</span>
             <select id="appearance-gender"></select>
@@ -8683,10 +8691,19 @@
       btn.className = "maibot-button";
       btn.textContent = "添加";
       // 2026-12-12 傀儡Bot：剪切后端已接，点一下把选中的麦麦 Bot 挪进「我的角色」窗口
+      // 2026-12-24：恢复通用确认框，改身份前让用户确认一次（同「我的角色-删除」）
       btn.onclick = function () {
         var memberId = sel.value;
         if (!memberId) { showError("请选择一个麦麦 Bot"); return; }
-        myRoleAction("convert_bot_to_puppet", { member_id: memberId });
+        var opt = sel.options[sel.selectedIndex];
+        var name = (opt && opt.textContent) || memberId;
+        askConfirm(
+          "把「" + name + "」添加到我的角色？",
+          "她会从「麦麦Bot」移到「我的角色」成为傀儡Bot，之后由你替她发言。",
+          function () { myRoleAction("convert_bot_to_puppet", { member_id: memberId }); },
+          "",
+          "确认添加"
+        );
       };
       row.appendChild(sel);
       row.appendChild(btn);
@@ -8872,9 +8889,17 @@
       backBtn.className = "icon-btn";
       backBtn.textContent = "回到麦麦Bot";
       // 2026-12-12 傀儡Bot：还原 = 只翻 puppet 标记，把 Bot 挪回「麦麦Bot」窗口，本体不动
+      // 2026-12-24：恢复通用确认框，改身份前让用户确认一次（同「我的角色-删除」）
       backBtn.onclick = function (event) {
         event.stopPropagation();
-        myRoleAction("restore_puppet_to_bot", { member_id: member.member_id });
+        var name = member.display_name || member.bot_name || member.member_id;
+        askConfirm(
+          "让「" + name + "」回到麦麦Bot？",
+          "她会移回「麦麦Bot」窗口，恢复由麦麦自行接话；聊天记录和记忆不删。",
+          function () { myRoleAction("restore_puppet_to_bot", { member_id: member.member_id }); },
+          "",
+          "确认还原"
+        );
       };
       // 2026-12-12 用户拍板：傀儡Bot **还在房间里时不给「回到麦麦Bot」入口** ——
       //   解除要走「先退出房间 → 再解除」的顺序（群里直接改身份，房间名单就跟她
@@ -11550,6 +11575,10 @@
           v.__copyPromptBtn.hidden = !target.__prompt;
           v.__copyPromptBtn.textContent = "复制提示词";
         }
+        // 2026-12-23：翻页也按「有提示词留档才有保存按钮」同步，跟打开时同一口径
+        if (v.__saveBtn) {
+          v.__saveBtn.hidden = !!v.__hideActions || (!!target.__isMine && !target.__prompt);
+        }
         resetView();
         syncNav();
         // 2026-12-07：翻页时隐藏保存结果提示（下一张图的提示该重置了）
@@ -11595,12 +11624,15 @@
     // 2026-12-20：可选隐藏「保存图片 / 复制提示词」与翻页（图片页预览区复用放大功能时用）
     var hideActions = !!opts.hideActions;
     v.__noNav = !!opts.noNav;
+    v.__hideActions = hideActions;
     v.__currentPic = pic;
     v.__big.src = pic.__fullUri;
     // 2026-12-20：小图秒开 → 后台按片取原图，取回后自动替换大图
     if (pic.__thumbOnly) { ensureFullImage(pic); }
     // 2026-12-07：我的角色发的图 = 本来就在本地 ⇒ 不显示「保存图片」
-    if (v.__saveBtn) { v.__saveBtn.hidden = hideActions || !!pic.__isMine; }
+    // 2026-12-23：但带生图提示词留档的图（替我想/正常 Bot 生成）必须享受正常 Bot 同款待遇
+    //   ⇒ 有 prompt 就显示「保存图片」；只有用户自己上传的无 prompt 图维持隐藏。
+    if (v.__saveBtn) { v.__saveBtn.hidden = hideActions || (!!pic.__isMine && !pic.__prompt); }
     if (v.__copyPromptBtn) {
       v.__copyPromptBtn.hidden = hideActions || !pic.__prompt;
       v.__copyPromptBtn.textContent = "复制提示词";
@@ -15538,12 +15570,15 @@
 
   // 2026-12-20：新增可选 body（列表文本）——房间解散要恢复「· 房间（Bot）」清单块，
   //   但不再借 showCleanup 把确认卡搬进 Bot 详情窗。不传 body 时行为完全不变。
-  function askConfirm(title, detail, onConfirm, body) {
+  // 2026-12-24：新增可选 okLabel（确认按钮文案）——非删除类操作（添加/还原傀儡Bot）
+  //   复用同一确认框，默认仍是「确认删除」，现有调用不受影响。
+  function askConfirm(title, detail, onConfirm, body, okLabel) {
     var overlay = $("confirm-overlay");
     if (!overlay) { if (onConfirm) { onConfirm(); } return; }
     confirmAction = onConfirm || null;
     $("confirm-title").textContent = title;
     $("confirm-detail").textContent = detail || "这个操作不可撤销。";
+    $("confirm-ok").textContent = okLabel || "确认删除";
     var bodyEl = $("confirm-body");
     if (bodyEl) {
       bodyEl.textContent = body || "";
@@ -16043,6 +16078,12 @@
 
   function appearanceField(field) { return $("appearance-" + field); }
 
+  // 2026-12-24：造型窗口自己的提示词风格（sfw / nsfw），只控制本角色造型随机尺度。
+  function appearancePromptStyle() {
+    var el = document.querySelector('#role-detail-overlay input[name="appearance-prompt-style"]:checked');
+    return el && el.value === "nsfw" ? "nsfw" : "sfw";
+  }
+
   function setAppearanceStatus(text, isError) {
     var status = $("appearance-status");
     if (!status) { return; }
@@ -16106,6 +16147,8 @@
     if (ageOpt && ageOpt.getAttribute("data-special") === "1") {
       payload.age = String(ageOpt.value || "").trim();
     }
+    // 2026-12-24：提示词风格跟着角色一起存（仅 sfw / nsfw）
+    payload.prompt_style = appearancePromptStyle();
     // 2026-12-21：档位 value（child/teen/...）直接存，不再补「岁」。
     return payload;
   }
@@ -16142,6 +16185,11 @@
       APPEARANCE_TEXT_FIELDS.forEach(function (field) {
         var el = appearanceField(field);
         if (el) { el.value = String(data[field] || ""); }
+      });
+      // 2026-12-24：回填本角色自己的提示词风格（缺省 SFW）
+      var style = data.prompt_style === "nsfw" ? "nsfw" : "sfw";
+      Array.prototype.forEach.call(document.querySelectorAll('#role-detail-overlay input[name="appearance-prompt-style"]'), function (radio) {
+        radio.checked = radio.value === style;
       });
       setAppearanceStatus("", false);
     }).catch(function (error) {
@@ -16272,6 +16320,12 @@
       var el = appearanceField(field);
       if (el) { el.onchange = function () { saveAppearance(); }; }
     });
+    // 2026-12-24：提示词风格切换即保存（SFW / NSFW 单选）
+    Array.prototype.forEach.call(document.querySelectorAll('#role-detail-overlay input[name="appearance-prompt-style"]'), function (radio) {
+      radio.onchange = function () {
+        if (radio.checked) { saveAppearance(); }
+      };
+    });
     APPEARANCE_TEXT_FIELDS.forEach(function (field) {
       var el = appearanceField(field);
       if (!el) { return; }
@@ -16286,8 +16340,13 @@
         if (!el || btn.disabled) { return; }
         btn.disabled = true;
         // 2026-12-22：按当前性别分流（男性走男池、女性/空走女池）
+        // 2026-12-24：按本角色造型窗口的提示词风格开关选区（与生图风格无关）
         var genderEl = appearanceField("gender");
-        enqueueQuery("bot_appearance_random", { field: field, gender: genderEl ? genderEl.value : "" }).then(function (res) {
+        enqueueQuery("bot_appearance_random", {
+          field: field,
+          gender: genderEl ? genderEl.value : "",
+          prompt_style: appearancePromptStyle()
+        }).then(function (res) {
           if (!res || !res.ok) { throw new Error((res && res.error) || "随机失败"); }
           el.value = String(res.value || "");
           scheduleAppearanceSave(600);
@@ -16345,10 +16404,6 @@
     });
     if (rooms > 0) { lines.push("· 从 " + rooms + " 个房间里移除"); }
     if (lines.length === 1) { lines.push("· 目前没有找到它的痕迹"); }
-    lines.push("");
-    lines.push("会留住：你的台词、旁白、其他人的发言，还有它的性格设定。");
-    lines.push("动手前会先备份，但删掉后没法撤销。");
-    lines.push("它记住的东西要等麦麦重启后才会彻底释放。");
     return lines.join("\n");
   }
 
@@ -16402,9 +16457,8 @@
         return;
       }
       showCleanup(
-        "清理「" + displayName + "」在聊天室的全部数据？",
-        "这个 Bot 会从所有房间和私聊名单移除；它的发言、投递、会话消息与会话记忆会被清掉。"
-        + "我的台词、其他 Bot 的发言和它的人格都不动。",
+        "清理「" + displayName + "」的聊天数据？",
+        "",
         cleanupText(preview),
         function () { runCleanup(memberId, displayName); },
         "开始重置"

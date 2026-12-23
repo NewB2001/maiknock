@@ -622,9 +622,13 @@ class ChatroomApiMixin:
             "shell_bot_appearance_save", member_id=member_id, appearance_json=appearance_json
         )
 
-    @API("shell_bot_appearance_random", description="人物造型窗口随机按钮：从词表随机区取一个短语（身材/发型/服装，按性别分流）", version="1")
-    async def shell_bot_appearance_random(self, field: str = "", gender: str = "") -> Dict[str, Any]:
-        return await self._svc_call("shell_bot_appearance_random", field=field, gender=gender)
+    @API("shell_bot_appearance_random", description="人物造型窗口随机按钮：从词表随机区取一个短语（身材/发型/服装，按性别与角色自己的提示词风格分流）", version="1")
+    async def shell_bot_appearance_random(
+        self, field: str = "", gender: str = "", prompt_style: str = ""
+    ) -> Dict[str, Any]:
+        return await self._svc_call(
+            "shell_bot_appearance_random", field=field, gender=gender, prompt_style=prompt_style
+        )
 
     @API("shell_general_config_get", description="读取聊天室通用与语音配置", version="1")
     async def shell_general_config_get(self) -> Dict[str, Any]:

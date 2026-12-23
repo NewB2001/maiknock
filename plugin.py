@@ -1093,7 +1093,8 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         self._chatroom_bot_id: str = ""
         self._chatroom_bot_name: str = ""
         # ★ 2026-12-21 造型共用：本 Bot 的造型串缓存（Hook 只读它，绝不读账本）。
-        #    由后台循环从共享账本 bot_appearance 拼好刷进来；Bot 级，私聊群聊共用一份。
+        #    由后台循环从共享账本 character_appearance（按本 Bot 的成员行）拼好刷进来；
+        #    Bot 级，私聊群聊共用一份，傀儡 Bot 同样生效。
         self._appearance_note: str = ""
         # ★ 2026-12-12 傀儡Bot：我是不是「傀儡」（发言权归用户、永远只读不回）。
         #    ⚠️ 由投递 worker 的后台循环刷新（它读共享账本）⇒ **钩子里只读这份缓存**，
@@ -7966,12 +7967,18 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
     # 需求：让 Bot「时刻记得自己的造型」，但不每句复读。做法照身体插件
     # maibot-body-emulator 的官方 Hook 范式：planner + replyer 两个 before_request
     # 各注入一次（只挂一个会出现「规划知道、回复不知道」的自相矛盾）。
-    # 造型是 Bot 级（跨房间 / 私聊共用一份），读本 Bot 的 bot_appearance 五字段。
+    # 造型是 Bot 级（跨房间 / 私聊共用一份），按本 Bot 成员行读 character_appearance 五字段（含傀儡 Bot）。
     # ⚠️ Hook 里绝不读账本（同步 SQLite 会阻塞）⇒ 后台循环刷进 self._appearance_note。
     # 内容纯字符串拼接（五字段逗号连接），不调 LLM。
 
     async def _refresh_appearance_note(self) -> None:
-        """把本 Bot 的造型五字段拼成一句提示，刷进内存缓存。"""
+        """把本 Bot 的造型五字段拼成一句提示，刷进内存缓存。
+
+        2026-12-23：造型已统一按 member_id 存 ``character_appearance``（弹窗手动改 /
+        聊天自动更新 / 生图兜底都写这张表）；旧表 ``bot_appearance`` 只读兼容、不再写。
+        这里先按 bot_id 认成员表里的自己（**傀儡 Bot 也是 Bot**，同一成员行只翻
+        puppet=1，不能漏），再读新表；认不出时才回退旧表兜底。
+        """
         bid = str(getattr(self, "_chatroom_bot_id", "") or "").strip()
         if not bid:
             self._appearance_note = ""
@@ -7979,7 +7986,18 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         ledger = getattr(self, "_chatroom_ledger", None)
         if ledger is None:
             return
-        fields = await ledger.run(ledger.get_bot_appearance, bid)
+        mid = ""
+        try:
+            pick = getattr(getattr(mk_chatroom, "hostinfo", None), "pick_bot_member", None)
+            if callable(pick):
+                mid, _ = pick(await self._chatroom_member_map(), bid)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MaiKnock][造型共用] 认本 Bot 成员失败：%r", exc)
+            mid = ""
+        if mid:
+            fields = await ledger.run(ledger.get_character_appearance, mid)
+        else:
+            fields = await ledger.run(ledger.get_bot_appearance, bid)
         if not isinstance(fields, dict):
             return
         # 纯拼接：gender,age,body,hair,clothing 五值，跳过空值，逗号连接。
@@ -9131,6 +9149,8 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 "[MaiKnock][媒体开关] 当前 Bot 未配置生图模型，跳过补图（session=%s bot=%s）",
                 session_id[:12], bot_id[-6:],
             )
+            # ★ 2026-12-23：正常 Bot 不静默 —— 发气泡把「没配置生图模型」说清楚。
+            await self._chatroom_send_media_failure(session_id, "图片", "未配置生图模型")
             return
         # ★ 2026-12-21：按 Bot 分流生图语言/风格（自动补图链路）。
         #   与「替我想配图」链路一致：读本 Bot 专属配置，不再落到 host 的固定 en/sfw 缺省。

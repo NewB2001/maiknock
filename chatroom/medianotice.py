@@ -33,6 +33,15 @@ TTL_SECONDS = 600.0
 #: 审核失败的用户可见短句（用户 2026-12-17 拍板：不要长篇解释）
 IMAGE_AUDIT_BUBBLE = "图片生成失败，下游审核判定画面违规！"
 
+#: ★ 2026-12-23：生图模型配置类失败 ⇒ 聊天流气泡里的短句（说清是什么 + 去哪儿改）
+CONFIG_FAILURE_BUBBLES = {
+    "config_workflow_format": "生图模型配置有误：工作流不是 API 格式（请在 ComfyUI 用「导出（API）」重新导出）",
+    "config_workflow_missing": "生图模型配置有误：找不到工作流文件，请检查控制台「图片」里的模型配置",
+    "config_credential": "生图模型配置有误：模型缺少 API 密钥或请求地址，请到控制台「图片」补全",
+    "config_model": "生图模型配置有误：这个 Bot 没有可用的生图模型，请到控制台「图片」配置",
+    "config_connect": "连不上绘图服务：请确认 ComfyUI 已启动且模型里的地址端口正确",
+}
+
 #: 作用域：私聊线程 / 虚拟群房间
 SCOPE_PRIVATE = "private"
 SCOPE_ROOM = "room"
@@ -113,6 +122,21 @@ def _classify_failure(error: Any) -> str:
         return "timeout"
     if "提示词优化失败" in raw:
         return "optimizer"
+    # ★ 2026-12-23：环境/配置类失败（生图模型配错）——必须说人话并指出去哪儿改，
+    #   不能让用户对着「生图失败：绘图失败:…」猜，更不能静默。
+    if "不是 API 格式" in raw or "class_type" in raw:
+        return "config_workflow_format"
+    if "工作流文件不存在" in raw or "未配置工作流文件名" in raw:
+        return "config_workflow_missing"
+    if ("缺少 API 密钥" in raw or "缺少本地 ComfyUI 请求地址" in raw
+            or "请为此模型填写" in raw):
+        return "config_credential"
+    if ("不存在或配置无效" in raw or "未配置生图模型" in raw
+            or "没有配置生图模型" in raw or "模型不存在" in raw):
+        return "config_model"
+    if ("无法连接绘图服务" in raw or "Connection refused" in raw
+            or "ConnectionRefusedError" in raw):
+        return "config_connect"
     # ★ 2026-12-17：绘卷/ComfyUI 的内容审核节点（RHAuditException: Porn 等）
     #   拒绝画面 ⇒ 图确实生成不了，但必须说清楚是「审核」而不是「服务挂了」。
     if (
@@ -154,6 +178,31 @@ def describe_image_failure(error: Any) -> str:
             "生图失败：下游生图插件的提示词优化没成功，它已取消本次生图"
             "（可在该插件日志里看具体原因）"
         )
+    if kind == "config_workflow_format":
+        return (
+            "生图模型配置有误：这个模型的工作流文件是 ComfyUI 画布格式（不是 API 格式），"
+            "无法提交生成。请在 ComfyUI 里打开该工作流，用「导出（API）」重新导出并覆盖原文件"
+        )
+    if kind == "config_workflow_missing":
+        return (
+            "生图模型配置有误：模型指定的工作流文件不存在或没填。"
+            "请到控制台「图片 → 生图模型使用情况」检查该模型的工作流文件名"
+        )
+    if kind == "config_credential":
+        return (
+            "生图模型配置有误：模型缺少 API 密钥，或本地 ComfyUI 请求地址没填。"
+            "请到控制台「图片 → 生图模型使用情况」补全该模型配置"
+        )
+    if kind == "config_model":
+        return (
+            "生图模型配置有误：这个 Bot 没有可用的生图模型（还没配置，或配置的模型卡片已删除）。"
+            "请到控制台「图片 → 生图模型使用情况」为它选择模型"
+        )
+    if kind == "config_connect":
+        return (
+            "连不上绘图服务：请确认本地 ComfyUI 已启动、模型里填的请求地址和端口正确"
+            "（或 RunningHub 的网络 / 代理可用）"
+        )
     if kind == "audit":
         return (
             "生图失败：下游内容审核节点拒绝了本幕画面（" + raw[:120] + "）。"
@@ -182,6 +231,16 @@ def describe_image_failure_brief(error: Any) -> str:
         return "生图失败：辅助 LLM 超时，已取消本次生图（可调大 basic.llm_timeout_seconds）"
     if kind == "optimizer":
         return "生图失败：提示词优化没成功，已取消本次生图"
+    if kind == "config_workflow_format":
+        return "生图配置有误：工作流不是 API 格式，请用「导出（API）」重新导出"
+    if kind == "config_workflow_missing":
+        return "生图配置有误：找不到工作流文件，请检查模型配置"
+    if kind == "config_credential":
+        return "生图配置有误：模型缺少 API 密钥或请求地址"
+    if kind == "config_model":
+        return "生图配置有误：该 Bot 没有可用的生图模型"
+    if kind == "config_connect":
+        return "连不上绘图服务：请确认 ComfyUI 已启动且地址正确"
     if kind == "audit":
         return IMAGE_AUDIT_BUBBLE
     if _is_send_failure(raw):
@@ -201,6 +260,9 @@ def describe_image_failure_bubble(error: Any) -> str:
     """
     if is_audit_failure(error):
         return IMAGE_AUDIT_BUBBLE
+    kind = _classify_failure(error)
+    if kind in CONFIG_FAILURE_BUBBLES:
+        return CONFIG_FAILURE_BUBBLES[kind]
     brief = describe_image_failure_brief(error)
     prefix = "生图失败："
     return brief[len(prefix):] if brief.startswith(prefix) else brief

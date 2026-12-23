@@ -278,3 +278,39 @@ def read_bot_config(workspace_root: Path, directory: str) -> Dict[str, Any]:
         "personality": str(personality.get("personality") or ""),
         "reply_style": str(personality.get("reply_style") or ""),
     }
+
+
+def pick_bot_member(members: Any, bot_id: str) -> tuple:
+    """从成员表（``member_id → 成员`` 字典）里认出某只 Bot 自己的那一行。
+
+    2026-12-23：**傀儡 Bot 也是 Bot** —— 转傀儡只是把同一成员行翻 ``puppet=1``
+    （``shell_convert_bot_to_puppet``），不能按 puppet 排除，否则傀儡在生图造型、
+    回复造型提示、聊天造型自动更新三条链路上都认不出自己。
+
+    优先级：约定 member_id ``bot_<bot_id>`` → 非傀儡 bot 行 → 傀儡 bot 行。
+    返回 ``(member_id, display_name)``；找不到返回 ``("", "")``。
+    """
+    bid = str(bot_id or "").strip()
+    if not bid or not isinstance(members, dict):
+        return "", ""
+    exact: tuple = ("", "")
+    plain: tuple = ("", "")
+    puppet_row: tuple = ("", "")
+    for member_id, member in members.items():
+        if not isinstance(member, dict):
+            continue
+        if str(member.get("bot_id") or "") != bid:
+            continue
+        if str(member.get("kind") or "") != "bot":
+            continue
+        candidate = (str(member_id), str(member.get("display_name") or "").strip())
+        if str(member_id) == ("bot_%s" % bid):
+            exact = candidate
+        elif member.get("puppet"):
+            if not puppet_row[0]:
+                puppet_row = candidate
+        elif not plain[0]:
+            plain = candidate
+    if exact[0]:
+        return exact
+    return plain if plain[0] else puppet_row
