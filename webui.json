@@ -1471,6 +1471,31 @@
               "required": false
             }
           }
+        },
+        "llm_job_start": {
+          "api": "shell_llm_job_start",
+          "parameters": {
+            "kind": {
+              "type": "string",
+              "required": true,
+              "max_length": 32
+            },
+            "payload": {
+              "type": "string",
+              "required": true,
+              "max_length": 32768
+            }
+          }
+        },
+        "llm_job_status": {
+          "api": "shell_llm_job_status",
+          "parameters": {
+            "job_id": {
+              "type": "string",
+              "required": true,
+              "max_length": 80
+            }
+          }
         }
       }
     }

@@ -10063,7 +10063,7 @@
     if (clicked) { clicked.textContent = "优化中…"; }
     setNarratorOptMessage(statusEl, "", false);
     try {
-      var result = await enqueueAction("narrator_optimize", {
+      var result = await runLlmJob("narrator_optimize", {
         text: text,
         style: style,
         number: amount || 0,
@@ -10142,7 +10142,7 @@
     buttons.forEach(function (b) { b.dataset.busy = "1"; b.disabled = true; });
     if (ctx.btn) { ctx.btn.textContent = "思考中…"; }
     try {
-      var result = await enqueueAction("role_line_optimize", {
+      var result = await runLlmJob("role_line_optimize", {
         text: String(input.value || ""),
         role_name: member.display_name || "我的角色",
         persona_label: member.persona_label || "",
@@ -11008,6 +11008,30 @@
   }
   function enqueueQuery(name, args) { return maibotCall("query", name, args); }
   function enqueueAction(name, args) { return maibotCall("action", name, args); }
+
+  // 2026-12-23：网页按钮调 LLM 统一走后台任务 + 轮询。
+  // 宿主 WebUI action/query 网关硬超时 10 秒，LLM 常需 11~40 秒 ⇒ 点下立刻拿
+  // job_id，后台跑原函数，页面每 0.6 秒查一次状态；不动宿主、不改原业务函数。
+  // 返回原业务结果对象（ok/text 或 success/prompt 口径保持原样）。
+  async function runLlmJob(kind, args) {
+    var started = await enqueueAction("llm_job_start", {
+      kind: kind, payload: JSON.stringify(args || {})
+    });
+    if (!started || !started.ok) {
+      throw new Error((started && started.error) || "发起任务失败");
+    }
+    var jobId = String(started.job_id || "");
+    if (!jobId) { throw new Error("后端未返回任务编号"); }
+    var deadline = Date.now() + 150000;
+    while (true) {
+      if (Date.now() > deadline) { throw new Error("任务等待超时，请稍后重试"); }
+      await new Promise(function (r) { setTimeout(r, 600); });
+      var st = await enqueueAction("llm_job_status", { job_id: jobId });
+      if (!st || !st.ok) { throw new Error((st && st.error) || "查询任务状态失败"); }
+      if (st.status === "done") { return st.result || {}; }
+      if (st.status === "failed") { throw new Error(st.error || "生成失败"); }
+    }
+  }
 
   function enqueueVoiceFetch(voiceId) {
     return enqueueQuery("voice", { voice_id: voiceId });
@@ -17746,7 +17770,7 @@
         var promptEl = $("img-prompt");
         imgSetPromptBusy(true);
         imgMessage("正在从词表随机并交给 LLM 润色，请稍候…");
-        enqueueQuery("img_random_prompt", imgPromptOptions()).then(function (res) {
+        runLlmJob("img_random_prompt", imgPromptOptions()).then(function (res) {
           if (!res || !res.success) { throw new Error((res && res.error) || "随机生成失败"); }
           if (promptEl) { promptEl.value = String(res.prompt || ""); }
           if (res.optimized === false) {
@@ -17781,7 +17805,7 @@
         };
         imgSetPromptBusy(true);
         imgMessage("正在优化提示词，请稍候…");
-        enqueueQuery("img_optimize_prompt", payload).then(function (res) {
+        runLlmJob("img_optimize_prompt", payload).then(function (res) {
           if (!res || !res.success) { throw new Error((res && res.error) || "提示词优化失败"); }
           if (promptEl) { promptEl.value = String(res.prompt || ""); }
           imgMessage("提示词优化完成。");

@@ -952,6 +952,22 @@ class ChatroomApiMixin:
         )
 
     @API(
+        "shell_llm_job_start",
+        description="发起后台 LLM 润色任务，立刻返回 job_id（避开宿主 10 秒超时）",
+        version="1",
+    )
+    async def shell_llm_job_start(self, kind: str = "", payload: str = "") -> Dict[str, Any]:
+        return await self._svc_call("shell_llm_job_start", kind, payload)
+
+    @API(
+        "shell_llm_job_status",
+        description="查询后台 LLM 润色任务的状态与结果",
+        version="1",
+    )
+    async def shell_llm_job_status(self, job_id: str = "") -> Dict[str, Any]:
+        return await self._svc_call("shell_llm_job_status", job_id)
+
+    @API(
         "shell_update_member",
         description="改群员的名字 / 头像（只限我方角色，假数据）",
         version="1",

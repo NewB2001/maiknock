@@ -175,6 +175,12 @@ class ChatroomService:
         self._save_dialogs: Dict[str, Any] = {}
         self._save_dialog_lock = threading.RLock()
 
+        # 2026-12-23：网页按钮调 LLM 的通用后台任务表（同 _cleanup_tasks 口径）。
+        # 宿主 WebUI action/query 网关硬超时 10s，LLM 常需 11~40s ⇒ 点下立刻返回
+        # job_id、后台跑原函数、页面轮询状态，不动宿主、不改原函数一行。
+        self._llm_jobs: Dict[str, Dict[str, Any]] = {}
+        self._llm_jobs_lock = threading.RLock()
+
     # ── 内置生图（2026-12-20 合并自画图插件）────────────────────
 
     def _imagegen_data_dir(self) -> Path:
@@ -9478,6 +9484,82 @@ class ChatroomService:
         return await self._real_submit_narrator(
             room_id, lines, number, unit, anchor_ts, direction, images
         )
+
+    # 2026-12-23：网页按钮异步 LLM 任务（统一避开宿主 WebUI 10 秒超时）。
+    # key = 前端传来的 kind，value = (本 Service 方法名, 结果里的文本字段名)。
+    _ASYNC_LLM_JOBS: Dict[str, Tuple[str, str]] = {
+        "narrator_optimize": ("shell_narrator_optimize", "text"),
+        "role_line_optimize": ("shell_role_line_optimize", "text"),
+        "img_optimize_prompt": ("img_optimize_prompt", "prompt"),
+        "img_random_prompt": ("img_random_prompt", "prompt"),
+    }
+
+    async def shell_llm_job_start(
+        self, kind: str = "", payload: str = ""
+    ) -> Dict[str, Any]:
+        """发起一次后台 LLM 润色，立刻返回 job_id；前端轮询 shell_llm_job_status。"""
+        spec = self._ASYNC_LLM_JOBS.get(str(kind or ""))
+        if not spec:
+            return {"ok": False, "error": "不支持的后台任务类型"}
+        try:
+            args = json.loads(payload) if payload else {}
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "任务参数不是合法 JSON"}
+        if not isinstance(args, dict):
+            return {"ok": False, "error": "任务参数必须是 JSON 对象"}
+        method_name, text_key = spec
+        fn = getattr(self, method_name, None)
+        if fn is None or not callable(fn):
+            return {"ok": False, "error": "任务处理函数不可用"}
+        job_id = "llmjob_%s_%s" % (int(time.time() * 1000), uuid.uuid4().hex[:8])
+        now = time.time()
+        with self._llm_jobs_lock:
+            # 顺手清掉 10 分钟前的旧任务，避免内存无限增长
+            for old_id in list(self._llm_jobs):
+                if now - self._llm_jobs[old_id].get("created_at", now) > 600:
+                    self._llm_jobs.pop(old_id, None)
+            self._llm_jobs[job_id] = {
+                "status": "running", "result": None, "error": "", "created_at": now,
+            }
+
+        async def _run() -> None:
+            try:
+                res = await fn(**args)
+                result = res if isinstance(res, dict) else {}
+                failed = (
+                    result.get("ok") is False
+                    or result.get("success") is False
+                    or not str(result.get(text_key) or "").strip()
+                )
+                with self._llm_jobs_lock:
+                    self._llm_jobs[job_id] = {
+                        "status": "failed" if failed else "done",
+                        "result": result,
+                        "error": str(result.get("error") or "生成失败") if failed else "",
+                        "created_at": now,
+                    }
+            except Exception as exc:  # noqa: BLE001
+                _log.warning("[聊天室][异步LLM] 任务失败 kind=%s：%r", kind, exc)
+                with self._llm_jobs_lock:
+                    self._llm_jobs[job_id] = {
+                        "status": "failed", "result": None,
+                        "error": str(exc) or "生成失败", "created_at": now,
+                    }
+
+        asyncio.create_task(_run(), name="maiknock:llmjob:%s" % job_id)
+        return {"ok": True, "job_id": job_id}
+
+    async def shell_llm_job_status(self, job_id: str = "") -> Dict[str, Any]:
+        """查一次后台 LLM 任务的状态与结果（短响应，必在 10 秒内返回）。"""
+        jid = str(job_id or "")
+        with self._llm_jobs_lock:
+            row = self._llm_jobs.get(jid)
+            if row is None:
+                return {"ok": False, "error": "没有这个任务（可能已过期或插件重启）"}
+            return {
+                "ok": True, "status": row["status"],
+                "result": row["result"], "error": row["error"],
+            }
 
     async def shell_narrator_optimize(
         self,
