@@ -1,13 +1,15 @@
 # MaiKnock 宿主补丁手册（唯一真相源）
 
-**适用版本：MaiBot 1.5.0**（2026-12-20 重打适配；历史 1.4.10 / 1.4.11）｜ 在册补丁：1（5）
+**适用版本：MaiBot 1.5.0**（2026-12-20 重打适配，2026-12-23 补打文件 5；历史 1.4.10 / 1.4.11）｜ 在册补丁：1（5）
 
 > 本文件是宿主补丁的**唯一台账 + 唯一作业单**。桌面《麦麦注意事项-宿主补丁.md》已瘦身为指针，不再维护第二份内容。
 > 升级纪律、在册表、体检命令、撤销动作、给 AI 的作业单，全在这一份里。
 >
 > ★ **2026-12-14 升级到 1.4.11**：补丁 5 的 7 处锚点逐字核对后已重打；附项 8 的 5 份 WebUI 覆盖已按 1.4.11 内置模板重做（私聊两份启用新版「对话历史在前、可变块在后」的前缀缓存顺序）。备份 `E:\Softw\MaiBot\backups\maiknock\2026-12-14-补丁5重打前\`。
 >
-> ★ **2026-12-21 升级到 1.5.0**：补丁 5 重打完成，自检 12/12 全过。变化：① 文件 2 锚点漂移——`query_memory工具` → `query_memory(purpose=memory)工具`，已按 1.5.0 措辞适配；② 文件 5 `services/person_fact_verifier.py` 被上游删除，核验逻辑迁移到 `A_memorix/core/storage/person_verification.py`，且上游用 `candidate_has_sender` 兜底原生实现了「聊天室剧情事实不被临时标记拒绝」⇒ **文件 5 不再打补丁**，自检改查兜底机制在位；③ 补丁 6/7 机制被上游移除/搁置，自检改判为「无需打」通过。附项 8 的 5 份 WebUI 覆盖在实例目录、升级不丢，无需重做。备份 `E:\Softw\MaiBot\backups\maiknock\2026-12-21-1.5.0补丁5重打前\`（含 SHA256）。
+> ★ **2026-12-21 升级到 1.5.0**：补丁 5 重打完成，自检 12/12 全过。变化：① 文件 2 锚点漂移——`query_memory工具` → `query_memory(purpose=memory)工具`，已按 1.5.0 措辞适配；② 文件 5 `services/person_fact_verifier.py` 被上游删除，核验逻辑迁移到 `A_memorix/core/storage/person_verification.py`，当时误判「上游 `candidate_has_sender` 已兜底放行」⇒ 文件 5 未打（见下条修正）；③ 补丁 6/7 机制被上游移除/搁置，自检改判为「无需打」通过。附项 8 的 5 份 WebUI 覆盖在实例目录、升级不丢，无需重做。备份 `E:\Softw\MaiBot\backups\maiknock\2026-12-21-1.5.0补丁5重打前\`（含 SHA256）。
+>
+> ★ **2026-12-23 补打文件 5（修正 12-21 误判）**：上游 issue [#2675](https://github.com/Mai-with-u/MaiBot/issues/2675) 实锤 `expected_statement` 严格白名单挡死全部角色扮演剧情设定，`candidate_has_sender` 只挂起候选不放行写回。已在 `person_verification.py` 增加 `confirmed_sender_proof` 与 `inspect_source` 的 webui 来源确认放行分支（普通 QQ 群/私聊不放宽），自检 12/12 全过；`verify_patches.py` 文件 5 项改为锚点+守卫+行为校验。备份 `E:\Softw\MaiBot\backups\maiknock\2026-12-23-补丁5文件5重打前\`。
 
 ---
 
@@ -36,7 +38,7 @@
 
 | # | 补丁 | 文件 | 解决的问题 | 上游状态 |
 |---|---|---|---|---|
-| 5 | 跨流记忆剧情事实写回（附：回复模板角色扮演专属化） | 4 个 prompt + `person_profile_service.py` + **附项 8 的 5 份 WebUI 覆盖**（`data\custom_prompts\zh-CN\`，非 site-packages 补丁）。★ 1.5.0 起原 `person_fact_verifier.py` 不再打——上游删除该文件并用 `person_verification.py` 的兜底机制原生实现 | 宿主摘要提示词排除角色扮演 → 跨流记忆完全不生效；群聊回复模板偏向网络群聊 → 破坏沉浸式 RP。2026-12-06 由「中性 + 共存」改版为「角色扮演专属」；★ 2026-12-10 新增**附项 8**：回复模板固定行把「括号」列进「多余内容」→ 模型整块丢掉（）动作块、动作描写变裸文本被 TTS 当台词念，覆盖件已去掉「括号」；★ 2026-12-14 在 1.4.11 重打；★ 2026-12-21 在 1.5.0 重打（文件 2 锚点漂移已适配，文件 5 上游替代） | **部分修复**：1.5.0 上游重写事实核验（`person_fact_verifier.py` 删除 + `candidate_has_sender` 兜底），文件 5 意图已原生实现；但摘要 prompt 仍排除角色扮演（补丁 5 核心问题未修复）；issue [#2578](https://github.com/Mai-with-u/MaiBot/issues/2578) |
+| 5 | 跨流记忆剧情事实写回（附：回复模板角色扮演专属化） | 4 个 prompt + `person_profile_service.py` + `person_verification.py`（文件 5，2026-12-23 补打）+ **附项 8 的 5 份 WebUI 覆盖**（`data\custom_prompts\zh-CN\`，非 site-packages 补丁） | 宿主摘要提示词排除角色扮演 → 跨流记忆完全不生效；群聊回复模板偏向网络群聊 → 破坏沉浸式 RP；1.5.0 `expected_statement` 白名单挡死角色设定 → 人物画像空。2026-12-06 由「中性 + 共存」改版为「角色扮演专属」；★ 2026-12-10 新增**附项 8**：回复模板固定行把「括号」列进「多余内容」→ 模型整块丢掉（）动作块、动作描写变裸文本被 TTS 当台词念，覆盖件已去掉「括号」；★ 2026-12-14 在 1.4.11 重打；★ 2026-12-21 在 1.5.0 重打（文件 2 锚点漂移已适配）；★ 2026-12-23 补打文件 5（webui 剧情事实来源确认放行） | **部分修复**：摘要 prompt 仍排除角色扮演（[#2578](https://github.com/Mai-with-u/MaiBot/issues/2578)）、人物事实写回白名单（[#2675](https://github.com/Mai-with-u/MaiBot/issues/2675)）均未上游修复，由补丁 5 覆盖 |
 
 ### 体检命令（一键）
 
@@ -45,13 +47,13 @@ cd E:\Softw\MaiBot\plugins\maiknock\host_patches
 python verify_patches.py
 ```
 
-共 **12 项**。**1.5.0 预期 12/12 `[OK]`**：2026-12-21 已把 `LOCKED_VERSION` 更新为 1.5.0，补丁 2/6/7 三项搁置/上游移除态改判为通过，文件 5 改查 `person_verification.py` 兜底机制，补丁 5 相关项全过。1.4.11 上历史预期为 10/12（版本项写死 1.4.10 + 2 项搁置补丁误报）。
+共 **12 项**。**1.5.0 预期 12/12 `[OK]`**：2026-12-21 已把 `LOCKED_VERSION` 更新为 1.5.0，补丁 2/6/7 三项搁置/上游移除态改判为通过，补丁 5 相关项全过；2026-12-23 文件 5 项改为校验 `person_verification.py` 的 6 个补丁锚点 + 4 条发送人守卫 + `expected_statement` 行为断言（不再只查 `candidate_has_sender`/`inspect_source` 两锚点）。1.4.11 上历史预期为 10/12（版本项写死 1.4.10 + 2 项搁置补丁误报）。
 
 ### 撤销
 
 | # | 撤销动作 | 代价 |
 |---|---|---|
-| 5 | 按 `patches\补丁5-跨流记忆剧情事实写回.md` 逐段反向替换后重启。★ **附项 8（2026-12-10，回复模板「不要输出括号」禁令解除，角色扮演专属）走的是 WebUI「Prompt 管理」用户覆盖、不是 site-packages 补丁** ⇒ 单独回滚 = 在 Prompt 管理页把 5 个模板「恢复默认」或删 `data\custom_prompts\zh-CN\` 下对应覆盖与 `.versions\`，**不需停机** | 跨流记忆再次失效（附项 8 单独回滚时：动作/环境圆括号重新开始偶发丢失、被 TTS 当台词念） |
+| 5 | 按 `patches\补丁5-跨流记忆剧情事实写回.md` 逐段反向替换后重启；只回滚文件 5 则覆盖 `E:\Softw\MaiBot\backups\maiknock\2026-12-23-补丁5文件5重打前\person_verification.py`。★ **附项 8（2026-12-10，回复模板「不要输出括号」禁令解除，角色扮演专属）走的是 WebUI「Prompt 管理」用户覆盖、不是 site-packages 补丁** ⇒ 单独回滚 = 在 Prompt 管理页把 5 个模板「恢复默认」或删 `data\custom_prompts\zh-CN\` 下对应覆盖与 `.versions\`，**不需停机** | 跨流记忆/人物画像再次失效（附项 8 单独回滚时：动作/环境圆括号重新开始偶发丢失、被 TTS 当台词念） |
 
 ### 详情文档
 
@@ -106,7 +108,7 @@ uv 工具方式安装的默认路径（最常见）：
 ### 第 1 步：确认已停机 + 备份
 
 1. 问用户一句「麦麦现在停了吗」，确认 MaiBot 进程已退出。命令行确认：`Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'maibot|maisaka' }`。
-2. 备份下面 **6 个**物理文件到 site-packages 与 uv cache 之外的目录（★ 1.5.0 起原第 5 个 `person_fact_verifier.py` 已被上游删除、不再打补丁）：
+2. 备份下面 **7 个**物理文件到 site-packages 与 uv cache 之外的目录（★ 1.5.0 起原 `person_fact_verifier.py` 已被上游删除，文件 5 迁到第 7 行）：
 
 | # | 文件 | 被哪个补丁改 |
 |---|---|---|
@@ -116,6 +118,7 @@ uv 工具方式安装的默认路径（最常见）：
 | 4 | `src\A_memorix\core\utils\person_profile_service.py` | 补丁 5 |
 | 5 | `src\_resources\prompts\zh-CN\main\reply\group\reply_group.prompt` | 补丁 5（附项） |
 | 6 | `src\_resources\prompts\zh-CN\main\reply\mai_replier\group\reply_group_mai_replier.prompt` | 补丁 5（附项，**注意路径多一层 `group\`**） |
+| 7 | `src\A_memorix\core\storage\person_verification.py` | 补丁 5（文件 5，2026-12-23 补打） |
 
 ### 第 2 步：打补丁
 
@@ -161,13 +164,13 @@ uv 工具方式安装的默认路径（最常见）：
 
 ## 附 2：补丁 5 的文件清单与目录分工（2026-12-15 定稿，2026-12-21 更新）
 
-**补丁 5 共动 11 个文件，分两批、性质不同：**
+**补丁 5 共动 12 个文件，分两批、性质不同：**
 
 | 批次 | 数量 | 位置 | 怎么打 | 宿主升级 |
 |---|---|---|---|---|
-| 主补丁（文件 1–4 + 附项 6/7） | **6**（4 个 `.prompt` + 1 个 `.py` + 附项 2 个 `.prompt`） | C 盘 uv 安装包 `…\site-packages\src\` | 按 `patches\补丁5-…md` 逐段查找替换 | **会丢**，需重打 |
+| 主补丁（文件 1–5 + 附项 6/7） | **7**（4 个 `.prompt` + 2 个 `.py` + 附项 2 个 `.prompt`） | C 盘 uv 安装包 `…\site-packages\src\` | 按 `patches\补丁5-…md` 逐段查找替换 | **会丢**，需重打 |
 | 附项 8 | **5** 个 `.prompt` 覆盖件 | `E:\Softw\MaiBot\data\custom_prompts\zh-CN\` | WebUI「Prompt 管理」用户覆盖，写文件即可 | **不丢**，官方覆盖通道 |
-| ~~原文件 5~~ | **0**（1.5.0 起不再打） | ~~`src\services\person_fact_verifier.py`~~ | 上游删除该文件，改用 `person_verification.py` 的 `candidate_has_sender` 兜底原生实现 | 上游已替代 |
+| ~~1.4.11 旧文件 5~~ | **0**（1.5.0 起迁址） | ~~`src\services\person_fact_verifier.py`~~ | 上游删除该文件，核验逻辑迁到 `person_verification.py`，补打见主补丁第 7 行 | 已迁址 |
 
 **目录分工（别找错）：**
 - `patches\补丁5-…md` = **唯一作业单，且自包含**（逐段操作 + 判定口径 + 回滚，重打只需这一份）。

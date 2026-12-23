@@ -782,8 +782,24 @@
   .proactive-pair-head > label { margin-right: 10px; }
   .proactive-pair-remove { margin-left: auto; margin-right: 0; }
   .proactive-pair-head .proactive-pair-expand { font-size: 12px; line-height: 1; padding: 2px 6px; }
+  /* 2026-12-23：配对栏 ID 下拉框（提示还有其它配对，滚轮切换照旧） */
+  .proactive-pair-index {
+    background: var(--soft);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    color: var(--fg);
+    font: inherit;
+    font-weight: 600;
+    font-size: 11px;
+    padding: 1px 4px;
+    cursor: pointer;
+  }
   /* 2026-12-07：配对栏内各行操作项上下留 5px，别太紧凑 */
   .proactive-pair-body { display: flex; flex-direction: column; gap: 5px; }
+  /* 2026-12-23：麦麦Bot / 我的角色 左右并排，只读展示配对 ID 对应的名字 */
+  .proactive-pair-row { display: flex; gap: 8px; }
+  .proactive-pair-row .proactive-field { flex: 1; min-width: 0; }
+  .proactive-pair-row .proactive-field input:disabled { color: var(--fg); opacity: .9; cursor: default; }
   .proactive-pair-toggle {
     display: inline-flex;
     align-items: center;
@@ -4508,6 +4524,8 @@
     // 媒体开关（生图 / 生语音）：按「聊天流 × Bot」存
     mediaPrefs: {},
     voiceConfigured: {},
+    // ★ 2026-12-23 语音设置页名册（含傀儡 Bot，来自 shell_bot_voice_routes）
+    voiceRosterBots: [],
     // 2026-12-20：每个 Bot 是否已配置可用的生图模型（未配置 ⇒ 图片按钮禁用）
     imageConfigured: {},
     // 全局概率三档：off=全关锁定 / on=全开锁定 / custom=按行内开关
@@ -6426,6 +6444,10 @@
           voice: probOr(data.voice_probability, 0.2)
         };
         applyMediaPrefs(data.prefs);
+        // ★ 2026-12-23 全量配置状态（含傀儡 Bot）：applyMediaPrefs 只从 prefs 行拼配置状态，
+        //   傀儡 Bot 没开过开关就没有对应行 ⇒ 它的 imageConfigured 丢失 ⇒ 图片按钮永远禁用。
+        if (data.bot_image_configured) { state.imageConfigured = data.bot_image_configured; }
+        if (data.bot_voice_configured) { state.voiceConfigured = data.bot_voice_configured; }
         renderMembers();
         renderPrivatePeers();
         // 2026-12-15：傀儡 Bot 的「图片」开关在「我的角色」面板 / 群员我的角色组 ⇒ 首次拉回也要重绘它
@@ -6455,15 +6477,15 @@
         voice_on: next.voice_on
       };
       state.mediaPrefs = map;
-      renderMembers();
-      renderPrivatePeers();
-      renderMyRoles();   // 2026-12-12：傀儡Bot 的「图片」开关在「我的角色」面板，必须重绘它才变黄
+      // ★ 2026-12-23 不再整列重绘（renderMembers/renderPrivatePeers/renderMyRoles 会重建
+      //   「我的角色」列表 ⇒ 点正常 Bot 的图片按钮时傀儡行闪一下）。原地替换受影响按钮即可。
+      refreshMediaPrefButtons(scopeId, botId, kind);
     } catch (error) {
       showError("设置媒体开关失败：" + (error && error.message ? error.message : error));
     }
   }
   // 生图 / 生语音 两个小开关（2026-12-22 起三挡：默认白 / 开启黄 / 关闭红）
-  function mediaPrefButton(scopeId, botId, label, kind, pairLabel) {
+  function mediaPrefButton(scopeId, botId, label, kind, pairLabel, titleOverride) {
     var rec = mediaPref(scopeId, botId);
     var mstate = mediaStateOf(rec[mediaPrefField(kind)]);   // 0=默认 1=开启 2=关闭
     var mode = mediaMode(kind);                              // off / on / custom
@@ -6472,6 +6494,16 @@
     btn.type = "button";
     btn.className = "icon-btn media-pref-btn";
     btn.textContent = label;
+    // ★ 2026-12-23 记录按钮身份：setMediaPref 后**原地刷新**这个按钮（不再重绘整列列表 ⇒ 别的行不再闪）
+    btn.dataset.mediaScope = String(scopeId || "");
+    btn.dataset.mediaBot = String(botId || "");
+    btn.dataset.mediaLabel = String(label || "");
+    btn.dataset.mediaKind = String(kind || "");
+    btn.dataset.mediaPair = String(pairLabel || "");
+    btn.dataset.mediaTitle = String(titleOverride || "");
+    function applyTitle(defaultTip) {
+      btn.title = titleOverride || defaultTip;
+    }
 
     // 概率全局锁死：off ⇒ 强制显示"关闭"红字；on ⇒ 强制显示"开启"黄字。
     // 用户拍板：位置与禁用状态不变（仍是 locked 不可点），只换字色。
@@ -6485,7 +6517,7 @@
       btn.classList.add("is-locked");
       btn.disabled = true;
       btn.setAttribute("aria-disabled", "true");
-      btn.title = "请先前往 设置-语音 为Bot配置音色";
+      applyTitle("请先前往 设置-语音 为Bot配置音色");
       return btn;
     }
     // 2026-12-20：没配生图模型的 Bot 直接禁用图片按钮，生图概率固定为 0%
@@ -6493,15 +6525,15 @@
       btn.classList.add("is-locked");
       btn.disabled = true;
       btn.setAttribute("aria-disabled", "true");
-      btn.title = "请先前往 设置-图片 为Bot配置生图模型";
+      applyTitle("请先前往 设置-图片 为Bot配置生图模型");
       return btn;
     }
     if (mode !== "custom") {
       var settingName = kind === "image" ? "生图片概率" : (kind === "voice" ? "生语音概率" : label);
       btn.classList.add("is-locked");
       btn.setAttribute("aria-disabled", "true");
-      btn.title = "已在设置-通用-聊天室参数-" + settingName
-        + (mode === "off" ? "禁用" : "启用（固定开启）");
+      applyTitle("已在设置-通用-聊天室参数-" + settingName
+        + (mode === "off" ? "禁用" : "启用（固定开启）"));
       btn.onclick = function (event) { event.stopPropagation(); };
       return btn;
     }
@@ -6520,12 +6552,30 @@
       prefTip = "默认：下次回复按当前概率 " + pct + "% 生成" + noun + "（单击开启）";
     }
     // ★ 私聊开关按「对方 Bot × 我的角色」分 ⇒ 提示里带上这一对，免得看串（pairLabel 已是「伊伊 ⇄ 爸爸」）
-    btn.title = pairLabel ? (pairLabel + "：" + prefTip) : prefTip;
+    applyTitle(pairLabel ? (pairLabel + "：" + prefTip) : prefTip);
     btn.onclick = function (event) {
       event.stopPropagation();
       setMediaPref(scopeId, botId, kind);
     };
     return btn;
+  }
+
+  // ★ 2026-12-23：按「scope/bot/kind」原地替换所有同名开关按钮（不重建任何列表，别的行不闪）。
+  //   同一个开关可能同时出现在「麦麦Bot」行、「我的角色」行与私聊对象行 ⇒ 全部一起刷新。
+  function refreshMediaPrefButtons(scopeId, botId, kind) {
+    var nodes = document.querySelectorAll(".media-pref-btn");
+    Array.prototype.forEach.call(nodes, function (old) {
+      var ds = (old && old.dataset) || {};
+      if (String(ds.mediaScope || "") !== String(scopeId || "")) { return; }
+      if (String(ds.mediaBot || "") !== String(botId || "")) { return; }
+      if (String(ds.mediaKind || "") !== String(kind || "")) { return; }
+      if (!old.parentNode) { return; }
+      var fresh = mediaPrefButton(
+        ds.mediaScope, ds.mediaBot, ds.mediaLabel, ds.mediaKind,
+        ds.mediaPair || "", ds.mediaTitle || ""
+      );
+      old.parentNode.replaceChild(fresh, old);
+    });
   }
 
   function memberRow(member, isBot) {
@@ -8814,8 +8864,7 @@
       var selfImgBotId = String(member.bot_id || "");
       if (selfImgBotId && state.currentPeerId) {
         var selfImgTip = (member.display_name || "这只傀儡Bot") + "：替我想时带出图片";
-        var selfImgBtn = mediaPrefButton(selfImgScope, selfImgBotId, "图片", "image", "");
-        selfImgBtn.title = selfImgTip;
+        var selfImgBtn = mediaPrefButton(selfImgScope, selfImgBotId, "图片", "image", "", selfImgTip);
         actions.appendChild(selfImgBtn);
       }
       var backBtn = document.createElement("button");
@@ -18331,6 +18380,17 @@
     return parts.join("-") || String(b.bot_id || "");
   }
 
+  // ★ 2026-12-23 语音设置页的 Bot 名单**含傀儡 Bot**（后端 shell_bot_voice_routes 下发全量）。
+  //   原来各处直接读 state.managedBots：那是「麦麦Bot」窗口口径（过滤掉傀儡）
+  //   ⇒ 傀儡行不显示 / 交互重渲染后消失。
+  function voiceRosterBots() {
+    var cached = state.voiceRosterBots;
+    if (cached && cached.length) { return cached; }
+    return (state.managedBots || []).filter(function (bot) {
+      return bot && bot.bot_id && bot.selectable !== false;
+    });
+  }
+
   function voiceStudioRenderBotRoutes(bots) {
     var root = $("bot-voice-usage-rows");
     if (!root) { return; }
@@ -18442,7 +18502,9 @@
 
   function renderBotVoiceConfiguredState() {
     var configured = {};
-    (state.managedBots || []).forEach(function (bot) {
+    // ★ 2026-12-23 含傀儡 Bot（与语音页名册同口径）—— 原来只遍历 managedBots
+    //   ⇒ 傀儡 Bot 的 voiceConfigured 永远 false。
+    voiceRosterBots().forEach(function (bot) {
       var id = String(bot.bot_id || "");
       configured[id] = isCompleteBotVoiceRoute(botVoiceRoutes[id]);
     });
@@ -18476,6 +18538,7 @@
       if (botVoiceEditVersion !== loadVersion || Object.keys(botVoiceRouteDrafts).length) { return; }
       botVoiceRoutes = loadedRoutes;
       botVoiceRouteDrafts = {};
+      state.voiceRosterBots = rosterResult.bots || [];
       voiceStudioRenderBotRoutes(rosterResult.bots || []);
       renderBotVoiceConfiguredState();
     }).catch(function (error) {
@@ -18504,7 +18567,7 @@
       speed: c.speed === undefined ? 1 : Number(c.speed) || 1
     };
     voiceStudioSyncAll();
-    voiceStudioRenderBotRoutes((state.managedBots || []).filter(function (bot) { return bot.selectable !== false; }));
+    voiceStudioRenderBotRoutes(voiceRosterBots());
   }
 
   function voiceStudioCollect() {
@@ -18677,7 +18740,7 @@
         api_key: "", models: []
       });
       voiceStudioRefreshProviderOptions();
-      voiceStudioRenderBotRoutes((state.managedBots || []).filter(function (bot) { return bot.selectable !== false; }));
+      voiceStudioRenderBotRoutes(voiceRosterBots());
       voiceStudioStatus("服务商空模板已加入管理列表。现在可从管理列表选择它并填写 API Key。");
       scheduleVoiceAutosave();
     });
@@ -18689,7 +18752,7 @@
         voiceStudioClearPreview();
         voiceRoute = { provider: "", model: "", voice: "" };
         voiceStudioSyncAll();
-        voiceStudioRenderBotRoutes((state.managedBots || []).filter(function (bot) { return bot.selectable !== false; }));
+        voiceStudioRenderBotRoutes(voiceRosterBots());
         scheduleVoiceAutosave();
         voiceStudioStatus("服务商已删除。");
       });
@@ -18708,7 +18771,7 @@
       var pair = (catalog.models || []).filter(function (row) { return row[0] === id; })[0];
       p.models.push({ id: id, name: pair ? (pair[1] || id) : id, voices: [] });
       voiceStudioRefreshModelOptions();
-      voiceStudioRenderBotRoutes((state.managedBots || []).filter(function (bot) { return bot.selectable !== false; }));
+      voiceStudioRenderBotRoutes(voiceRosterBots());
       voiceStudioStatus("模型已添加到当前服务商，请通过管理模型下拉框选择。 ");
       scheduleVoiceAutosave();
     });
@@ -18722,7 +18785,7 @@
         voiceRoute.model = "";
         voiceRoute.voice = "";
         voiceStudioSyncAll();
-        voiceStudioRenderBotRoutes((state.managedBots || []).filter(function (bot) { return bot.selectable !== false; }));
+        voiceStudioRenderBotRoutes(voiceRosterBots());
         scheduleVoiceAutosave();
         voiceStudioStatus("模型已删除。");
       });
@@ -18744,7 +18807,7 @@
       m.voices.push({ id: id, name: pair[1] || id,
         reference_file: ref.file || "", reference_text: ref.text || "" });
       voiceStudioRefreshVoiceOptions();
-      voiceStudioRenderBotRoutes((state.managedBots || []).filter(function (bot) { return bot.selectable !== false; }));
+      voiceStudioRenderBotRoutes(voiceRosterBots());
       voiceStudioStatus("已快捷添加音色到当前模型的管理列表。 ");
       scheduleVoiceAutosave();
     });
@@ -19042,6 +19105,10 @@
     // 每次都强制应用 hidden：重绘后的新行默认可见，不能因为索引没变就跳过
     proactiveViewIndex = next;
     rows.forEach(function (row, i) { row.hidden = i !== proactiveViewIndex; });
+    // 2026-12-23：滚轮切栏时同步配对 ID 下拉框的选中值
+    box.querySelectorAll(".proactive-pair-index").forEach(function (sel) {
+      sel.value = String(proactiveViewIndex);
+    });
     if (flash) {
       var head = rows[proactiveViewIndex].querySelector(".proactive-pair-head");
       if (head) {
@@ -19214,8 +19281,20 @@
 
     var head = document.createElement("div");
     head.className = "proactive-pair-head";
-    var title = document.createElement("span");
-    title.textContent = "配对 " + (index + 1);
+    // 2026-12-23：配对 ID 做成下拉框，让用户一眼看到还有其它配对可切；
+    // 滚轮切换仍保留（showProactivePair 会同步这里的选中值）。
+    var title = document.createElement("select");
+    title.className = "proactive-pair-index";
+    title.title = "切换配对栏（也可以滚轮切换）";
+    var pairTotal = proactivePairsForBot(proactiveCurrentBotId()).length;
+    for (var pi = 0; pi < pairTotal; pi += 1) {
+      var opt = document.createElement("option");
+      opt.value = String(pi);
+      opt.textContent = "配对 " + (pi + 1);
+      title.appendChild(opt);
+    }
+    title.value = String(index);
+    title.onchange = function () { showProactivePair(parseInt(title.value, 10) || 0, true); };
     head.appendChild(title);
 
     // 已被其它配对占用的组合（同一角色下的 Bot、同一 Bot 下的角色）⇒ 下拉置灰
@@ -19247,25 +19326,42 @@
       queueProactiveAutosave();
     };
 
-    // 1. 麦麦Bot——放最上面（主动方在上，读起来才是「麦麦找我」）
+    // 2026-12-23：麦麦Bot / 我的角色 改为输入框、左右并排，只读禁用。
+    // 只展示配对 ID 对应的可读名字，禁止编辑，避免改名字导致 ID 对不上。
+    var pairRow = document.createElement("div");
+    pairRow.className = "proactive-pair-row";
+    function proactiveNameInput(options, currentId) {
+      var found = options.filter(function (o) { return o.value === currentId; })[0];
+      var input = document.createElement("input");
+      input.type = "text";
+      input.readOnly = true;
+      input.disabled = true;
+      input.value = found ? found.label : (currentId || "");
+      input.dataset.memberId = currentId || "";
+      return input;
+    }
+    void taken;
+
+    // 1. 麦麦Bot（左）
+    var botOpts = proactiveBotOptions();
     var botField = document.createElement("div");
     botField.className = "proactive-field";
     var botLabel = document.createElement("label");
     botLabel.textContent = "麦麦Bot";
     botField.appendChild(botLabel);
-    var botSel = proactiveMakeSelect(proactiveBotOptions(), pair.bot_member_id, "", taken.bots);
-    botField.appendChild(botSel);
-    body.appendChild(botField);
+    botField.appendChild(proactiveNameInput(botOpts, pair.bot_member_id));
+    pairRow.appendChild(botField);
 
-    // 2. 我的角色
+    // 2. 我的角色（右）
+    var roleOpts = proactiveRoleOptions();
     var roleField = document.createElement("div");
     roleField.className = "proactive-field";
     var roleLabel = document.createElement("label");
     roleLabel.textContent = "我的角色";
     roleField.appendChild(roleLabel);
-    var roleSel = proactiveMakeSelect(proactiveRoleOptions(), pair.role_member_id, "", taken.roles);
-    roleField.appendChild(roleSel);
-    body.appendChild(roleField);
+    roleField.appendChild(proactiveNameInput(roleOpts, pair.role_member_id));
+    pairRow.appendChild(roleField);
+    body.appendChild(pairRow);
 
     // 3. 频率（每对独立）
     var freqLabel = document.createElement("span");
@@ -19370,17 +19466,7 @@
       syncQuiet();
     };
 
-    // 双向绑定到 draft
-    botSel.onchange = function () {
-      pair.bot_member_id = botSel.value;
-      renderProactivePairs();   // 重算「已被占用的组合」，并把新增/释放的选项刷新出来
-      queueProactiveAutosave();
-    };
-    roleSel.onchange = function () {
-      pair.role_member_id = roleSel.value;
-      renderProactivePairs();
-      queueProactiveAutosave();
-    };
+    // 双向绑定到 draft（Bot/角色输入框已在 proactiveNameInput 内绑定）
     silenceInput.onchange = function () { pair.silence_min = parseInt(silenceInput.value, 10) || 60; queueProactiveAutosave(); };
     dailyInput.onchange = function () { pair.daily_max = parseInt(dailyInput.value, 10) || 5; queueProactiveAutosave(); };
 

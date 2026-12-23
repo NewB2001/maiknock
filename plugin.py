@@ -1068,6 +1068,10 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         self._scan_last_silence_bucket: int = -1
         # 插件配置缓存（config.get_plugin 整份取回后本地做点分查找）
         self._config_cache: Optional[Dict[str, Any]] = None
+        # 2026-12-23：这份缓存对应的本实例 config.toml 文件签名 (mtime_ns, size)。
+        # 保存配置会写全部 Bot 副本，但别的 Bot 进程收不到 on_config_update；
+        # 必须靠文件签名变化自行失效，否则一边保存、另一边永远读旧值。
+        self._config_cache_stamp: Optional[Tuple[int, int]] = None
         # 连续配置读取失败计数（B-2：失败不写缓存，但连续失败要打 error）
         self._config_fail_count: int = 0
         # 配置自校验是否失败（C-2：插件侧用自己的模型再校验一遍宿主给的原始 TOML）
@@ -2572,32 +2576,63 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         #    若塞 `private_<mid>` 进去，语音/文字会被写到幽灵线程、页面看不到
         #    （2026-11-30 实测）。⇒ 私聊 session 单独存一个集合给 Hook 用。
         svc = getattr(self, "_chatroom", None)
-        my_roles = list(getattr(svc, "_my_role_order", []) or [])
-        member_map = getattr(svc, "_members", {}) or {}
-        private_sids: List[str] = []
-        for mid in my_roles:
-            member = member_map.get(mid) or {}
-            account = str(member.get("account") or "")
-            if account:
-                private_sids.append(mk_chatroom.session_id_for_private(account))
-        # ★ 2026-12-12 傀儡 Bot：**她那条私聊流也要纳入监控** ——
-        #   用户替她开口 ⇒ 对方 Bot 收到的就是这条流；不监控 ⇒
-        #   「必须回应」提示与未应答兜底都不生效 ⇒ 对方可能不回话。
-        #   ⚠️ **跳过我自己那条**（我就是那只傀儡时别逼自己回话 —— 傀儡只读不回）。
         my_bot_id = str(getattr(self, "_chatroom_bot_id", "") or "")
+        private_sids: List[str] = []
         puppet_sids: List[str] = []
-        for member in (member_map or {}).values():
-            if not member.get("puppet") or str(member.get("kind") or "") != "bot":
-                continue
-            if str(member.get("bot_id") or "") == my_bot_id:
-                continue
-            account = str(member.get("account") or "")
-            if not account:
-                continue
-            sid = mk_chatroom.session_id_for_private(account)
-            if sid not in private_sids:
-                private_sids.append(sid)
-            puppet_sids.append(sid)
+        # ★ 2026-12-23 私聊名单改**账本实时读**（原为 svc._my_role_order / _members 内存快照）：
+        #    新建傀儡 Bot 后内存快照不刷新（实测 18:02:45 快照、18:03:04 新傀儡）⇒ 名单漏人
+        #    ⇒ 那条私聊流不走「分段守卫」⇒ 整条回复被宿主拆成细碎气泡。
+        #    口径与 service._my_role_list / _stream_targets 一致：
+        #    自建角色(user_role)全量 + 当前傀儡 Bot(puppet=1、非自己)；账本读失败回退内存快照。
+        #    ⚠️ 傀儡 Bot 那条私聊流也要纳入监控（2026-12-12）：用户替她开口 ⇒ 对方 Bot
+        #       收到的就是这条流；不监控 ⇒ 「必须回应」提示与未应答兜底都不生效。
+        #       **跳过我自己那条**（我就是那只傀儡时别逼自己回话 —— 傀儡只读不回）。
+        members: Optional[List[Dict[str, Any]]] = None
+        if ledger is not None:
+            try:
+                members = await ledger.run(ledger.list_members)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[MaiKnock][聊天室] 读成员名单失败（回退内存快照）：%r", exc)
+                members = None
+        if members is not None:
+            for member in members:
+                if not isinstance(member, dict):
+                    continue
+                kind = str(member.get("kind") or "")
+                account = str(member.get("account") or "").strip()
+                if not account:
+                    continue
+                if kind == "user_role":
+                    sid = mk_chatroom.session_id_for_private(account)
+                    if sid not in private_sids:
+                        private_sids.append(sid)
+                elif kind == "bot" and member.get("puppet"):
+                    if str(member.get("bot_id") or "") == my_bot_id:
+                        continue
+                    sid = mk_chatroom.session_id_for_private(account)
+                    if sid not in private_sids:
+                        private_sids.append(sid)
+                    puppet_sids.append(sid)
+        else:
+            my_roles = list(getattr(svc, "_my_role_order", []) or [])
+            member_map = getattr(svc, "_members", {}) or {}
+            for mid in my_roles:
+                member = member_map.get(mid) or {}
+                account = str(member.get("account") or "")
+                if account:
+                    private_sids.append(mk_chatroom.session_id_for_private(account))
+            for member in (member_map or {}).values():
+                if not member.get("puppet") or str(member.get("kind") or "") != "bot":
+                    continue
+                if str(member.get("bot_id") or "") == my_bot_id:
+                    continue
+                account = str(member.get("account") or "")
+                if not account:
+                    continue
+                sid = mk_chatroom.session_id_for_private(account)
+                if sid not in private_sids:
+                    private_sids.append(sid)
+                puppet_sids.append(sid)
         self._chatroom_private_session_ids = private_sids
         # 傀儡那条流的「对方也是 Bot」豁免（私聊兜底用，见 chatroom/privateguard.py）
         self._chatroom_puppet_private_session_ids = set(puppet_sids)
@@ -2605,7 +2640,9 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         self._chatroom_sessions_cache = dict(out)
         # ★ 2026-12-07「设定卡只活一幕」：顺带把「每个流的当前幕窗口」刷进缓存。
         try:
-            self._chatroom_card_windows = await self._chatroom_refresh_card_windows(out)
+            self._chatroom_card_windows = await self._chatroom_refresh_card_windows(
+                out, live_members=members
+            )
         except Exception as exc:  # noqa: BLE001
             logger.warning("[MaiKnock][聊天室] 刷新设定卡窗口失败（卡按过期处理）：%r", exc)
         # ⚠️ **维护 bot_config 的提及触发配置**（房间集合变了才写文件）：
@@ -2655,6 +2692,46 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         if cached:
             return dict(cached)
         return {}
+
+    async def _chatroom_live_session_ids(self) -> List[str]:
+        """实时从账本算**全部聊天室会话 id**（虚拟群 + 私聊流）—— 分段守卫的兜底。
+
+        ⚠️ 为什么要兜底：``_chatroom_sessions_cache`` / ``_chatroom_private_session_ids``
+        都是后台刷新的快照，新建房间/新建傀儡到下一轮刷新前有空窗（room 表为空时
+        群聊快照直接是空 dict）⇒ 空窗内的回复会被宿主按全局开关拆成细碎气泡
+        （2026-12-23 实测）。这里**只读计算、无副作用**（不写缓存、不刷窗口），
+        账本读走 ``ledger.run``（专属单线程，不阻塞事件循环）；
+        账本不可用/读失败/超时返回 ``[]``（调用方回退快照）。
+        """
+        ledger = getattr(self, "_chatroom_ledger", None)
+        if ledger is None:
+            return []
+        try:
+            rooms = await asyncio.wait_for(ledger.run(ledger.list_rooms), timeout=1.5)
+            members = await asyncio.wait_for(ledger.run(ledger.list_members), timeout=1.5)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MaiKnock][聊天室] 实时会话名单兜底失败（回退快照）：%r", exc)
+            return []
+        ids: List[str] = list(
+            mk_chatroom.splitter_guard.collect_room_session_ids(rooms or [])
+        )
+        my_bot_id = str(getattr(self, "_chatroom_bot_id", "") or "")
+        for member in members or []:
+            if not isinstance(member, dict):
+                continue
+            account = str(member.get("account") or "").strip()
+            if not account:
+                continue
+            kind = str(member.get("kind") or "")
+            if kind == "user_role" or (
+                kind == "bot"
+                and member.get("puppet")
+                and str(member.get("bot_id") or "") != my_bot_id
+            ):
+                sid = mk_chatroom.session_id_for_private(account)
+                if sid not in ids:
+                    ids.append(sid)
+        return ids
 
     async def _chatroom_own_line_inflight(self, session_id: str) -> bool:
         """这个聊天流对应的房间里，**本 Bot** 有没有还没进终态的**台词单**。
@@ -2736,7 +2813,9 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         return True
 
     async def _chatroom_refresh_card_windows(
-        self, room_sessions: Dict[str, str]
+        self,
+        room_sessions: Dict[str, str],
+        live_members: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Dict[str, Any]]:
         """``{session_id: {"latest": 该流最新幕, "inflight": [她手里在途单所属幕]}}``。
 
@@ -2745,6 +2824,11 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         - 私聊：一个 session 可能对应多个线程（同一个「我的角色」对多个 Bot），
           取**创建时间最新**的那一幕；
         - 读账本失败 ⇒ 不给条目（钩子按「不注入」处理，宁可不生效）。
+
+        ``live_members``（2026-12-23）：可选，账本实时读的成员列表
+        （``ledger.list_members()``）。传了就不用本进程内存态 ``svc._members`` /
+        ``svc._my_role_order`` —— 别的进程刚克隆/新建的 Bot 或角色，本进程内存
+        没刷新也不会漏掉它们的私聊流幕窗口。
         """
         out: Dict[str, Dict[str, Any]] = {}
         ledger = self._chatroom_ledger
@@ -2772,12 +2856,36 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             if info:
                 out[str(session_id)] = info
         # 私聊：session_id_for_private(我的角色账号) ↔ private_<对方Bot>_<我的角色>
+        # ⚠️ 2026-12-23：傀儡 Bot 也是「我的角色」的一端（与 _media_pref_targets 同口径），
+        #    漏掉它 ⇒ 傀儡账号的私聊流没有幕 id ⇒ 媒体开关快照 scene 恒为空 ⇒
+        #    旧快照被永久复用（点开关不生效、伊伊/尔尔的图与语音全乱）。
         svc = getattr(self, "_chatroom", None)
-        member_map = getattr(svc, "_members", {}) or {}
-        my_roles = list(getattr(svc, "_my_role_order", []) or [])
+        live = live_members is not None
+        if live:
+            member_map = {
+                str(m.get("member_id") or ""): m
+                for m in live_members
+                if isinstance(m, dict) and str(m.get("member_id") or "")
+            }
+        else:
+            member_map = getattr(svc, "_members", {}) or {}
+        my_roles = list(getattr(svc, "_my_role_order", []) or []) if svc is not None else []
+        for mid, member in (member_map or {}).items():
+            if not isinstance(member, dict):
+                continue
+            kind = str(member.get("kind") or "")
+            if live and kind == "user_role":
+                # 实时成员表里新克隆/新建的角色，本进程顺序表可能还没收录
+                if str(mid) not in my_roles:
+                    my_roles.append(str(mid))
+                continue
+            if kind != "bot" or not member.get("puppet"):
+                continue
+            if str(mid) not in my_roles:
+                my_roles.append(str(mid))
         bot_mids = [
             str(mid) for mid, member in (member_map or {}).items()
-            if str((member or {}).get("kind") or "") == "bot"
+            if isinstance(member, dict) and str(member.get("kind") or "") == "bot"
         ]
         for role_mid in my_roles:
             role = member_map.get(role_mid) or {}
@@ -4749,8 +4857,18 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         才被清 → **一次瞬时故障 = 配置读取永久失效**。
         故：失败一律**不写缓存**（保持 None，下次重试）+ 连续失败打 error。
         """
+        # 2026-12-23：所有 Bot 共用同一套控制台配置（保存时写全部副本），但只有执行
+        # 保存的那个进程会收到 on_config_update；其余进程的宿主不推送变更通知，
+        # 内存缓存会永久停在旧值（真机：Bot1 给 Bot2 配生图模型写进了 Bot2 的
+        # config.toml，Bot2 进程却一直当自己没配置）。这里每次取缓存前比对本实例
+        # config.toml 的 (mtime_ns, size)，变了就作废重拉（宿主 get_plugin 每次直接读盘）。
+        stamp = self._local_config_file_stamp()
         if self._config_cache is not None:
-            return self._config_cache
+            if stamp is not None and stamp != self._config_cache_stamp:
+                self._config_cache = None
+                self._chatroom_cfg_cache = None
+            else:
+                return self._config_cache
         try:
             data = await self.ctx.call_capability("config.get_plugin")
         except Exception as exc:  # noqa: BLE001
@@ -4766,9 +4884,21 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             self._note_config_failure(f"配置内容类型异常：{type(value).__name__}")
             return {}
         self._config_cache = value
+        self._config_cache_stamp = stamp
+        self._chatroom_cfg_cache = (
+            value.get("chatroom") if isinstance(value.get("chatroom"), dict) else {}
+        )
         self._config_fail_count = 0
         self._validate_config_self(value)
         return self._config_cache
+
+    def _local_config_file_stamp(self) -> Optional[Tuple[int, int]]:
+        """本实例 config.toml 的 (mtime_ns, size)；读不到返回 None（此时不清缓存）。"""
+        try:
+            st = (Path(__file__).resolve().parent / "config.toml").stat()
+            return (st.st_mtime_ns, st.st_size)
+        except OSError:
+            return None
 
     def _validate_config_self(self, raw: Dict[str, Any]) -> None:
         """C-2（16:50 审计）：插件侧自校验配置。
@@ -6468,7 +6598,9 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             snapshots = {}
         existing = snapshots.get(key)
         # 同一幕内可能有模型重试/工具续跑；保留第一次请求快照，不读入回复期间的新设置。
-        if isinstance(existing, dict) and str(existing.get("scene") or "") == scene:
+        # ⚠️ 2026-12-23：scene 为空时绝不能判「同一幕」——否则 "" == "" 恒真，
+        #    该会话会永远复用第一份旧快照（幕窗口还没刷到 / 查不到幕时的兜底）。
+        if isinstance(existing, dict) and scene and str(existing.get("scene") or "") == scene:
             return {"action": "continue"}
         snapshots[key] = {
             "scene": scene,
@@ -7556,8 +7688,17 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             ]
         except Exception as exc:  # noqa: BLE001
             logger.warning("[MaiKnock][媒体开关] 读实时房间快照失败（退回内存态）：%r", exc)
+        # ★ 2026-12-23：成员表也走账本实时读（与房间同口径）——
+        #    别的进程新克隆/新建的 Bot 或角色，本进程内存态没有 ⇒ 目标清单漏人
+        #    ⇒ 那些 Bot 在群聊/私聊的媒体开关「缓存未命中」全失效。
+        members = None
         try:
-            targets = await svc.shell_media_pref_targets(rooms=rooms)
+            members = await ledger.run(ledger.list_members)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MaiKnock][媒体开关] 读实时成员快照失败（退回内存态）：%r", exc)
+            members = None
+        try:
+            targets = await svc.shell_media_pref_targets(rooms=rooms, members=members)
         except Exception as exc:  # noqa: BLE001
             logger.warning("[MaiKnock][媒体开关] 读目标清单失败：%r", exc)
             return
@@ -8932,8 +9073,6 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             return {"action": "continue"}
         # 房间 → session_id 快照（账本里的房间；读不到就用内存里的）
         sessions = self._chatroom_room_sessions()
-        if not sessions:
-            return {"action": "continue"}
         # ⚠️ 私聊 session 单独补进**守卫用的这份**（2026-11-30）：
         #    不能塞进回读的 session→room map（会写错 room_id 让语音消失），
         #    但分段守卫只认 session_id ⇒ 在这里合并是安全的。
@@ -8941,6 +9080,18 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         guard_sessions = dict(sessions)
         for sid in private:
             guard_sessions.setdefault(sid, "")
+        # ★ 2026-12-23 删掉原来的 `if not sessions: return` 短路：
+        #    room 表为空时群聊快照就是空 dict ⇒ 直接放行 ⇒ 私聊名单根本没参与判断
+        #    （实测傀儡私聊整条回复被拆成细碎气泡）。
+        #    快照不命中（新建房间/新建傀儡/快照滞后）⇒ 实时查一次账本兜底。
+        if session_id not in guard_sessions:
+            try:
+                for sid in await self._chatroom_live_session_ids():
+                    guard_sessions.setdefault(sid, "")
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[MaiKnock][聊天室] 分段守卫实时名单兜底异常：%r", exc)
+        if not guard_sessions:
+            return {"action": "continue"}
         # ⚠️ **整包复制** —— 只回 {"enable_splitter": False} 会让其余 required 字段全丢
         #    ⇒ 宿主 ``reply.py:121`` 读到 None ⇒ ``_require_hook_bool`` 抛 TypeError
         #    ⇒ **整条回复报错**。详见 chatroom/splitter_guard.py 的注释。
@@ -8999,6 +9150,13 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         guard_sessions = dict(sessions)
         for sid in private:
             guard_sessions.setdefault(sid, "")
+        # ★ 2026-12-23 与分段守卫同一套兜底：快照不命中 ⇒ 实时查账本
+        if session_id not in guard_sessions:
+            try:
+                for sid in await self._chatroom_live_session_ids():
+                    guard_sessions.setdefault(sid, "")
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[MaiKnock][聊天室] 气泡合一实时名单兜底异常：%r", exc)
         result = mk_chatroom.splitter_guard.build_after_split_result(
             kwargs, session_id, guard_sessions.keys()
         )

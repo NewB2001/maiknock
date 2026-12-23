@@ -3607,7 +3607,9 @@ class ChatroomService:
             section = cfg.get("voice") if isinstance(cfg, dict) else {}
             from . import tts as _tts
             result: Dict[str, bool] = {}
-            for bot in await self._managed_bot_list():
+            # ★ 2026-12-23 含傀儡 Bot（与图片页同一份名单）——
+            #    用 `_managed_bot_list()` 会过滤掉傀儡 ⇒ 它的 voiceConfigured 永远缺失。
+            for bot in await self._settings_bot_roster():
                 bot_id = str(bot.get("bot_id") or "")
                 try:
                     route = _tts.resolve_bot_route(section or {}, bot_id)
@@ -3620,19 +3622,24 @@ class ChatroomService:
             return {}
 
     async def shell_bot_voice_routes(self) -> Dict[str, Any]:
-        """供语音设置页编辑的受管 Bot 名称和 ID。"""
-        return {"ok": True, "bots": await self._managed_bot_list()}
+        """供语音设置页编辑的 Bot 名称和 ID（含傀儡 Bot，与图片页同一份名单）。"""
+        return {"ok": True, "bots": await self._settings_bot_roster()}
 
-    async def _image_bot_roster(self) -> List[Dict[str, Any]]:
-        """生图模型分流用的 Bot 名单（含傀儡 Bot —— 它们也有「替我想配图」）。
+    async def _settings_bot_roster(self) -> List[Dict[str, Any]]:
+        """设置页（语音 / 图片）用的 Bot 名单 **含傀儡 Bot**。
 
-        ⚠️ 不能直接用 `_managed_bot_list()`：它把傀儡 Bot 过滤掉了，而傀儡 Bot
-          仍有 bot_id、也要在图片页配自己的生图模型，否则它的「图片」按钮永远被锁。
+        2026-12-23 用户报：语音页「Bot的音色使用情况」只有正常 Bot 一个下拉项，
+        傀儡 Bot 不在列。根因是语音页走 `_managed_bot_list()`，它把 puppet 过滤掉了
+        （那是「麦麦Bot」窗口可选范围的口径，不该套到设置页）。
+
+        字段约定（前端 ``formatBotUsageLabel`` 用，显示「角色名-实例名」）：
+          - ``peer_name`` = 角色名（Bot 自己 bot_config 的 nickname，如「尔尔」）；
+          - ``bot_name``  = 实例名（宿主 registry 的 name，如「麦麦二号」）。
         """
         try:
             roster = await self._real_roster()
         except Exception as exc:  # noqa: BLE001
-            _log.warning("[聊天室][Bot生图] 读取 Bot 名单失败：%r", exc)
+            _log.warning("[聊天室][Bot名单] 读取 Bot 名单失败：%r", exc)
             return []
         pool = self._member_map() or {}
         by_bot: Dict[str, Dict[str, Any]] = {}
@@ -3646,17 +3653,31 @@ class ChatroomService:
             if not bid:
                 continue
             member = by_bot.get(bid) or {}
-            name = str(member.get("display_name") or entry.get("bot_name") or bid)
+            profile = await self._load_bot_profile(bid)
+            display = str(
+                (profile or {}).get("display_name")
+                or member.get("display_name")
+                or entry.get("bot_name")
+                or ""
+            )
             bots.append({
                 "bot_id": bid,
-                "bot_name": name,
-                "peer_name": name,
+                "bot_name": str(entry.get("bot_name") or "") or display or bid,
+                "peer_name": display or str(entry.get("bot_name") or "") or bid,
                 "status": entry.get("status", ""),
                 "status_label": entry.get("status_label", ""),
                 "selectable": entry.get("selectable", True) is not False,
                 "puppet": bool(member.get("puppet")),
             })
         return bots
+
+    async def _image_bot_roster(self) -> List[Dict[str, Any]]:
+        """生图模型分流用的 Bot 名单（含傀儡 Bot）—— 与语音页同一份口径。
+
+        ⚠️ 不能直接用 `_managed_bot_list()`：它把傀儡 Bot 过滤掉了，而傀儡 Bot
+          仍有 bot_id、也要在图片页配自己的生图模型，否则它的「图片」按钮永远被锁。
+        """
+        return await self._settings_bot_roster()
 
     async def _bot_image_routes_map(self) -> Dict[str, str]:
         """读 [chatroom].bot_image_models_json → {bot_id: model_id}（原始配置，不校验卡片是否存在）。"""
@@ -5311,7 +5332,11 @@ class ChatroomService:
     #    聊天室插件只当「上级」：这里只记「哪个聊天流 × 哪个 Bot 要不要」，
     #    真正的生图 / 生语音交给下游插件（绘卷 / TTS）执行。
 
-    def _media_pref_targets(self, rooms: Optional[List[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
+    def _media_pref_targets(
+        self,
+        rooms: Optional[List[Dict[str, Any]]] = None,
+        members: Optional[Any] = None,
+    ) -> List[Dict[str, Any]]:
         """列出所有「聊天流 × Bot」的开关目标（**纯计算，不读账本**）。
 
         - 群聊：scope_id = room_id，会话 = 群聊 session；
@@ -5325,9 +5350,26 @@ class ChatroomService:
         ``rooms``（2026-12-15）：可选。传了就用它当房间清单（调用方从账本实时读的），
         不传仍用内存态 ``self._rooms``。Hook 用的媒体缓存走实时房间清单 ⇒
         别的进程刚建/刚删房间时，本进程缓存不会因为内存态滞后而漏掉/残留群聊开关。
+
+        ``members``（2026-12-23）：可选。传了就用它当成员表（调用方从账本实时读的，
+        ``ledger.list_members`` 的列表或 {member_id: dict}），不传仍用内存态
+        ``self._members``。后台媒体缓存必须走实时成员表 ⇒ 别的进程新克隆/新建的
+        Bot 或角色，本进程内存态滞后也不会漏掉它们的媒体开关目标。
         """
         out: List[Dict[str, Any]] = []
-        members = getattr(self, "_members", None) or {}
+        live = members is not None
+        if isinstance(members, dict):
+            member_map: Dict[str, Dict[str, Any]] = {
+                str(k): v for k, v in members.items() if isinstance(v, dict)
+            }
+        elif members is not None:
+            member_map = {
+                str(m.get("member_id") or ""): m
+                for m in members
+                if isinstance(m, dict) and str(m.get("member_id") or "")
+            }
+        else:
+            member_map = getattr(self, "_members", None) or {}
         room_list = list(rooms) if rooms is not None else list(getattr(self, "_rooms", None) or [])
         for room in room_list:
             room_id = str(room.get("room_id") or "")
@@ -5347,8 +5389,13 @@ class ChatroomService:
             for mid in member_ids:
                 key = str(mid)
                 bot_row = room_bots.get(key) or {}
-                member = members.get(key) or {}
-                kind = str(member.get("kind") or bot_row.get("kind") or "")
+                member = member_map.get(key) or {}
+                if live:
+                    # list_rooms_with_members 的 bots 已按 kind='bot' 过滤 ⇒ 实时模式
+                    # 认快照里的 bot 行；内存表有记录时仍以记录为准。
+                    kind = str(member.get("kind") or ("bot" if bot_row else ""))
+                else:
+                    kind = str(member.get("kind") or bot_row.get("kind") or "")
                 if kind != "bot":
                     continue
                 bot_id = str(member.get("bot_id") or bot_row.get("bot_id") or "")
@@ -5363,19 +5410,30 @@ class ChatroomService:
                     "session_id": session_id,
                 })
         my_roles = list(getattr(self, "_my_role_order", None) or [])
+        if live:
+            # 实时成员表里新克隆/新建的角色，本进程顺序表可能还没收录
+            for mid, member in member_map.items():
+                if str(member.get("kind") or "") == "user_role" and str(mid) not in my_roles:
+                    my_roles.append(str(mid))
         # 正常 Bot 回复给傀儡 Bot 时，傀儡 Bot 本身也是「我的角色」方向的一端。
         # 角色顺序表只列 user_role，故需把当前标为 puppet 的 Bot 成员纳入私聊目标；
         # 否则 UI 能写 private_<peer>_<puppet>，运行时缓存却没有对应 session×Bot 键。
-        for mid, member in members.items():
+        for mid, member in member_map.items():
             if is_puppet_member(member) and str(mid) not in my_roles:
                 my_roles.append(str(mid))
-        for peer_id in list(getattr(self, "_peer_order", None) or []):
-            peer = members.get(str(peer_id)) or {}
+        peer_ids = list(getattr(self, "_peer_order", None) or [])
+        if live:
+            # 实时成员表里新克隆/新建的 Bot，本进程 peer 顺序表可能还没收录
+            for mid, member in member_map.items():
+                if str(member.get("kind") or "") == "bot" and str(mid) not in peer_ids:
+                    peer_ids.append(str(mid))
+        for peer_id in peer_ids:
+            peer = member_map.get(str(peer_id)) or {}
             bot_id = str(peer.get("bot_id") or "")
             if not bot_id:
                 continue
             for my_id in my_roles:
-                mine = members.get(str(my_id)) or {}
+                mine = member_map.get(str(my_id)) or {}
                 account = str(mine.get("account") or "") or account_of(str(my_id))
                 if not account:
                     continue
@@ -5394,12 +5452,17 @@ class ChatroomService:
                 })
         return out
 
-    async def shell_media_pref_targets(self, rooms: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+    async def shell_media_pref_targets(
+        self,
+        rooms: Optional[List[Dict[str, Any]]] = None,
+        members: Optional[Any] = None,
+    ) -> Dict[str, Any]:
         """媒体开关目标清单（页面 + 运行时缓存共用）。
 
-        ``rooms`` 可选：后台缓存用账本实时房间清单覆盖内存态（见 _media_pref_targets）。
+        ``rooms`` / ``members`` 可选：后台缓存用账本实时房间/成员清单覆盖内存态
+        （见 _media_pref_targets）。
         """
-        return {"ok": True, "targets": self._media_pref_targets(rooms=rooms)}
+        return {"ok": True, "targets": self._media_pref_targets(rooms=rooms, members=members)}
 
     async def shell_media_prefs(self) -> Dict[str, Any]:
         """所有「聊天流 × Bot」的媒体开关状态（页面渲染用）。"""
@@ -5467,6 +5530,11 @@ class ChatroomService:
             "prefs": out,
             "image_probability": image_p,
             "voice_probability": voice_p,
+            # ★ 2026-12-23 全量配置状态（含傀儡 Bot）—— 前端据此设 state.imageConfigured /
+            #   state.voiceConfigured。只从 prefs 行拼会漏掉「还没开过开关」的傀儡 Bot
+            #   ⇒ 它的「图片」按钮永远解锁不了（用户实测：无论生图概率多少都灰）。
+            "bot_image_configured": image_status,
+            "bot_voice_configured": route_status,
         }
 
     async def sync_media_prefs_to_probability(

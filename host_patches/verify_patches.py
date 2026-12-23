@@ -28,9 +28,10 @@ except Exception:
 PATCH_FILES = ["reply_supplement.py", "runtime.py", "mode_policy.py", "reasoning_engine.py"]
 # 补丁 5 改 6 个文件：4 个 prompt + 1 个 py（主补丁），路径都相对 src\
 # ★ 1.5.0：原第 5 个 py「services/person_fact_verifier.py」被上游删除，
-#   核验逻辑迁移到 A_memorix/core/storage/person_verification.py，
-#   且上游用 candidate_has_sender 兜底原生实现了「聊天室剧情事实不被临时标记拒绝」，
-#   故该文件不再打补丁，改为检查兜底机制仍在位（见下方 P5_FILE5_REL/P5_FILE5_MARKERS）。
+#   核验逻辑迁移到 A_memorix/core/storage/person_verification.py。
+#   2026-12-23 修正：上游 expected_statement 严格白名单把角色扮演剧情事实全部判为
+#   insufficient，candidate_has_sender 只挂起候选不放行写回（issue #2675）；
+#   现补丁 5 文件 5 在该文件增加 webui 来源确认放行分支，见 P5_FILE5_*。
 PATCH5_RELS = [
     Path("_resources") / "prompts" / "zh-CN" / "main" / "memory" / "a_memorix_chat_summary.prompt",
     Path("_resources") / "prompts" / "zh-CN" / "instructions" / "memory" / "planner_memory_group.prompt",
@@ -43,9 +44,22 @@ PATCH5_MARKERS = [
     "相通组授权的记忆可以关联",                   # 焦点提示词
     "麦麦聊天室里用户角色明确设定的剧情事实也归这里",  # 画像分类提示词
 ]
-# 文件 5 上游替代机制的检查（1.5.0）：两个锚点都在才算兜底仍在位
+# 文件 5 补丁锚点与守卫（1.5.0，issue #2675）：仅 webui 来源确认放行，不放宽普通平台
 P5_FILE5_REL = Path("A_memorix") / "core" / "storage" / "person_verification.py"
-P5_FILE5_MARKERS = ["def candidate_has_sender(", "def inspect_source("]
+P5_FILE5_MARKERS = [
+    "MaiKnock 补丁5 文件5",
+    "def confirmed_sender_proof(",
+    "proof = confirmed_sender_proof(meta, pid, ids)",
+    'str(meta.get("platform") or "").strip() == "webui"',
+    "def candidate_has_sender(",
+    "def inspect_source(",
+]
+P5_FILE5_GUARDS = [
+    "Messages.session_id == chat",
+    "Messages.platform == platform",
+    "author = get_person_id(platform, user_id)",
+    "if author != pid:",
+]
 # 附项 6/7：两个群聊回复模板（1.5.0 仍在原路径）
 P5_REPLY_RELS = [
     Path("_resources") / "prompts" / "zh-CN" / "main" / "reply" / "group" / "reply_group.prompt",
@@ -175,20 +189,37 @@ def main() -> int:
         results.append(("补丁5 " + rel.name, ok5,
                         f"锚点 `{marker[:24]}` " + ("命中" if ok5 else "缺失")))
 
-    # ---- 补丁5 文件5：1.5.0 上游迁移 + 兜底替代 ----
+    # ---- 补丁5 文件5：webui 角色扮演剧情事实来源确认放行（issue #2675）----
     f5 = src_dir / P5_FILE5_REL
     if f5.is_file():
         t5 = read(f5)
         n5 = [t5.count(m) for m in P5_FILE5_MARKERS]
-        ok_f5 = all(n >= 1 for n in n5)
+        g5 = [t5.count(m) for m in P5_FILE5_GUARDS]
+        # 函数级行为校验：expected_statement 仍只认固定句式，放行必须依赖补丁分支
+        import ast
+        fn = next((node for node in ast.parse(t5).body
+                   if isinstance(node, ast.FunctionDef) and node.name == "expected_statement"), None)
+        behavior_ok = False
+        if fn is not None:
+            ns = {"re": re}
+            exec(compile(ast.Module(body=[fn], type_ignores=[]), "<expected_statement>", "exec"), ns)
+            f = ns["expected_statement"]
+            behavior_ok = (
+                f("他是伊伊的爸爸，两人是父女关系。", "爸爸", target_bound=True) == ""
+                and f("我喜欢吃苹果", "爸爸", target_bound=True) == "我喜欢吃苹果"
+            )
+        ok_f5 = all(n >= 1 for n in n5) and all(n >= 1 for n in g5) and behavior_ok
+        detail_ok = (
+            f"锚点 {sum(n >= 1 for n in n5)}/{len(P5_FILE5_MARKERS)}、发送人守卫 "
+            f"{sum(n >= 1 for n in g5)}/{len(P5_FILE5_GUARDS)}，白名单行为符合预期"
+        )
+        detail_bad = f"锚点 {n5} / 守卫 {g5} / 白名单行为 {'OK' if behavior_ok else '异常'}"
         results.append((
-            "补丁5 文件5 上游兜底", ok_f5,
-            "person_verification.py 兜底核验在位（candidate_has_sender/inspect_source），"
-            "聊天室剧情事实放行已由上游原生实现，无需打补丁"
-            if ok_f5 else f"兜底机制锚点缺失（{n5}），请核对上游是否再次重构",
+            "补丁5 文件5 webui剧情事实放行", ok_f5,
+            detail_ok if ok_f5 else "缺失或守卫不全：" + detail_bad,
         ))
     else:
-        results.append(("补丁5 文件5 上游兜底", False, f"未找到 {f5}（上游核验逻辑被移动，请核对）"))
+        results.append(("补丁5 文件5 webui剧情事实放行", False, f"未找到 {f5}（上游核验逻辑被移动，请核对）"))
 
     # ---- 补丁 5 附项：群聊回复模板角色扮演专属化 ----
     rg_rel, rmr_rel = P5_REPLY_RELS
