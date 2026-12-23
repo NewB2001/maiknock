@@ -43,3 +43,6 @@ tools/
 
 # 演示用 mock 素材（9.8MB）：开发期本地投放，不随插件分发
 chatroom/mock_media/
+
+# 控制台按 bot_id 的克隆种子（运行时生成，不入版本控制）
+console_self.json

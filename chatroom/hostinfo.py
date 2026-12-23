@@ -185,6 +185,22 @@ def default_imagegen_data_dir(workspace_root: Path) -> Path:
     return Path(workspace_root) / "maichat" / "artjournal_data"
 
 
+def default_console_data_dir(workspace_root: Path) -> Path:
+    """控制台共享数据目录：工作区根下的 ``maichat/maiknock_data``。
+
+    2026-12-23：控制台配置（音色 / 生图模型 / 概率 / 回复格式等）是**全局**
+    数据，不该随宿主插件目录在每只 Bot 下各存一份。统一外置到工作区根，
+    与 ``artjournal_data`` 同级 ⇒ 所有 Bot 进程读写同一份，天然没有
+    「谁写哪份副本 / 别的进程缓存陈旧」的问题。
+    """
+    return Path(workspace_root) / "maichat" / "maiknock_data"
+
+
+def default_console_store_path(workspace_root: Path) -> Path:
+    """控制台共享配置文件的唯一路径：``<workspace>/maichat/maiknock_data/console.json``。"""
+    return default_console_data_dir(Path(workspace_root)) / "console.json"
+
+
 def read_webui_port(workspace_root: Path, default: int = 8001) -> int:
     """读宿主 WebUI 的端口（maim 网关挂在同一个端口上）。
 

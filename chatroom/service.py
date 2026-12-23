@@ -3685,7 +3685,8 @@ class ChatroomService:
         if plugin is None:
             return {}
         try:
-            cfg = await plugin._plugin_config()
+            # 2026-12-23：强制读磁盘最新，避免本进程旧缓存把别处保存的配置读成旧值
+            cfg = await plugin._plugin_config(fresh=True)
         except Exception as exc:  # noqa: BLE001
             _log.warning("[聊天室][Bot生图] 读取 Bot 生图模型配置失败：%r", exc)
             return {}
@@ -3713,7 +3714,8 @@ class ChatroomService:
         if plugin is None:
             return {}
         try:
-            cfg = await plugin._plugin_config()
+            # 2026-12-23：强制读磁盘最新（页面展示 = 磁盘真值，不踩本进程旧缓存）
+            cfg = await plugin._plugin_config(fresh=True)
         except Exception as exc:  # noqa: BLE001
             _log.warning("[聊天室][Bot生图] 读取 Bot 生图语言/风格配置失败：%r", exc)
             return {}
@@ -3911,7 +3913,8 @@ class ChatroomService:
         if plugin is None:
             return {"ok": False, "error": "插件实例还没就绪，保存不了"}
         try:
-            cfg = await plugin._plugin_config()
+            # 2026-12-23：保存前强制按磁盘最新合并（否则旧缓存会把别处刚保存的值覆盖回旧值）
+            cfg = await plugin._plugin_config(fresh=True)
         except Exception as exc:  # noqa: BLE001
             _log.warning("[聊天室][Bot生图] 读配置失败，保存语言/风格中止：%r", exc)
             return {"ok": False, "error": f"读取配置失败：{exc}"}
@@ -4050,7 +4053,9 @@ class ChatroomService:
         if plugin is None:
             return {"ok": False, "error": "插件实例还没就绪，读不了配置", "config": {}}
         try:
-            cfg = await plugin._plugin_config()
+            # 2026-12-23：强制读磁盘最新 —— 前端拿这份结果做「读全量 → 改一项 → 写回」
+            # 的合并基数（Bot 生图模型 / 音色路由），缓存旧值会把别处的修改覆盖回去
+            cfg = await plugin._plugin_config(fresh=True)
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": f"读取插件配置失败：{exc}", "config": {}}
         if not isinstance(cfg, dict):

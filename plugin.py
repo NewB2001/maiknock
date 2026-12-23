@@ -1068,10 +1068,12 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         self._scan_last_silence_bucket: int = -1
         # 插件配置缓存（config.get_plugin 整份取回后本地做点分查找）
         self._config_cache: Optional[Dict[str, Any]] = None
-        # 2026-12-23：这份缓存对应的本实例 config.toml 文件签名 (mtime_ns, size)。
-        # 保存配置会写全部 Bot 副本，但别的 Bot 进程收不到 on_config_update；
-        # 必须靠文件签名变化自行失效，否则一边保存、另一边永远读旧值。
-        self._config_cache_stamp: Optional[Tuple[int, int]] = None
+        # 2026-12-23：这份缓存对应的（本实例 config.toml 签名, 共享控制台存储签名）。
+        # 控制台数据已外置到 maichat/maiknock_data/console.json（唯一事实源），
+        # 任何进程改了共享文件，其它进程靠共享文件签名变化自动失效缓存。
+        self._config_cache_stamp: Optional[Tuple[Any, ...]] = None
+        # 共享控制台存储（console.json）的原始读取缓存：((mtime_ns, size), data)
+        self._console_store_cache: Optional[Tuple[Any, Dict[str, Any]]] = None
         # 连续配置读取失败计数（B-2：失败不写缓存，但连续失败要打 error）
         self._config_fail_count: int = 0
         # 配置自校验是否失败（C-2：插件侧用自己的模型再校验一遍宿主给的原始 TOML）
@@ -1256,6 +1258,11 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             self._sync_host_shortcuts({})
         except Exception as exc:  # noqa: BLE001
             logger.warning("[MaiKnock][跨流记忆] 启动回显失败：%r", exc)
+        # 2026-12-23：控制台按 bot_id 的克隆种子对账（加载即做一次，别等后台聊天室初始化）
+        try:
+            self._console_seed_reconcile()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MaiKnock][克隆种子] 加载对账失败：%r", exc)
         # 2026-12-15：宿主快捷开关镜像随动（5 秒 stat 宿主 bot_config.toml，变了才刷）
         self._ensure_host_shortcut_watch()
         # C-2：加载即体检——用插件自己的模型校验一遍读到的配置，
@@ -1678,6 +1685,11 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         self._chatroom_bot_name = str(me.get("name") or "")
         # 自己 Bot 的工作目录（算自己那份 bot_config.toml 的路径用）
         self._chatroom_self_directory = str(me.get("directory") or ".")
+        # 2026-12-23：控制台按 bot_id 的克隆种子对账（已配置刷新 / 新克隆继承）
+        try:
+            self._console_seed_reconcile()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MaiKnock][克隆种子] 启动对账失败：%r", exc)
         # 上次同步过「静默关闭规则」的房间集合（变了才重写配置）
         self._chatroom_synced_room_ids: Optional[frozenset] = None
 
@@ -3444,28 +3456,27 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
     def _sync_host_shortcuts(self, cfg: Dict[str, Any]) -> None:
         """宿主开关快捷入口同步（2026-12-15 起以宿主为唯一真值源）。
 
-        - ``cfg`` 非空（配置窗口保存）：面板值定向写回宿主 + 刷新插件镜像；
-        - ``cfg`` 为空（启动回显 / 后台感应）：宿主真值无条件刷进插件镜像，
-          **覆盖**插件里的旧镜像（旧实现只补缺键不覆盖 ⇒ 宿主关了插件还显示开着）。
-        写前备份、值没变不写、tmp + os.replace 原子替换。
+        - ``cfg`` 非空（配置窗口保存）：面板值定向写回宿主 + 刷新共享控制台镜像；
+        - ``cfg`` 为空（启动回显 / 后台感应）：宿主真值无条件刷进共享镜像，
+          **覆盖**共享存储里的旧镜像（旧实现只补缺键不覆盖 ⇒ 宿主关了插件还显示开着）。
+        宿主侧写前备份、值没变不写、tmp + os.replace 原子替换；插件镜像写共享存储。
         """
         echo_only = not isinstance(cfg, dict) or not cfg
         root = self._chatroom_instance_root()
         if root is None:
             return
         host_cfg = root / "config" / "bot_config.toml"
-        plugin_cfg_path = Path(__file__).parent / "config.toml"
         try:
             if not host_cfg.is_file():
                 return
             host_text = host_cfg.read_text(encoding="utf-8")
             host_data = tomllib.loads(host_text) if tomllib else {}
-            plugin_text = plugin_cfg_path.read_text(encoding="utf-8") if plugin_cfg_path.is_file() else ""
         except Exception as exc:  # noqa: BLE001
             logger.warning("[MaiKnock][宿主快捷开关] 读取配置失败：%r", exc)
             return
 
-        new_host, new_plugin = host_text, plugin_text
+        new_host = host_text
+        store_patch: Dict[str, Dict[str, Any]] = {}
         for section, field, host_section, host_key, as_bool, default in self._HOST_SHORTCUTS:
             host_val = self._host_shortcut_value(host_data, host_section, host_key, default)
             if echo_only:
@@ -3478,25 +3489,20 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                     val = bool(raw)
                     new_host, _ = self._replace_toml_value_in_section(
                         new_host, host_section, host_key, val, as_bool)
-            token = "true" if val else "false"
-            new_plugin = self._ensure_toml_key(new_plugin, section, field, token)
+            store_patch.setdefault(section, {})[field] = bool(val)
 
-        if new_host == host_text and new_plugin == plugin_text:
-            self._host_shortcut_sig = self._host_config_signature(host_cfg)
-            return
-        stamp = time.strftime("%Y%m%d_%H%M%S")
-        for path, old, new in ((host_cfg, host_text, new_host), (plugin_cfg_path, plugin_text, new_plugin)):
-            if new == old:
-                continue
+        if new_host != host_text:
+            stamp = time.strftime("%Y%m%d_%H%M%S")
             try:
-                backup = path.with_name(path.name + f".bak-host-shortcuts-{stamp}")
-                backup.write_bytes(path.read_bytes())
-                tmp = path.with_name(path.name + ".tmp")
-                tmp.write_text(new, encoding="utf-8")
-                os.replace(tmp, path)
-                logger.info("[MaiKnock][宿主快捷开关] 已写回 %s（备份 %s）", path.name, backup.name)
+                backup = host_cfg.with_name(host_cfg.name + f".bak-host-shortcuts-{stamp}")
+                backup.write_bytes(host_cfg.read_bytes())
+                tmp = host_cfg.with_name(host_cfg.name + ".tmp")
+                tmp.write_text(new_host, encoding="utf-8")
+                os.replace(tmp, host_cfg)
+                logger.info("[MaiKnock][宿主快捷开关] 已写回 %s（备份 %s）", host_cfg.name, backup.name)
             except Exception as exc:  # noqa: BLE001
-                logger.warning("[MaiKnock][宿主快捷开关] 写回 %s 失败：%r", path.name, exc)
+                logger.warning("[MaiKnock][宿主快捷开关] 写回 %s 失败：%r", host_cfg.name, exc)
+        self._console_store_patch(store_patch)
         self._config_cache = None
         self._chatroom_cfg_cache = None
         self._host_shortcut_sig = self._host_config_signature(host_cfg)
@@ -3714,21 +3720,422 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             return "{" + ", ".join(parts) + "}"
         return json.dumps(str(value), ensure_ascii=False)
 
-    def _general_config_paths(self) -> List[Path]:
-        """本机所有装了聊天室插件的 Bot：主目录 + bots/*/plugins/maiknock。"""
-        own = Path(__file__).resolve().parent
-        paths = [own / "config.toml"]
-        workspace = own.parent.parent
-        seen = {p.resolve() for p in paths if p.exists()}
-        for cfg in sorted((workspace / "bots").glob("*/plugins/maiknock/config.toml")):
-            resolved = cfg.resolve()
-            if resolved not in seen:
-                paths.append(cfg)
-                seen.add(resolved)
-        return paths
+    # ------------------------------------------------------------------
+    # 控制台共享配置（唯一事实源：<workspace>/maichat/maiknock_data/console.json）
+    #
+    # 2026-12-23 架构调整：控制台数据（音色 / 生图模型 / 提示词 / 概率 /
+    # 回复格式 / 跨流记忆 / 宿主快捷开关镜像）不再存在每个 Bot 的插件目录
+    # config.toml 里（那是宿主加载/校验插件的壳），统一外置到工作区根下
+    # maichat/maiknock_data/console.json（与 artjournal_data 同级）。
+    #   - 所有 Bot 进程读写同一个文件 ⇒ 不再「写全部副本」、不再跨进程缓存陈旧；
+    #   - 写：文件锁 + 读改写 + tmp + os.replace 原子替换；
+    #   - 读：_plugin_config() 以宿主配置为底、共享存储覆盖（共享优先）。
+    # ------------------------------------------------------------------
+
+    _CONSOLE_STORE_SCHEMA = 1
+    _CONSOLE_LOCK_TIMEOUT_S = 8.0
+    _CONSOLE_LOCK_STALE_S = 20.0
+    _CONSOLE_SELF_FILE = "console_self.json"
+
+    def _console_workspace(self) -> Optional[Path]:
+        """定位共享控制台存储所在的工作区根（不依赖聊天室后台是否已初始化）。"""
+        ws = getattr(self, "_chatroom_workspace", None)
+        if ws is not None:
+            return Path(ws)
+        if mk_chatroom is None:
+            return None
+        starts: List[Path] = []
+        data_dir = getattr(getattr(getattr(self, "ctx", None), "paths", None), "data_dir", None)
+        if data_dir:
+            starts.append(Path(data_dir))
+        starts.append(Path(__file__).resolve().parent)
+        for start in starts:
+            try:
+                found = mk_chatroom.hostinfo.find_workspace_root(start)
+            except Exception:  # noqa: BLE001
+                found = None
+            if found is not None:
+                return Path(found)
+        return None
+
+    def _console_store_path(self) -> Optional[Path]:
+        ws = self._console_workspace()
+        if ws is None or mk_chatroom is None:
+            return None
+        try:
+            return Path(mk_chatroom.hostinfo.default_console_store_path(ws))
+        except Exception:  # noqa: BLE001
+            return None
+
+    @staticmethod
+    def _console_store_stamp(path: Optional[Path]) -> Optional[Tuple[int, int]]:
+        if path is None:
+            return None
+        try:
+            st = Path(path).stat()
+            return (st.st_mtime_ns, st.st_size)
+        except OSError:
+            return None
+
+    def _console_store_read_raw(self, path: Optional[Path] = None) -> Dict[str, Any]:
+        """同步读共享存储原始 JSON（按 (mtime_ns, size) 缓存；缺失/损坏返回 {}）。"""
+        p = path if path is not None else self._console_store_path()
+        stamp = self._console_store_stamp(p)
+        cached = getattr(self, "_console_store_cache", None)
+        if cached is not None and cached[0] == stamp:
+            return cached[1] if isinstance(cached[1], dict) else {}
+        data: Dict[str, Any] = {}
+        if p is not None and stamp is not None:
+            try:
+                loaded = json.loads(Path(p).read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    data = loaded
+                else:
+                    logger.warning("[MaiKnock][控制台存储] %s 顶层不是对象，按空存储处理", p)
+            except Exception as exc:  # noqa: BLE001
+                logger.error("[MaiKnock][控制台存储] 读取 %s 失败：%r", p, exc)
+        self._console_store_cache = (stamp, data)
+        return data
+
+    @staticmethod
+    def _console_extract_sections(raw_cfg: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+        """从整份配置里只取控制台白名单字段（按 TOML 解析后的原生类型）。"""
+        out: Dict[str, Dict[str, Any]] = {}
+        if not isinstance(raw_cfg, dict):
+            return out
+        for section, fields in _GENERAL_CONFIG_FIELDS.items():
+            src = raw_cfg.get(section)
+            if not isinstance(src, dict):
+                continue
+            picked = {key: src[key] for key in fields if key in src}
+            if picked:
+                out[section] = picked
+        return out
+
+    def _console_local_sections(self) -> Dict[str, Dict[str, Any]]:
+        """从本实例 config.toml 提取控制台种子字段（共享存储缺失时的初始化来源）。"""
+        path = Path(__file__).resolve().parent / "config.toml"
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError:
+            return {}
+        raw: Dict[str, Any] = {}
+        if tomllib is not None:
+            try:
+                raw = tomllib.loads(text)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[MaiKnock][控制台存储] 解析本地 config.toml 种子失败：%r", exc)
+                return {}
+        return self._console_extract_sections(raw)
+
+    def _console_store_write_atomic(self, path: Path, data: Dict[str, Any]) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            if path.is_file():
+                backup = path.with_name(path.name + ".bak")
+                shutil.copy2(path, backup)
+        except OSError as exc:  # noqa: BLE001
+            logger.warning("[MaiKnock][控制台存储] 备份 %s 失败（继续写）：%r", path, exc)
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, path)
+
+    def _console_lock(self, path: Path) -> bool:
+        """获取共享存储写锁（跨进程原子 mkdir；带超时与陈旧锁清理）。"""
+        lock_dir = path.with_name(path.name + ".lock")
+        try:
+            lock_dir.parent.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            return False
+        deadline = time.time() + self._CONSOLE_LOCK_TIMEOUT_S
+        while True:
+            try:
+                os.mkdir(lock_dir)
+                try:
+                    (lock_dir / "owner").write_text(
+                        f"{os.getpid()} {time.time()}", encoding="utf-8")
+                except OSError:
+                    pass
+                return True
+            except FileExistsError:
+                # 陈旧锁（进程崩溃遗留）：超过阈值直接清掉重抢
+                try:
+                    age = time.time() - lock_dir.stat().st_mtime
+                    if age > self._CONSOLE_LOCK_STALE_S:
+                        shutil.rmtree(lock_dir, ignore_errors=True)
+                        continue
+                except OSError:
+                    continue
+                if time.time() >= deadline:
+                    logger.error("[MaiKnock][控制台存储] 抢写锁超时：%s", lock_dir)
+                    return False
+                time.sleep(0.05)
+            except OSError as exc:  # noqa: BLE001
+                logger.error("[MaiKnock][控制台存储] 建写锁失败：%s：%r", lock_dir, exc)
+                return False
+
+    @staticmethod
+    def _console_unlock(lock_dir: Path) -> None:
+        shutil.rmtree(lock_dir, ignore_errors=True)
+
+    def _console_store_ensure_locked(self, path: Path) -> Dict[str, Any]:
+        """（持锁调用）读共享存储；不存在则用本地 config.toml 种子初始化并落盘。"""
+        data: Dict[str, Any] = {}
+        if path.is_file():
+            try:
+                loaded = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    data = loaded
+            except Exception as exc:  # noqa: BLE001
+                logger.error("[MaiKnock][控制台存储] %s 解析失败，将按本地种子重建：%r", path, exc)
+        sections = data.get("sections")
+        if not isinstance(sections, dict) or not sections:
+            data = {
+                "schema": self._CONSOLE_STORE_SCHEMA,
+                "sections": self._console_local_sections(),
+            }
+            self._console_store_write_atomic(path, data)
+            logger.info("[MaiKnock][控制台存储] 首次初始化共享存储：%s", path)
+        data["schema"] = self._CONSOLE_STORE_SCHEMA
+        return data
+
+    def _console_store_read(self) -> Dict[str, Any]:
+        """读共享存储（缺失时自动初始化；异常保底返回空结构）。"""
+        path = self._console_store_path()
+        if path is None:
+            return {"schema": self._CONSOLE_STORE_SCHEMA, "sections": {}}
+        data = self._console_store_read_raw(path)
+        sections = data.get("sections")
+        if isinstance(sections, dict) and sections:
+            return data
+        if not self._console_lock(path):
+            return {"schema": self._CONSOLE_STORE_SCHEMA, "sections": {}}
+        try:
+            data = self._console_store_ensure_locked(path)
+        finally:
+            self._console_unlock(path.with_name(path.name + ".lock"))
+        self._console_store_cache = (self._console_store_stamp(path), data)
+        return data
+
+    def _console_store_sections(self) -> Dict[str, Dict[str, Any]]:
+        data = self._console_store_read()
+        sections = data.get("sections")
+        return sections if isinstance(sections, dict) else {}
+
+    def _console_store_patch(self, patch: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+        """把控制台字段补丁合并进共享存储（唯一写入口：锁 + 原子替换）。"""
+        if not isinstance(patch, dict) or not patch:
+            return {"ok": True, "changed": False}
+        path = self._console_store_path()
+        if path is None:
+            return {"ok": False, "error": "找不到工作区根，无法定位控制台共享配置", "changed": False}
+        lock_dir = path.with_name(path.name + ".lock")
+        if not self._console_lock(path):
+            return {"ok": False, "error": "控制台共享配置正被其它进程写入，请稍后重试", "changed": False}
+        try:
+            data = self._console_store_ensure_locked(path)
+            sections = data.get("sections")
+            if not isinstance(sections, dict):
+                sections = {}
+                data["sections"] = sections
+            changed = False
+            for section, fields in patch.items():
+                if not isinstance(fields, dict) or not fields:
+                    continue
+                target = sections.get(section)
+                if not isinstance(target, dict):
+                    target = {}
+                    sections[section] = target
+                for key, value in fields.items():
+                    if key not in target or target.get(key) != value:
+                        target[key] = value
+                        changed = True
+            if changed:
+                data["schema"] = self._CONSOLE_STORE_SCHEMA
+                self._console_store_write_atomic(path, data)
+            self._console_store_cache = (self._console_store_stamp(path), data)
+        except Exception as exc:  # noqa: BLE001
+            logger.error("[MaiKnock][控制台存储] 写入 %s 失败：%r", path, exc)
+            return {"ok": False, "error": f"写控制台共享配置失败：{exc}", "changed": False}
+        finally:
+            self._console_unlock(lock_dir)
+        if changed:
+            self._config_cache = None
+            self._chatroom_cfg_cache = None
+            self._f4_raw_cache = None
+        return {"ok": True, "changed": changed}
+
+    @staticmethod
+    def _console_merge_cfg(base: Dict[str, Any], sections: Dict[str, Any]) -> Dict[str, Any]:
+        """共享存储覆盖到宿主/本地配置之上（共享优先；未涉及的键保持原样）。"""
+        if not isinstance(base, dict):
+            base = {}
+        if not isinstance(sections, dict) or not sections:
+            return base
+        merged = dict(base)
+        for section, fields in sections.items():
+            if not isinstance(fields, dict):
+                continue
+            current = merged.get(section)
+            target = dict(current) if isinstance(current, dict) else {}
+            target.update(fields)
+            merged[section] = target
+        return merged
+
+    # ---- 克隆 Bot 的按 bot_id 配置继承（console_self.json 种子）----
+    # 共享存储里按 bot_id 索引的三张地图（生图模型 / 生图提示词 / 音色路由）。
+    # 宿主克隆 Bot 会整目录复制 plugins/maiknock，本插件在目录里维护一份
+    # console_self.json（记录「本实例 bot_id + 它的条目」）：
+    #   - 新 Bot 首次启动：共享存储里没有它的条目、而 seed 是源 Bot 的
+    #     ⇒ 把源条目复制到新 bot_id 下（克隆继承配置）；
+    #   - 任何进程保存这些地图时：顺手把相关 Bot 的 seed 刷新为最新值
+    #     （即使是在 Bot1 控制台改 Bot2，Bot2 将来被克隆也能带走最新值）。
+
+    def _console_self_bot_id(self) -> str:
+        bid = str(getattr(self, "_chatroom_bot_id", "") or "").strip()
+        if bid:
+            return bid
+        ws = self._console_workspace()
+        data_dir = getattr(getattr(getattr(self, "ctx", None), "paths", None), "data_dir", None)
+        if ws is None or not data_dir or mk_chatroom is None:
+            return ""
+        try:
+            me = mk_chatroom.hostinfo.resolve_self_bot(Path(ws), Path(data_dir))
+        except Exception:  # noqa: BLE001
+            me = None
+        if isinstance(me, dict):
+            return str(me.get("bot_id") or "").strip()
+        return ""
+
+    @staticmethod
+    def _console_seed_read(path: Path) -> Dict[str, Any]:
+        try:
+            data = json.loads(Path(path).read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except Exception:  # noqa: BLE001
+            return {}
+
+    def _console_seed_write(self, path: Path, seed: Dict[str, Any]) -> bool:
+        try:
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+            tmp = Path(path).with_name(f"{Path(path).name}.{os.getpid()}.tmp")
+            tmp.write_text(json.dumps(seed, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(tmp, path)
+            return True
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MaiKnock][克隆种子] 写 %s 失败：%r", path, exc)
+            return False
+
+    @staticmethod
+    def _console_parse_json_map(raw: Any) -> Dict[str, Any]:
+        if isinstance(raw, dict):
+            return raw
+        if isinstance(raw, str) and raw.strip():
+            try:
+                parsed = json.loads(raw)
+                return parsed if isinstance(parsed, dict) else {}
+            except (TypeError, ValueError):
+                return {}
+        return {}
+
+    def _console_seed_entries_for(self, sections: Dict[str, Any], bot_id: str) -> Dict[str, Any]:
+        """从共享存储的 sections 里取某个 bot 的三项配置（无则省略键）。"""
+        chat = sections.get("chatroom") if isinstance(sections, dict) else {}
+        voice = sections.get("voice") if isinstance(sections, dict) else {}
+        models = self._console_parse_json_map((chat or {}).get("bot_image_models_json"))
+        prompts = self._console_parse_json_map((chat or {}).get("bot_image_prompt_json"))
+        routes = self._console_parse_json_map((voice or {}).get("bot_routes_json"))
+        out: Dict[str, Any] = {}
+        model = str(models.get(bot_id) or "").strip()
+        if model:
+            out["bot_image_model"] = model
+        prompt = prompts.get(bot_id)
+        if isinstance(prompt, dict) and prompt:
+            out["bot_image_prompt"] = prompt
+        route = routes.get(bot_id)
+        if isinstance(route, dict) and route:
+            out["bot_route"] = route
+        return out
+
+    def _console_seed_refresh_all(self, _patch: Any = None) -> None:
+        """把所有受管 Bot 的 console_self.json 刷成共享存储当前值。"""
+        ws = self._console_workspace()
+        if ws is None:
+            return
+        sections = self._console_store_sections()
+        targets: Dict[str, Path] = {}
+        if mk_chatroom is not None:
+            try:
+                for b in mk_chatroom.hostinfo.read_bots(ws):
+                    b_id = str(b.get("bot_id") or "").strip()
+                    if not b_id:
+                        continue
+                    work = mk_chatroom.hostinfo.bot_working_dir(ws, str(b.get("directory") or "."))
+                    targets[b_id] = Path(work) / "plugins" / "maiknock" / self._CONSOLE_SELF_FILE
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("[MaiKnock][克隆种子] 读宿主 Bot 名单失败：%r", exc)
+        my_id = self._console_self_bot_id()
+        if my_id:
+            targets.setdefault(my_id, Path(__file__).resolve().parent / self._CONSOLE_SELF_FILE)
+        for b_id, path in targets.items():
+            if not path.parent.is_dir():
+                continue
+            seed = {"bot_id": b_id, **self._console_seed_entries_for(sections, b_id)}
+            if self._console_seed_read(path) != seed:
+                self._console_seed_write(path, seed)
+
+    def _console_seed_reconcile(self) -> None:
+        """启动对账：已配置 → 刷 seed；未配置但 seed 克隆自源 Bot → 继承源配置。"""
+        ws = self._console_workspace()
+        bid = self._console_self_bot_id()
+        if ws is None or not bid:
+            return
+        own_seed_path = Path(__file__).resolve().parent / self._CONSOLE_SELF_FILE
+        seed = self._console_seed_read(own_seed_path)
+        sections = self._console_store_sections()
+        entries = self._console_seed_entries_for(sections, bid)
+        if entries:
+            self._console_seed_refresh_all()
+            return
+        seed_bid = str(seed.get("bot_id") or "").strip()
+        src_entries = {
+            k: seed[k] for k in ("bot_image_model", "bot_image_prompt", "bot_route")
+            if seed.get(k)
+        }
+        if seed_bid != bid and src_entries:
+            chat_patch: Dict[str, Any] = {}
+            voice_patch: Dict[str, Any] = {}
+            if src_entries.get("bot_image_model"):
+                cur = self._console_parse_json_map((sections.get("chatroom") or {}).get("bot_image_models_json"))
+                cur[bid] = src_entries["bot_image_model"]
+                chat_patch["bot_image_models_json"] = json.dumps(cur, ensure_ascii=False)
+            if isinstance(src_entries.get("bot_image_prompt"), dict):
+                cur = self._console_parse_json_map((sections.get("chatroom") or {}).get("bot_image_prompt_json"))
+                cur[bid] = src_entries["bot_image_prompt"]
+                chat_patch["bot_image_prompt_json"] = json.dumps(cur, ensure_ascii=False)
+            if isinstance(src_entries.get("bot_route"), dict):
+                cur = self._console_parse_json_map((sections.get("voice") or {}).get("bot_routes_json"))
+                cur[bid] = src_entries["bot_route"]
+                voice_patch["bot_routes_json"] = json.dumps(cur, ensure_ascii=False)
+            patch: Dict[str, Dict[str, Any]] = {}
+            if chat_patch:
+                patch["chatroom"] = chat_patch
+            if voice_patch:
+                patch["voice"] = voice_patch
+            if patch:
+                res = self._console_store_patch(patch)
+                logger.info(
+                    "[MaiKnock][克隆种子] 新 Bot %s 继承源 Bot %s 的控制台配置：%s",
+                    bid[-6:], seed_bid[-6:] or "?", "成功" if res.get("ok") else res.get("error"),
+                )
+            self._console_seed_refresh_all()
+            return
+        # 未配置且不是克隆来源：种子里只留自己的 bot_id（防旧种子再传给下一只）
+        if seed != {"bot_id": bid}:
+            self._console_seed_write(own_seed_path, {"bot_id": bid})
 
     async def save_general_plugin_config(self, patch: Dict[str, Any]) -> Dict[str, Any]:
-        """保存通用四个模块与语音标签页的白名单字段（本机所有 Bot 副本一起写）。"""
+        """保存通用四个模块与语音标签页的白名单字段（写入共享控制台存储）。"""
         if not isinstance(patch, dict):
             return {"ok": False, "error": "配置内容不是对象"}
         clean: Dict[str, Dict[str, Any]] = {}
@@ -3761,33 +4168,18 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 elif not old_on:
                     mc["heuristic_memory_group_to_private_enabled"] = True
                     mc["heuristic_memory_private_to_group_enabled"] = True
-        written: List[str] = []
-        stamp = time.strftime("%Y%m%d-%H%M%S")
-        for path in self._general_config_paths():
-            try:
-                original = path.read_bytes().decode("utf-8")
-                text = original
-                for section, fields in clean.items():
-                    for key, value in fields.items():
-                        kind = _GENERAL_CONFIG_FIELDS[section][key][0]
-                        text = self._set_toml_key(
-                            text, section, key, self._toml_token(value, kind)
-                        )
-                if text == original:
-                    continue
-                backup = path.with_name(f"{path.name}.bak-webui-{stamp}")
-                shutil.copy2(path, backup)
-                tmp = path.with_name(f"{path.name}.tmp-webui")
-                tmp.write_bytes(text.encode("utf-8"))
-                os.replace(tmp, path)
-                written.append(str(path))
-            except Exception as exc:  # noqa: BLE001
-                if written:
-                    self._config_cache = None
-                    self._chatroom_cfg_cache = None
-                return {"ok": False, "error": f"写 {path} 失败：{exc}", "written": written}
+        # 2026-12-23：只写共享存储 console.json 这一份（不再循环写所有 Bot 的 config.toml）。
+        res = self._console_store_patch(clean)
+        if not res.get("ok"):
+            return {"ok": False, "error": str(res.get("error") or "写控制台共享配置失败")}
+        written = [str(self._console_store_path() or "")]
         self._config_cache = None
         self._chatroom_cfg_cache = None
+        # 生图/音色/提示词按 bot_id 的条目变化时，把对应 Bot 的克隆种子刷新一份
+        try:
+            self._console_seed_refresh_all(clean)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MaiKnock][控制台存储] 刷新 Bot 克隆种子失败：%r", exc)
         # 概率写成 0/1 ⇒ 行内图片/语音按钮跟着真实写一遍，别让页面显示与门控打架
         try:
             svc = self._svc()
@@ -3801,14 +4193,14 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         return {"ok": True, "written": written, "config": clean}
 
     def _sync_memory_cross_config(self, cfg: Dict[str, Any]) -> None:
-        """配置窗口保存后写回本 Bot 的 bot_config.toml，并同步插件 config.toml 保证回显一致。
+        """配置窗口保存后写回本 Bot 的 bot_config.toml，并同步共享控制台存储保证回显一致。
 
         三条硬规矩：
         1. 只替换四个目标行，绝不重写整份 TOML（里面有 API Key / 模型配置）；
         2. 写前备份，值没变就不写；
         3. 总闸关 ⇒ 后两个强制关；总闸从关翻到开 ⇒ 后两个自动全开（之后允许单独关）。
 
-        首次（插件 config.toml 尚无 [memory_cross] 段）以宿主现状为准回显 ——
+        首次（共享存储尚无 [memory_cross] 段）以宿主现状为准回显 ——
         不会把用户手改的宿主配置冲掉。
         """
         root = self._chatroom_instance_root()
@@ -3818,14 +4210,11 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         try:
             # 实例根下就是本 Bot 自己的 config/bot_config.toml（多 Bot 天然隔离）
             host_cfg = root / "config" / "bot_config.toml"
-            plugin_cfg_path = Path(__file__).parent / "config.toml"
             if not host_cfg.is_file():
                 logger.warning("[MaiKnock][跨流记忆] 找不到 %s，跳过写回", host_cfg)
                 return
             host_text = host_cfg.read_text(encoding="utf-8")
             host_data = tomllib.loads(host_text) if tomllib else {}
-            plugin_text = plugin_cfg_path.read_text(encoding="utf-8") if plugin_cfg_path.is_file() else ""
-            plugin_data = tomllib.loads(plugin_text) if plugin_text and tomllib else {}
         except Exception as exc:  # noqa: BLE001
             logger.warning("[MaiKnock][跨流记忆] 读取配置失败，跳过写回：%r", exc)
             return
@@ -3836,20 +4225,19 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             for key, as_bool in self._MEMORY_CROSS_FIELDS
         }
 
-        if "memory_cross" not in plugin_data:
-            # 首次运行：以宿主 bot_config.toml 现状为准，回显到插件 config.toml
-            lines = [
-                (f"{key} = {'true' if bool(host_vals[key]) else 'false'}") if as_bool
-                else (f"{key} = {int(host_vals[key])}")
+        sections = self._console_store_sections()
+        store_mc = sections.get("memory_cross") if isinstance(sections, dict) else None
+        if not isinstance(store_mc, dict) or not store_mc:
+            # 首次运行：以宿主 bot_config.toml 现状为准，回显到共享控制台存储
+            echo = {
+                key: (bool(host_vals[key]) if as_bool else int(host_vals[key]))
                 for key, as_bool in self._MEMORY_CROSS_FIELDS
-            ]
-            new_plugin_text = plugin_text.rstrip() + "\n\n[memory_cross]\n" + "\n".join(lines) + "\n"
-            try:
-                plugin_cfg_path.write_text(new_plugin_text, encoding="utf-8")
-                self._config_cache = None
-                logger.info("[MaiKnock][跨流记忆] 首次回显：已按 bot_config.toml 现状写入 config.toml")
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("[MaiKnock][跨流记忆] 首次回显写入失败：%r", exc)
+            }
+            res = self._console_store_patch({"memory_cross": echo})
+            if res.get("ok"):
+                logger.info("[MaiKnock][跨流记忆] 首次回显：已按 bot_config.toml 现状写入共享控制台存储")
+            else:
+                logger.warning("[MaiKnock][跨流记忆] 首次回显写入失败：%s", res.get("error"))
             return
 
         mc = cfg.get("memory_cross") if isinstance(cfg, dict) else None
@@ -3874,28 +4262,28 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             "heuristic_memory_recall_window_size": recall_window,
         }
 
+        # 插件侧回显：共享控制台存储
+        self._console_store_patch({
+            "memory_cross": {
+                key: (bool(final[key]) if as_bool else int(final[key]))
+                for key, as_bool in self._MEMORY_CROSS_FIELDS
+            }
+        })
+
+        # 宿主侧：本实例的 bot_config.toml（只替换目标行，写前备份）
         new_host_text = host_text
-        new_plugin_text = plugin_text
         for key, as_bool in self._MEMORY_CROSS_FIELDS:
             new_host_text, _ = self._replace_toml_value(new_host_text, key, final[key], as_bool)
-            new_plugin_text, _ = self._replace_toml_value(new_plugin_text, key, final[key], as_bool)
-        if new_host_text == host_text and new_plugin_text == plugin_text:
+        if new_host_text == host_text:
             return
-
         stamp = time.strftime("%Y%m%d_%H%M%S")
-        for path, old, new in (
-            (host_cfg, host_text, new_host_text),
-            (plugin_cfg_path, plugin_text, new_plugin_text),
-        ):
-            if new == old:
-                continue
-            try:
-                backup = path.with_name(path.name + f".bak-memory-cross-{stamp}")
-                backup.write_bytes(path.read_bytes())
-                path.write_text(new, encoding="utf-8")
-                logger.info("[MaiKnock][跨流记忆] 已写回 %s（备份 %s）", path.name, backup.name)
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("[MaiKnock][跨流记忆] 写回 %s 失败：%r", path.name, exc)
+        try:
+            backup = host_cfg.with_name(host_cfg.name + f".bak-memory-cross-{stamp}")
+            backup.write_bytes(host_cfg.read_bytes())
+            host_cfg.write_text(new_host_text, encoding="utf-8")
+            logger.info("[MaiKnock][跨流记忆] 已写回 %s（备份 %s）", host_cfg.name, backup.name)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MaiKnock][跨流记忆] 写回 %s 失败：%r", host_cfg.name, exc)
         self._config_cache = None
 
     async def on_config_update(self, scope: str, config_data: Dict[str, Any], version: str) -> None:
@@ -4833,8 +5221,12 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
 
     _CONFIG_FAIL_ERROR_THRESHOLD = 3
 
-    async def _plugin_config(self) -> Dict[str, Any]:
+    async def _plugin_config(self, fresh: bool = False) -> Dict[str, Any]:
         """取插件自身配置（整份 dict，带缓存，配置变更时失效）。
+
+        ``fresh=True``（2026-12-23）：跳过内存缓存，强制重新读取（宿主每次直接读盘）。
+        保存类接口（生图提示词/模型合并写入）必须用它 —— 若拿着本进程的旧缓存去做
+        「读全量 → 改一项 → 写回」，会把别的进程刚保存的新值覆盖回旧值。
 
         ⚠️ 关键事实（15:30 实测发现，此前踩坑）：宿主 `config.get` 读的是
         **宿主全局主配置**（core.py:891-909 → _get_nested_config_value(global_config, key)），
@@ -4857,14 +5249,18 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         才被清 → **一次瞬时故障 = 配置读取永久失效**。
         故：失败一律**不写缓存**（保持 None，下次重试）+ 连续失败打 error。
         """
-        # 2026-12-23：所有 Bot 共用同一套控制台配置（保存时写全部副本），但只有执行
-        # 保存的那个进程会收到 on_config_update；其余进程的宿主不推送变更通知，
-        # 内存缓存会永久停在旧值（真机：Bot1 给 Bot2 配生图模型写进了 Bot2 的
-        # config.toml，Bot2 进程却一直当自己没配置）。这里每次取缓存前比对本实例
-        # config.toml 的 (mtime_ns, size)，变了就作废重拉（宿主 get_plugin 每次直接读盘）。
-        stamp = self._local_config_file_stamp()
+        # 2026-12-23：控制台数据唯一事实源 = 共享存储 maichat/maiknock_data/console.json
+        # （所有 Bot 进程读写同一个文件）；宿主 config.get_plugin 只提供插件壳/默认值，
+        # 然后被共享存储里的控制台字段覆盖。缓存签名 =（本地 config.toml 签名, 共享文件签名）。
+        local_stamp = self._local_config_file_stamp()
+        store_path = self._console_store_path()
+        store_stamp = self._console_store_stamp(store_path)
+        stamp = (local_stamp, store_stamp)
+        if fresh:
+            self._config_cache = None
+            self._chatroom_cfg_cache = None
         if self._config_cache is not None:
-            if stamp is not None and stamp != self._config_cache_stamp:
+            if stamp != self._config_cache_stamp:
                 self._config_cache = None
                 self._chatroom_cfg_cache = None
             else:
@@ -4883,6 +5279,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         if not isinstance(value, dict):
             self._note_config_failure(f"配置内容类型异常：{type(value).__name__}")
             return {}
+        value = self._console_merge_cfg(value, self._console_store_sections())
         self._config_cache = value
         self._config_cache_stamp = stamp
         self._chatroom_cfg_cache = (
@@ -6985,12 +7382,18 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         """
         try:
             path = Path(__file__).parent / "config.toml"
-            mtime = path.stat().st_mtime
+            st = path.stat()
+            mtime = (st.st_mtime_ns, st.st_size)
         except OSError:
             self._f4_raw_cache = None
             return None
+        # 2026-12-23：控制台字段（reply_format 白名单键）以共享存储为准；
+        # 缓存签名同时盯本地 config.toml 与共享存储，两者任一变化都重读。
+        store_path = self._console_store_path()
+        store_stamp = self._console_store_stamp(store_path)
+        sig = (mtime, store_stamp)
         cached = self._f4_raw_cache
-        if cached is not None and cached[0] == mtime:
+        if cached is not None and cached[0] == sig:
             return cached[1]
         if tomllib is None:
             # F-14：解析器不可用（Python < 3.11 且没装 tomli）——真值路径整体
@@ -6999,7 +7402,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 "[MaiKnock] 无可用 TOML 解析器（需 Python 3.11+ 的 tomllib，或 pip 安装 tomli），"
                 "开关真值回退宿主段——请尽快补齐解析器"
             )
-            self._f4_raw_cache = (mtime, {})
+            self._f4_raw_cache = (sig, {})
             return {}
         try:
             raw = tomllib.loads(path.read_text(encoding="utf-8"))
@@ -7012,14 +7415,21 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 "与宿主缓存陈旧相同，务必排查）：%r",
                 exc,
             )
-            self._f4_raw_cache = (mtime, {})
+            self._f4_raw_cache = (sig, {})
             return {}
         sg = raw.get("reply_format")
         if not isinstance(sg, dict):
             sg = raw.get("style_guard")  # 兼容合并前的旧配置节
         if not isinstance(sg, dict):
             sg = {}
-        self._f4_raw_cache = (mtime, sg)
+        try:
+            sections = self._console_store_sections()
+            shared_rf = sections.get("reply_format") if isinstance(sections, dict) else None
+            if isinstance(shared_rf, dict) and shared_rf:
+                sg = {**sg, **shared_rf}
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MaiKnock] 读取共享控制台配置失败（风格守卫回退本地值）：%r", exc)
+        self._f4_raw_cache = (sig, sg)
         return sg
 
     def _effective_style_guard(self, host_sg: Dict[str, Any]) -> Dict[str, Any]:
@@ -7148,11 +7558,17 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
     #    真正的执行交给下游插件（TTS 语音 / 绘卷生图）。
 
     def _chatroom_media_probability(self, key: str, default: float) -> float:
-        """同步读 config.toml 里的媒体概率（按 mtime 缓存，不依赖宿主的缓存）。
+        """同步读控制台共享存储里的媒体概率（2026-12-23 起以共享存储为准）。
 
-        `_chatroom_cfg_cache` 是宿主能力读回来的镜像，实测可能停留在旧值；
-        概率三档必须跟用户刚保存的配置一致，所以这里直接认盘上的 config.toml。
+        共享存储缺失或该键不存在时回退本地 config.toml（兼容旧环境）。
         """
+        try:
+            sections = self._console_store_sections()
+            section = sections.get("chatroom") if isinstance(sections, dict) else None
+            if isinstance(section, dict) and key in section:
+                return float(section.get(key, default))
+        except Exception:  # noqa: BLE001
+            pass
         path = Path(__file__).resolve().parent / "config.toml"
         try:
             mtime = path.stat().st_mtime_ns
@@ -7402,40 +7818,36 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             return True
 
     async def save_bot_image_prompt_config(self, mapping: Dict[str, Any]) -> bool:
-        """把 {bot_id: {prompt_language, prompt_style}} 写进 config.toml 的 [chatroom]。
+        """把 {bot_id: {prompt_language, prompt_style, multi_scene}} 写进共享控制台存储。
 
-        复用保存配置页的同一套工具（_set_toml_key + 多副本 + 原子替换 + 备份），
-        只写 bot_image_prompt_json 一个键；不碰 bot_image_models_json。
+        2026-12-23：写入共享存储 console.json 的 [chatroom].bot_image_prompt_json
+        （与 config.toml 同格式的 JSON 字符串）；在写锁内读最新值再合并，避免
+        两个 Bot 进程同时保存互相覆盖。
         """
         if not isinstance(mapping, dict):
             return False
-        # 2026-12-21：bot_image_prompt_json 在 TOML 里是「字符串」，不是裸 inline table。
-        # 必须双引号包裹 + 内部转义，跟 bot_image_models_json 同格式；
-        # 直接写 json.dumps(mapping) 会得到 {"k": {...}} 的裸字典，TOML 解析器报
-        # "Expected '=' after a key" ⇒ 插件「仅加载配置管理」、整个 WebUI 扩展消失。
-        token = json.dumps(json.dumps(mapping, ensure_ascii=False), ensure_ascii=False)
-        written: List[Path] = []
-        stamp = time.strftime("%Y%m%d-%H%M%S")
-        for path in self._general_config_paths():
-            try:
-                original = path.read_bytes().decode("utf-8")
-                text = self._set_toml_key(original, "chatroom", "bot_image_prompt_json", token)
-                if text == original:
-                    continue
-                backup = path.with_name(f"{path.name}.bak-webui-{stamp}")
-                shutil.copy2(path, backup)
-                tmp = path.with_name(f"{path.name}.tmp-webui")
-                tmp.write_bytes(text.encode("utf-8"))
-                os.replace(tmp, path)
-                written.append(path)
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("[MaiKnock][提示词分流] 写配置失败 %s：%r", path, exc)
-                if written:
-                    self._config_cache = None
-                    self._chatroom_cfg_cache = None
-                return False
+        try:
+            sections = self._console_store_sections()
+            chat = sections.get("chatroom") if isinstance(sections, dict) else {}
+            raw = (chat or {}).get("bot_image_prompt_json", "{}")
+            current = json.loads(raw or "{}") if isinstance(raw, str) else (raw or {})
+            if not isinstance(current, dict):
+                current = {}
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MaiKnock][提示词分流] 读取共享配置失败：%r", exc)
+            current = {}
+        current.update(mapping)
+        token = json.dumps(current, ensure_ascii=False)
+        res = self._console_store_patch({"chatroom": {"bot_image_prompt_json": token}})
+        if not res.get("ok"):
+            logger.warning("[MaiKnock][提示词分流] 写共享配置失败：%s", res.get("error"))
+            return False
         self._config_cache = None
         self._chatroom_cfg_cache = None
+        try:
+            self._console_seed_refresh_all({"chatroom": {"bot_image_prompt_json": token}})
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MaiKnock][提示词分流] 刷新克隆种子失败：%r", exc)
         return True
 
     async def _chatroom_media_lease_guard(self, lease: Any, media: str) -> bool:
