@@ -384,8 +384,8 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
     async def img_trial_cancel(self, job_id: str = "") -> Dict[str, Any]:
         return await self._imagegen().trial_cancel(job_id)
 
-    async def img_trial_history(self, limit: int = 100) -> Dict[str, Any]:
-        return self._imagegen().trial_history(limit)
+    async def img_trial_history(self, limit: int = 100, source_bot: str = "", source_chat: str = "") -> Dict[str, Any]:
+        return self._imagegen().trial_history(limit, source_bot, source_chat)
 
     async def img_trial_history_item(self, job_id: str = "") -> Dict[str, Any]:
         return self._imagegen().trial_history_item(job_id)

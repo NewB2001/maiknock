@@ -347,6 +347,16 @@
               "required": false,
               "minimum": 1,
               "maximum": 200
+            },
+            "source_bot": {
+              "type": "string",
+              "required": false,
+              "max_length": 64
+            },
+            "source_chat": {
+              "type": "string",
+              "required": false,
+              "max_length": 64
             }
           }
         },

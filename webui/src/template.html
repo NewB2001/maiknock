@@ -232,10 +232,10 @@
     </button>
   </section>
 
-  <!-- 配置页壳子：左右 2:8；三个假标签先占位置，内容区暂为占位文案 -->
+  <!-- 配置页壳子：左 144px 导航 + 右内容区；三个有效标签 -->
   <section class="page-view" id="settings-view" hidden>
     <div class="settings-layout">
-      <aside class="settings-nav">
+      <aside class="settings-nav" id="settings-nav">
         <button class="settings-tab is-active" type="button" data-setting-tab="basic"
                 data-title="通用" data-hint="全局设置">通用</button>
         <button class="settings-tab" type="button" data-setting-tab="voice"
@@ -243,13 +243,10 @@
         <!-- 2026-12-20：原「机器人与房间」占位标签改成「图片」，右侧复刻画图插件布局（前端骨架，供后续合体） -->
         <button class="settings-tab" type="button" data-setting-tab="image"
                 data-title="图片" data-hint="这里先占位，具体内容还没定。" id="settings-tab-image">图片</button>
-        <button class="settings-tab" type="button" data-setting-tab="look"
-                data-title="外观与提示" data-hint="这里先占位，具体内容还没定。">外观与提示</button>
         <button class="maibot-button settings-back" type="button" id="settings-back">返回聊天页面</button>
       </aside>
       <section class="settings-content">
         <div id="settings-modules">
-          <div class="settings-placeholder-title">通用</div>
           <div class="settings-scope-note">作用范围：普通配置会同步到本机所有装了聊天室插件的 Bot；标了宿主的开关只改当前 Bot。任一 Bot 偏离插件默认值时，会在选项上标红并在聊天窗口顶部报错。</div>
 
           <details class="config-module" open>
@@ -526,6 +523,7 @@
             <div class="img-actions">
               <div class="img-actions-buttons" id="img-actions-buttons">
                 <button class="maibot-button" type="button" id="img-start">开始绘图</button>
+                <button class="maibot-button" type="button" id="img-cancel-remake" hidden>取消重制</button>
                 <button class="maibot-button" type="button" id="img-random-prompt" title="先从词表随机取人物五要素，再交给 LLM 润色">随机生成提示词</button>
                 <button class="maibot-button" type="button" id="img-optimize-prompt" title="把输入框里的提示词交给 LLM 润色（不生图）">提示词优化</button>
               </div>
@@ -537,7 +535,7 @@
                       <label id="img-label-lang-en"><input type="radio" name="img-prompt-language" value="en" checked>英文</label>
                     </span>
                   </span>
-                  <span class="img-language-hint">选中文或英文，决定最终交给绘图模型的提示词语言。</span>
+                  <span class="img-language-hint">决定最终交给绘图模型的提示词语言，根据你的底模特性来选择。</span>
                 </span>
                 <!-- 2026-12-20：提示词风格（SFW → templates，NSFW → templates/NSFW） -->
                 <span class="img-language" id="img-prompt-style-choice">
@@ -552,6 +550,14 @@
               </div>
             </div>
             <div class="img-history">
+              <div class="img-field">
+                <label for="img-history-bot" id="img-label-history-bot">来源Bot</label>
+                <select id="img-history-bot"><option value="">全部</option></select>
+              </div>
+              <div class="img-field">
+                <label for="img-history-chat" id="img-label-history-chat">来源聊天</label>
+                <select id="img-history-chat"><option value="">全部</option></select>
+              </div>
               <div class="img-field">
                 <label for="img-history-select" id="img-label-history">生图记录</label>
                 <select id="img-history-select"><option value="">加载中…</option></select>
@@ -580,6 +586,7 @@
               <img id="img-preview" class="img-preview" alt="绘图生成结果，点击放大查看" hidden>
               <div class="img-preview-actions" id="img-preview-actions" hidden>
                 <button class="maibot-button" type="button" id="trial-image-save">保存图片</button>
+                <button class="maibot-button" type="button" id="trial-image-remake">重制图片</button>
                 <button class="maibot-button" type="button" id="trial-image-delete">删除图片</button>
               </div>
             </div>

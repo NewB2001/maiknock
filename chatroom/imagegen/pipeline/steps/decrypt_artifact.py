@@ -9,11 +9,7 @@
 """
 from __future__ import annotations
 
-import base64
-import binascii
-import datetime
 import logging
-import re
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional
@@ -26,8 +22,6 @@ if TYPE_CHECKING:
     from ..step import PipelineContext
 
 logger = logging.getLogger("plugin.mais_art_journal.step.decrypt_artifact")
-
-_INVALID_NAME_CHARS = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
 
 
 class DecryptArtifact(BaseStep):
@@ -115,64 +109,7 @@ class DecryptArtifact(BaseStep):
         # 加密文件留到「写入总账成功」后再删除（plugin.py / trial.py 负责）；这里转交路径并清空对外保存路径
         req.extras["decrypted_latent_path"] = saved_path
         req.artifact_saved_path = ""
-        # 解密后的图片在生图数据目录 data/images 下单独留一份明文副本（失败只记日志，不影响本次交付）
-        self._save_image_copy(req, result, str(getattr(ctx.plugin, "plugin_dir", "") or ""))
         logger.info(
             f"{req.log_prefix} 解密环节完成: 输出图片 {req.artifact_filename or '(未知文件名)'}"
         )
         return None
-
-    @staticmethod
-    def _save_image_copy(req: "GenerationRequest", image_base64: str, plugin_dir: str) -> None:
-        try:
-            data = base64.b64decode(image_base64, validate=True)
-        except (ValueError, binascii.Error) as exc:
-            logger.warning(f"{req.log_prefix} 解密图片 base64 解码失败，跳过保存副本: {exc}")
-            return
-        if not data:
-            return
-        if not plugin_dir:
-            logger.warning(f"{req.log_prefix} 未找到插件目录，跳过保存解密图片副本")
-            return
-        try:
-            directory = Path(plugin_dir) / "data" / "images"
-            directory.mkdir(parents=True, exist_ok=True)
-            target = directory / DecryptArtifact._safe_name(req.artifact_filename, data)
-            if target.exists():
-                stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-                target = directory / f"{target.stem}_{stamp}{target.suffix}"
-            target.write_bytes(data)
-            # 记下明文副本路径：生图记录入账时写入 output_path，删除图片时按文件名同步删掉副本
-            req.extras["plain_image_path"] = str(target)
-            logger.info(f"{req.log_prefix} 解密图片已保存副本: {target}（{len(data)} 字节）")
-        except OSError as exc:
-            logger.warning(f"{req.log_prefix} 解密图片保存副本失败（不影响本次交付）: {exc}")
-
-    @staticmethod
-    def _safe_name(filename: str, data: bytes) -> str:
-        """只取文件名部分并清理 Windows 非法字符；缺失时按图片字节特征命名。"""
-        name = Path(str(filename or "").strip()).name
-        name = _INVALID_NAME_CHARS.sub("_", name).strip().strip(".")
-        if not name:
-            extension = DecryptArtifact._extension_for(data)
-            return f"decrypted_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}{extension}"
-        _stem = name.split(".", 1)[0].strip().upper()
-        if _stem in ({"CON", "PRN", "AUX", "NUL"}
-                     | {f"{p}{i}" for p in ("COM", "LPT") for i in range(1, 10)}):
-            name = "_" + name
-        if len(name) > 120:
-            stem, dot, suffix = name.rpartition(".")
-            name = f"{stem[:110]}.{suffix}" if dot and 0 < len(suffix) <= 10 else name[:120]
-        return name
-
-    @staticmethod
-    def _extension_for(data: bytes) -> str:
-        if data.startswith(b"\x89PNG\r\n\x1a\n"):
-            return ".png"
-        if data.startswith(b"\xff\xd8\xff"):
-            return ".jpg"
-        if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
-            return ".webp"
-        if data[:6] in (b"GIF87a", b"GIF89a"):
-            return ".gif"
-        return ".png"

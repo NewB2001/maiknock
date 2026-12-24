@@ -150,8 +150,8 @@ class ImageGenService:
     async def trial_cancel(self, job_id: str) -> Dict[str, Any]:
         return await self.host.trial_manager.cancel(job_id)
 
-    def trial_history(self, limit: int = 100) -> Dict[str, Any]:
-        return self.host.trial_manager.history(limit)
+    def trial_history(self, limit: int = 100, source_bot: str = "", source_chat: str = "") -> Dict[str, Any]:
+        return self.host.trial_manager.history(limit, source_bot=source_bot, source_chat=source_chat)
 
     def trial_history_item(self, job_id: str) -> Dict[str, Any]:
         return self.host.trial_manager.history_item(job_id)

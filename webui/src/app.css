@@ -182,13 +182,15 @@
     color: #fff !important;
     border-color: var(--primary) !important;
   }
-  /* 配置壳：左右 2:8，左侧假标签，右侧假内容 */
+  /* 2026-12-24：控制台视觉统一 —— 左栏压深建立主次，选中态改低饱和绿底 + 左侧绿条，
+     返回按钮降字重字号（底色仍随全局按钮规则），避免与导航抢视觉重量 */
   .settings-layout {
     flex: 1 1 auto;
     min-height: 0;
     display: grid;
-    grid-template-columns: 2fr 8fr;
-    gap: 6px;
+    /* 2026-12-24 方案A：固定窄栏 144px（两字菜单不需要 2fr 的 20% 宽），把空间让给内容区 */
+    grid-template-columns: 144px minmax(0, 1fr);
+    gap: 8px;
   }
   .settings-nav,
   .settings-content {
@@ -199,42 +201,69 @@
     overflow: auto;
   }
   .settings-nav {
-    padding: 12px;
+    position: relative;
+    background: var(--bg);
+    padding: 10px;
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 4px;
   }
+  /* 2026-12-24：跟聊天室角色栏同款 .row-slide 绿块，切换菜单时 280ms 滑到目标行 */
+  .settings-nav > .row-slide.settings-slide { left: 10px; right: 10px; }
   .settings-tab {
+    position: relative;
+    z-index: 1;
     width: 100%;
-    text-align: left;
-    padding: 9px 12px;
+    text-align: center;
+    padding: 10px 12px;
     border: 1px solid transparent;
     border-radius: 6px;
-    background: transparent;
+    background: transparent !important;
     color: var(--muted);
     cursor: pointer;
     font: inherit;
+    font-weight: 500;
+    transition: color .15s ease;
   }
-  .settings-tab:hover { background: rgba(127, 127, 127, .12); color: var(--fg); }
+  .settings-tab:not(.is-active):hover { background: rgba(127, 127, 127, .10) !important; color: var(--fg); }
+  /* 2026-12-24：整行实心绿由滑动绿块呈现，选中行文字白 */
   .settings-tab.is-active {
-    background: var(--primary) !important;
+    background: transparent !important;
     color: #fff !important;
-    border-color: var(--primary) !important;
+    border-color: transparent !important;
   }
-  .settings-back { margin-top: auto; width: 100%; }
-  /* 2026-12-20：ID 选择器压过后面的 button.maibot-button { font: inherit }，确保加粗 */
-  #settings-back { font-weight: 700 !important; }
-  .settings-content { padding: 18px; }
-  .settings-placeholder-title { font-size: 18px; font-weight: 600; margin-bottom: 8px; }
+  #settings-back {
+    position: relative; z-index: 1;
+    margin-top: auto; width: 100%;
+    /* 2026-12-24：返回键字太小，放大到 15px 并加粗（压过宿主 .maibot-button 13px） */
+    color: var(--muted); font-size: 15px; font-weight: 700 !important;
+  }
+  .settings-content { padding: 20px 22px; }
+  .settings-placeholder-title { font-size: 18px; font-weight: 600; margin-bottom: 12px; }
   .settings-placeholder-hint { color: var(--muted); font-size: 13px; }
 
   /* ── 图片标签页（2026-12-20）：布局复刻麦麦绘卷，样式全用聊天室变量 ──
      仅前端骨架，不接后端 action；为后续「合体」留位置。 */
   #settings-image { padding-right: 6px; padding-bottom: 28px; }
+  /* 2026-12-24：图片页卡片留白与通用配置模块统一，控件焦点与复/单选统一绿色主色（圆角沿用全局方角） */
   #settings-image .img-card {
-    border: 1px solid var(--border); border-radius: var(--radius);
-    background: rgba(127, 127, 127, .05); padding: 18px; margin-bottom: 14px;
+    border: 1px solid var(--border);
+    background: rgba(127, 127, 127, .05); padding: 16px; margin-bottom: 12px;
   }
+  #settings-image input[type="checkbox"],
+  #settings-image input[type="radio"] { accent-color: var(--primary); cursor: pointer; }
+  #settings-image input[type="file"]::file-selector-button,
+  #settings-voice input[type="file"]::file-selector-button {
+    font: inherit; font-size: 12px; padding: 6px 10px; margin-right: 8px;
+    border: 1px solid var(--border); border-radius: 0;
+    background: #3A3A3B; color: var(--fg); cursor: pointer;
+  }
+  #settings-image input[type="file"]::file-selector-button:hover,
+  #settings-voice input[type="file"]::file-selector-button:hover { border-color: var(--fg); }
+  #settings-image .img-field input:focus,
+  #settings-image .img-field select:focus,
+  #settings-image .img-field textarea:focus,
+  #settings-image .img-bot-row select:focus { border-color: var(--primary); outline: none; }
   #settings-image .img-card-title { font-size: 16px; font-weight: 600; margin: 0 0 4px; }
   #settings-image .img-card-sub { color: var(--muted); font-size: 12px; margin: 0 0 14px; line-height: 1.5; }
   #settings-image .img-section-title {
@@ -299,8 +328,8 @@
   #settings-image .img-row input[type=file] { flex: 0 0 auto; width: auto; min-width: 0; max-width: 260px; }
   #settings-image .img-row #img-add-model { margin-left: 28px; }
   #settings-image .img-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 12px; }
-  /* 2026-12-20：生图记录下拉框缩短到和「解密模型」同宽——与 .img-grid 用同样的两列口径 */
-  #settings-image .img-history { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 18px; align-items: end; margin-top: 14px; }
+  /* 2026-12-24：来源Bot / 来源聊天 / 生图记录一行并排，两个短筛选按内容收窄，生图记录吃满剩余宽度 */
+  #settings-image .img-history { display: grid; grid-template-columns: 148px 180px minmax(0, 1fr); gap: 8px 12px; align-items: end; margin-top: 14px; }
   #settings-image .img-history > button { justify-self: start; }
   #settings-image .img-preview {
     display: block; width: auto; height: auto; max-width: 100%; max-height: 480px;
@@ -321,7 +350,8 @@
   #settings-image #img-status.is-error { color: #e66; }
   /* 2026-12-20：动态添加的模型卡片（点「添加模型」生成） */
   #settings-image .img-model-head { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
-  #settings-image .img-model-no { color: var(--primary); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; font: 12px ui-monospace, monospace; }
+  /* 2026-12-24：序号加粗 700 并放大到 16px（等宽数字在 15px 下视觉仍矮于标题大写字母），与右侧 15px 标题视觉齐平 */
+  #settings-image .img-model-no { color: var(--primary); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; font: 700 16px ui-monospace, monospace; }
   #settings-image .img-model-name { font-weight: 600; font-size: 15px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #settings-image .img-model-del { margin-left: auto; }
   /* 2026-12-20：模型卡片六个字段一行三个、两行排完（其他 .img-grid 区域仍两列） */
@@ -400,10 +430,15 @@
   #settings-voice { padding-right: 6px; padding-bottom: 28px; }
   #settings-voice .voice-studio-title { font-size: 18px; font-weight: 600; margin: 2px 0 6px; }
   #settings-voice .voice-studio-sub { color: var(--muted); font-size: 13px; margin-bottom: 18px; }
+  /* 2026-12-24：语音页焦点/复选色向通用配置看齐（圆角沿用全局方角） */
   #settings-voice .voice-card {
-    border: 1px solid var(--border); border-radius: 6px;
+    border: 1px solid var(--border);
     background: rgba(127, 127, 127, .05); margin-bottom: 12px;
   }
+  #settings-voice input[type="checkbox"],
+  #settings-voice input[type="radio"] { accent-color: var(--primary); cursor: pointer; }
+  #settings-voice .voice-input:focus,
+  #settings-voice .voice-select:focus { border-color: var(--primary); outline: none; }
   #settings-voice .voice-card-head {
     padding: 12px 14px; border-bottom: 1px solid var(--border);
   }
@@ -466,43 +501,55 @@
     #settings-voice .voice-grid { grid-template-columns: 1fr; }
   }
 
-  /* 通用标签：四个配置模块（全局生效，不属于某一只 Bot）；语音是独立标签页 */
+  /* 2026-12-24：统一控制台配色语义 —— 黄色只留给 NSFW 与解密/工作流标题，
+     作用范围说明改中性字 + 绿竖条；模块加展开绿点与 hover 反馈；
+     config-fields 改 auto-fit 自适应，消除 2 字段时右侧永远空 1/3 */
   .settings-scope-note {
-    color: #ffd54a; font-size: 13px; line-height: 1.6;
-    padding: 8px 10px; margin-bottom: 14px;
+    color: var(--fg); font-size: 12px; line-height: 1.6;
+    padding: 9px 12px; margin-bottom: 16px;
     border-left: 3px solid var(--primary);
-    background: rgba(127, 127, 127, .08);
+    background: rgba(13, 168, 105, .08);
   }
   .config-module {
     border: 1px solid var(--border);
-    border-radius: 6px;
-    background: rgba(127, 127, 127, .05);
-    margin-bottom: 8px;
+    background: rgba(127, 127, 127, .04);
+    margin-bottom: 10px;
+    transition: border-color .15s ease;
   }
+  .config-module:hover { border-color: rgba(127, 127, 127, .26); }
   .config-module > summary {
     position: relative;
     list-style: none;
     cursor: pointer;
     padding: 12px 36px 12px 14px;
     display: flex; flex-direction: column; gap: 3px;
+    transition: background .15s ease;
   }
+  .config-module > summary:hover { background: rgba(127, 127, 127, .06); }
   .config-module > summary::-webkit-details-marker { display: none; }
   .config-module > summary::before {
     content: "›"; position: absolute; right: 14px; top: 11px;
-    font-size: 20px; line-height: 1; color: var(--muted);
+    font-size: 20px; line-height: 1; color: var(--fg); opacity: .75;
   }
   .config-module[open] > summary::before { content: "⌄"; }
-  .config-module-title { font-weight: 600; }
+  .config-module[open] > summary .config-module-title::before {
+    content: ''; display: inline-block; width: 6px; height: 6px;
+    border-radius: 50%; background: var(--primary);
+    margin-right: 8px; vertical-align: middle;
+  }
+  .config-module-title { font-size: 13px; font-weight: 600; }
   .config-module-desc { color: var(--muted); font-size: 12px; line-height: 1.5; }
-  .config-module-body { padding: 0 14px 12px; color: var(--muted); font-size: 12px; }
+  .config-module-body { padding: 2px 14px 14px; color: var(--muted); font-size: 12px; }
   .config-module-body ul { margin: 0; padding-left: 18px; }
   .config-module-body li { margin: 3px 0; }
   .config-fields {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 8px;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 10px;
     align-items: stretch;
   }
+  /* 2026-12-24：通用页固定 4 个卡片一行，不再因内容区变宽自动塞成 5 个 */
+  #settings-modules .config-fields { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   /* 语音标签页只做两两配对，最多两个 config-field 一行 */
   #settings-voice .config-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   #settings-voice .config-field.voice-span-all { grid-column: 1 / -1; width: 100%; max-width: 100%; }
@@ -542,9 +589,10 @@
   #settings-voice #bot-voice-usage { margin-bottom: 12px; }
   #settings-voice #bot-voice-usage-title { font-size: 15px; font-weight: 600; margin: 0 0 8px; }
   /* 2026-12-22：与图片页对齐——名字按内容宽、整行靠左，操作区紧跟名字（原 1fr 撑满名字列，把下拉框顶到最右） */
-  #settings-voice .bot-voice-row { display: grid; grid-template-columns: auto minmax(0, 520px); justify-content: start; gap: 10px; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--border); }
+  /* 2026-12-24：模型下拉框比服务商/音色列加长 25%（1fr 1.25fr 1fr），整行由 520px 相应放宽到 563px 保持另外两列宽度不变 */
+  #settings-voice .bot-voice-row { display: grid; grid-template-columns: auto minmax(0, 563px); justify-content: start; gap: 10px; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--border); }
   #settings-voice .bot-voice-name { overflow-wrap: anywhere; }
-  #settings-voice .bot-voice-selects { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  #settings-voice .bot-voice-selects { display: grid; grid-template-columns: 1fr 1.25fr 1fr; gap: 6px; }
   #settings-voice .bot-voice-selects select { width: 100%; min-width: 0; }
   #settings-voice .bot-voice-empty { color: var(--muted); font-size: 12px; padding: 4px 0; }
   @media (max-width: 600px) {
@@ -555,34 +603,45 @@
     display: flex;
     flex-direction: column;
     gap: 8px;
-    padding: 8px 10px;
+    padding: 10px 12px;
     border: 1px solid rgba(127, 127, 127, .14);
-    border-radius: 4px;
     background: rgba(127, 127, 127, .04);
+    transition: border-color .15s ease;
   }
-  .config-field-label { color: var(--fg); font-size: 13px; line-height: 1.4; }
+  .config-field:hover { border-color: rgba(127, 127, 127, .28); }
+  .config-field-label { color: var(--fg); font-size: 13px; font-weight: 500; line-height: 1.4; }
   .config-field-hint { color: var(--muted); font-size: 11px; line-height: 1.45; margin-top: 2px; }
   .config-field-control { min-width: 0; }
   .config-field-control input[type="number"],
   .config-field-control select {
     width: 100%; box-sizing: border-box;
-    padding: 5px 8px;
+    padding: 6px 9px;
     border: 1px solid var(--border);
-    border-radius: 4px;
     background: var(--surface);
     color: var(--fg);
     font: inherit;
     font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    transition: border-color .15s ease;
   }
-  .config-field-control input[type="checkbox"] { width: 16px; height: 16px; }
+  .config-field-control input[type="number"]:focus,
+  .config-field-control select:focus { border-color: var(--primary); outline: none; }
+  .config-field-control input[type="checkbox"] {
+    width: 16px; height: 16px; accent-color: var(--primary); cursor: pointer;
+  }
   @media (max-width: 900px) {
     .config-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    #settings-modules .config-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
   @media (max-width: 620px) {
     .config-fields { grid-template-columns: minmax(0, 1fr); }
+    #settings-modules .config-fields { grid-template-columns: minmax(0, 1fr); }
     #settings-voice .config-fields { grid-template-columns: minmax(0, 1fr); }
   }
-  .config-save-bar { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
+  .config-save-bar {
+    display: flex; align-items: center; gap: 10px;
+    margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border);
+  }
   .config-save-status { color: var(--muted); font-size: 12px; line-height: 1.5; }
   .config-save-status.is-error { color: var(--danger); }
   /* 宿主配置在每个 Bot 各自独立：不一致的选项标红 + 悬浮列出脱轨 Bot */

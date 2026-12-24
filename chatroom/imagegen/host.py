@@ -404,9 +404,6 @@ class ImageGenHost:
         latent_path = str(req.extras.get("decrypted_latent_path") or "")
         if latent_path:
             result["latent_path"] = latent_path
-        plain_image_path = str(req.extras.get("plain_image_path") or "")
-        if plain_image_path:
-            result["plain_image_path"] = plain_image_path
         if record_history:
             try:
                 result["history_job_id"] = self._trial_manager.record_api_result(result, str(prompt).strip())

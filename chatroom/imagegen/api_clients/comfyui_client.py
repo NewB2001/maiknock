@@ -331,6 +331,21 @@ class ComfyUIClient(BaseApiClient):
         ):
             return False, "工作流 JSON 不是 API 格式（缺少 class_type 节点），请在 ComfyUI 中使用「导出 (API)」重新导出"
 
+        # 2026-12-25：导出工作流里的 seed 常被固化成数字（没写 "${seed}" 占位符），
+        # 同一提示词 + 同一 seed 会生成一模一样的图（重制时尤其明显）。
+        # 这里统一把采样器的 seed/noise_seed 改成本次随机值，确保每次生成结果不同。
+        for node in workflow.values():
+            if not isinstance(node, dict):
+                continue
+            if str(node.get("class_type") or "") not in ("KSampler", "KSamplerAdvanced"):
+                continue
+            inputs = node.get("inputs")
+            if not isinstance(inputs, dict):
+                continue
+            for seed_key in ("seed", "noise_seed"):
+                if seed_key in inputs:
+                    inputs[seed_key] = seed
+
         # 解密工作流：没有写 ${latent}/${latent_file} 占位符时，自动把 LoadLatent 的文件名换成当前 latent 文件
         latent_value = placeholder_map.get("latent")
         if latent_value and "${latent}" not in workflow_template and "${latent_file}" not in workflow_template:

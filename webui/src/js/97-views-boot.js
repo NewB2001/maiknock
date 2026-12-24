@@ -715,38 +715,47 @@
   // 2026-12-09：拖拽换位后的 FLIP 滑动 —— 重绘前记位置，重绘后先把行拉回原位，
   // 下一帧过渡到新位置（跟台词行「左移/右移」同一套手感）。
   // 2026-12-09：选中行高亮滑动 —— 键盘/单击切换选中行时，绿块用同一条 280ms 过渡滑过去。
-  function installSelectionSlide(listId) {
+  // 2026-12-24：聊天室三个列表与控制台菜单共用这一套绿块滑动（itemSelector 可指定菜单选中态）
+  function installSelectionSlide(listId, itemSelector) {
     var list = $(listId);
     if (!list) { return; }
+    var curSelector = itemSelector || ":scope > li.is-current";
+    var isSettingsNav = list.classList.contains("settings-nav");
     var slide = document.createElement("div");
-    slide.className = "row-slide";
+    slide.className = isSettingsNav ? "row-slide settings-slide" : "row-slide";
     var obs;
-    function place() {
+    function place(instant) {
       if (slide.parentNode !== list) {
         obs.disconnect();
         list.insertBefore(slide, list.firstChild);
-        obs.observe(list, { childList: true, attributes: true, subtree: false, attributeFilter: ["class"] });
+        obs.observe(list, { childList: true, attributes: true, subtree: true, attributeFilter: ["class"] });
       }
-      var cur = list.querySelector(":scope > li.is-current");
-      if (!cur || !cur.clientHeight) { slide.style.opacity = "0"; return; }
+      var cur = list.querySelector(curSelector);
+      // 列表只是被隐藏（如进控制台）时不要强行把绿块打成 opacity=0，
+      // 否则重新可见且未重放 place() 时选中态会丢；等可见时再定位/显示。
+      if (!cur || !cur.clientHeight) { return; }
+      if (instant) { slide.style.transition = "none"; }
       slide.style.opacity = "1";
       slide.style.height = cur.offsetHeight + "px";
       slide.style.transform = "translateY(" + cur.offsetTop + "px)";
+      if (instant) { void slide.offsetHeight; slide.style.transition = ""; }
       // 2026-12-24：绿块 280ms 滑到目标行后，行内按钮再变绿（保证 li 先绿、button 后绿）
-      Array.prototype.forEach.call(list.querySelectorAll(":scope > li.is-btn-green"), function (li) {
-        if (li !== cur) { li.classList.remove("is-btn-green"); }
-      });
-      if (!cur.classList.contains("is-btn-green")) {
-        setTimeout(function () {
-          if (cur.isConnected && cur.classList.contains("is-current")) { cur.classList.add("is-btn-green"); }
-        }, 285);
+      if (!isSettingsNav) {
+        Array.prototype.forEach.call(list.querySelectorAll(":scope > li.is-btn-green"), function (li) {
+          if (li !== cur) { li.classList.remove("is-btn-green"); }
+        });
+        if (!cur.classList.contains("is-btn-green")) {
+          setTimeout(function () {
+            if (cur.isConnected && cur.classList.contains("is-current")) { cur.classList.add("is-btn-green"); }
+          }, 285);
+        }
       }
     }
     obs = new MutationObserver(function () { setTimeout(place, 0); });
-    obs.observe(list, { childList: true, attributes: true, subtree: false, attributeFilter: ["class"] });
+    obs.observe(list, { childList: true, attributes: true, subtree: true, attributeFilter: ["class"] });
     // 2026-12-20：列表隐藏时渲染的绿块是 opacity=0；切到可见视图后要能手动重放
     list.__selectionSlidePlace = place;
-    place();
+    place(true);
   }
 
   function flipListRows(list, idAttr, before) {
