@@ -8510,6 +8510,11 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         for row in rows:
             if str(row.get("report_id") or "") in dismissed:
                 continue
+            # ★ 2026-12-24：聊天会话里的回复失败（planner/reply 超时、429 等）
+            #   已由 ErrorWatcher 转为聊天流气泡，不再挂顶部通知栏；
+            #   顶部栏只保留后台调用故障（embedding / 表情检索等无会话归属）。
+            if str(row.get("session_id") or "").strip():
+                continue
             out.append(
                 {
                     "report_id": str(row.get("report_id") or ""),

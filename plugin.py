@@ -2506,11 +2506,50 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                         logger.warning("[聊天室] 清理过期故障摘要失败：%r", exc)
                     last_prune = now
                 session_ids = self._chatroom_session_ids()
-                watcher.poll(ledger, session_ids=session_ids or None)
+                written = watcher.poll(ledger, session_ids=session_ids or None) or []
+                await self._chatroom_send_text_failure_bubbles(written, session_ids)
             except asyncio.CancelledError:
                 return
             except Exception as exc:  # noqa: BLE001
                 logger.warning("[MaiKnock][聊天室] 错误扫描循环异常：%r", exc)
+
+    async def _chatroom_send_text_failure_bubbles(
+        self, reports: List[Dict[str, Any]], session_ids: List[str]
+    ) -> None:
+        """宿主 planner / reply 等文本回复失败 ⇒ 发聊天流气泡，不挂顶部通知栏。
+
+        ★ 2026-12-24：与媒体失败同通道（``ctx.send.text``）、同格式口径
+        「⚠️ 文字回复这次没出来：{原因}。{操作提示}」，前端收尾判据与
+        ``memory_write.is_system_notice`` 同步识别 ⇒ 既不写人物画像，
+        也不让页面一直卡在「等待中」。
+        只处理**有会话归属**的失败；后台调用错误照旧留在顶部通知栏。
+        同一会话 30 秒冷却，防止切模型重试期间连续超时刷屏。
+        """
+        mod = getattr(mk_chatroom, "errorscan", None) if mk_chatroom is not None else None
+        if mod is None or not reports:
+            return
+        known_sids = set(session_ids or ())
+        if not known_sids:
+            return
+        now = time.monotonic()
+        cooldown = getattr(self, "_chatroom_text_failure_cooldown", None)
+        if not isinstance(cooldown, dict):
+            cooldown = {}
+            self._chatroom_text_failure_cooldown = cooldown
+        for item in reports:
+            sid = str(item.get("session_id") or "").strip()
+            if sid not in known_sids:
+                continue
+            if now - float(cooldown.get(sid, 0.0)) < 30.0:
+                continue
+            text = str(mod.describe_reply_failure_bubble(item) or "").strip()
+            if not text:
+                continue
+            try:
+                await self.ctx.send.text(text, sid)
+                cooldown[sid] = now
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[MaiKnock][文本失败] 发提示气泡出错：%r", exc)
 
     def _chatroom_session_ids(self) -> List[str]:
         """本聊天室所有虚拟群的 session_id（用于过滤错误快照）。
@@ -8619,11 +8658,13 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             why = str(mod.describe_image_failure_bubble(raw) or "").strip()
         else:
             why = raw[:80]
-        why = why or "下游没有给出原因"
-        if is_image and mod is not None and getattr(mod, "is_audit_failure", lambda *_: False)(raw):
-            # 用户拍板：审核失败就一句话，别在气泡里堆解释（完整原因仍进顶部通知栏）。
-            text = why
-        elif is_image:
+        why = str(why or "下游没有给出原因").strip().rstrip("。！!；;")
+        # ★ 2026-12-24：所有聊天流里的失败气泡统一一种格式——
+        #   「⚠️ {图片|语音}这次没出来：{原因}。{操作提示}」
+        #   ⇒ 页面 isMediaFailureMessage 与 memory_write.is_system_notice 同一口径，
+        #   系统提示不再被旁听记忆补写当成「谁说过的话」写进人物画像。
+        #   审核失败也走同一格式，原因段保持一句话，不堆解释（完整原因仍进顶部通知栏）。
+        if is_image:
             text = (
                 f"⚠️ {label}这次没出来：{why}。"
                 "文字回复已照常发出，改完再发一句就能重试。"

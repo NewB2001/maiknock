@@ -48,6 +48,9 @@ SNAPSHOT_SUFFIX = ".json"
 #: 限流的判定关键词
 _RATE_MARKERS = ("rpm limit", "rate limit", "too many requests", "请求过于频繁")
 
+#: 超时的判定关键词（宿主 hard_timeout 消息形如「任务 'maisaka.replyer' 模型 'x' 触发硬超时 120s」）
+_TIMEOUT_MARKERS = ("硬超时", "timed out", "timeout", "超时")
+
 
 def instance_root_from_data_dir(data_dir: Path) -> Path:
     """从插件的 ``data_dir`` 反推**实例根**。
@@ -527,6 +530,10 @@ def _classify(error: Dict[str, Any]) -> str:
         return "rate_limit"
     if any(marker in message for marker in _RATE_MARKERS):
         return "rate_limit"
+    if "timeout" in etype or "timedout" in etype or any(
+        marker in message for marker in _TIMEOUT_MARKERS
+    ):
+        return "timeout"
     if code >= 500:
         return "upstream_error"
     if code:
@@ -671,6 +678,14 @@ def describe_report(report: Dict[str, Any], bot_name: str = "") -> str:
             f"{who} {background_target}遇到上游限流（429）"
             f"（{recurrence}；不代表聊天室回复失败）"
         )
+    elif kind == "timeout":
+        tip = "模型响应超时；可调大 basic.llm_timeout_seconds 或换更快的模型"
+        head = (
+            f"{who} 回复失败：模型响应超时"
+            if has_chat_session else
+            f"{who} {background_target}超时"
+            f"（{recurrence}；不代表聊天室回复失败）"
+        )
     else:
         tip = "上游调用失败"
         head = (
@@ -689,6 +704,33 @@ def describe_report(report: Dict[str, Any], bot_name: str = "") -> str:
     if detail:
         parts.append(f"原始报错：{detail[:120]}")
     return " ".join(parts)
+
+
+def describe_reply_failure_bubble(report: Dict[str, Any]) -> str:
+    """把一条聊天会话失败写成**聊天气泡**，与媒体失败同一口径。
+
+    ★ 2026-12-24：宿主 planner / reply 超时、429、上游出错等文本回复失败，
+    从顶部通知栏迁到聊天流气泡，用户不必盯标题红字才知道「这轮没回」。
+    格式统一为「⚠️ 文字回复这次没出来：{原因}。{操作提示}」，
+    由前端 isMediaFailureMessage 与后端 memory_write.is_system_notice 共同识别
+    （不写进人物画像、也不让页面一直卡在「等待中」）。
+    """
+    kind = str(report.get("kind") or "")
+    raw = str(report.get("message") or "")
+    if kind == "timeout":
+        match = re.search(r"(\d+(?:\.\d+)?)\s*s", raw, re.I)
+        why = f"模型响应超时（{match.group(1)}s）" if match else "模型响应超时"
+        hint = "可调大 basic.llm_timeout_seconds 或换更快的模型，稍后再发一句就能重试。"
+    elif kind == "rate_limit":
+        why = "被上游限流（429）"
+        hint = "同一账号下多个 Bot 共用配额，稍后再发一句就能重试。"
+    elif kind == "upstream_error":
+        why = "上游调用出错"
+        hint = "稍后再发一句就能重试。"
+    else:
+        why = "上游调用失败"
+        hint = "稍后再发一句就能重试。"
+    return f"⚠️ 文字回复这次没出来：{why.rstrip('。！!；;')}。{hint}"
 
 
 class ErrorWatcher:

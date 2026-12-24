@@ -256,10 +256,12 @@ def is_audit_failure(error: Any) -> bool:
 def describe_image_failure_bubble(error: Any) -> str:
     """聊天流里那句失败提示的**原因段**（不带「生图失败：」前缀）。
 
-    审核失败按用户拍板用固定短句；其它失败沿用通知栏的精简文案。
+    ★ 2026-12-24：统一由 ``_chatroom_send_media_failure`` 拼成
+    「⚠️ 图片这次没出来：{原因}。{操作提示}」；审核失败只给一句原因，不堆解释
+    （完整短句 ``IMAGE_AUDIT_BUBBLE`` 仍留给顶部通知栏用）。
     """
     if is_audit_failure(error):
-        return IMAGE_AUDIT_BUBBLE
+        return "下游审核判定画面违规"
     kind = _classify_failure(error)
     if kind in CONFIG_FAILURE_BUBBLES:
         return CONFIG_FAILURE_BUBBLES[kind]

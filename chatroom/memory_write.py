@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import sqlite3
 import time
 import urllib.error
@@ -40,6 +41,22 @@ _HEARD_FACT_KEY = "maiknock_heard_utterance"
 _HEARD_REASON = "maiknock-listen-only"
 # 通用剧情框架：明确是「待演出的设定」，不是「发生过」，也不预设「约定」场景。
 _APPOINTMENT_PREFIX = "【剧情设定·待演出】"
+
+# ★ 2026-12-24：聊天流里的**系统失败提示**不是角色台词，绝不写进人物画像。
+#   与 plugin._chatroom_send_media_failure / errorscan.describe_reply_failure_bubble
+#   的统一格式同一口径：
+#     「⚠️ {图片|语音|文字回复}这次没出来：{原因}。{操作提示}」
+#   另兼容历史审核失败短句「图片生成失败，下游审核判定画面违规！」。
+#   锚定行首 + 固定分隔符，避免误伤角色正常台词里偶尔提到的「图片生成失败」。
+_SYSTEM_NOTICE_RE = re.compile(
+    r"^\s*⚠️\s*(?:图片|语音|文字回复)这次没出来[：:]"
+    r"|^\s*(?:图片|语音)生成失败[，,。！!：:]"
+)
+
+
+def is_system_notice(text: str) -> bool:
+    """判断一条消息是不是插件发出的媒体/文本回复失败提示气泡。"""
+    return bool(_SYSTEM_NOTICE_RE.match(str(text or "")))
 
 
 class MemoryWriteManager:
@@ -315,6 +332,13 @@ class MemoryWriteManager:
         if not body:
             report["ok"] = True
             report["reason"] = "无内容可写"
+            return report
+        # ★ 2026-12-24：系统失败提示（生图/生语音没出来）是给用户看的诊断信息，
+        #   不是「谁说过的话」—— 不查身份、不写 fact_claims、不触发画像重算。
+        #   返回 ok=True 让 _chatroom_retry_heard 也不会为它安排重试。
+        if is_system_notice(body):
+            report["ok"] = True
+            report["reason"] = "系统失败提示不写画像"
             return report
         person_id = self._resolve_person_id(speaker_platform, speaker_account)
         if not person_id:
