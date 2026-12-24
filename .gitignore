@@ -46,3 +46,6 @@ chatroom/mock_media/
 
 # 控制台按 bot_id 的克隆种子（运行时生成，不入版本控制）
 console_self.json
+
+# 本地工具临时工作目录（排查脚本/技能副本/切片文本，不随插件分发）
+.minimax/

@@ -27,6 +27,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -38,6 +39,19 @@ from contextlib import contextmanager
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from .mediaref import media_chunk_count, pack_media
+from .mediastore import (
+    MediaStore,
+    THUMB_MIMES,
+    build_data_uri,
+    data_uri_chunk_count,
+    ext_for_mime,
+    gc_unreferenced_media,
+    normalize_mime,
+    orphan_voice_ids,
+    parse_data_uri,
+    store_data_uri,
+)
+from .readstate import ReadStateMixin
 from .mock_data import NARRATOR
 from .textfmt import ensure_inner_paragraph_breaks
 
@@ -57,6 +71,9 @@ ERROR_NOTICE_OVERFLOW_ID = "__error_notice_overflow__"
 
 #: 旁白成员的固定 member_id（与 `mock_data.NARRATOR` 同一份真源，别抄字面量）
 NARRATOR_MEMBER_ID = str(NARRATOR["member_id"])
+
+#: 账本结构版本（2026-12-24 P2-2）：每次改表/索引/迁移递增并写进 meta 记录迁移历史。
+SCHEMA_VERSION = 4
 
 #: 「人物造型窗口」的五个字段（2026-12-20，顺序即需求文档里的顺序）。
 #: ⚠️ 这张表是**按 Bot** 的：同一只 Bot 跨房间 / 跨聊天流共用一份。
@@ -183,6 +200,22 @@ def _norm_hhmm(value: Any) -> str:
     """HH:MM 字符串；非法返回空串（调用方按「无效时段」跳过）。"""
     text = str(value or "").strip()
     return text if _HHMM_RE.match(text) else ""
+
+
+def _search_snippet(content: Any, keyword: str, radius: int = 48) -> str:
+    """搜索命中摘要：围绕首个命中位置截取，换行压成空格，两端按需加省略号。"""
+    text = str(content or "").replace("\r", " ").replace("\n", " ")
+    kw = str(keyword or "")
+    if not text or not kw:
+        return text
+    if len(text) <= radius * 2 + len(kw):
+        return text
+    idx = text.lower().find(kw.lower())
+    if idx < 0:
+        return text[: radius * 2] + "…"
+    start = max(0, idx - radius)
+    end = min(len(text), idx + len(kw) + radius)
+    return ("…" if start > 0 else "") + text[start:end] + ("…" if end < len(text) else "")
 
 
 def _page_clock(raw: Any) -> str:
@@ -332,6 +365,20 @@ SCHEMA: Tuple[str, ...] = (
         value TEXT NOT NULL DEFAULT ''
     )
     """,
+    # ── 未读/已读游标（2026-12-24，P1-4）────────────────────────────────
+    #    每个会话（群聊 room_id 或私聊线程 room_id = private_*）一行；
+    #    last_read_rowid 是 message 表的 rowid 水位（同一幕追加回复也能正确区分已读/新消息）。
+    """
+    CREATE TABLE IF NOT EXISTS read_state (
+        room_id              TEXT PRIMARY KEY,
+        scope_kind           TEXT NOT NULL DEFAULT '',
+        last_read_rowid      INTEGER NOT NULL DEFAULT 0,
+        last_read_message_id TEXT NOT NULL DEFAULT '',
+        last_read_seq        INTEGER NOT NULL DEFAULT 0,
+        read_at              TEXT NOT NULL DEFAULT '',
+        updated_at           TEXT NOT NULL DEFAULT ''
+    )
+    """,
     # ── 房间群员（关联表）────────────────────────────────────────────────
     """
     CREATE TABLE IF NOT EXISTS room_member (
@@ -403,6 +450,8 @@ SCHEMA: Tuple[str, ...] = (
     """,
     "CREATE INDEX IF NOT EXISTS idx_message_segment ON message(segment_id)",
     "CREATE INDEX IF NOT EXISTS idx_message_room ON message(room_id)",
+    # 2026-12-24 P2-2：按房间 + 指定幕批量取消息（时间线/导出/搜索）走复合索引。
+    "CREATE INDEX IF NOT EXISTS idx_message_room_segment ON message(room_id, segment_id)",
     """
     CREATE TABLE IF NOT EXISTS image_prompt_record (
         image_hash  TEXT PRIMARY KEY,
@@ -423,8 +472,21 @@ SCHEMA: Tuple[str, ...] = (
     """
     CREATE TABLE IF NOT EXISTS voice_blob (
         voice_id    TEXT PRIMARY KEY,
-        data_uri    TEXT NOT NULL DEFAULT '',  -- data:audio/...;base64,...
+        data_uri    TEXT NOT NULL DEFAULT '',  -- 旧格式：data:audio/...;base64,...（迁移后置空）
+        media_id    TEXT NOT NULL DEFAULT '',  -- 2026-12-24：外置媒体 id（media_blob.media_id）
         created_at  TEXT NOT NULL DEFAULT ''
+    )
+    """,
+    # ── 外置媒体元数据（2026-12-24，P0-3 内容寻址媒体仓库）────────────────
+    # 原始字节存 <账本目录>/media/<sha[0:2]>/<sha>.<ext>；表里只留元数据。
+    # media_id = 原始字节的 SHA-256；同图/同语音只存一份文件（天然去重）。
+    """
+    CREATE TABLE IF NOT EXISTS media_blob (
+        media_id    TEXT PRIMARY KEY,
+        mime        TEXT NOT NULL DEFAULT '',
+        ext         TEXT NOT NULL DEFAULT 'bin',
+        size        INTEGER NOT NULL DEFAULT 0,
+        created_at  REAL NOT NULL DEFAULT 0
     )
     """,
     # ── 已并入的消息（媒体双胞胎去重的持久记忆，2026-12-01）──────────────
@@ -678,12 +740,18 @@ MIGRATIONS: Dict[str, Dict[str, str]] = {
         # ⚠️ 表情包图片 data URI（2026-11-28）：Bot 回复表情包时，
         #    processed_plain_text 只有情感标签 ⇒ 另存图片让前端画出来。
         "emoji_data": "TEXT NOT NULL DEFAULT ''",
+        # 2026-12-24：外置媒体引用（media_blob.media_id）；有它时 emoji_data 置空。
+        "emoji_media_id": "TEXT NOT NULL DEFAULT ''",
         "image_prompt": "TEXT NOT NULL DEFAULT ''",
         # ⚠️ 语音附件 id（2026-11-28）：音频本体存 voice_blob 表，按需 API 取，
         #    timeline 只带这个 id（不能把音频塞进 bootstrap）。
         "voice_id": "TEXT NOT NULL DEFAULT ''",
         # 2026-12-22：语音情绪留档 JSON（前端播放条悬浮提示 + 可追溯数据）。
         "voice_emotion": "TEXT NOT NULL DEFAULT ''",
+    },
+    "voice_blob": {
+        # 2026-12-24：外置媒体引用；旧行的 base64 迁移后置空。
+        "media_id": "TEXT NOT NULL DEFAULT ''",
     },
     "bot_status": {
         # ⚠️ Bot 头像 data URI（2026-11-28）：各 Bot 实例把自己的头像写进共享账本，
@@ -879,7 +947,7 @@ def _decode_config_json(raw: Any) -> Dict[str, Any]:
     return {}
 
 
-class ChatroomLedger:
+class ChatroomLedger(ReadStateMixin):
     """共享账本。
 
     **用法**::
@@ -902,6 +970,12 @@ class ChatroomLedger:
         self._readonly = bool(readonly)
         self._conn: Optional[sqlite3.Connection] = None
         self._lock = threading.RLock()
+        # 2026-12-24：外置媒体仓库目录与背景：<账本目录>/media/
+        self._media_root = (
+            os.path.join(os.path.dirname(os.path.abspath(self._path)), "media")
+            if self._path else ""
+        )
+        self._media_store_obj: Optional[MediaStore] = None
         # ⚠️⚠️ **专属单线程 executor** —— 账本的所有读写都在这**一个**线程里串行做。
         #    为什么不直接用 asyncio.to_thread：那是**默认线程池**
         #    （max_workers = min(32, cpu+4)）⇒ 回读一轮 14 条消息 × 2 次账本操作
@@ -944,6 +1018,202 @@ class ChatroomLedger:
     def bot_id(self) -> str:
         """本实例代表的 Bot id（由调用方传入；账本自己不猜）。"""
         return self._bot_id
+
+    @property
+    def media_root(self) -> str:
+        """外置媒体仓库目录（与账本同级的 ``media/``）。"""
+        return self._media_root
+
+    def _media_store(self) -> MediaStore:
+        if self._media_store_obj is None:
+            self._media_store_obj = MediaStore(self._media_root)
+        return self._media_store_obj
+
+    def _store_data_uri(self, data_uri: str) -> Optional[Tuple[str, str, str, int]]:
+        """把一份 data URI 写入外置仓库；非法/写盘失败返回 None。"""
+        if not data_uri:
+            return None
+        try:
+            return store_data_uri(self._media_store(), data_uri)
+        except Exception:  # noqa: BLE001 - 外置失败按不可迁移处理
+            return None
+
+    @staticmethod
+    def _insert_media_blob(conn: sqlite3.Connection, info: Tuple[str, str, str, int]) -> None:
+        media_id, mime, ext, size = info
+        conn.execute(
+            "INSERT OR IGNORE INTO media_blob(media_id, mime, ext, size, created_at)"
+            " VALUES (?,?,?,?,?)",
+            (str(media_id), normalize_mime(mime), str(ext or "bin"), int(size), time.time()),
+        )
+
+    def _migrate_legacy_media(self) -> None:
+        """把旧 ``emoji_data`` / ``voice_blob.data_uri`` 迁到外置媒体仓库。
+
+        幂等、分批（每批 4 条，避免一次性把几十 MB base64 全读进内存）。
+        迁移成功：写文件 + 写 media_blob + 清空旧列并填引用列；
+        旧数据非法/解不开：按“不可迁移旧数据可丢弃”清理引用（绝不留下孤儿）。
+        """
+        import logging
+
+        if self._readonly or not self._media_root:
+            return
+        log = logging.getLogger("plugin.maiknock.webui_companion")
+        store = self._media_store()
+        counts = {
+            "msg_ok": 0, "msg_drop": 0,
+            "voice_ok": 0, "voice_drop": 0,
+            "voice_orphan": 0,
+        }
+        # ① message.emoji_data → emoji_media_id
+        last_rowid = 0
+        while True:
+            with self.read() as conn:
+                rows = conn.execute(
+                    "SELECT rowid AS _rid, message_id, emoji_data FROM message"
+                    " WHERE rowid > ? AND emoji_data != '' ORDER BY rowid LIMIT 4",
+                    (last_rowid,),
+                ).fetchall()
+            if not rows:
+                break
+            last_rowid = int(rows[-1]["_rid"] or 0)
+            prepared: List[Tuple[str, Optional[Tuple[str, str, str, int]]]] = []
+            for row in rows:
+                mid = str(row["message_id"] or "")
+                raw_uri = str(row["emoji_data"] or "")
+                info = store_data_uri(store, raw_uri) if raw_uri else None
+                prepared.append((mid, info))
+            with self.write() as conn:
+                for mid, info in prepared:
+                    if info:
+                        self._insert_media_blob(conn, info)
+                        conn.execute(
+                            "UPDATE message SET emoji_data = '', emoji_media_id = ?"
+                            " WHERE message_id = ?",
+                            (info[0], mid),
+                        )
+                        counts["msg_ok"] += 1
+                    else:
+                        # 解不开的旧图：清掉旧 base64，不留半坏引用
+                        conn.execute(
+                            "UPDATE message SET emoji_data = '' WHERE message_id = ?",
+                            (mid,),
+                        )
+                        counts["msg_drop"] += 1
+        # ② voice_blob.data_uri → media_id
+        last_rowid = 0
+        while True:
+            with self.read() as conn:
+                rows = conn.execute(
+                    "SELECT rowid AS _rid, voice_id, data_uri FROM voice_blob"
+                    " WHERE rowid > ? AND data_uri != '' ORDER BY rowid LIMIT 4",
+                    (last_rowid,),
+                ).fetchall()
+            if not rows:
+                break
+            last_rowid = int(rows[-1]["_rid"] or 0)
+            prepared = []
+            for row in rows:
+                vid = str(row["voice_id"] or "")
+                raw_uri = str(row["data_uri"] or "")
+                info = store_data_uri(store, raw_uri) if raw_uri else None
+                prepared.append((vid, info))
+            with self.write() as conn:
+                for vid, info in prepared:
+                    if info:
+                        self._insert_media_blob(conn, info)
+                        conn.execute(
+                            "UPDATE voice_blob SET data_uri = '', media_id = ?"
+                            " WHERE voice_id = ?",
+                            (info[0], vid),
+                        )
+                        counts["voice_ok"] += 1
+                    else:
+                        # 解不开的旧语音：删 voice_blob 并清掉消息上的坏引用
+                        conn.execute("DELETE FROM voice_blob WHERE voice_id = ?", (vid,))
+                        conn.execute(
+                            "UPDATE message SET voice_id = '', voice_emotion = ''"
+                            " WHERE voice_id = ?",
+                            (vid,),
+                        )
+                        counts["voice_drop"] += 1
+        # ③ 清掉没有任何音频内容的空 voice_blob 行
+        with self.write() as conn:
+            conn.execute(
+                "DELETE FROM voice_blob WHERE data_uri = '' AND media_id = ''"
+            )
+        # ④ 清理无消息引用的旧语音行（按创建时间留 10 分钟保护窗口，避开
+        #    save_voice → attach_voice 的正常写入窗口）。
+        cutoff = time.strftime(
+            "%Y-%m-%d %H:%M:%S", time.localtime(time.time() - 600.0)
+        )
+        with self.read() as conn:
+            orphan_ids = orphan_voice_ids(conn, older_than=cutoff)
+        if orphan_ids:
+            orphan_media: List[Tuple[str, str]] = []
+            with self.write() as conn:
+                for vid in orphan_ids:
+                    vrow = conn.execute(
+                        "SELECT media_id FROM voice_blob WHERE voice_id = ?",
+                        (vid,),
+                    ).fetchone()
+                    cur = conn.execute(
+                        "DELETE FROM voice_blob WHERE voice_id = ?"
+                        " AND voice_id NOT IN"
+                        " (SELECT voice_id FROM message WHERE voice_id != '')",
+                        (vid,),
+                    )
+                    deleted = int(cur.rowcount or 0)
+                    counts["voice_orphan"] += deleted
+                    if not deleted:
+                        continue
+                    media_id = str(vrow["media_id"] or "") if vrow else ""
+                    if not media_id:
+                        continue
+                    still = conn.execute(
+                        "SELECT 1 FROM message WHERE emoji_media_id = ?"
+                        " UNION SELECT 1 FROM voice_blob WHERE media_id = ? LIMIT 1",
+                        (media_id, media_id),
+                    ).fetchone()
+                    if still:
+                        continue
+                    ext_row = conn.execute(
+                        "SELECT ext FROM media_blob WHERE media_id = ?",
+                        (media_id,),
+                    ).fetchone()
+                    ext = str(ext_row["ext"] or "bin") if ext_row else "bin"
+                    conn.execute(
+                        "DELETE FROM media_blob WHERE media_id = ?", (media_id,)
+                    )
+                    orphan_media.append((media_id, ext))
+            # 事务提交后再删磁盘文件（这些是本次确认无引用的媒体）。
+            for media_id, ext in orphan_media:
+                try:
+                    self._media_store().delete(media_id, ext)
+                except Exception:  # noqa: BLE001
+                    pass
+        # ⑤ 回收无引用媒体文件/元数据（保护窗口 10 分钟）
+        gc = self._gc_media_store(min_age_sec=600.0)
+        if any(int(v or 0) for v in counts.values()) or int(gc.get("files") or 0):
+            log.info(
+                "[聊天室] 媒体外置迁移完成：图片 %d→文件(%d丢弃)，语音 %d→文件(%d丢弃)，"
+                "孤儿语音 %d，回收文件 %d",
+                counts["msg_ok"], counts["msg_drop"], counts["voice_ok"],
+                counts["voice_drop"], counts["voice_orphan"],
+                int(gc.get("files") or 0),
+            )
+
+    def _gc_media_store(self, min_age_sec: float = 0.0) -> Dict[str, Any]:
+        """回收无引用媒体（DB 行 + 磁盘文件）；只读模式跳过。"""
+        if self._readonly or not self._media_root:
+            return {}
+        try:
+            with self.write() as conn:
+                return gc_unreferenced_media(
+                    conn, self._media_root, min_age_sec=min_age_sec
+                )
+        except Exception:  # noqa: BLE001 - 回收失败不影响主流程
+            return {}
 
     # ── 连接 ────────────────────────────────────────────────────────────
 
@@ -1001,9 +1271,76 @@ class ChatroomLedger:
         # 不受 write() 的回滚保护。DDL / 补列是幂等的结构操作，保留。
         if not self._readonly:
             conn.execute("UPDATE error_report SET last_seen=created_at WHERE last_seen=''")
+            try:
+                ver_row = conn.execute(
+                    "SELECT value FROM meta WHERE key = 'schema_version'"
+                ).fetchone()
+                cur_ver = str(ver_row[0]) if ver_row else ""
+                if cur_ver != str(SCHEMA_VERSION):
+                    conn.execute(
+                        "INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', ?)",
+                        (str(SCHEMA_VERSION),),
+                    )
+                    import logging as _lg_ver
+                    _lg_log = _lg_ver.getLogger("plugin.maiknock.webui_companion")
+                    _lg_log.info(
+                        "[聊天室] 账本 schema 版本：%s → %s",
+                        cur_ver or "(空)", SCHEMA_VERSION,
+                    )
+                    # 2026-12-24 P2-2：结构升级时顺带做一次 quick_check，异常只告警不拦启动。
+                    try:
+                        qc = conn.execute("PRAGMA quick_check").fetchone()
+                        qc_text = str(qc[0]) if qc else ""
+                        if qc_text and qc_text.lower() != "ok":
+                            _lg_log.warning("[聊天室] 账本 quick_check 异常：%s", qc_text[:200])
+                    except Exception:  # noqa: BLE001
+                        pass
+            except Exception:  # noqa: BLE001 - 版本记录失败不影响启动
+                pass
+            # 2026-12-24 P2-2：每 24 小时最多做一次 quick_check 定期体检（异常只告警）。
+            try:
+                integ_row = conn.execute(
+                    "SELECT value FROM meta WHERE key = 'last_integrity_check_at'"
+                ).fetchone()
+                last_ts = 0.0
+                if integ_row and str(integ_row[0] or "").strip():
+                    try:
+                        last_ts = float(integ_row[0])
+                    except (TypeError, ValueError):
+                        last_ts = 0.0
+                now_ts = time.time()
+                if now_ts - last_ts >= 86400.0:
+                    qc = conn.execute("PRAGMA quick_check").fetchone()
+                    qc_text = str(qc[0]) if qc else ""
+                    if qc_text and qc_text.lower() != "ok":
+                        logging.getLogger("plugin.maiknock.webui_companion").warning(
+                            "[聊天室] 账本定期 quick_check 异常：%s", qc_text[:200],
+                        )
+                    conn.execute(
+                        "INSERT OR REPLACE INTO meta(key, value) VALUES ('last_integrity_check_at', ?)",
+                        (str(now_ts),),
+                    )
+            except Exception:  # noqa: BLE001
+                pass
         self._conn = conn
         if self._readonly:
             return
+        # 2026-12-24：把账本里旧的 base64 媒体迁移到外置内容寻址仓库（幂等）。
+        try:
+            self._migrate_legacy_media()
+        except Exception as exc:  # noqa: BLE001 - 迁移失败不能挡住启动
+            import logging as _lg
+            _lg.getLogger("plugin.maiknock.webui_companion").warning(
+                "[聊天室] 媒体外置迁移失败：%r", exc
+            )
+        # 2026-12-24：把旧 unread_chatroom 整份 JSON 迁成 read_state 游标（幂等）。
+        try:
+            self._migrate_unread_state()
+        except Exception as exc:  # noqa: BLE001 - 迁移失败不能挡住启动
+            import logging as _lg
+            _lg.getLogger("plugin.maiknock.webui_companion").warning(
+                "[聊天室] 未读游标迁移失败：%r", exc
+            )
         # ⚠️⚠️ **自愈：修掉历史上被写坏的 config_json**（存/取不对称的遗留）。
         #    坏掉的行可能有几百 MB ⇒ 库文件涨到 GB 级 ⇒ 页面读账本直接超时。
         #    这里是**唯一**该做清理的地方：进程启动时跑一次，不在热路径上。
@@ -1150,7 +1487,7 @@ class ChatroomLedger:
         try:
             disk_after = os.path.getsize(self._path)
         except OSError:
-            disk_after = logical_bytes
+            disk_after = used_bytes
         log.info(
             "[聊天室] 账本瘦身：%.0f MB → %.0f MB",
             before_mb, disk_after / (1024 * 1024),
@@ -1219,17 +1556,28 @@ class ChatroomLedger:
         with self._lock:
             conn = self._require_conn()
             last_exc: Optional[Exception] = None
+            wait_started = time.perf_counter()
+            retries = 0
             for attempt in range(_RETRY_TIMES):
                 try:
                     conn.execute("BEGIN IMMEDIATE")
                     break
                 except sqlite3.OperationalError as exc:
                     last_exc = exc
+                    retries += 1
                     if not _is_locked(exc) or attempt == _RETRY_TIMES - 1:
                         raise
                     time.sleep(_RETRY_BACKOFF_MS[attempt] / 1000.0)
             else:  # pragma: no cover - 上面 break/raise 覆盖
                 raise LedgerError(f"写事务开启失败：{last_exc}")
+            # 2026-12-24 P2-3：账本锁等待/长事务纳入日志（多 Bot 并发时提前发现锁竞争）。
+            wait_sec = time.perf_counter() - wait_started
+            if wait_sec >= 0.5 or retries:
+                logging.getLogger("plugin.maiknock.webui_companion").warning(
+                    "[聊天室][账本锁] 写事务等待 %.2fs（重试 %d 次）",
+                    wait_sec, retries,
+                )
+            tx_started = time.perf_counter()
             try:
                 yield conn
             except BaseException:
@@ -1245,6 +1593,11 @@ class ChatroomLedger:
                     conn.execute("ROLLBACK")
                 else:
                     conn.execute("COMMIT")
+                tx_sec = time.perf_counter() - tx_started
+                if tx_sec >= 1.0:
+                    logging.getLogger("plugin.maiknock.webui_companion").warning(
+                        "[聊天室][慢事务] 写事务耗时 %.2fs", tx_sec
+                    )
 
     @contextmanager
     def read(self):
@@ -1740,41 +2093,58 @@ class ChatroomLedger:
         with self.read() as conn:
             rows = conn.execute(
                 "SELECT room_id, MAX(created_at) AS last_at, COUNT(*) AS seg_count"
-                " FROM segment WHERE room_id LIKE 'private_%'"
+                " FROM segment WHERE room_id LIKE 'private\\_%' ESCAPE '\\'"
                 " GROUP BY room_id"
             ).fetchall()
+            if not rows:
+                return []
+            # 2026-12-24 P2-2：投递反查与末条消息各用一条窗口函数查询批量取回，
+            # 不再每个线程各查一次（删除 N+1）。
+            #   投递口径仍是「发起方那条」：先排除自投单，回投单排最后，再按时间/序号取最早。
+            d_delivery = {
+                str(r["room_id"]): (str(r["target_bot_id"]), str(r["sender_member_id"]))
+                for r in conn.execute(
+                    "SELECT room_id, target_bot_id, sender_member_id FROM ("
+                    "  SELECT d.room_id AS room_id, d.target_bot_id AS target_bot_id,"
+                    "         d.sender_member_id AS sender_member_id,"
+                    "         ROW_NUMBER() OVER ("
+                    "           PARTITION BY d.room_id ORDER BY"
+                    "             (CASE WHEN d.delivery_id LIKE '%\\_back' ESCAPE '\\' THEN 1 ELSE 0 END) ASC,"
+                    "             d.created_at ASC, d.seq ASC"
+                    "         ) AS _rn"
+                    "  FROM delivery d"
+                    "  LEFT JOIN member m ON m.member_id = d.sender_member_id"
+                    "  WHERE d.room_id LIKE 'private\\_%' ESCAPE '\\'"
+                    "    AND (COALESCE(m.bot_id, '') = '' OR d.target_bot_id != m.bot_id)"
+                    ") WHERE _rn = 1"
+                ).fetchall()
+            }
+            d_last = {
+                str(r["room_id"]): r
+                for r in conn.execute(
+                    "SELECT room_id, message_id, speaker_member_id, speaker_name,"
+                    "       kind, content, created_at FROM ("
+                    "  SELECT m.room_id AS room_id, m.message_id AS message_id,"
+                    "         m.speaker_member_id AS speaker_member_id,"
+                    "         m.speaker_name AS speaker_name, m.kind AS kind,"
+                    "         m.content AS content, m.created_at AS created_at,"
+                    "         ROW_NUMBER() OVER (PARTITION BY m.room_id ORDER BY m.rowid DESC) AS _rn"
+                    "  FROM message m"
+                    "  WHERE m.room_id LIKE 'private\\_%' ESCAPE '\\'"
+                    "    AND m.voided = 0"
+                    "    AND NOT EXISTS (SELECT 1 FROM merged_message mm WHERE mm.message_id = m.message_id)"
+                    ") WHERE _rn = 1"
+                ).fetchall()
+            }
             out: List[Dict[str, Any]] = []
             for row in rows:
                 room_id = str(row["room_id"])
-                # 取一条投递反查 (对方 bot_id, 发言人 member_id)
-                # ⚠️ 2026-12-12：口径改成「**发起方那条**」，不再是「最后一条」。
-                #   线程 id 是 `private_<对方>_<发言人>`，方向由**发起方**决定；
-                #   而这条线程里还会有两类**方向相反**的单：
-                #   ① 自投单（发言人投给自己，傀儡时代的自留份）—— target == 发言人自己的 bot_id；
-                #   ② 回投单（对方 Bot 把回复投回发言人，delivery_id 以 `_back` 结尾）。
-                #   原来 `ORDER BY seq DESC` 取最后一条 ⇒ 一旦线程里出现这两类单，
-                #   线程就被认成「对方是我自己」⇒ 页面按 (对方, 发言人) 找不到这一对，
-                #   整条私聊显示成「还没有聊天记录」（实测 2026-12-12 09:04）。
-                #   ⇒ 先排除自投单，再让回投单排到最后，最后按时间/序号取最早那条。
-                drow = conn.execute(
-                    "SELECT d.target_bot_id, d.sender_member_id FROM delivery d"
-                    " LEFT JOIN member m ON m.member_id = d.sender_member_id"
-                    " WHERE d.room_id = ?"
-                    "   AND (COALESCE(m.bot_id, '') = '' OR d.target_bot_id != m.bot_id)"
-                    " ORDER BY (CASE WHEN d.delivery_id LIKE '%\\_back' ESCAPE '\\' THEN 1 ELSE 0 END) ASC,"
-                    "          d.created_at ASC, d.seq ASC"
-                    " LIMIT 1",
-                    (room_id,),
-                ).fetchone()
+                dpair = d_delivery.get(room_id)
+                peer_bot = dpair[0] if dpair else ""
+                my_member = dpair[1] if dpair else ""
                 # 2026-12-24：线程列表改为纯元数据（不再带 segments）⇒ 顺手带一条
                 # 末条消息预览，供未读判断与列表排序（正文截 200 字，不含任何媒体数据）。
-                mrow = conn.execute(
-                    "SELECT message_id, speaker_member_id, speaker_name, kind, content, created_at"
-                    " FROM message WHERE room_id = ? AND voided = 0"
-                    " AND message_id NOT IN (SELECT message_id FROM merged_message)"
-                    " ORDER BY rowid DESC LIMIT 1",
-                    (room_id,),
-                ).fetchone()
+                mrow = d_last.get(room_id)
                 last_message: Dict[str, Any] = {}
                 if mrow:
                     last_message = {
@@ -1790,12 +2160,58 @@ class ChatroomLedger:
                         "thread_id": room_id,
                         "last_at": str(row["last_at"] or ""),
                         "seg_count": int(row["seg_count"] or 0),
-                        "peer_bot_id": str(drow["target_bot_id"]) if drow else "",
-                        "my_member_id": str(drow["sender_member_id"]) if drow else "",
+                        "peer_bot_id": peer_bot,
+                        "my_member_id": my_member,
                         "last_message": last_message,
                     }
                 )
         return out
+
+    def search_messages(self, room_id: str, keyword: str, limit: int = 50) -> Dict[str, Any]:
+        """在当前会话（房间/私聊线程）内按关键词搜索历史消息（2026-12-24，P1-5）。
+
+        只查文本 ``message.content``（不碰媒体列），排除已作废段/消息与双胞胎分身；
+        按幕号倒序返回摘要，供前端点结果跳幕。不建索引（当前体量 LIKE 足够），
+        不涉及任何数据结构迁移。
+        """
+        room = str(room_id or "").strip()
+        kw = str(keyword or "").strip()
+        try:
+            lim = max(1, min(100, int(limit or 50)))
+        except (TypeError, ValueError):
+            lim = 50
+        if not room or not kw:
+            return {"results": [], "more": False}
+        esc = kw.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        pattern = "%" + esc + "%"
+        with self.read() as conn:
+            rows = conn.execute(
+                "SELECT m.message_id, m.segment_id, m.speaker_member_id, m.speaker_name,"
+                " m.kind, m.content, m.created_at, s.seq"
+                " FROM message m JOIN segment s ON s.segment_id = m.segment_id"
+                " WHERE m.room_id = ? AND m.content LIKE ? ESCAPE '\\'"
+                "   AND COALESCE(m.voided, 0) = 0 AND COALESCE(s.voided, 0) = 0"
+                "   AND NOT EXISTS (SELECT 1 FROM merged_message mm WHERE mm.message_id = m.message_id)"
+                " ORDER BY s.seq DESC, m.rowid DESC LIMIT ?",
+                (room, pattern, lim + 1),
+            ).fetchall()
+        more = len(rows) > lim
+        results: List[Dict[str, Any]] = []
+        for row in rows[:lim]:
+            results.append(
+                {
+                    "message_id": str(row["message_id"] or ""),
+                    "room_id": room,
+                    "segment_id": str(row["segment_id"] or ""),
+                    "seq": int(row["seq"] or 0),
+                    "speaker_member_id": str(row["speaker_member_id"] or ""),
+                    "speaker_name": str(row["speaker_name"] or ""),
+                    "kind": str(row["kind"] or ""),
+                    "snippet": _search_snippet(row["content"], kw),
+                    "time": _page_clock(row["created_at"]),
+                }
+            )
+        return {"results": results, "more": more}
 
     def delete_private_threads_for_member(self, member_id: str) -> Dict[str, int]:
         """物理删除某个「我的角色」名下的**全部私聊线程**（2026-11-28 补缺口）。
@@ -1849,10 +2265,13 @@ class ChatroomLedger:
                     "DELETE FROM segment WHERE room_id = ?", (rid,)).rowcount or 0)
                 counts["deliveries"] += int(conn.execute(
                     "DELETE FROM delivery WHERE room_id = ?", (rid,)).rowcount or 0)
+                conn.execute("DELETE FROM read_state WHERE room_id = ?", (rid,))
             for vid in voice_ids:
                 counts["voices"] += int(conn.execute(
                     "DELETE FROM voice_blob WHERE voice_id = ?", (vid,)).rowcount or 0)
-            return counts
+        # 事务提交后再回收无引用的外置媒体文件/元数据（防孤儿）。
+        self._gc_media_store()
+        return counts
 
     def get_room(self, room_id: str) -> Optional[Dict[str, Any]]:
         with self.read() as conn:
@@ -1870,10 +2289,18 @@ class ChatroomLedger:
         config: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         with self.write() as conn:
+            now = _now()
             conn.execute(
                 "INSERT INTO room(room_id, name, mode, group_id, created_at, config_json)"
                 " VALUES (?,?,?,?,?,?)",
-                (room_id, name, mode, group_id, _now(), json.dumps(config or {}, ensure_ascii=False)),
+                (room_id, name, mode, group_id, now, json.dumps(config or {}, ensure_ascii=False)),
+            )
+            # 新房间初始化已读游标（0 起）：之后收到的新消息才计未读。
+            conn.execute(
+                "INSERT OR IGNORE INTO read_state(room_id, scope_kind, last_read_rowid,"
+                " last_read_message_id, last_read_seq, read_at, updated_at)"
+                " VALUES (?,?,0,'',0,?,?)",
+                (room_id, "room", now, now),
             )
         room = self.get_room(room_id)
         assert room is not None
@@ -1894,11 +2321,27 @@ class ChatroomLedger:
         ⚠️ 与「回到此处」的**软作废**不同：这里是真的删房间（06 文档 3.1 的「✕」）。
         """
         with self.write() as conn:
+            voice_ids = [
+                str(row[0]) for row in conn.execute(
+                    "SELECT DISTINCT voice_id FROM message"
+                    " WHERE room_id = ? AND voice_id != ''",
+                    (room_id,),
+                ).fetchall()
+            ]
             conn.execute("DELETE FROM room_member WHERE room_id = ?", (room_id,))
             conn.execute("DELETE FROM message WHERE room_id = ?", (room_id,))
             conn.execute("DELETE FROM segment WHERE room_id = ?", (room_id,))
             conn.execute("DELETE FROM delivery WHERE room_id = ?", (room_id,))
+            conn.execute("DELETE FROM read_state WHERE room_id = ?", (room_id,))
+            for vid in voice_ids:
+                conn.execute(
+                    "DELETE FROM voice_blob WHERE voice_id = ?"
+                    " AND voice_id NOT IN"
+                    " (SELECT voice_id FROM message WHERE voice_id != '')",
+                    (vid,),
+                )
             conn.execute("DELETE FROM room WHERE room_id = ?", (room_id,))
+        self._gc_media_store()
 
     # ── 群员（全局登记表）────────────────────────────────────────────────
 
@@ -1985,6 +2428,34 @@ class ChatroomLedger:
         with self.read() as conn:
             row = conn.execute("SELECT value FROM meta WHERE key = ?", (str(key),)).fetchone()
         return str(row["value"]) if row else ""
+
+    def backup_database(
+        self, dest_dir: Any, include_media: bool = True
+    ) -> str:
+        """在线备份账本（SQLite backup API）并可选拷贝 media 目录（P2-2 备份策略）。"""
+        import shutil
+        from pathlib import Path
+
+        dest_root = Path(str(dest_dir))
+        dest_root.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        out_dir = dest_root / ("chatroom_backup_" + stamp)
+        suffix = 2
+        while out_dir.exists():
+            out_dir = dest_root / ("chatroom_backup_%s_%d" % (stamp, suffix))
+            suffix += 1
+        out_dir.mkdir(parents=True, exist_ok=False)
+        db_dest = out_dir / "chatroom.db"
+        dst = sqlite3.connect(str(db_dest))
+        try:
+            self._require_conn().backup(dst)
+        finally:
+            dst.close()
+        if include_media and getattr(self, "_media_root", None):
+            media_root = Path(str(self._media_root))
+            if media_root.is_dir():
+                shutil.copytree(media_root, out_dir / "media")
+        return str(out_dir)
 
     # ── 已忽略故障指纹（点「忽略」后永久不再提示，2026-12-20）────────────
     # 稳定指纹 report_id 存在 meta 里；故障复发只推 last_seen、指纹不变 ⇒
@@ -2244,6 +2715,13 @@ class ChatroomLedger:
         """
         with self.write() as conn:
             counts: Dict[str, int] = {}
+            voice_ids = [
+                str(row[0]) for row in conn.execute(
+                    "SELECT DISTINCT voice_id FROM message"
+                    " WHERE room_id = ? AND voice_id != ''",
+                    (room_id,),
+                ).fetchall()
+            ]
             cur = conn.execute("DELETE FROM message WHERE room_id = ?", (room_id,))
             counts["messages"] = int(cur.rowcount or 0)
             cur = conn.execute("DELETE FROM segment WHERE room_id = ?", (room_id,))
@@ -2261,6 +2739,18 @@ class ChatroomLedger:
             cur = conn.execute("DELETE FROM room_mute WHERE room_id = ?", (room_id,))
             cur = conn.execute("DELETE FROM room WHERE room_id = ?", (room_id,))
             counts["rooms"] = int(cur.rowcount or 0)
+            cur = conn.execute("DELETE FROM read_state WHERE room_id = ?", (room_id,))
+            counts["read_state"] = int(cur.rowcount or 0)
+            voice_deleted = 0
+            for vid in voice_ids:
+                voice_deleted += int(conn.execute(
+                    "DELETE FROM voice_blob WHERE voice_id = ?"
+                    " AND voice_id NOT IN"
+                    " (SELECT voice_id FROM message WHERE voice_id != '')",
+                    (vid,),
+                ).rowcount or 0)
+            counts["voices"] = voice_deleted
+        self._gc_media_store()
         return counts
 
     def cleanup_orphan_deliveries(self) -> int:
@@ -2486,20 +2976,28 @@ class ChatroomLedger:
         seq = self.next_segment_seq(room_id)
         created = _now()
         rows = list(messages or [])
+        # 2026-12-24：先把图片 data URI 外置到内容寻址仓库（文件 IO 在写事务外）。
+        prepared: List[Tuple[Dict[str, Any], Optional[Tuple[str, str, str, int]]]] = []
+        for msg in rows:
+            emoji_uri = str(msg.get("emoji_data") or "")
+            info = self._store_data_uri(emoji_uri) if emoji_uri else None
+            prepared.append((msg, info))
         with self.write() as conn:
             conn.execute(
                 "INSERT INTO segment(segment_id, room_id, seq, kind, created_at, voided, story_offset_sec)"
                 " VALUES (?,?,?,?,?,0,?)",
                 (segment_id, room_id, seq, kind, created, story_offset_sec),
             )
-            for msg in rows:
+            for msg, info in prepared:
                 # ⚠️ quote / emoji_data / voice_id 与 append_message 同列（2026-11-29
                 #    用户发图补漏：此前这里漏了 emoji_data ⇒ 段内插的用户图会被丢掉）。
+                if info:
+                    self._insert_media_blob(conn, info)
                 conn.execute(
                     "INSERT INTO message(message_id, segment_id, room_id, speaker_member_id,"
-                    " speaker_name, kind, content, quote, emoji_data, voice_id,"
+                    " speaker_name, kind, content, quote, emoji_data, emoji_media_id, voice_id,"
                     " created_at, voided)"
-                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,0)",
+                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0)",
                     (
                         str(msg.get("message_id") or ""),
                         segment_id,
@@ -2509,7 +3007,8 @@ class ChatroomLedger:
                         str(msg.get("kind") or "line"),
                         str(msg.get("content") or ""),
                         str(msg.get("quote") or ""),
-                        str(msg.get("emoji_data") or ""),
+                        "",  # 不再把 base64 写进 DB（有效图片已外置；无效则丢弃）
+                        info[0] if info else "",
                         str(msg.get("voice_id") or ""),
                         str(msg.get("created_at") or created),
                     ),
@@ -2579,7 +3078,15 @@ class ChatroomLedger:
         include_voided: bool = False,
         segment_ids: Optional[List[str]] = None,
     ) -> List[Dict[str, Any]]:
-        sql = "SELECT * FROM message WHERE room_id = ?"
+        # 2026-12-24：默认**不 SELECT 大媒体列**（emoji_data）——迁移后它已为空；
+        # 仅对极少数尚未迁移/其它旧进程刚写入的旧行，才按 id 单独补齐 base64。
+        sql = (
+            "SELECT message_id, segment_id, room_id, speaker_member_id, speaker_name,"
+            " kind, content, quote, image_prompt, voice_id, voice_emotion,"
+            " created_at, story_offset_sec, voided, emoji_media_id,"
+            " CASE WHEN emoji_data != '' THEN 1 ELSE 0 END AS _has_legacy_emoji"
+            " FROM message WHERE room_id = ?"
+        )
         params: List[Any] = [room_id]
         if segment_id:
             sql += " AND segment_id = ?"
@@ -2596,15 +3103,67 @@ class ChatroomLedger:
         #    记的是「分身 → 本尊」）不该再出现在时间线上。否则「先到的是语音
         #    那条、文本后到才合并」的分身行会残留，页面显示两条同文消息
         #    （实测：语音原地复制一份，看起来像 Bot 发了两遍）。
-        sql += " AND message_id NOT IN (SELECT message_id FROM merged_message)"
+        sql += " AND NOT EXISTS (SELECT 1 FROM merged_message mm WHERE mm.message_id = message.message_id)"
         sql += " ORDER BY rowid"
         with self.read() as conn:
             rows = conn.execute(sql, params).fetchall()
             messages = [dict(row) for row in rows]
-            digests = {
-                self._image_digest(str(message.get("emoji_data") or ""))
+            legacy_ids: List[str] = []
+            for message in messages:
+                has_legacy = int(message.pop("_has_legacy_emoji", 0) or 0)
+                message["emoji_data"] = ""
+                if has_legacy:
+                    legacy_ids.append(str(message.get("message_id") or ""))
+            if legacy_ids:
+                marks = ",".join("?" for _ in legacy_ids)
+                legacy_rows = conn.execute(
+                    f"SELECT message_id, emoji_data FROM message"
+                    f" WHERE message_id IN ({marks})",
+                    legacy_ids,
+                ).fetchall()
+                legacy_map = {
+                    str(row["message_id"] or ""): str(row["emoji_data"] or "")
+                    for row in legacy_rows
+                }
+                for message in messages:
+                    key = str(message.get("message_id") or "")
+                    if key in legacy_map:
+                        message["emoji_data"] = legacy_map[key]
+            # 外置媒体元数据（mime/size，供 _page_message 算分片数）
+            media_ids = sorted({
+                str(message.get("emoji_media_id") or "")
                 for message in messages
-            }
+                if str(message.get("emoji_media_id") or "")
+            })
+            if media_ids:
+                marks = ",".join("?" for _ in media_ids)
+                meta_rows = conn.execute(
+                    f"SELECT media_id, mime, size FROM media_blob"
+                    f" WHERE media_id IN ({marks})",
+                    media_ids,
+                ).fetchall()
+                meta_map = {
+                    str(row["media_id"]): (
+                        normalize_mime(row["mime"]),
+                        int(row["size"] or 0),
+                    )
+                    for row in meta_rows
+                }
+                for message in messages:
+                    mid = str(message.get("emoji_media_id") or "")
+                    if mid in meta_map:
+                        message["_media_mime"], message["_media_size"] = meta_map[mid]
+            digests = set()
+            for message in messages:
+                media_id = str(message.get("emoji_media_id") or "")
+                if media_id:
+                    digests.add(media_id)
+                    continue
+                legacy_uri = str(message.get("emoji_data") or "")
+                if legacy_uri:
+                    digest = self._image_digest(legacy_uri)
+                    if digest:
+                        digests.add(digest)
             digests.discard("")
             if digests:
                 marks = ",".join("?" for _ in digests)
@@ -2614,10 +3173,50 @@ class ChatroomLedger:
                 ).fetchall()
                 prompts = {str(row["image_hash"]): str(row["prompt_json"] or "") for row in prompt_rows}
                 for message in messages:
-                    digest = self._image_digest(str(message.get("emoji_data") or ""))
+                    digest = str(message.get("emoji_media_id") or "")
+                    if not digest:
+                        digest = self._image_digest(str(message.get("emoji_data") or ""))
                     if digest:
                         message["_image_prompt_json"] = prompts.get(digest, "")
         return messages
+
+    def preview_truncate(self, room_id: str, cutoff_seq: int) -> Dict[str, Any]:
+        """「回到此处」只读预览：统计 cutoff_seq 起将被作废的正常幕与消息数。
+
+        口径与页面上「回到此处」气泡一致：只数未作废的幕（voided=0），已作废的幕
+        不再计入；消息数按时间线页面同口径排除 merged_message 分身。
+        """
+        try:
+            cutoff = int(cutoff_seq)
+        except (TypeError, ValueError):
+            cutoff = 0
+        with self.read() as conn:
+            rows = conn.execute(
+                "SELECT segment_id, seq, voided FROM segment WHERE room_id = ? ORDER BY seq",
+                (room_id,),
+            ).fetchall()
+            active = [dict(row) for row in rows if not int(row["voided"] or 0)]
+            keep = sum(1 for seg in active if int(seg["seq"] or 0) < cutoff)
+            to_void = [seg for seg in active if int(seg["seq"] or 0) >= cutoff]
+            void_count = len(to_void)
+            message_count = 0
+            if to_void:
+                row = conn.execute(
+                    "SELECT COUNT(*) FROM message WHERE room_id = ?"
+                    " AND segment_id IN (SELECT segment_id FROM segment"
+                    " WHERE room_id = ? AND voided = 0 AND seq >= ?)"
+                    " AND NOT EXISTS (SELECT 1 FROM merged_message mm WHERE mm.message_id = message.message_id)",
+                    (room_id, room_id, cutoff),
+                ).fetchone()
+                message_count = int(row[0] or 0) if row else 0
+        last_seq = int(active[-1]["seq"] or 0) if active else cutoff
+        return {
+            "keep": keep,
+            "void_count": void_count,
+            "message_count": message_count,
+            "first_seq": cutoff,
+            "last_seq": last_seq,
+        }
 
     def truncate_from(
         self, room_id: str, cutoff_seq: int, exclude_segment_id: str = ""
@@ -4289,24 +4888,97 @@ class ChatroomLedger:
     # ── 消息（S6 回读落库）───────────────────────────────────────────
 
     def save_voice(self, voice_id: str, data_uri: str) -> bool:
-        """存一份语音音频（按 id 去重）。返回 True = 新增。"""
+        """存一份语音音频（按 id 去重）。返回 True = 新增。
+
+        2026-12-24：合法 data URI 外置到媒体仓库（DB 只存 media_id）；解不开的
+        旧式字符串仍按旧格式存（不丢新数据，下次启动迁移会再处理）。
+        """
         if not voice_id or not data_uri:
             return False
+        info = self._store_data_uri(data_uri)
+        legacy = "" if info else str(data_uri)
+        media_id = info[0] if info else ""
         with self.write() as conn:
+            if info:
+                self._insert_media_blob(conn, info)
             cur = conn.execute(
-                "INSERT OR IGNORE INTO voice_blob(voice_id, data_uri, created_at)"
-                " VALUES (?,?,?)",
-                (str(voice_id), str(data_uri), _now()),
+                "INSERT OR IGNORE INTO voice_blob(voice_id, data_uri, media_id, created_at)"
+                " VALUES (?,?,?,?)",
+                (str(voice_id), legacy, media_id, _now()),
             )
         return bool(cur.rowcount)
+
+    def _media_meta_by_id(self, media_id: str) -> Optional[Tuple[str, str, int]]:
+        with self.read() as conn:
+            row = conn.execute(
+                "SELECT mime, ext, size FROM media_blob WHERE media_id = ?",
+                (str(media_id),),
+            ).fetchone()
+        if not row:
+            return None
+        return (
+            normalize_mime(row["mime"]),
+            str(row["ext"] or "bin"),
+            int(row["size"] or 0),
+        )
+
+    def _media_bytes_by_id(self, media_id: str) -> Optional[Tuple[bytes, str, str]]:
+        """按 media_id 取原始字节 → ``(bytes, mime, ext)``；缺失返回 None。"""
+        meta = self._media_meta_by_id(media_id)
+        if not meta:
+            return None
+        mime, ext, _size = meta
+        raw = self._media_store().read(str(media_id), ext)
+        if raw is None:
+            return None
+        return raw, mime, ext
+
+    def _media_uri_by_id(self, media_id: str) -> str:
+        resolved = self._media_bytes_by_id(media_id)
+        if not resolved:
+            return ""
+        raw, mime, _ext = resolved
+        return build_data_uri(mime, raw)
+
+    def get_voice_media(self, voice_id: str) -> Optional[Tuple[bytes, str, str]]:
+        """按 voice_id 取语音原始字节 → ``(bytes, mime, ext)``（导出用，不绕 base64）。"""
+        if not voice_id:
+            return None
+        with self.read() as conn:
+            row = conn.execute(
+                "SELECT data_uri, media_id FROM voice_blob WHERE voice_id = ?",
+                (str(voice_id),),
+            ).fetchone()
+        if not row:
+            return None
+        legacy = str(row["data_uri"] or "")
+        if legacy:
+            parsed = parse_data_uri(legacy)
+            if not parsed:
+                return None
+            mime, raw = parsed
+            return raw, mime, ext_for_mime(mime)
+        media_id = str(row["media_id"] or "")
+        if not media_id:
+            return None
+        return self._media_bytes_by_id(media_id)
 
     def get_voice(self, voice_id: str) -> Optional[str]:
         """按需取语音 data URI（前端点播放时才调，不进 bootstrap）。"""
         with self.read() as conn:
             row = conn.execute(
-                "SELECT data_uri FROM voice_blob WHERE voice_id = ?", (str(voice_id),)
+                "SELECT data_uri, media_id FROM voice_blob WHERE voice_id = ?",
+                (str(voice_id),),
             ).fetchone()
-        return str(row["data_uri"]) if row else None
+        if not row:
+            return None
+        legacy = str(row["data_uri"] or "")
+        if legacy:
+            return legacy
+        media_id = str(row["media_id"] or "")
+        if not media_id:
+            return None
+        return self._media_uri_by_id(media_id) or None
 
     def save_voice_emotion(self, audio_hash: str, record_json: str) -> bool:
         """按音频 sha256 暂存语音情绪留档 JSON；同音频重试时更新。"""
@@ -4335,21 +5007,73 @@ class ChatroomLedger:
         return str(row["emotion_json"] or "") if row else ""
 
     def get_message(self, message_id: str) -> Optional[Dict[str, Any]]:
-        """按 message_id 取一条消息（大图分片取用时反查 emoji_data）。"""
+        """按 message_id 取一条消息（不含大媒体列；媒体走专用 getter）。"""
         if not message_id:
             return None
         with self.read() as conn:
             row = conn.execute(
-                "SELECT * FROM message WHERE message_id = ?", (str(message_id),)
+                "SELECT message_id, segment_id, room_id, speaker_member_id, speaker_name,"
+                " kind, content, quote, image_prompt, voice_id, voice_emotion,"
+                " created_at, story_offset_sec, voided, emoji_media_id,"
+                " CASE WHEN emoji_data != '' THEN 1 ELSE 0 END AS _has_legacy_emoji"
+                " FROM message WHERE message_id = ?",
+                (str(message_id),),
             ).fetchone()
-        return dict(row) if row else None
+        if not row:
+            return None
+        out = dict(row)
+        out.pop("_has_legacy_emoji", None)
+        out["emoji_data"] = ""
+        return out
+
+    def get_message_media(self, message_id: str) -> Optional[Tuple[bytes, str, str]]:
+        """按 message_id 取图片原始字节 → ``(bytes, mime, ext)``（外置/旧 inline 均支持）。"""
+        if not message_id:
+            return None
+        with self.read() as conn:
+            row = conn.execute(
+                "SELECT emoji_data, emoji_media_id FROM message WHERE message_id = ?",
+                (str(message_id),),
+            ).fetchone()
+        if not row:
+            return None
+        legacy = str(row["emoji_data"] or "")
+        if legacy:
+            parsed = parse_data_uri(legacy)
+            if not parsed:
+                return None
+            mime, raw = parsed
+            return raw, mime, ext_for_mime(mime)
+        media_id = str(row["emoji_media_id"] or "")
+        if not media_id:
+            return None
+        return self._media_bytes_by_id(media_id)
+
+    def get_message_media_uri(self, message_id: str) -> str:
+        """按 message_id 取图片完整 data URI（外置/旧 inline 均支持）。"""
+        if not message_id:
+            return ""
+        with self.read() as conn:
+            row = conn.execute(
+                "SELECT emoji_data, emoji_media_id FROM message WHERE message_id = ?",
+                (str(message_id),),
+            ).fetchone()
+        if not row:
+            return ""
+        legacy = str(row["emoji_data"] or "")
+        if legacy:
+            return legacy
+        media_id = str(row["emoji_media_id"] or "")
+        if not media_id:
+            return ""
+        return self._media_uri_by_id(media_id)
 
     def get_message_thumb(self, message_id: str) -> str:
         """按 message_id 取这张图的缩略图 data URI（``thumb:<id>`` 分片用）。"""
-        msg = self.get_message(message_id)
-        if not msg:
+        uri = self.get_message_media_uri(message_id)
+        if not uri:
             return ""
-        return _thumb_uri(str(msg.get("emoji_data") or ""))
+        return _thumb_uri(uri)
 
     def find_recent_same_image_reply(
         self, room_id: str, speaker_member_id: str,
@@ -4389,9 +5113,10 @@ class ChatroomLedger:
             except (TypeError, ValueError):
                 upper = ""
         sql = (
-            "SELECT message_id, emoji_data FROM message"
+            "SELECT message_id, emoji_data, emoji_media_id FROM message"
             " WHERE room_id=? AND speaker_member_id=?"
-            " AND kind='reply' AND created_at >= ? AND emoji_data != ''"
+            " AND kind='reply' AND created_at >= ?"
+            " AND (emoji_data != '' OR emoji_media_id != '')"
         )
         args: List[Any] = [str(room_id), str(speaker_member_id), str(created_after)]
         if upper:
@@ -4401,14 +5126,21 @@ class ChatroomLedger:
         with self.read() as conn:
             rows = conn.execute(sql, args).fetchall()
         for row in rows:
-            data = str(row["emoji_data"] or "")
-            if "," not in data:
-                continue
+            raw: Optional[bytes] = None
+            legacy = str(row["emoji_data"] or "")
+            media_id = str(row["emoji_media_id"] or "")
             try:
-                import base64
-                import hashlib
-                raw = base64.b64decode(data.split(",", 1)[1])
-                if hashlib.md5(raw).hexdigest() == image_md5:
+                if legacy:
+                    parsed = parse_data_uri(legacy)
+                    if not parsed:
+                        continue
+                    raw = parsed[1]
+                elif media_id:
+                    resolved = self._media_bytes_by_id(media_id)
+                    if not resolved:
+                        continue
+                    raw = resolved[0]
+                if raw is not None and hashlib.md5(raw).hexdigest() == image_md5:
                     return str(row["message_id"])
             except Exception:  # noqa: BLE001 - 坏数据跳过，不误删
                 continue
@@ -4442,9 +5174,10 @@ class ChatroomLedger:
         if not (room_id and speaker_member_id and image_md5):
             return None
         sql = (
-            "SELECT message_id, emoji_data FROM message"
+            "SELECT message_id, emoji_data, emoji_media_id FROM message"
             " WHERE room_id=? AND speaker_member_id != ?"
-            " AND emoji_data != '' AND voided = 0 AND created_at >= ?"
+            " AND (emoji_data != '' OR emoji_media_id != '')"
+            " AND voided = 0 AND created_at >= ?"
         )
         args: List[Any] = [str(room_id), str(speaker_member_id), str(created_after)]
         if created_before:
@@ -4454,14 +5187,21 @@ class ChatroomLedger:
         with self.read() as conn:
             rows = conn.execute(sql, args).fetchall()
         for row in rows:
-            data = str(row["emoji_data"] or "")
-            if "," not in data:
-                continue
+            raw: Optional[bytes] = None
+            legacy = str(row["emoji_data"] or "")
+            media_id = str(row["emoji_media_id"] or "")
             try:
-                import base64
-                import hashlib
-                raw = base64.b64decode(data.split(",", 1)[1])
-                if hashlib.md5(raw).hexdigest() == image_md5:
+                if legacy:
+                    parsed = parse_data_uri(legacy)
+                    if not parsed:
+                        continue
+                    raw = parsed[1]
+                elif media_id:
+                    resolved = self._media_bytes_by_id(media_id)
+                    if not resolved:
+                        continue
+                    raw = resolved[0]
+                if raw is not None and hashlib.md5(raw).hexdigest() == image_md5:
                     return str(row["message_id"])
             except Exception:  # noqa: BLE001 - 坏数据跳过，不误判
                 continue
@@ -4560,8 +5300,9 @@ class ChatroomLedger:
                 "SELECT message_id FROM message"
                 " WHERE room_id = ? AND speaker_member_id = ? AND segment_id = ?"
                 " AND kind = 'reply' AND created_at = ?"
-                " AND quote = '' AND emoji_data = '' AND voice_id = '' AND voided = 0"
-                " AND message_id NOT IN (SELECT message_id FROM merged_message)",
+                " AND quote = '' AND emoji_data = '' AND emoji_media_id = ''"
+                " AND voice_id = '' AND voided = 0"
+                " AND NOT EXISTS (SELECT 1 FROM merged_message mm WHERE mm.message_id = message.message_id)",
                 (
                     str(room_id),
                     str(member_id),
@@ -4610,12 +5351,17 @@ class ChatroomLedger:
             return False
         segment_id = str(message.get("segment_id") or "")
         room_id = str(message.get("room_id") or "")
+        emoji_uri = str(message.get("emoji_data") or "")
+        # 2026-12-24：图片 data URI 外置（文件 IO 放在写事务外）；无效数据丢弃。
+        media_info = self._store_data_uri(emoji_uri) if emoji_uri else None
+        media_id = media_info[0] if media_info else ""
         with self.write() as conn:
-            emoji_data = str(message.get("emoji_data") or "")
+            if media_info:
+                self._insert_media_blob(conn, media_info)
             image_prompt = str(message.get("image_prompt") or "")
             voice_emotion = str(message.get("voice_emotion") or "")
-            if not image_prompt and emoji_data:
-                image_hash = self._image_digest(emoji_data)
+            if not image_prompt and (media_id or emoji_uri):
+                image_hash = media_id or self._image_digest(emoji_uri)
                 if image_hash:
                     prompt_row = conn.execute(
                         "SELECT prompt_json FROM image_prompt_record WHERE image_hash = ?",
@@ -4624,8 +5370,9 @@ class ChatroomLedger:
                     image_prompt = str(prompt_row["prompt_json"] or "") if prompt_row else ""
             cur = conn.execute(
                 "INSERT OR IGNORE INTO message(message_id, segment_id, room_id,"
-                " speaker_member_id, speaker_name, kind, content, quote, emoji_data, image_prompt,"
-                " voice_emotion, created_at, voided) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0)",
+                " speaker_member_id, speaker_name, kind, content, quote, emoji_data,"
+                " emoji_media_id, image_prompt, voice_emotion, created_at, voided)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,0)",
                 (
                     message_id,
                     segment_id,
@@ -4635,7 +5382,8 @@ class ChatroomLedger:
                     str(message.get("kind") or "line"),
                     str(message.get("content") or ""),
                     str(message.get("quote") or ""),
-                    emoji_data,
+                    "",
+                    media_id,
                     image_prompt,
                     voice_emotion,
                     str(message.get("created_at") or ""),
@@ -4643,17 +5391,19 @@ class ChatroomLedger:
             )
             if cur.rowcount:
                 return True
-            # 已收过 ⇒ 更新归属（自愈）+ 补写 quote / emoji_data / voice_emotion（后加的字段）
+            # 已收过 ⇒ 更新归属（自愈）+ 补写 quote / emoji 引用 / voice_emotion（后加的字段）
             conn.execute(
                 "UPDATE message SET segment_id = ?, room_id = ?,"
                 " quote = CASE WHEN ? != '' THEN ? ELSE quote END,"
-                " emoji_data = CASE WHEN ? != '' THEN ? ELSE emoji_data END,"
+                " emoji_media_id = CASE WHEN ? != '' THEN ? ELSE emoji_media_id END,"
+                " emoji_data = CASE WHEN ? != '' THEN '' ELSE emoji_data END,"
                 " image_prompt = CASE WHEN ? != '' THEN ? ELSE image_prompt END,"
                 " voice_emotion = CASE WHEN ? != '' THEN ? ELSE voice_emotion END"
                 " WHERE message_id = ?",
                 (segment_id, room_id,
                  str(message.get("quote") or ""), str(message.get("quote") or ""),
-                 emoji_data, emoji_data, image_prompt, image_prompt,
+                 media_id, media_id, media_id,
+                 image_prompt, image_prompt,
                  voice_emotion, voice_emotion, message_id),
             )
             return False
@@ -4701,9 +5451,12 @@ class ChatroomLedger:
         任何响应都不再内联图片 base64 —— ``emoji_data`` 恒空，有图消息一律带
         ``emoji_ref`` + ``emoji_chunks``（原图）与 ``emoji_thumb_ref`` +
         ``emoji_thumb_chunks``（缩略图），前端按 ID 走 ``shell_media_chunk`` 分片取。
+        2026-12-24 P0-3 起还支持外置媒体（``emoji_media_id``）：分片数由
+        ``media_blob`` 的 mime/size 推算，不用把图片读进内存。
         """
         mid = m.get("message_id")
         emoji = str(m.get("emoji_data") or "")
+        media_id = str(m.get("emoji_media_id") or "")
         image_prompt = str(m.get("image_prompt") or m.get("_image_prompt_json") or "")
         kind = str(m.get("kind") or "line")
         content = str(m.get("content") or "")
@@ -4734,6 +5487,15 @@ class ChatroomLedger:
             if thumb:
                 row["emoji_thumb_ref"] = f"thumb:{mid}"
                 row["emoji_thumb_chunks"] = media_chunk_count(thumb)
+        elif media_id:
+            mime = normalize_mime(m.get("_media_mime") or "")
+            size = int(m.get("_media_size") or 0)
+            row["emoji_ref"] = f"msg:{mid}"
+            row["emoji_chunks"] = data_uri_chunk_count(mime, size)
+            # 缩略图固定 ≤ 24000 字符（一片）；Pillow 可解的图片才给缩略图引用。
+            if with_thumb and mime in THUMB_MIMES:
+                row["emoji_thumb_ref"] = f"thumb:{mid}"
+                row["emoji_thumb_chunks"] = 1
         return row
 
     def list_timeline(self, room_id: str, include_voided: bool = True) -> List[Dict[str, Any]]:
@@ -4846,6 +5608,74 @@ class ChatroomLedger:
             "has_more": has_more,
             "next_before_seq": next_before,
             "total": total,
+        }
+
+    def list_timeline_delta(
+        self,
+        room_id: str,
+        since_seq: int,
+        limit: int = 30,
+        include_voided: bool = True,
+    ) -> Dict[str, Any]:
+        """时间线增量（轮询用）：返回 seq >= since_seq 的最近 limit 幕。
+
+        ⚠️ 为什么包含 since_seq 本身：Bot 的回复常追加进**已存在的幕**里，
+        只取 seq > since_seq 会漏掉当前最新幕新增的消息；返回边界幕 + 之后新幕，
+        前端按 seq 合并即可。返回 ``{segments, delta, delta_has_more, total, latest_seq}``。
+        """
+        try:
+            page_limit = int(limit)
+        except (TypeError, ValueError):
+            page_limit = 30
+        page_limit = max(1, min(page_limit, 30))
+        try:
+            since = int(since_seq)
+        except (TypeError, ValueError):
+            since = 0
+        with self.read() as conn:
+            stat = conn.execute(
+                "SELECT COUNT(*), MAX(seq) FROM segment WHERE room_id = ?", (room_id,)
+            ).fetchone()
+            total = int(stat[0] or 0) if stat else 0
+            latest_seq = int(stat[1] or 0) if stat and stat[1] is not None else 0
+            sql = "SELECT * FROM segment WHERE room_id = ? AND seq >= ?"
+            params: List[Any] = [room_id, since]
+            if not include_voided:
+                sql += " AND voided = 0"
+            sql += " ORDER BY seq DESC LIMIT ?"
+            params.append(page_limit + 1)
+            rows = conn.execute(sql, params).fetchall()
+        delta_has_more = len(rows) > page_limit
+        picked = [dict(row) for row in rows[:page_limit]]
+        picked.reverse()
+        seg_ids = [str(seg.get("segment_id") or "") for seg in picked]
+        messages = self.list_messages(
+            room_id, include_voided=include_voided, segment_ids=seg_ids
+        )
+        grouped: Dict[str, List[Dict[str, Any]]] = {}
+        for msg in messages:
+            grouped.setdefault(str(msg.get("segment_id") or ""), []).append(msg)
+        segments: List[Dict[str, Any]] = []
+        for segment in picked:
+            segment_id = str(segment.get("segment_id") or "")
+            page_messages = [self._page_message(m) for m in grouped.get(segment_id, [])]
+            segments.append(
+                {
+                    "segment_id": segment_id,
+                    "seq": segment.get("seq"),
+                    "kind": segment.get("kind") or "normal",
+                    "voided": bool(segment.get("voided")),
+                    "created_at": segment.get("created_at") or "",
+                    "story_offset_sec": segment.get("story_offset_sec"),
+                    "messages": page_messages,
+                }
+            )
+        return {
+            "segments": segments,
+            "delta": True,
+            "delta_has_more": delta_has_more,
+            "total": total,
+            "latest_seq": latest_seq,
         }
 
     # ── 聊天室状态快照（房间 / 群员 / 两个上游名单）────────────────────

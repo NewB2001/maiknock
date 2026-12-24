@@ -15,6 +15,7 @@ import math
 import os
 import random
 import re
+import shutil
 import sqlite3
 import subprocess
 import tempfile
@@ -76,9 +77,13 @@ UNREAD_KEY = "unread_chatroom"
 from .roster import build_roster, is_selectable
 from . import export as export_mod, formation, forget, narrator
 from . import cleanup as cleanup_mod
+from .export_service import ExportServiceMixin
+from .unreadstate import UnreadStateMixin
 
 _log = logging.getLogger("plugin.maiknock.webui_companion")
 CHUNK_SIZE = 240000
+#: 导出预览字符上限（宿主单条响应上限 512 KiB；完整导出走「保存到本地」后端落盘）
+EXPORT_PREVIEW_MAX_CHARS = 60_000
 
 #: 纯图片消息行的 content 形如「（图N）」——重放校验时不算「有可重放内容」
 #: （2026-12-05：图片在重投范围里，但**旁白带图先不开发**，见 replay 相关注释）
@@ -108,7 +113,7 @@ MAX_UPLOADS_LIVE = 24
 # 「另存为」对话框，实测弹出约 0.19 秒）。
 
 
-class ChatroomService:
+class ChatroomService(UnreadStateMixin, ExportServiceMixin):
     """聊天室的业务逻辑（S1：全部演示数据）。"""
 
     def __init__(self, plugin: Any = None) -> None:
@@ -3505,45 +3510,6 @@ class ChatroomService:
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": f"写折叠状态失败：{exc}"}
         return {"ok": True, "folded": folded}
-
-    async def shell_unread_get(self) -> Dict[str, Any]:
-        """读取新消息未读计数（2026-12-05）：{room:{...}, peer:{...}}。
-
-        插件 iframe 沙箱禁 localStorage ⇒ 落账本 meta，
-        跨窗口切换 / 重启后前端读回，气泡不丢。
-        """
-        ledger = self._ledger()
-        if ledger is None:
-            return {"ok": False, "unread": {"room": {}, "peer": {}},
-                    "error": "共享账本没开，读不了未读状态"}
-        try:
-            raw = ledger.get_meta(UNREAD_KEY) or ""
-            data = json.loads(raw) if raw else {}
-            if not isinstance(data, dict):
-                data = {}
-            room = data.get("room") if isinstance(data.get("room"), dict) else {}
-            peer = data.get("peer") if isinstance(data.get("peer"), dict) else {}
-        except Exception as exc:  # noqa: BLE001
-            return {"ok": False, "unread": {"room": {}, "peer": {}},
-                    "error": f"读未读状态失败：{exc}"}
-        return {"ok": True, "unread": {"room": room, "peer": peer}}
-
-    async def shell_unread_save(self, state_json: str = "") -> Dict[str, Any]:
-        """保存未读计数；``state_json`` = 页面序列化后的 JSON 字符串。"""
-        ledger = self._ledger()
-        if ledger is None:
-            return {"ok": False, "error": "共享账本没开，存不了未读状态"}
-        try:
-            data = json.loads(state_json or "{}")
-            if not isinstance(data, dict):
-                data = {}
-            room = data.get("room") if isinstance(data.get("room"), dict) else {}
-            peer = data.get("peer") if isinstance(data.get("peer"), dict) else {}
-            clean = {"room": room, "peer": peer}
-            ledger.set_meta(UNREAD_KEY, json.dumps(clean, ensure_ascii=False))
-        except Exception as exc:  # noqa: BLE001
-            return {"ok": False, "error": f"写未读状态失败：{exc}"}
-        return {"ok": True, "unread": clean}
 
     async def shell_proactive_config_get(self) -> Dict[str, Any]:
         """读取「麦麦找你」聊天室私聊配置（总开关 + 配对白名单）。"""
@@ -6994,6 +6960,34 @@ class ChatroomService:
         info = await self._cutoff_info(ledger, room_id, cutoff_seq)
         return float(info.get("stamp") or 0.0)
 
+    async def shell_truncate_preview(
+        self, room_id: str, cutoff_seq: int
+    ) -> Dict[str, Any]:
+        """「回到此处」预览（只读）：统计 cutoff_seq 起将被作废的幕与消息数。"""
+        try:
+            cutoff = int(cutoff_seq)
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "cutoff_seq 必须是整数"}
+        if not str(room_id or "").strip():
+            return {"ok": False, "error": "缺少房间/线程编号"}
+        ledger = self._ledger()
+        if ledger is None:
+            return {"ok": False, "error": "共享账本没开，无法预览"}
+        try:
+            stats = await self._alread(ledger.preview_truncate, room_id, cutoff) or {}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": f"预览失败：{exc}"}
+        return {
+            "ok": True,
+            "room_id": room_id,
+            "cutoff_seq": cutoff,
+            "keep": int(stats.get("keep") or 0),
+            "void_count": int(stats.get("void_count") or 0),
+            "message_count": int(stats.get("message_count") or 0),
+            "first_seq": stats.get("first_seq", cutoff),
+            "last_seq": stats.get("last_seq", cutoff),
+        }
+
     async def shell_truncate_from(
         self, room_id: str, cutoff_seq: int, story_landing: str = "",
     ) -> Dict[str, Any]:
@@ -8073,8 +8067,7 @@ class ChatroomService:
             ledger = self._ledger()
             if ledger is None:
                 return {"ok": False, "error": "账本未开"}
-            msg = await self._alread(ledger.get_message, arg) or {}
-            uri = msg.get("emoji_data") or ""
+            uri = await self._alread(ledger.get_message_media_uri, arg) or ""
         elif kind == "thumb":
             ledger = self._ledger()
             if ledger is None:
@@ -8154,134 +8147,6 @@ class ChatroomService:
             return base64.b64decode(payload)
         except Exception:
             return None
-
-    async def _export_with_media(
-        self, room_id: str, fmt: str
-    ) -> Dict[str, Any]:
-        """导出文本 + 媒体文件清单（2026-12-07 目录导出）。
-
-        从**账本原始行**取 emoji_data / voice_id（不走 _page_message 的分片裁剪），
-        返回 ``content``（已带相对路径引用）、``media_files=[(relpath, bytes)]``。
-        """
-        room = self._room_by_id(room_id)
-        room_name = str((room or {}).get("name") or "")
-        ledger = self._ledger()
-        segments: List[Dict[str, Any]] = []
-        if ledger is not None:
-            segments = await self._alread(ledger.list_timeline, room_id, True) or []
-        # 原始消息行（含完整 emoji_data / voice_id）——按 message_id 索引
-        raw_by_id: Dict[str, Dict[str, Any]] = {}
-        if ledger is not None:
-            for row in await self._alread(ledger.list_messages, room_id, "", True) or []:
-                raw_by_id[str(row.get("message_id") or "")] = row
-
-        media_map: Dict[str, Dict[str, str]] = {}
-        media_files: List[tuple] = []
-        img_no = 0
-        voice_no = 0
-        for seg in segments:
-            for m in (seg.get("messages") or []):
-                mid = str(m.get("message_id") or "")
-                raw = raw_by_id.get(mid) or {}
-                refs: Dict[str, str] = {}
-                # 图片：emoji_data 是 data URI（小图内联 / 大图整串都在账本里）
-                emoji = str(raw.get("emoji_data") or "")
-                if emoji.startswith("data:image/"):
-                    blob = self._decode_data_uri(emoji)
-                    if blob:
-                        img_no += 1
-                        rel = f"media/image-{img_no}.{self._media_ext_from_uri(emoji, 'png')}"
-                        media_files.append((rel, blob))
-                        refs["image"] = rel
-                # 语音：voice_id → voice_blob.data_uri
-                vid = str(raw.get("voice_id") or "")
-                if vid and ledger is not None:
-                    vuri = await self._alread(ledger.get_voice, vid) or ""
-                    vblob = self._decode_data_uri(vuri)
-                    if vblob:
-                        voice_no += 1
-                        rel = f"media/voice-{voice_no}.{self._media_ext_from_uri(vuri, 'wav')}"
-                        media_files.append((rel, vblob))
-                        refs["voice"] = rel
-                if refs:
-                    media_map[mid] = refs
-
-        if fmt == "json":
-            content = export_mod.build_json(segments, room_name, room_id, media_map)
-        else:
-            content = export_mod.build_markdown(segments, room_name, room_id, media_map)
-        msg_count = sum(len(s.get("messages") or []) for s in segments)
-        return {
-            "ok": True, "room_id": room_id, "room_name": room_name,
-            "format": fmt, "content": content, "segments": len(segments),
-            "messages": msg_count, "media_files": media_files,
-            "media_count": len(media_files),
-        }
-
-    async def shell_export_save(
-        self, room_id: str, fmt: str = "markdown", target_dir: str = ""
-    ) -> Dict[str, Any]:
-        """把房间导出写到本地**目录**（2026-12-07 改为目录导出）。
-
-        目录结构：``<房间名>_<时间戳>/聊天记录.md|json`` + ``media/image-N.*``
-        + ``media/voice-N.*``。文本里用相对路径引用媒体；JSON 里只记相对路径字段。
-
-        ⚠️ **路径硬约束**：只允许写进系统下载目录及其子目录；越界一律拒绝。
-        """
-        fmt = str(fmt or "markdown").lower()
-        if fmt not in ("markdown", "json"):
-            return {"ok": False, "error": "保存类型只支持 markdown / json"}
-        base = self._system_downloads_dir()
-        raw = str(target_dir or "").strip()
-        dest_dir = base
-        if raw:
-            try:
-                dest_dir = Path(os.path.expandvars(raw)).expanduser().resolve()
-            except Exception:
-                return {"ok": False, "error": "保存路径无效"}
-            try:
-                if os.path.commonpath([str(base), str(dest_dir)]) != str(base):
-                    return {"ok": False, "error": "只能保存到系统下载目录内"}
-            except ValueError:
-                return {"ok": False, "error": "只能保存到系统下载目录内"}
-        if not dest_dir.is_dir():
-            return {"ok": False, "error": "保存路径不是有效目录"}
-
-        result = await self._export_with_media(room_id, fmt)
-        if not result.get("ok"):
-            return result
-        room_name = str(result.get("room_name") or "")
-        safe_base = export_mod.safe_filename(room_name, room_id, "")
-        folder_name = safe_base.rstrip(".") + "_" + time.strftime("%Y%m%d-%H%M%S")
-        out_dir = dest_dir / folder_name
-        try:
-            out_dir.mkdir(parents=True, exist_ok=False)
-        except Exception as exc:
-            return {"ok": False, "error": f"创建导出目录失败：{exc}"}
-        ext = "json" if fmt == "json" else "md"
-        doc_name = "聊天记录." + ext
-        try:
-            (out_dir / doc_name).write_text(
-                str(result.get("content") or ""), encoding="utf-8"
-            )
-            media_dir = out_dir / "media"
-            rels = [rel for rel, _blob in (result.get("media_files") or [])]
-            if rels:
-                media_dir.mkdir(parents=True, exist_ok=True)
-                for rel, blob in (result.get("media_files") or []):
-                    safe_rel = Path(rel).name   # 只取文件名，防路径穿越
-                    (media_dir / safe_rel).write_bytes(blob)
-        except Exception as exc:
-            return {"ok": False, "error": f"写文件失败：{exc}"}
-        return {
-            "ok": True,
-            "path": str(out_dir),
-            "filename": folder_name,
-            "document": doc_name,
-            "format": fmt,
-            "messages": result.get("messages", 0),
-            "media_count": result.get("media_count", 0),
-        }
 
     async def shell_save_image(
         self,
@@ -8538,49 +8403,63 @@ class ChatroomService:
             return {"ok": False, "error": "保存窗口已失效。"}
         return {"ok": True, "dialog": dict(dialog)}
 
-    async def shell_export_room(self, room_id: str, fmt: str = "markdown") -> Dict[str, Any]:
-        """导出某个房间的剧情（S12）。
-
-        ⚠️ **含已作废的段**（否则时间线对不上账）；⚠️ **绝不捎带 api_key**（只挑白名单字段）。
-        :param fmt: ``markdown`` 或 ``json``
-        """
-        room = self._room_by_id(room_id)
-        room_name = str((room or {}).get("name") or "")
-        segments: List[Dict[str, Any]] = []
+    async def shell_search_messages(
+        self, room_id: str, keyword: str = "", limit: int = 50
+    ) -> Dict[str, Any]:
+        """在当前会话（房间/私聊线程）内搜索历史消息（2026-12-24，P1-5）。"""
+        kw = str(keyword or "").strip()
+        if not kw:
+            return {"ok": False, "error": "请输入搜索关键词"}
+        if len(kw) > 100:
+            kw = kw[:100]
+        room = str(room_id or "").strip()
+        if not room:
+            return {"ok": False, "error": "缺少会话标识"}
         ledger = self._ledger()
-        if ledger is not None:
-            segments = await self._alread(ledger.list_timeline, room_id, True) or []
-        fmt = str(fmt or "markdown").lower()
-        if fmt == "json":
-            content = export_mod.build_json(segments, room_name, room_id)
-            filename = export_mod.safe_filename(room_name, room_id, "json")
-        else:
-            content = export_mod.build_markdown(segments, room_name, room_id)
-            filename = export_mod.safe_filename(room_name, room_id, "md")
-        msg_count = sum(len(s.get("messages") or []) for s in segments)
+        if ledger is None:
+            return {"ok": True, "room_id": room, "keyword": kw, "results": [], "more": False}
+        try:
+            data = await self._alread(ledger.search_messages, room, kw, limit) or {}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": f"搜索失败：{exc}"}
         return {
             "ok": True,
-            "room_id": room_id,
-            "room_name": room_name,
-            "format": fmt,
-            "filename": filename,
-            "content": content,
-            "segments": len(segments),
-            "messages": msg_count,
+            "room_id": room,
+            "keyword": kw,
+            "results": data.get("results") or [],
+            "more": bool(data.get("more")),
         }
 
     async def shell_timeline(
-        self, room_id: str, limit: int = 20, before_seq: int = 0
+        self, room_id: str, limit: int = 20, before_seq: int = 0, since_seq: int = 0
     ) -> Dict[str, Any]:
-        """一个房间/私聊线程的时间线（2026-12-24 改游标分页）。
+        """一个房间/私聊线程的时间线（2026-12-24 改游标分页 + 增量轮询）。
 
         ⚠️ **按房间/线程懒加载 + 分页**：默认只返回最近 ``limit`` 幕（上限 30），
         更早的幕由前端用 ``before_seq=已加载最小 seq`` 向上滚动逐页拉取；
         避免全量塞进一条 JSON 顶爆宿主 512 KiB 上限。
+        ``since_seq``（轮询增量）：只返回 ``seq >= since_seq`` 的最近 30 幕
+        （含边界幕，捕获 Bot 追加进已存在幕里的回复），前端按 seq 合并。
         私聊历史复用本查询：``room_id = thread_id``（``private_<peer>_<me>``）。
         """
         # 时间线一律读真实账本，不再拿出厂假数据补空。
         ledger = self._ledger()
+        try:
+            since = int(since_seq or 0)
+        except (TypeError, ValueError):
+            since = 0
+        if ledger is not None and since > 0:
+            delta = await self._alread(
+                ledger.list_timeline_delta, room_id, since, limit=30
+            ) or {}
+            return {
+                "room_id": room_id,
+                "segments": delta.get("segments") or [],
+                "delta": True,
+                "delta_has_more": bool(delta.get("delta_has_more")),
+                "total": int(delta.get("total") or 0),
+                "latest_seq": int(delta.get("latest_seq") or 0),
+            }
         if ledger is not None:
             page = await self._alread(
                 ledger.list_timeline_page, room_id, limit=limit, before_seq=before_seq
@@ -8689,6 +8568,74 @@ class ChatroomService:
             "bots": items,
             # 旧版模式指纹已移除（聊天室恒 real）。
             # 立即重拉 bootstrap 刷新全部状态，而不是等 8s 轮询逐字段纠偏。
+        }
+
+    async def shell_bg_tick(
+        self, limit: int = 200, peer_member_id: str = "",
+        my_member_id: str = "", clock_room_id: str = "",
+    ) -> Dict[str, Any]:
+        """后台 8 秒轮询聚合（2026-12-24 P0-2）：一次返回错误摘要/Bot 状态/未读/
+        私聊时间一致性/房间时间锁。
+
+        把原来分开的 errors、bot_status、unread_get、private_timeline_consistent、
+        timeline_clock_status 多次桥调用合成一次（按需传入 peer/my/clock_room_id），
+        减少桥往返与排队；任何子项失败只降级该项自身，不影响其它面板刷新。
+        """
+        try:
+            errors = await self._chatroom_errors(limit=limit)
+        except Exception:  # noqa: BLE001
+            errors = []
+        try:
+            notice = await self.shell_media_notice()
+        except Exception:  # noqa: BLE001
+            notice = {"notice": None}
+        try:
+            drift = await self.shell_config_drift()
+        except Exception as exc:  # noqa: BLE001
+            drift = {"ok": False, "fields": {}, "errors": [str(exc)]}
+        try:
+            status = await self.shell_bot_status()
+            bots = status.get("bots") if isinstance(status, dict) else []
+        except Exception:  # noqa: BLE001
+            bots = []
+        try:
+            unread_res = await self.shell_unread_get()
+            unread = (
+                unread_res.get("unread")
+                if isinstance(unread_res, dict)
+                else {"room": {}, "peer": {}}
+            )
+        except Exception:  # noqa: BLE001
+            unread = {"room": {}, "peer": {}}
+        if not isinstance(unread, dict):
+            unread = {"room": {}, "peer": {}}
+        peer_mid = str(peer_member_id or "").strip()
+        my_mid = str(my_member_id or "").strip()
+        consistent: Optional[Dict[str, Any]] = None
+        if peer_mid and my_mid:
+            try:
+                consistent = await self.shell_private_timeline_consistent(peer_mid, my_mid)
+            except Exception:  # noqa: BLE001
+                consistent = {"ok": False}
+        clock_room = str(clock_room_id or "").strip()
+        clock_status: Optional[Dict[str, Any]] = None
+        if clock_room:
+            try:
+                clock_status = await self.shell_timeline_clock_status(room_id=clock_room)
+            except Exception as exc:  # noqa: BLE001
+                clock_status = {"ok": False, "error": str(exc)}
+        return {
+            "ok": True,
+            "errors": errors or [],
+            "media_notice": (notice or {}).get("notice"),
+            "config_drift": drift,
+            "bots": bots or [],
+            "unread": {
+                "room": unread.get("room") if isinstance(unread.get("room"), dict) else {},
+                "peer": unread.get("peer") if isinstance(unread.get("peer"), dict) else {},
+            },
+            "private_consistent": consistent,
+            "clock_status": clock_status,
         }
 
     # ---- real 模式：排阵 + 建轮 + 投递（台词与旁白共用）-------------------

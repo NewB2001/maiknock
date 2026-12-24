@@ -1,0 +1,770 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>麦麦聊天室</title>
+<style>
+/*__MAIKNOCK_CSS__*/
+</style>
+</head>
+<body class="maibot-page">
+<div id="app">
+  <input id="avatar-file" type="file" accept="image/jpeg,image/png,image/webp" hidden>
+
+  <!-- 2026-12-17：使用页（原聊天室页面），点左下齿轮整体切到配置页 -->
+  <section class="page-view" id="usage-view">
+  <div class="layout">
+    <aside class="side">
+      <!-- 顶行：群聊 / 私聊 拨片（在左栏，不占聊天列的标题行） -->
+      <div class="side-tabs">
+        <nav class="viewtabs">
+          <button type="button" class="viewtab is-active" data-view="private">私聊</button>
+          <button type="button" class="viewtab" data-view="stage">群聊</button>
+        </nav>
+      </div>
+
+      <!-- 剧本群聊：房间 + 群员 -->
+      <section class="panel" id="panel-rooms" hidden>
+        <div class="panel-head">
+          <span>房间</span>
+          <span class="muted" id="room-count"></span>
+          <!-- 2026-12-04：房间自己的校验提示（红色），不再跑到聊天窗口顶部提示栏 -->
+          <span class="head-notice" id="room-error" hidden></span>
+        </div>
+        <form class="room-form" id="room-create-form">
+          <input id="room-new-name" maxlength="40" placeholder="新房间名" autocomplete="off">
+          <button class="maibot-button maibot-button-primary" type="submit">新建</button>
+        </form>
+        <ul class="roomlist" id="roomlist"></ul>
+        <div class="rename-row" id="rename-row" hidden>
+          <input id="room-rename-name" maxlength="40" placeholder="新名字" autocomplete="off">
+          <button class="maibot-button" type="button" id="room-rename-save">改名</button>
+          <button class="maibot-button" type="button" id="room-rename-cancel">取消</button>
+        </div>
+      </section>
+
+      <section class="panel" id="panel-members" hidden>
+        <div class="panel-head">
+          <span>群员</span>
+          <span class="muted" id="member-count"></span>
+          <!-- 2026-12-05：剧情时间线不一致的提示放标题行（代替原来的 toast） -->
+          <span class="member-timeline-warn" id="member-timeline-warn" hidden></span>
+        </div>
+        <div class="member-add-row" id="member-add-row"></div>
+        <div class="group-title">我的角色</div>
+        <ul class="memberlist" id="members-user"></ul>
+        <div class="group-title" id="bot-group-title">麦麦 Bot</div>
+        <ul class="memberlist" id="members-bot"></ul>
+        <div class="picker" id="member-picker" hidden></div>
+      </section>
+
+      <!-- 私聊：没有「房间」这回事，直接列宿主的受管 Bot（默认全部展示，无需增删）-->
+      <section class="panel" id="panel-private">
+        <div class="panel-head" title="这里的 Bot 角色来自麦麦的「机器人管理 → 受管 Bot」名单。想添加或删除 Bot 角色，请到那里操作。">
+          <span>麦麦Bot</span>
+          <span class="muted" id="private-peer-count"></span>
+          <button class="icon-btn refresh-peers-btn" type="button" id="refresh-peers-btn"
+                  title="重新拉取宿主的受管 Bot 名单（当前为一次性加载，不自动刷新）">刷新</button>
+        </div>
+        <ul class="memberlist" id="private-peers"></ul>
+      </section>
+
+      <!-- 我的角色：管理我自己演的角色（全局一份、有顺序） -->
+      <section class="panel" id="panel-my-roles">
+        <div class="panel-head">
+          <span>我的角色</span>
+          <span class="muted" id="my-role-count"></span>
+          <!-- 2026-12-04：角色自己的校验提示（红色），不再跑到聊天窗口顶部提示栏 -->
+          <span class="head-notice" id="role-error" hidden></span>
+        </div>
+        <!-- 2026-11-30：移除「当前操作的角色」下拉 —— 直接点「我的角色」里的行即选中 -->
+        <div class="member-add-row" id="my-role-add-row">
+          <div class="add-col" id="my-role-new-row"></div>
+          <div class="add-col" id="my-role-addbot-row"></div>
+        </div>
+        <ul class="memberlist" id="my-roles"></ul>
+      </section>
+    </aside>
+
+    <main class="main">
+      <section class="stage" id="stage-view" hidden>
+        <div class="panel-head">
+          <span id="stage-room-name">—</span>
+          <!-- 2026-12-08：时光机按钮已移到剧本窗底部操作栏（并改名「注入旁白」） -->
+          <!-- 2026-12-07：翻幕器 —— 输入第 N 幕，聊天窗滚到那一幕 -->
+          <span class="beat-nav" id="beat-nav" hidden>
+            <span class="beat-nav-label">跳转到幕</span>
+            <input type="text" inputmode="numeric" id="beat-nav-input" placeholder="幕号" aria-label="跳转到幕">
+          </span>
+          <button class="maibot-button chat-search-btn" type="button" id="chat-search-group"
+                  title="搜索当前房间的历史消息">搜索</button>
+          <span class="head-notice" id="script-error" hidden></span>
+          <button class="alert-bell" type="button" id="alert-bell-group" hidden
+                  title="后台有故障（点击查看）"></button>
+        </div>
+        <div id="tm-slot-group"></div>
+        <div class="timeline" id="timeline"></div>
+        <!-- 2026-12-08：「停止本轮」已移到剧本窗底部操作栏（注入旁白左边） -->
+        <div class="turnstate" id="turnstate" hidden></div>
+      </section>
+
+      <section class="stage" id="private-view">
+        <div class="panel-head">
+          <span id="private-title">私聊</span>
+          <!-- 2026-12-08：时光机按钮已移到消息编辑窗底部操作栏（并改名「注入旁白」） -->
+          <!-- 2026-12-07：私聊聊天窗的翻幕器（跟群聊同款） -->
+          <span class="beat-nav" id="beat-nav-private" hidden>
+            <span class="beat-nav-label">跳转到幕</span>
+            <input type="text" inputmode="numeric" id="beat-nav-private-input" placeholder="幕号" aria-label="跳转到幕">
+          </span>
+          <button class="maibot-button chat-search-btn" type="button" id="chat-search-private"
+                  title="搜索当前私聊的历史消息">搜索</button>
+          <span class="head-notice" id="private-script-error" hidden></span>
+          <button class="alert-bell" type="button" id="alert-bell-private" hidden
+                  title="后台有故障（点击查看）"></button>
+        </div>
+        <div id="tm-slot-private"></div>
+        <div class="timeline" id="private-timeline"></div>
+        <!-- 2026-12-08：「停止本轮」已移到消息编辑窗底部操作栏（注入旁白左边） -->
+        <div class="turnstate" id="private-turnstate" hidden></div>
+      </section>
+
+      <!-- 剧本群聊的剧本窗口 -->
+      <section class="composer" id="composer" hidden>
+        <div class="script-rows" id="script-rows"></div>
+        <!-- 2026-12-08：房间只有 1 个「我的角色」时改用私聊同款样式（syncComposerMode 切 .is-single-role） -->
+        <textarea class="script script-big" id="group-simple-text" spellcheck="false"
+          placeholder=" 要说的话…&#10;（回车发送，Shift+回车换行）"></textarea>
+        <div class="attach-strip" id="group-attach-strip" hidden></div>
+        <input type="file" id="group-attach-input" accept="image/*" multiple hidden>
+        <!-- 剧行「插入图片」用的隐藏选图框（一次可多选，按选择顺序编图N） -->
+        <input type="file" id="script-attach-input" accept="image/*" multiple hidden>
+
+        <!-- 2026-12-08：底部操作栏——添加消息 / 发送消息 / 接话多选框 同一行 -->
+        <div class="composer-foot">
+          <button class="maibot-button maibot-button-primary" type="button" id="add-line">添加消息</button>
+          <button class="maibot-button maibot-button-primary" type="button" id="submit-beat">发送消息</button>
+          <!-- 2026-12-12 傀儡Bot：「替我想」壳，当前角色是傀儡Bot 时显示（后端逻辑未接） -->
+          <button class="maibot-button maibot-button-primary" type="button" id="suggest-beat" hidden>替我想</button>
+          <!-- 2026-12-20：纯我的角色「精简版替我想」—— 仿「优化旁白」，SFW / NSFW 两套模板 -->
+          <button class="maibot-button" type="button" id="suggest-sfw" hidden>替我想-SFW</button>
+          <button class="maibot-button" type="button" id="suggest-nsfw" hidden>替我想-NSFW</button>
+          <!-- 2026-12-08：停止本轮移到注入旁白左边；注入旁白隐藏时它自动往左一位 -->
+          <button class="maibot-button maibot-button-plain stop-turn-btn" type="button" id="stop-turn" hidden>停止本轮</button>
+          <button class="maibot-button maibot-button-secondary" type="button" id="time-machine-btn" disabled
+                  title="用旁白推动剧情，可指定时间。">注入旁白</button>
+          <div id="speaker-checks-wrap">
+            <!-- 2026-12-11：恢复提示词，跟多选框同一行，不撑高底部栏 -->
+            <span class="field-title" id="speaker-hint-title">不勾选=随机接话</span>
+            <div class="checks" id="speaker-checks"></div>
+            <div class="muted" id="turn-hint" style="margin-top:6px"></div>
+          </div>
+          <!-- 2026-12-08：单角色样式下才出现，跟私聊窗同款图片按钮 -->
+          <button class="maibot-button maibot-button-secondary" type="button" id="attach-images-group">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor"
+                 stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M16 5h6"></path>
+              <path d="M19 2v6"></path>
+              <path d="M21 11.5V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7.5"></path>
+              <path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"></path>
+              <circle cx="9" cy="9" r="2"></circle>
+            </svg>
+          </button>
+          <!-- 2026-12-09：消息窗展开/收起（放在操作栏最右，不悬浮不遮字） -->
+          <button class="maibot-button maibot-button-secondary composer-toggle" type="button"
+                  id="composer-toggle-group" aria-expanded="true">↓</button>
+        </div>
+      </section>
+
+      <!-- 私聊的剧本窗口（与群聊那套独立） -->
+      <section class="composer" id="composer-private">
+        <!-- 2026-12-08：标题提示已取消（原来的 composer-head 整块移除） -->
+
+        <textarea class="script script-big" id="private-text" spellcheck="false"
+          placeholder=" 要说的话…&#10;（回车发送，Shift+回车换行）"></textarea>
+        <!-- 待发送的图（顺序 = 图N）；纯图消息可以不写文字 -->
+        <div class="attach-strip" id="attach-strip" hidden></div>
+
+        <div class="composer-foot">
+          <button class="maibot-button maibot-button-primary" type="button" id="submit-private">发送消息</button>
+          <!-- 2026-12-12 傀儡Bot：「替我想」壳，当前角色是傀儡Bot 时显示（后端逻辑未接） -->
+          <button class="maibot-button maibot-button-primary" type="button" id="suggest-private" hidden>替我想</button>
+          <!-- 2026-12-20：纯我的角色「精简版替我想」—— 仿「优化旁白」，SFW / NSFW 两套模板 -->
+          <button class="maibot-button" type="button" id="suggest-private-sfw" hidden>替我想-SFW</button>
+          <button class="maibot-button" type="button" id="suggest-private-nsfw" hidden>替我想-NSFW</button>
+          <!-- 2026-12-08：停止本轮移到注入旁白左边；注入旁白隐藏时它自动往左一位 -->
+          <button class="maibot-button maibot-button-plain stop-turn-btn" type="button" id="stop-private-turn" hidden>停止本轮</button>
+          <button class="maibot-button maibot-button-secondary" type="button" id="time-machine-private-btn"
+                  title="用旁白推动剧情，可指定时间。">注入旁白</button>
+          <!-- 2026-12-08：跟群聊输入框式消息窗统一——图片按钮固定跟在「注入旁白」右边，不再靠右 -->
+          <button class="maibot-button maibot-button-secondary" type="button" id="attach-images">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor"
+                 stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M16 5h6"></path>
+              <path d="M19 2v6"></path>
+              <path d="M21 11.5V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7.5"></path>
+              <path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"></path>
+              <circle cx="9" cy="9" r="2"></circle>
+            </svg>
+          </button>
+          <button class="maibot-button maibot-button-secondary composer-toggle" type="button"
+                  id="composer-toggle-private" aria-expanded="true">↓</button>
+          <input type="file" id="attach-input" accept="image/*" multiple hidden>
+        </div>
+      </section>
+    </main>
+  </div>
+    <button class="settings-gear" type="button" id="settings-entry"
+            aria-label="聊天室设置" title="打开配置">
+      <!-- 2026-12-20：原字符 ⚙ 太细像小太阳/主题切换键 ⇒ 换成实心粗齿齿轮 -->
+      <svg viewBox="0 0 24 24" width="19" height="19" fill="currentColor" fill-rule="evenodd" aria-hidden="true">
+        <path d="M19.4 13a7.8 7.8 0 0 0 0-2l2.1-1.7a.5.5 0 0 0 .1-.6l-2-3.4a.5.5 0 0 0-.6-.2l-2.5 1a7.6 7.6 0 0 0-1.7-1L14.5 2.4a.5.5 0 0 0-.5-.4h-4a.5.5 0 0 0-.5.4L9.2 5.1a7.6 7.6 0 0 0-1.7 1l-2.5-1a.5.5 0 0 0-.6.2l-2 3.4a.5.5 0 0 0 .1.6L4.6 11a7.8 7.8 0 0 0 0 2l-2.1 1.7a.5.5 0 0 0-.1.6l2 3.4a.5.5 0 0 0 .6.2l2.5-1a7.6 7.6 0 0 0 1.7 1l.3 2.7a.5.5 0 0 0 .5.4h4a.5.5 0 0 0 .5-.4l.3-2.7a7.6 7.6 0 0 0 1.7-1l2.5 1a.5.5 0 0 0 .6-.2l2-3.4a.5.5 0 0 0-.1-.6L19.4 13zM12 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z"/>
+      </svg>
+    </button>
+  </section>
+
+  <!-- 配置页壳子：左右 2:8；三个假标签先占位置，内容区暂为占位文案 -->
+  <section class="page-view" id="settings-view" hidden>
+    <div class="settings-layout">
+      <aside class="settings-nav">
+        <button class="settings-tab is-active" type="button" data-setting-tab="basic"
+                data-title="通用" data-hint="全局设置">通用</button>
+        <button class="settings-tab" type="button" data-setting-tab="voice"
+                data-title="语音" data-hint="语音合成配置">语音</button>
+        <!-- 2026-12-20：原「机器人与房间」占位标签改成「图片」，右侧复刻画图插件布局（前端骨架，供后续合体） -->
+        <button class="settings-tab" type="button" data-setting-tab="image"
+                data-title="图片" data-hint="这里先占位，具体内容还没定。" id="settings-tab-image">图片</button>
+        <button class="settings-tab" type="button" data-setting-tab="look"
+                data-title="外观与提示" data-hint="这里先占位，具体内容还没定。">外观与提示</button>
+        <button class="maibot-button settings-back" type="button" id="settings-back">返回聊天页面</button>
+      </aside>
+      <section class="settings-content">
+        <div id="settings-modules">
+          <div class="settings-placeholder-title">通用</div>
+          <div class="settings-scope-note">作用范围：普通配置会同步到本机所有装了聊天室插件的 Bot；标了宿主的开关只改当前 Bot。任一 Bot 偏离插件默认值时，会在选项上标红并在聊天窗口顶部报错。</div>
+
+          <details class="config-module" open>
+            <summary>
+              <span class="config-module-title">插件设置</span>
+              <span class="config-module-desc">页面音效与私聊等待时间。</span>
+            </summary>
+            <div class="config-module-body">
+              <div class="config-fields" data-config-section="plugin"></div>
+            </div>
+          </details>
+
+          <details class="config-module">
+            <summary>
+              <span class="config-module-title">回复格式</span>
+              <span class="config-module-desc">控制回复里的内心、动作和字数。</span>
+            </summary>
+            <div class="config-module-body">
+              <div class="config-fields" data-config-section="reply_format"></div>
+            </div>
+          </details>
+
+          <details class="config-module">
+            <summary>
+              <span class="config-module-title">聊天室参数</span>
+              <span class="config-module-desc">发表情包和生成图片、语音的参数。</span>
+            </summary>
+            <div class="config-module-body">
+              <div class="config-fields" data-config-section="chatroom"></div>
+            </div>
+          </details>
+
+          <details class="config-module">
+            <summary>
+              <span class="config-module-title">宿主配置</span>
+              <span class="config-module-desc">回复后处理、提及回复与跨流记忆。</span>
+            </summary>
+            <div class="config-module-body">
+              <div class="config-fields" data-config-section="memory_cross"></div>
+            </div>
+          </details>
+
+          <div class="config-save-bar">
+            <button class="maibot-button maibot-button-plain" type="button" id="settings-config-reload">重新读取</button>
+            <span class="config-save-status" id="settings-config-status">读取中…</span>
+          </div>
+
+          <!-- 2026-12-24 P2-3：前端请求耗时/失败统计（调试用） -->
+          <details class="config-module" id="req-stats-panel">
+            <summary>
+              <span class="config-module-title">请求统计（调试）</span>
+              <span class="config-module-desc">最近接口调用次数、耗时与失败记录。</span>
+            </summary>
+            <div class="config-module-body">
+              <pre id="req-stats-body" style="margin:0;white-space:pre-wrap;word-break:break-word;font:11px/1.6 ui-monospace,Consolas,monospace;color:var(--muted);">暂无请求记录</pre>
+            </div>
+          </details>
+        </div>
+
+        <!-- 与「通用」平级的独立标签页：每行最多两个 config-field -->
+        <div id="settings-voice" hidden>
+          <div id="bot-voice-usage">
+            <div class="config-field-label" id="bot-voice-usage-title">Bot的音色使用情况</div>
+            <div id="bot-voice-usage-rows"></div>
+          </div>
+          <details class="config-module" open>
+            <summary>
+              <span class="config-module-title">服务商</span>
+            </summary>
+            <div class="config-module-body">
+              <div class="config-fields">
+                <div class="config-field voice-span-all" id="voice-provider-field">
+                  <div class="config-field-label" id="voice-provider-label">服务商</div>
+                  <div class="voice-provider-rows" id="voice-provider-rows">
+                    <div class="voice-row-group" id="voice-provider-add-group">
+                      <div class="config-field-hint" id="voice-provider-add-label">已有服务商</div>
+                      <div class="config-field-control voice-actions" id="voice-provider-manage-row">
+                        <select id="voice-provider-select" aria-label="管理服务商"></select>
+                        <button class="maibot-button maibot-button-plain" type="button" id="voice-provider-delete">删除服务商</button>
+                      </div>
+                    </div>
+                    <div class="voice-row-group" id="voice-provider-manage-group">
+                      <div class="config-field-hint" id="voice-provider-manage-label">添加服务商</div>
+                      <div class="config-field-control voice-actions voice-provider-add-row" id="voice-provider-add-row">
+                        <select id="voice-provider-add-select" data-placeholder="请选择" aria-label="选择要添加的服务商"></select>
+                        <button class="maibot-button maibot-button-plain" type="button" id="voice-provider-add">添加服务商</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                <div class="config-field">
+                  <div class="config-field-label" id="voice-service-name-label">服务商名字</div>
+                  <div class="config-field-control" id="voice-service-name-control"><input id="voice-service-name" type="text" /></div>
+                </div>
+                <div class="config-field">
+                  <div class="config-field-label" id="voice-api-key-label">API Key</div>
+                  <div class="config-field-control" id="voice-api-key-control"><input id="voice-api-key" type="text" autocomplete="off" spellcheck="false" /></div>
+                </div>
+              </div>
+              <div class="voice-emotion-hints">
+                <p>情绪检测词表：MaiBot\plugins\maiknock\chatroom\prompts\tts_emotion\templates\tts_emotion_keywords.toml</p>
+                <p>采用了先正则匹配后LLM兜底的机制，这份词表是正则匹配的规则，你可以改成自己想要的风格，但前提是遵守格式。</p>
+              </div>
+            </div>
+          </details>
+
+          <details class="config-module" open>
+            <summary>
+              <span class="config-module-title">模型与音色</span>
+            </summary>
+            <div class="config-module-body">
+              <div class="config-fields">
+                <div class="config-field voice-span-all" id="voice-model-field">
+                  <div class="config-field-label" id="voice-model-label">模型</div>
+                  <div class="voice-model-rows" id="voice-model-rows">
+                    <div class="voice-row-group" id="voice-model-add-group">
+                      <div class="config-field-hint" id="voice-model-add-label">已有模型</div>
+                      <div class="config-field-control voice-actions" id="voice-model-manage-row">
+                        <select id="voice-model-select" aria-label="管理模型"></select>
+                        <button class="maibot-button maibot-button-plain" type="button" id="voice-model-remove">删除模型</button>
+                      </div>
+                    </div>
+                    <div class="voice-row-group" id="voice-model-manage-group">
+                      <div class="config-field-hint" id="voice-model-manage-label">添加模型</div>
+                      <div class="config-field-control voice-actions" id="voice-model-add-row">
+                        <select id="voice-model-add-select" data-placeholder="请选择" aria-label="选择要添加的模型"></select>
+                        <button class="maibot-button maibot-button-plain" type="button" id="voice-model-add">添加模型</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                <div class="config-field voice-span-all" id="voice-manual-field">
+                  <div class="config-field-label" id="voice-manual-label">手动添加音色</div>
+                  <div class="voice-manual-grid" id="voice-manual-grid">
+                    <section class="voice-manual-card" id="voice-local-create" hidden>
+                      <div class="config-field-label" id="voice-local-create-label">手动添加音色-本地素材</div>
+                      <div class="config-field-control" id="voice-local-name-control"><input id="voice-local-name" type="text" aria-label="本地素材音色名称" placeholder="音色名称" /></div>
+                      <div class="config-field-control voice-actions voice-file-picker" id="voice-reference-file-field">
+                        <input id="voice-reference-file" type="text" aria-label="音频文件" placeholder="选择音频文件" readonly />
+                        <button class="maibot-button maibot-button-plain" type="button" id="voice-reference-pick">选择文件</button>
+                        <input id="voice-reference-file-input" type="file" accept=".wav,.mp3,.m4a,.ogg,.aac,.pcm,audio/*" hidden />
+                      </div>
+                      <div class="config-field-control" id="voice-reference-text-control"><textarea id="voice-reference-text" rows="3" aria-label="音频文件台词" placeholder="音频文件台词"></textarea></div>
+                      <button class="maibot-button maibot-button-plain" type="button" id="voice-add-local">手动添加音色-本地素材</button>
+                      <div class="voice-form-status" id="voice-local-status" role="status" aria-live="polite"></div>
+                    </section>
+                    <section class="voice-manual-card" id="voice-remote-create" hidden>
+                      <div class="config-field-label" id="voice-remote-create-label">手动添加音色-远程ID</div>
+                      <div class="config-field-control" id="voice-remote-name-control"><input id="voice-remote-name" type="text" aria-label="远程音色名称" placeholder="音色名称" /></div>
+                      <div class="config-field-control" id="voice-remote-id-control"><input id="voice-remote-id" type="text" aria-label="远程音色 ID" placeholder="音色 ID" /></div>
+                      <button class="maibot-button maibot-button-plain" type="button" id="voice-add">手动添加音色-远程ID</button>
+                      <div class="voice-form-status" id="voice-remote-status" role="status" aria-live="polite"></div>
+                    </section>
+                  </div>
+                </div>
+                <div class="config-field voice-span-all" id="voice-editor-field">
+                  <div class="config-field-label" id="voice-editor-label">音色</div>
+                  <div class="voice-catalog-rows" id="voice-catalog-rows">
+                    <!-- 2026-12-19：跟服务商/模型区同构——每个 grid 格子里包一层分组，标题在上、控件在下 -->
+                    <div class="voice-row-group">
+                      <div class="config-field-hint">已有音色</div>
+                      <div class="config-field-control voice-actions" id="voice-select-row">
+                        <select id="voice-select" aria-label="管理音色"></select>
+                        <button class="maibot-button maibot-button-plain" type="button" id="voice-preview">试听</button>
+                      </div>
+                    </div>
+                    <div class="voice-row-group">
+                      <div class="config-field-hint">添加音色</div>
+                      <div class="config-field-control voice-actions" id="voice-catalog-add-row">
+                        <select id="voice-voice-add-select" data-placeholder="请选择" aria-label="选择要快捷添加的音色"></select>
+                        <button class="maibot-button maibot-button-plain" type="button" id="voice-catalog-add">快捷添加音色</button>
+                      </div>
+                    </div>
+                  </div>
+                  <section class="voice-current-card" id="voice-current-card">
+                    <div class="config-field-label" id="voice-current-label">当前音色</div>
+                    <div class="config-field-control" id="voice-name-control"><input id="voice-name-input" type="text" aria-label="当前音色名称" placeholder="音色名称" /></div>
+                    <div class="config-field-label" id="voice-id-label">音色ID</div>
+                    <div class="config-field-control" id="voice-id-control"><input id="voice-id-input" type="text" aria-label="当前音色ID" /></div>
+                    <div class="config-field-control voice-actions voice-manage-row" id="voice-manage-row">
+                      <button class="maibot-button maibot-button-plain" type="button" id="voice-recreate">重建音色</button>
+                      <button class="maibot-button maibot-button-plain" type="button" id="voice-remove">删除音色</button>
+                    </div>
+                  </section>
+                  <div class="config-field-control" id="voice-player-wrap" hidden>
+                    <audio id="voice-player" controls></audio>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </details>
+
+          <div class="config-save-bar">
+            <span class="config-save-status" id="voice-status">改动后自动保存。</span>
+          </div>
+        </div>
+
+        <!-- 2026-12-20：图片标签页 —— 布局复刻麦麦绘卷，样式用聊天室变量；纯前端骨架，不接后端 -->
+        <div id="settings-image" hidden>
+          <!-- 2026-12-20：Bot 的生图模型使用情况（只读输入框 Bot 名 + 下拉框选生图模型） -->
+          <section class="img-card" id="img-bot-usage">
+            <h2 class="img-card-title" id="img-label-bot-image-usage">Bot 的生图模型使用情况</h2>
+            <div id="img-bot-usage-rows"></div>
+          </section>
+          <section class="img-card" id="img-models-card">
+            <h2 class="img-card-title" id="img-label-manage-models">管理模型</h2>
+            <p class="img-card-sub" id="img-label-models-hint">这里先占位，具体内容还没定。</p>
+            <div class="img-grid" id="img-decrypt-grid">
+              <div class="img-field">
+                <label class="img-section-title" id="img-label-decrypt-section" for="img-decrypt-model">解密模型（如果主模型的产物是latent文件而不是图片的话，那这就是必填项！）</label>
+                <select id="img-decrypt-model" aria-label="解密模型"><option value="">不使用（关闭自动解密）</option></select>
+              </div>
+              <div class="img-field">
+                <label for="img-decrypt-save-dir" id="img-label-decrypt-save-dir">解密模型读取文件的地方</label>
+                <input id="img-decrypt-save-dir" type="text" placeholder="例如本地 ComfyUI 的 input 目录">
+              </div>
+            </div>
+            <p class="img-section-title" id="img-label-workflow-section">导入工作流json文件（先导入文件再添加模型，不然模型卡片里面没选项）</p>
+            <div class="img-row">
+              <input id="img-workflow-file" type="file" accept=".json,application/json" aria-label="导入工作流json文件">
+              <button class="maibot-button" type="button" id="img-workflow-upload">上传工作流</button>
+              <button class="maibot-button" type="button" id="img-add-model">添加模型</button>
+            </div>
+            <div class="img-workflow-hints">
+              <p>随机造型素材库：MaiBot\plugins\maiknock\chatroom\imagegen\prompts\templates\persona_keywords.toml</p>
+              <p>造型变更检测词表：MaiBot\plugins\maiknock\chatroom\imagegen\prompts\templates\appearance_change_keywords.toml</p>
+              <p>采用了先正则匹配后LLM兜底的机制，这两份词表是正则匹配的规则，你可以改成自己想要的风格，但前提是遵守格式。</p>
+            </div>
+          </section>
+
+          <section class="img-card" id="img-draw-card">
+            <h2 class="img-card-title" id="img-label-drawing">快速绘图</h2>
+            <!-- 2026-12-20：主模型从「管理模型」移入绘图区，改名「使用模型（主模型）」 -->
+            <div class="img-grid" id="img-defaults">
+              <div class="img-defaults-line">
+                <div class="img-field img-default-model-field">
+                  <label for="img-default-model" id="img-label-default-model">使用模型（主模型）</label>
+                  <select id="img-default-model"><option value="">请选择模型</option></select>
+                </div>
+                <!-- 2026-12-22：控制台专用出图等待上限（优先级高于模型卡片；留空=跟随模型卡片；0=无限制） -->
+                <div class="img-field img-console-wait-field">
+                  <label for="img-console-wait" id="img-label-console-wait">出图等待上限（秒）</label>
+                  <input id="img-console-wait" type="number" min="0" max="600" step="1" placeholder="跟随模型卡片" title="留空=跟随模型卡片；0=无限制">
+                </div>
+              </div>
+              <div class="img-defaults-line">
+                <!-- 2026-12-21：控制台绘图性别/年龄（留空=交 LLM 自行判断；随提示词语言切换显示文本） -->
+                <div class="img-field img-identity-field">
+                  <label for="img-console-gender" id="img-label-console-gender">性别</label>
+                  <select id="img-console-gender">
+                    <option value="">空白</option>
+                    <option value="female">女</option>
+                    <option value="male">男</option>
+                  </select>
+                </div>
+                <div class="img-field img-identity-field">
+                  <label for="img-console-age" id="img-label-console-age">年龄</label>
+                  <select id="img-console-age">
+                    <option value="">空白</option>
+                    <option value="child">儿童</option>
+                    <option value="teen">少年</option>
+                    <option value="young">青年</option>
+                    <option value="middle">中年</option>
+                    <option value="elder">老年</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+            <div class="img-grid">
+              <div class="img-field wide">
+                <textarea id="img-prompt" maxlength="2000" placeholder="画一个爱国敬业好青年！鼓足干劲，力争上游，为祖国繁荣富强而奋斗！" rows="5" aria-label="想画什么"></textarea>
+              </div>
+            </div>
+            <div class="img-actions">
+              <div class="img-actions-buttons" id="img-actions-buttons">
+                <button class="maibot-button" type="button" id="img-start">开始绘图</button>
+                <button class="maibot-button" type="button" id="img-random-prompt" title="先从词表随机取人物五要素，再交给 LLM 润色">随机生成提示词</button>
+                <button class="maibot-button" type="button" id="img-optimize-prompt" title="把输入框里的提示词交给 LLM 润色（不生图）">提示词优化</button>
+              </div>
+              <div class="img-actions-options" id="img-actions-options">
+                <span class="img-language" id="img-prompt-language-choice">
+                  <span class="img-style-row">
+                    <span class="img-style-label">最终提示词语言
+                      <label id="img-label-lang-zh"><input type="radio" name="img-prompt-language" value="zh">中文</label>
+                      <label id="img-label-lang-en"><input type="radio" name="img-prompt-language" value="en" checked>英文</label>
+                    </span>
+                  </span>
+                  <span class="img-language-hint">选中文或英文，决定最终交给绘图模型的提示词语言。</span>
+                </span>
+                <!-- 2026-12-20：提示词风格（SFW → templates，NSFW → templates/NSFW） -->
+                <span class="img-language" id="img-prompt-style-choice">
+                  <span class="img-style-row">
+                    <span class="img-style-label">提示词风格
+                      <label id="img-label-style-sfw"><input type="radio" name="img-prompt-style" value="sfw" checked>SFW</label>
+                      <label id="img-label-style-nsfw"><input type="radio" name="img-prompt-style" value="nsfw">NSFW</label>
+                    </span>
+                  </span>
+                  <span class="img-nsfw-warning">NSFW 要看宿主侧工具模型的脸色——如果那边尺度保守，这里选了也白选，甚至可能被反驳。</span>
+                </span>
+              </div>
+            </div>
+            <div class="img-history">
+              <div class="img-field">
+                <label for="img-history-select" id="img-label-history">生图记录</label>
+                <select id="img-history-select"><option value="">加载中…</option></select>
+              </div>
+            </div>
+            <p id="img-status" role="status" aria-live="polite"></p>
+            <!-- 2026-12-20：生图记录两段提示词（原始提示词 / 最终提示词），标签不带括号说明；旁附复制按钮 -->
+            <div class="img-prompt-record" id="img-prompt-record" hidden>
+              <div class="img-field">
+                <div class="img-prompt-head">
+                  <label for="img-original-prompt" id="img-label-original-prompt">原始提示词</label>
+                  <button class="maibot-button img-prompt-copy" type="button" id="img-original-prompt-copy">复制</button>
+                </div>
+                <textarea id="img-original-prompt" readonly></textarea>
+              </div>
+              <div class="img-field">
+                <div class="img-prompt-head">
+                  <label for="img-final-prompt" id="img-label-final-prompt">最终提示词</label>
+                  <button class="maibot-button img-prompt-copy" type="button" id="img-final-prompt-copy">复制</button>
+                </div>
+                <textarea id="img-final-prompt" readonly></textarea>
+              </div>
+            </div>
+            <div class="img-card" id="img-result-card" style="margin-top:14px;margin-bottom:0">
+              <p class="img-empty" id="img-empty">期待你的作品</p>
+              <img id="img-preview" class="img-preview" alt="绘图生成结果，点击放大查看" hidden>
+              <div class="img-preview-actions" id="img-preview-actions" hidden>
+                <button class="maibot-button" type="button" id="trial-image-save">保存图片</button>
+                <button class="maibot-button" type="button" id="trial-image-delete">删除图片</button>
+              </div>
+            </div>
+          </section>
+
+          <!-- 2026-12-20：点「添加模型」在这里追加模型卡片（纯前端，不保存） -->
+          <div id="img-models"></div>
+        </div>
+
+        <div id="settings-placeholder" hidden>
+          <div class="settings-placeholder-title" id="settings-placeholder-title">这里先占位，具体内容还没定。</div>
+          <div class="settings-placeholder-hint" id="settings-placeholder-hint">这个标签还没想好放什么。</div>
+        </div>
+      </section>
+    </div>
+  </section>
+</div>
+
+<!-- 2026-12-05：时光机的模态遮罩（点它关掉时光机），默认隐藏 -->
+<div class="tm-backdrop" id="tm-backdrop" hidden></div>
+
+<!-- 危险操作的通用确认层：内容由 askConfirm() 动态填入，默认隐藏 -->
+<div class="confirm-overlay" id="confirm-overlay" hidden>
+  <div class="confirm-card" role="alertdialog" aria-modal="true">
+    <div class="cf-title" id="confirm-title"></div>
+    <div class="cf-detail" id="confirm-detail"></div>
+    <!-- 2026-12-20：可选列表块（房间解散清单），沿用旧清理卡片的样式；默认隐藏 -->
+    <pre class="cf-body" id="confirm-body" hidden></pre>
+    <div class="cf-actions">
+      <button class="maibot-button" type="button" id="confirm-cancel">取消</button>
+      <button class="maibot-button" type="button" id="confirm-ok">确认删除</button>
+    </div>
+  </div>
+</div>
+
+<!-- 按 Bot 清理数据：预检报告 / 执行报告（2026-11-30） -->
+<div class="confirm-overlay" id="cleanup-overlay" hidden>
+  <div class="confirm-card cleanup-card" role="alertdialog" aria-modal="true">
+    <!-- 2026-12-15：入群禁用黄字提示（口径同同步面板，只看「当前是否在群」） -->
+    <div class="cf-title bot-edit-lock-hint" id="cleanup-lock-hint" hidden>退出群聊-房间才可重置数据</div>
+    <div class="cf-title" id="cleanup-title">清理数据</div>
+    <div class="cf-detail" id="cleanup-detail"></div>
+    <pre class="cleanup-body" id="cleanup-body"></pre>
+    <!-- 2026-12-09：确认解散成功后的提示语（留在卡片左下角） -->
+    <div class="cf-status" id="cleanup-status" hidden></div>
+    <div class="cf-actions">
+      <button class="maibot-button maibot-button-secondary" type="button" id="cleanup-ok">开始重置</button>
+    </div>
+  </div>
+</div>
+
+<!-- Bot 编辑（2026-12-04）：麦麦Bot 行「编辑」入口，后续 Bot 编辑统一放这里 -->
+<div class="confirm-overlay" id="bot-edit-overlay" hidden>
+  <div class="confirm-card cleanup-card" role="dialog" aria-modal="true">
+    <!-- 2026-12-11：原「编辑 · XX」标题和它下面的空行已删；空位用来放禁用提示 -->
+    <div class="cf-title bot-edit-lock-hint" id="bot-edit-lock-hint" hidden>退出群聊-房间才可操作</div>
+    <div class="cf-detail" id="bot-edit-detail" hidden></div>
+    <div class="bot-edit-field">
+      <!-- 2026-12-04：第一行显示当前 Bot 自己的剧情线（打开时现填），第二行才是目标下拉 -->
+      <div class="bot-edit-current" id="bot-edit-current">当前Bot的剧情时间线：—</div>
+      <div class="bot-clock-row" id="bot-clock-row" hidden>
+        <!-- 2026-12-11：删掉单独「锁定」按钮，文案本身即按钮（已锁/未锁） -->
+        <button class="bot-clock-label bot-clock-label-btn" type="button" id="bot-clock-toggle" disabled>时间锁：读取中…</button>
+      </div>
+      <!-- 2026-12-12：把「目标Bot + 提示 + 开始同步」包起来，入群后整块换成时间锁状态 -->
+      <div id="bot-edit-target-block">
+        <label for="bot-edit-target">目标Bot</label>
+        <select id="bot-edit-target"></select>
+        <div class="bot-edit-hint">让当前Bot的剧情时间线与目标Bot相同。</div>
+      </div>
+    </div>
+    <div class="cf-actions" id="bot-edit-actions">
+      <!-- 2026-12-08：取消按钮已删（点弹窗外即可关闭） -->
+      <button class="maibot-button maibot-button-secondary" type="button" id="bot-edit-sync" disabled>开始同步</button>
+    </div>
+  </div>
+</div>
+
+<!-- 角色弹窗（2026-12-08）：私聊「麦麦Bot」行双击头像+名字块打开。
+     先做壳子——标题行带标签页，内容区待定。 -->
+<div class="confirm-overlay" id="role-detail-overlay" hidden>
+  <div class="confirm-card cleanup-card role-detail-card" role="dialog" aria-modal="true">
+    <div class="cf-title role-detail-head">
+      <div class="role-detail-ident">
+        <div class="role-detail-name" id="role-detail-name"></div>
+        <div class="role-detail-botname" id="role-detail-botname"></div>
+      </div>
+      <div class="viewtabs role-detail-tabs" id="role-detail-tabs">
+        <!-- 2026-12-21：标签顺序调整为 人物造型 → 同步剧情时间 → 重置插件数据 → 主动私聊 -->
+        <!-- 人物造型窗口（五要素），只给 Bot 行；群聊没有这个弹窗入口。 -->
+        <button class="viewtab is-active" type="button" data-tab="appearance">人物造型</button>
+        <!-- 2026-12-21：纯我的角色专属「基本信息」标签（头像/名字/人设），Bot 行隐藏 -->
+        <button class="viewtab" type="button" data-tab="basic" hidden>基本信息</button>
+        <button class="viewtab" type="button" data-tab="sync">同步剧情时间</button>
+        <button class="viewtab" type="button" data-tab="reset">重置插件数据</button>
+        <button class="viewtab" type="button" data-tab="proactive">主动私聊</button>
+      </div>
+    </div>
+    <div class="role-detail-body" id="role-detail-body">
+      <!-- 标签页内容由旧弹窗节点搬入（2026-12-08 起），运行时只在 initRoleDetail 里 reparent 一次 -->
+      <div class="role-detail-pane" id="role-detail-sync-pane"></div>
+      <div class="role-detail-pane" id="role-detail-reset-pane" hidden></div>
+      <!-- 2026-12-16：主动私聊页对正常 Bot 恢复显示；傀儡 Bot 由 openRoleDetail 隐藏标签与面板。 -->
+      <div class="role-detail-pane" id="role-detail-proactive-pane" hidden></div>
+      <!-- 2026-12-20：人物造型窗口 —— 五个字段默认为空，有值就套用，留空则生图时自动生成。 -->
+      <div class="role-detail-pane" id="role-detail-appearance-pane" hidden>
+        <div class="appearance-form">
+          <div class="appearance-row appearance-style-row">
+            <span class="appearance-label">提示词风格</span>
+            <label><input type="radio" name="appearance-prompt-style" value="sfw" checked>SFW</label>
+            <label><input type="radio" name="appearance-prompt-style" value="nsfw">NSFW</label>
+          </div>
+          <div class="appearance-row">
+            <span class="appearance-label">性别</span>
+            <select id="appearance-gender"></select>
+            <span class="appearance-label">年龄</span>
+            <select id="appearance-age"></select>
+          </div>
+          <label class="appearance-field">
+            <span class="appearance-label">身材<button type="button" class="appearance-random-btn" data-random-field="body" title="从词表随机取一个">随机</button></span>
+            <textarea id="appearance-body" rows="2" placeholder="生图时自动生成" title="双击查看详情"></textarea>
+          </label>
+          <label class="appearance-field">
+            <span class="appearance-label">发型<button type="button" class="appearance-random-btn" data-random-field="hair" title="从词表随机取一个">随机</button></span>
+            <textarea id="appearance-hair" rows="2" placeholder="生图时自动生成" title="双击查看详情"></textarea>
+          </label>
+          <label class="appearance-field">
+            <span class="appearance-label">服装<button type="button" class="appearance-random-btn" data-random-field="clothing" title="从词表随机取一个">随机</button></span>
+            <textarea id="appearance-clothing" rows="2" placeholder="生图时自动生成" title="双击查看详情"></textarea>
+          </label>
+          <div class="appearance-status" id="appearance-status"></div>
+        </div>
+      </div>
+      <!-- 2026-12-21：基本信息（纯我的角色专属）——头像点击换头像（从角色行迁移），名字/人设占位备忘 -->
+      <div class="role-detail-pane" id="role-detail-basic-pane" hidden>
+        <div class="basic-info-form">
+          <div class="basic-info-row">
+            <div class="basic-info-avatar-wrap">
+              <button type="button" class="avatar basic-info-avatar" id="role-detail-basic-avatar" title="点击更换头像"></button>
+              <span class="basic-info-avatar-hint">点击更换头像</span>
+            </div>
+            <div class="basic-info-name-wrap">
+              <span class="appearance-label">名字</span>
+              <input type="text" class="basic-info-name" id="role-detail-basic-name" readonly title="名字请在角色行里修改">
+              <span class="basic-info-name-hint">名字请在角色行里修改</span>
+            </div>
+          </div>
+          <label class="appearance-field">
+            <span class="appearance-label">人设（备忘录占位，暂未启用）</span>
+            <textarea id="role-detail-basic-persona" rows="7" placeholder="人设暂未启用，这里先留作备忘；写点什么都可以，目前不会被保存。"></textarea>
+          </label>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 后台故障清单（2026-12-01 重做提示机制）：标题行只留一个小圆点，
+     点开才是这张清单。故障不再占用标题行的文字位置、不会顶掉你的操作反馈。 -->
+<div class="alert-pop" id="alert-pop" hidden role="dialog" aria-label="后台故障">
+  <div class="alert-pop-head">
+    <span id="alert-pop-title">后台故障</span>
+    <!-- 2026-12-05：删掉关闭 ✕ —— 点弹窗外即可收起 -->
+  </div>
+  <ul class="alert-list" id="alert-list"></ul>
+  <div class="alert-pop-foot">
+    <span class="muted">只是后台摘要，不影响聊天收发。</span>
+    <div class="alert-pop-actions">
+      <!-- 2026-12-19：复制这份故障清单（iframe 沙箱无 clipboard API，走 execCommand，同 copyTo） -->
+      <button class="maibot-button maibot-button-secondary" type="button" id="alert-copy"
+              title="把当前这份故障清单复制到剪贴板">复制</button>
+      <button class="maibot-button maibot-button-secondary" type="button" id="alert-dismiss"
+              title="本页不再提示当前这批故障；刷新页面后会重新出现（故障本身仍记录在账本里）">忽略</button>
+    </div>
+  </div>
+</div>
+
+<!-- 「麦麦找你」配置浮层（2026-12-01）：入口在「麦麦Bot」面板标题行 -->
+<!-- 2026-12-04：灰底遮罩（同「编辑」弹窗），点灰底关浮层 -->
+<div class="proactive-mask" id="proactive-mask" hidden></div>
+<div class="proactive-pop" id="proactive-pop" hidden role="dialog" aria-label="麦麦找你" aria-modal="true">
+  <div class="proactive-body">
+    <div class="proactive-sub" style="color:#e8b84b;">⚠️ 只对私聊生效，群聊里麦麦不会主动开口。</div>
+    <label class="proactive-master" id="proactive-master">
+      <input type="checkbox" id="proactive-master-check" />
+      <span class="proactive-master-label" id="proactive-master-label">开启此Bot的所有配对</span>
+    </label>
+    <div id="proactive-pairs"></div>
+  </div>
+</div>
+
+<script>
+/*__MAIKNOCK_JS__*/
+</script>
+</body>
+</html>

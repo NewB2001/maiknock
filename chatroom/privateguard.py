@@ -90,6 +90,14 @@ PLANNING_TIMEOUT_SECONDS = 240.0
 #: 2 分钟；真正的长工具仍走 PLANNING_TIMEOUT_SECONDS。
 QUICK_OUTPUT_TIMEOUT_SECONDS = 120.0
 
+#: ★ 2026-12-24：插件刚启动的**冷启动保护期**（秒）。
+#: 热重载会短暂中断钩子（旧进程已退、新进程刚起）。若消息恰好落在空窗里，
+#: 入站钩子没记到 started，磁盘上也没有对应记录 ⇒ 兜底拿不到任何「在途」信息，
+#: 25 秒后可能再催一轮，把宿主正在跑的正常回复撞成双回复。
+#: 没有任何规划信息时，插件启动后先按「可能正在处理」对待一个快输出上限时长
+#: （实测正常整轮 98~101 秒）；超过保护期仍未回复、且年龄还在 max_age 内，兜底照常救场。
+BOOT_GRACE_SECONDS = 120.0
+
 #: 读最近消息的时间窗（小时）与条数。
 FETCH_HOURS = 0.5
 FETCH_LIMIT = 20
@@ -329,6 +337,7 @@ def pick_unanswered_ex(
     chase_bot_sender: bool = False,
     active_tool: bool = False,
     active_tool_timeout: float = PLANNING_TIMEOUT_SECONDS,
+    plugin_boot_at: float = 0.0,
 ) -> Tuple[Optional[Dict[str, Any]], str]:
     """同 :func:`pick_unanswered`，但额外返回**没挑中的原因**。
 
@@ -380,6 +389,23 @@ def pick_unanswered_ex(
         return None, REASON_TOO_OLD
     if age < min_age:
         return None, REASON_TOO_NEW
+    # 插件刚启动且没有任何规划信息（典型：热重载空窗里进来的消息没被入站钩子记到）
+    # ⇒ 保护期内先不当「未应答」催，避免把正在跑的宿主轮次撞成第二遍。
+    try:
+        boot_at = float(plugin_boot_at or 0.0)
+    except (TypeError, ValueError):
+        boot_at = 0.0
+    if (
+        boot_at > 0.0
+        and float(planning_started or 0.0) <= 0.0
+        and float(planning_returned or 0.0) <= 0.0
+        and 0.0 <= (now - boot_at) < BOOT_GRACE_SECONDS
+    ):
+        _log.debug(
+            "[聊天室][未应答] 插件刚启动、无规划记录 ⇒ 保护期内先不催（msg=%s）",
+            str(last.get("message_id") or "")[:16],
+        )
+        return None, REASON_THINKING
     if is_thinking(planning_started, planning_returned, stamp, now,
                    active_tool=active_tool, active_tool_timeout=active_tool_timeout):
         _log.debug(
@@ -401,6 +427,7 @@ def pick_unanswered(
     chase_bot_sender: bool = False,
     active_tool: bool = False,
     active_tool_timeout: float = PLANNING_TIMEOUT_SECONDS,
+    plugin_boot_at: float = 0.0,
 ) -> Optional[Dict[str, Any]]:
     """从最近消息里挑出「对方最后一条、且还没被回应」的那条。
 
@@ -425,6 +452,7 @@ def pick_unanswered(
         planning_started=planning_started, planning_returned=planning_returned,
         chase_bot_sender=chase_bot_sender, active_tool=active_tool,
         active_tool_timeout=active_tool_timeout,
+        plugin_boot_at=plugin_boot_at,
     )
     return pending
 
@@ -464,6 +492,78 @@ def mark_fired(
     return {"message_id": message_id, "count": 1, "last": now}
 
 
+# ---------------------------------------------------------------- 规划态落盘
+_PLANNING_TIME_FIELDS = (
+    "started", "returned", "active_tool_at", "arrival_at", "planner_started_at",
+)
+_PLANNING_FLAG_FIELDS = ("planner_seen", "active_tool")
+
+
+def serialize_planning_state(table: Any) -> Dict[str, Dict[str, Any]]:
+    """把插件内存里的 ``_chatroom_planning`` 表转成可写入 JSON 的纯数据。
+
+    ★ 2026-12-24（25 幕私聊双回复事故）：插件热重载会重建整个插件实例，
+    内存里的「她正在处理」标记随之清空；重启后兜底把正在进行的那一轮当成
+    「没人处理」，25 秒就强制再派一轮 ⇒ 同一条用户消息被回了两遍
+    （正常轮 13:48:11 一条 + proactive 13:48:29 一条）。
+
+    只落恢复 :func:`is_thinking` 判据需要的小字段；``slow_log_marks`` 是进程内
+    日志去重集合，不落盘（重启后重新计时即可）。没有任何时刻的记录不落盘，
+    避免空行让文件无限膨胀。
+    """
+    out: Dict[str, Dict[str, Any]] = {}
+    if not isinstance(table, dict):
+        return out
+    for sid, rec in table.items():
+        if not isinstance(rec, dict):
+            continue
+        item: Dict[str, Any] = {}
+        for key in _PLANNING_TIME_FIELDS:
+            try:
+                item[key] = float(rec.get(key) or 0.0)
+            except (TypeError, ValueError):
+                item[key] = 0.0
+        for key in _PLANNING_FLAG_FIELDS:
+            item[key] = bool(rec.get(key))
+        kinds = rec.get("active_tool_kinds")
+        item["active_tool_kinds"] = (
+            [str(x) for x in kinds] if isinstance(kinds, (list, tuple, set)) else []
+        )
+        item["arrival_message_id"] = str(rec.get("arrival_message_id") or "")
+        if any(item[key] > 0.0 for key in _PLANNING_TIME_FIELDS):
+            out[str(sid)] = item
+    return out
+
+
+def restore_planning_state(raw: Any) -> Dict[str, Dict[str, Any]]:
+    """把 :func:`serialize_planning_state` 的落盘数据恢复成内存表形态。
+
+    脏数据逐字段回退零值，不抛异常（状态文件损坏不能把兜底带崩）。
+    """
+    out: Dict[str, Dict[str, Any]] = {}
+    if not isinstance(raw, dict):
+        return out
+    for sid, rec in raw.items():
+        if not isinstance(rec, dict):
+            continue
+        item: Dict[str, Any] = {}
+        for key in _PLANNING_TIME_FIELDS:
+            try:
+                item[key] = float(rec.get(key) or 0.0)
+            except (TypeError, ValueError):
+                item[key] = 0.0
+        for key in _PLANNING_FLAG_FIELDS:
+            item[key] = bool(rec.get(key))
+        kinds = rec.get("active_tool_kinds")
+        item["active_tool_kinds"] = (
+            [str(x) for x in kinds] if isinstance(kinds, (list, tuple, set)) else []
+        )
+        item["arrival_message_id"] = str(rec.get("arrival_message_id") or "")
+        item["slow_log_marks"] = set()
+        out[str(sid)] = item
+    return out
+
+
 # ---------------------------------------------------------------- 一轮巡检
 async def guard_once(
     fetch: Callable[..., Awaitable[Any]],
@@ -481,6 +581,7 @@ async def guard_once(
     chase_bot_sender: bool = False,
     active_tool: bool = False,
     active_tool_timeout: float = PLANNING_TIMEOUT_SECONDS,
+    plugin_boot_at: float = 0.0,
 ) -> Optional[Dict[str, Any]]:
     """巡一条私聊流。返回**新的**触发记录；没触发就原样把 ``record`` 带回来。
 
@@ -527,6 +628,7 @@ async def guard_once(
         planning_started=planning_started, planning_returned=planning_returned,
         chase_bot_sender=chase_bot_sender, active_tool=active_tool,
         active_tool_timeout=active_tool_timeout,
+        plugin_boot_at=plugin_boot_at,
     )
     if pending is None:
         # ★ 2026-12-09 23:31 回归修复：只有「她已经回应 / 没得追 / 旧账」才作废

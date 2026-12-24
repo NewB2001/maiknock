@@ -1,0 +1,2946 @@
+  /* ── 人物造型窗口（2026-12-20）：五个字段；改完自动保存，不设保存按钮 ── */
+  var APPEARANCE_FIELDS = ["gender", "age", "body", "hair", "clothing"];
+  // 身材 / 发型发色 / 服装：双击开详情编辑框（照抄「台词」的双击弹窗）
+  var APPEARANCE_TEXT_FIELDS = ["body", "hair", "clothing"];
+  var APPEARANCE_LABELS = { gender: "性别", age: "年龄", body: "身材", hair: "发型", clothing: "服装" };
+  var APPEARANCE_AUTO = "生图时自动生成";
+  // 2026-12-21：性别/年龄与控制台一致——内部存映射表 key，显示文本随「提示词最终语言」切换。
+  // value 恒定（female/male、child/teen/young/middle/elder），label 按语言取。
+  var APPEARANCE_GENDER_VALUES = ["female", "male"];
+  var APPEARANCE_AGE_VALUES = ["child", "teen", "young", "middle", "elder"];
+  var APPEARANCE_IDENTITY_LABELS = {
+    zh: { gender: ["女", "男"], age: ["儿童", "少年", "青年", "中年", "老年"], auto: "自动跟随剧情" },
+    en: { gender: ["female", "male"], age: ["child", "teenager", "young adult", "middle-aged", "elderly"], auto: "auto" }
+  };
+  var appearanceLanguage = "en";  // 由 bot_appearance_get 返回的语言刷新
+  var appearanceSaveTimer = null;
+
+  function appearanceField(field) { return $("appearance-" + field); }
+
+  // 2026-12-24：造型窗口自己的提示词风格（sfw / nsfw），只控制本角色造型随机尺度。
+  function appearancePromptStyle() {
+    var el = document.querySelector('#role-detail-overlay input[name="appearance-prompt-style"]:checked');
+    return el && el.value === "nsfw" ? "nsfw" : "sfw";
+  }
+
+  function setAppearanceStatus(text, isError) {
+    var status = $("appearance-status");
+    if (!status) { return; }
+    status.textContent = text || "";
+    status.classList.toggle("is-error", !!isError);
+  }
+
+  // 性别下拉：value 恒为 female/male，显示文本随语言；认不出的值按默认「女/female」
+  function fillAppearanceGender(select, current) {
+    if (!select) { return; }
+    var dict = APPEARANCE_IDENTITY_LABELS[appearanceLanguage] || APPEARANCE_IDENTITY_LABELS.en;
+    select.innerHTML = "";
+    APPEARANCE_GENDER_VALUES.forEach(function (value, i) {
+      var opt = document.createElement("option");
+      opt.value = value;
+      opt.textContent = dict.gender[i];
+      select.appendChild(opt);
+    });
+    select.value = APPEARANCE_GENDER_VALUES.indexOf(current) >= 0 ? current : APPEARANCE_GENDER_VALUES[0];
+  }
+
+  // 年龄下拉：自动生成 + 五档；value 恒为 child/teen/young/middle/elder，显示文本随语言。
+  // 窗口里若有词表随机出来的非档位写法（如「二十出头」），原样作为唯一特殊选项显示。
+  function fillAppearanceAge(select, current) {
+    if (!select) { return; }
+    var dict = APPEARANCE_IDENTITY_LABELS[appearanceLanguage] || APPEARANCE_IDENTITY_LABELS.en;
+    select.innerHTML = "";
+    var auto = document.createElement("option");
+    auto.value = "";
+    auto.textContent = dict.auto;
+    select.appendChild(auto);
+
+    var raw = String(current || "").trim();
+    var picked = APPEARANCE_AGE_VALUES.indexOf(raw) >= 0 ? raw : "";
+    if (raw && !picked) {
+      var special = document.createElement("option");
+      special.value = raw;
+      special.textContent = raw;
+      special.setAttribute("data-special", "1");
+      select.appendChild(special);
+    }
+
+    APPEARANCE_AGE_VALUES.forEach(function (value, i) {
+      var opt = document.createElement("option");
+      opt.value = value;
+      opt.textContent = dict.age[i];
+      select.appendChild(opt);
+    });
+    select.value = raw ? (picked || raw) : "";
+  }
+
+  function readAppearanceForm() {
+    var payload = {};
+    APPEARANCE_FIELDS.forEach(function (field) {
+      var el = appearanceField(field);
+      payload[field] = el ? String(el.value || "").trim() : "";
+    });
+    // 「岁」界面上不显示，保存时悄悄补上；特殊选项（窗口里原有的写法）原样存回去
+    var ageEl = appearanceField("age");
+    var ageOpt = ageEl && ageEl.options ? ageEl.options[ageEl.selectedIndex] : null;
+    if (ageOpt && ageOpt.getAttribute("data-special") === "1") {
+      payload.age = String(ageOpt.value || "").trim();
+    }
+    // 2026-12-24：提示词风格跟着角色一起存（仅 sfw / nsfw）
+    payload.prompt_style = appearancePromptStyle();
+    // 2026-12-21：档位 value（child/teen/...）直接存，不再补「岁」。
+    return payload;
+  }
+
+  // 2026-12-21：基本信息页（纯我的角色专属）——头像点击换头像（从角色行迁移），名字只读、人设占位。
+  function loadBasicInfo() {
+    var memberId = roleDetailMemberId;
+    if (!memberId) { return; }
+    var member = memberById(memberId) || {};
+    var avatarEl = $("role-detail-basic-avatar");
+    if (avatarEl) {
+      fillAvatar(avatarEl, member.avatar || "", String(member.display_name || "").slice(0, 1));
+      avatarEl.onclick = function (event) {
+        event.stopPropagation();
+        pickAvatarImage(memberId);
+      };
+    }
+    var nameEl = $("role-detail-basic-name");
+    if (nameEl) { nameEl.value = String(member.display_name || ""); }
+    var personaEl = $("role-detail-basic-persona");
+    if (personaEl) { personaEl.value = ""; }  // 人设占位：暂不读写，纯备忘
+  }
+
+  function loadAppearance() {
+    var memberId = roleDetailMemberId;
+    if (!memberId) { return; }
+    setAppearanceStatus("读取中…", false);
+    enqueueQuery("bot_appearance_get", { member_id: memberId }).then(function (res) {
+      if (!res || !res.ok) { throw new Error((res && res.error) || "读取失败"); }
+      var data = res.appearance || {};
+      appearanceLanguage = res.prompt_language === "zh" ? "zh" : "en";
+      fillAppearanceGender(appearanceField("gender"), String(data.gender || ""));
+      fillAppearanceAge(appearanceField("age"), String(data.age || ""));
+      APPEARANCE_TEXT_FIELDS.forEach(function (field) {
+        var el = appearanceField(field);
+        if (el) { el.value = String(data[field] || ""); }
+      });
+      // 2026-12-24：回填本角色自己的提示词风格（缺省 SFW）
+      var style = data.prompt_style === "nsfw" ? "nsfw" : "sfw";
+      Array.prototype.forEach.call(document.querySelectorAll('#role-detail-overlay input[name="appearance-prompt-style"]'), function (radio) {
+        radio.checked = radio.value === style;
+      });
+      setAppearanceStatus("", false);
+    }).catch(function (error) {
+      setAppearanceStatus("读取失败：" + (error && error.message ? error.message : error), true);
+    });
+  }
+
+  function saveAppearance() {
+    var memberId = roleDetailMemberId;
+    if (!memberId) { return; }
+    // 五个字段整体存：用户删空某一项 = 「这项交给你了」，后端按空串清空。
+    // 2026-12-21：自动保存是默认行为，成功 / 进行中都不提示（只留失败提示）。
+    enqueueAction("bot_appearance_save", {
+      member_id: memberId,
+      appearance_json: JSON.stringify(readAppearanceForm())
+    }).then(function (res) {
+      if (!res || !res.ok) { throw new Error((res && res.error) || "保存失败"); }
+      setAppearanceStatus("", false);
+    }).catch(function (error) {
+      setAppearanceStatus("保存失败：" + (error && error.message ? error.message : error), true);
+    });
+  }
+
+  function scheduleAppearanceSave(delayMs) {
+    if (appearanceSaveTimer) { clearTimeout(appearanceSaveTimer); }
+    appearanceSaveTimer = setTimeout(function () {
+      appearanceSaveTimer = null;
+      saveAppearance();
+    }, delayMs);
+  }
+
+  // 双击详情编辑框（2026-12-20）：与「台词」双击弹窗同一套（遮罩 + 深色卡片 + 大 textarea）
+  function showAppearanceEditor(field) {
+    var input = appearanceField(field);
+    if (!input) { return; }
+    var overlay = document.createElement("div");
+    overlay.className = "confirm-overlay";
+    var panel = document.createElement("div");
+    panel.className = "confirm-card line-editor-card";
+    panel.setAttribute("role", "dialog");
+    panel.setAttribute("aria-modal", "true");
+
+    var title = document.createElement("div");
+    title.className = "cf-title";
+    title.textContent = (roleDetailDisplayName || "Bot") + "的" + (APPEARANCE_LABELS[field] || field);
+    var area = document.createElement("textarea");
+    area.className = "line-editor-text";
+    area.value = input.value || "";
+    area.placeholder = APPEARANCE_AUTO;
+    area.oninput = function () {
+      input.value = area.value;
+      scheduleAppearanceSave(600);   // 详情框里改也走同一套自动保存
+    };
+    // 回车关闭弹窗；Shift+回车仍可换行（同台词弹窗口径）
+    area.onkeydown = function (event) {
+      if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
+        event.preventDefault();
+        closeEditor();
+      }
+    };
+    panel.appendChild(title);
+    panel.appendChild(area);
+
+    function closeEditor() {
+      if (overlay.parentNode) { overlay.parentNode.removeChild(overlay); }
+      document.removeEventListener("keydown", onEditorKey);
+    }
+    function onEditorKey(event) { if (event.key === "Escape") { closeEditor(); } }
+    // ★ 2026-12-21：同详情弹窗 —— 选中文字拖到框外再松开不能关（按下和松开都在遮罩上才关）
+    var downOnMask = false;
+    var upOnMask = false;
+    overlay.onmousedown = function (event) { downOnMask = event.target === overlay; upOnMask = false; };
+    overlay.onmouseup = function (event) { upOnMask = event.target === overlay; };
+    overlay.onclick = function (event) {
+      if (event.target === overlay && downOnMask && upOnMask) { closeEditor(); }
+      downOnMask = false;
+      upOnMask = false;
+    };
+    document.addEventListener("keydown", onEditorKey);
+
+    overlay.appendChild(panel);
+    document.body.appendChild(overlay);
+    if (typeof sfx !== "undefined" && sfx && sfx.play) { sfx.play("tick", .4); }
+    area.focus();
+  }
+
+  function initRoleDetail() {
+    // 旧弹窗内容整体搬进详情弹窗（只搬一次，DOM 节点和原有函数都保留）
+    var editCard = document.querySelector("#bot-edit-overlay .confirm-card");
+    var cleanupCard = document.querySelector("#cleanup-overlay .confirm-card");
+    if (editCard) { $("role-detail-sync-pane").appendChild(editCard); }
+    if (cleanupCard) { $("role-detail-reset-pane").appendChild(cleanupCard); }
+    // 2026-12-09：第三个标签「主动私聊」= 整个「麦麦找你」弹窗搬进来当内容区
+    var proPop = $("proactive-pop");
+    if (proPop) { $("role-detail-proactive-pane").appendChild(proPop); proPop.hidden = false; }
+    // 2026-12-08：不再放关闭按钮 —— 点遮罩（或 Esc）即可关
+    // ★ 2026-12-21：在弹窗里选中文字、拖到窗口外再松开 ⇒ click 的 target 会是遮罩
+    //   （mousedown / mouseup 的公共祖先），四个标签页都会因此误关。
+    //   改成「按下和松开都在遮罩上」才关。
+    var roleDetailDownOnMask = false;
+    var roleDetailUpOnMask = false;
+    $("role-detail-overlay").onmousedown = function (event) {
+      roleDetailDownOnMask = event.target === $("role-detail-overlay");
+      roleDetailUpOnMask = false;
+    };
+    $("role-detail-overlay").onmouseup = function (event) {
+      roleDetailUpOnMask = event.target === $("role-detail-overlay");
+    };
+    $("role-detail-overlay").onclick = function (event) {
+      if (event.target === $("role-detail-overlay") && roleDetailDownOnMask && roleDetailUpOnMask) {
+        closeRoleDetail();
+      }
+      roleDetailDownOnMask = false;
+      roleDetailUpOnMask = false;
+    };
+    document.addEventListener("keydown", function (event) {
+      if (event.key === "Escape" && !$("role-detail-overlay").hidden) { closeRoleDetail(); }
+    });
+    $("role-detail-tabs").addEventListener("click", function (event) {
+      var tab = event.target.closest && event.target.closest(".viewtab");
+      if (!tab) { return; }
+      var which = tab.getAttribute("data-tab") || "sync";
+      showRoleDetailTab(which);
+      loadRoleDetailTab(which);
+    });
+    // 人物造型：改完自动保存（跟另外三个标签页一样，不设保存按钮）
+    ["gender", "age"].forEach(function (field) {
+      var el = appearanceField(field);
+      if (el) { el.onchange = function () { saveAppearance(); }; }
+    });
+    // 2026-12-24：提示词风格切换即保存（SFW / NSFW 单选）
+    Array.prototype.forEach.call(document.querySelectorAll('#role-detail-overlay input[name="appearance-prompt-style"]'), function (radio) {
+      radio.onchange = function () {
+        if (radio.checked) { saveAppearance(); }
+      };
+    });
+    APPEARANCE_TEXT_FIELDS.forEach(function (field) {
+      var el = appearanceField(field);
+      if (!el) { return; }
+      el.oninput = function () { scheduleAppearanceSave(600); };
+      el.ondblclick = function () { showAppearanceEditor(field); };
+    });
+    // 造型「随机」按钮（2026-12-21）：从词表随机区取一个短语，回填后走同一套自动保存。
+    Array.prototype.forEach.call(document.querySelectorAll('#role-detail-overlay .appearance-random-btn'), function (btn) {
+      btn.onclick = function () {
+        var field = btn.getAttribute("data-random-field") || "";
+        var el = appearanceField(field);
+        if (!el || btn.disabled) { return; }
+        btn.disabled = true;
+        // 2026-12-22：按当前性别分流（男性走男池、女性/空走女池）
+        // 2026-12-24：按本角色造型窗口的提示词风格开关选区（与生图风格无关）
+        var genderEl = appearanceField("gender");
+        enqueueQuery("bot_appearance_random", {
+          field: field,
+          gender: genderEl ? genderEl.value : "",
+          prompt_style: appearancePromptStyle()
+        }).then(function (res) {
+          if (!res || !res.ok) { throw new Error((res && res.error) || "随机失败"); }
+          el.value = String(res.value || "");
+          scheduleAppearanceSave(600);
+        }).catch(function (error) {
+          setAppearanceStatus("随机失败：" + (error && error.message ? error.message : error), true);
+        }).then(function () {
+          btn.disabled = false;
+        });
+      };
+    });
+  }
+
+  // ★ 2026-12-05 用户报「编辑同步后页面不刷新」：对齐会把目标 Bot 的幕扫掉一批
+  //   （后端 _swept_for_bot 已置灰 + 删记忆），但前端只清了 storyOffsets 缓存，
+  //   **没重拉时间线 / 私聊线程** ⇒ 聊天窗口里本应置灰的幕还是原样，
+  //   要手动刷新页面或点「重载页面」才变（8s 兜底轮询不可靠：轮次在途时它
+  //   会整段跳过，且 timelinesEqual 早退）。
+  //   现在对齐成功立刻强制重拉 + 清全部房间缓存 + 重绘。
+  async function refreshPrivatePeersForTimeline() {
+    if (typeof storyOffsets === "object") { storyOffsets = {}; }
+    // ⚠️ 不整体清空 state.timeline / state.privateThreads：拉取失败时会把手上的
+    //    旧内容也一起丢掉（窗口直接变空白）。改成「当前房间 + 私聊线程强制重拉」，
+    //    别的房间切过去时 loadRoomTimeline 自然会比对新旧数据并重绘。
+    clearPrivateTimelineCache();
+    try {
+      if (state.currentRoomId) { await loadRoomTimeline(state.currentRoomId, true); }
+    } catch (error) { /* 拉不到就保留旧内容，别把界面搞崩 */ }
+    try {
+      await loadPrivateThreads(true);
+    } catch (error) { /* 同上 */ }
+    // 剧情时间真的变了 ⇒ 幕分隔符日期 / 气泡时分要按新偏移重画
+    try { await ensureStoryOffset("group", true); } catch (error) { /* 偏移读不到就退回现实日期 */ }
+    try { await ensureStoryOffset("private", true); } catch (error) { /* 同上 */ }
+    renderTimeline();
+    renderPrivate();
+    renderPrivatePeers();
+  }
+
+  // 面向人说的话，不露表名 / 字段名 / "soft_deleted" 这类术语
+  function cleanupText(preview) {
+    var c = (preview && preview.counts) || {};
+    var n = function (key) { return typeof c[key] === "number" ? c[key] : 0; };
+    var rooms = n("ledger.room_memberships");
+    var lines = ["会清掉："];
+    var items = [
+      ["这个 Bot 在群聊里的发言", n("ledger.group_messages")],
+      ["给这个 Bot 的台词和回复", n("ledger.deliveries")],
+      ["和这个 Bot 的私聊", n("ledger.private_messages")],
+      ["这个 Bot 的记忆与摘要", n("memory.summary_paragraphs") + n("memory.checkpoints") + n("memory.episodes")],
+      ["聊天记录里关于它的内容", n("host.mai_messages") + n("host.chat_sessions") + n("main.maisaka_monitor_events")],
+      ["剧情时间线（虚构时间）", n("timeline.state")]
+    ];
+    items.forEach(function (item) {
+      if (item[1] > 0) { lines.push("· " + item[0] + "：" + item[1] + " 条"); }
+    });
+    if (rooms > 0) { lines.push("· 从 " + rooms + " 个房间里移除"); }
+    if (lines.length === 1) { lines.push("· 目前没有找到它的痕迹"); }
+    return lines.join("\n");
+  }
+
+  function cleanupReportText(report) {
+    if (!report) { return "（没收到清理结果）"; }
+    var c = report.counts || {};
+    var n = function (key) { return typeof c[key] === "number" ? c[key] : 0; };
+    var lines = ["已经清掉："];
+    var items = [
+      ["群聊里的发言", n("ledger.group_messages")],
+      ["给它的台词", n("ledger.deliveries")],
+      ["和它的私聊", n("ledger.private_messages")],
+      ["它的记忆与摘要", n("memory.paragraphs_soft_deleted") + n("memory.chat_summary_checkpoints_deleted") + n("memory.episodes_deleted")],
+      ["聊天流和聊天记录", n("host.sessions_deleted") + n("main.maisaka_monitor_events")
+        // Bot 未运行时走不了宿主接口 ⇒ 直连补删的条数也计入（2026-12-01）
+        + n("main.chat_sessions") + n("main.mai_messages") + n("main.expressions")
+        + n("main.tool_records") + n("main.statistics_message_hourly") + n("main.high_frequency_terms")],
+      ["房间名单里的位置", n("ledger.room_memberships")],
+      ["剧情时间线", n("timeline.reset")]
+    ];
+    var any = false;
+    items.forEach(function (item) {
+      if (item[1] > 0) { lines.push("· " + item[0] + "：" + item[1] + " 条"); any = true; }
+    });
+    if (!any) { lines.push("· 本来就没有它的痕迹，不用删"); }
+    lines.push("");
+    var backup = report.backup || {};
+    var paths = backup.paths || [];
+    if (paths.length) {
+      var folder = paths[0].replace(/\\/g, "/").replace(/\/[^\/]+$/, "");
+      lines.push("清之前的数据已备份到：" + folder);
+    }
+    if ((report.errors || []).length) {
+      lines.push("");
+      lines.push("还有这些没清干净，可以照着报错处理：" + report.errors.join("；"));
+    }
+    lines.push("");
+    lines.push("· 它记住的东西要等麦麦重启后才会彻底释放。");
+    lines.push("· 别人记得它的部分是别人自己的记忆，没有动，免得误删。");
+    return lines.join("\n");
+  }
+
+  function startCleanup(memberId, displayName) {
+    showError("");
+    enqueueQuery("cleanup_status", {}).catch(function () {}); // 预热（无害）
+    enqueueAction("cleanup_preview", { member_id: memberId }).then(function (preview) {
+      var failure = businessError(preview);
+      if (failure) { showError("预检失败：" + failure); return; }
+      if (!preview.ok) {
+        showError("预检失败：" + ((preview.errors || []).join("；") || "未知错误"));
+        return;
+      }
+      showCleanup(
+        "清理「" + displayName + "」的聊天数据？",
+        "",
+        cleanupText(preview),
+        function () { runCleanup(memberId, displayName); },
+        "开始重置"
+      );
+    }).catch(function (error) { showError("预检失败：" + error.message); });
+  }
+
+  function runCleanup(memberId, displayName) {
+    enqueueAction("cleanup_bot", { member_id: memberId, confirm: true })
+      .then(function (result) {
+        var failure = businessError(result);
+        if (failure) { showError("清理启动失败：" + failure); return; }
+        var taskId = result.task_id;
+        showCleanup("正在清理「" + displayName + "」…", "别急，正在收拾它的东西。", "正在动手…", null);
+        var ticks = 0;
+        cleanupTimer = setInterval(function () {
+          ticks += 1;
+          enqueueQuery("cleanup_status", { task_id: taskId }).then(function (status) {
+            var err = businessError(status);
+            if (err) { closeCleanup(); showError("查询清理状态失败：" + err); return; }
+            if (status.state === "done" || status.state === "failed") {
+              closeCleanup();
+              var okDone = !!status.ok_done;
+              showCleanup(
+                (okDone ? "清理完成：" : "清理未完全成功：") + displayName,
+                okDone ? "它现在跟没来过聊天室一样。" : "有些内容没清掉，可以照着下面的提示处理。",
+                cleanupReportText(status.report || { errors: [status.error || ""] }),
+                function () { closeCleanup(); closeRoleDetail(); }, "确认", true
+              );
+              // 名单可能变了（重置后 Bot 退出房间但保留在候选池）⇒ 重拉 bootstrap
+              // 刷新 state.peers / state.rooms，否则添加下拉还是旧数据。
+              enqueueQuery("bootstrap").then(function (fresh) {
+                state.peers = fresh.peers || state.peers;
+                state.rooms = fresh.rooms || state.rooms;
+                state.managedBots = fresh.managed_bots || state.managedBots;
+                // 2026-12-04：重置 Bot 数据 = 它的私聊聊天流被清 ⇒ 折叠缓存跟着清
+                clearVoidedFolded({ scope: "private", peer_id: memberId });
+                renderMembers();
+                renderPrivatePeers();
+              }).catch(function () { /* 刷新失败不覆盖当前视图 */ });
+              return;
+            }
+            var stage = String(status.progress || "");
+            var friendly = stage.indexOf("备份") >= 0 ? "正在备份它的聊天记录…"
+              : stage.indexOf("名单") >= 0 ? "正在把它移出房间和私聊名单…"
+              : stage.indexOf("清理数据") >= 0 ? "正在清理它的发言和记忆…"
+              : stage.indexOf("完成") >= 0 || stage.indexOf("失败") >= 0 ? "快好了…"
+              : "正在收拾它的东西…";
+            $("cleanup-body").textContent = friendly;
+          }).catch(function (error) {
+            // 轮询失败不打扰（插件可能正在重载），超时后收手
+            if (ticks > 120) { closeCleanup(); showError("清理状态查询超时：" + error.message); }
+          });
+        }, 2000);
+      }).catch(function (error) { showError("清理启动失败：" + error.message); });
+  }
+
+  /* ── 使用页「通用」四个模块与语音标签页：配置读写（2026-12-17） ─────────── */
+  var GENERAL_CONFIG_FIELDS = {
+    plugin: [
+      { key: "sfx_enabled", label: "页面音效", type: "bool", default: true,
+        hint: "控制页面操作提示音。" },
+      { key: "bot_reply_timeout_seconds", label: "单个Bot回复等待上限（秒）", type: "int",
+        default: 180, min: 30, max: 600,
+        hint: "单个 Bot 从投递到回复最多等多久，私聊群聊通用。群聊里任一 Bot 到点没回，这一幕就算结束（剧情残缺），由你手动点「回到此处」重试。" }
+    ],
+    reply_format: [
+      { key: "内心想法", label: "内心想法", type: "bool", default: true,
+        hint: "回复中保留【内心想法】。" },
+      { key: "动作环境", label: "动作描写", type: "bool", default: true,
+        hint: "回复中保留（动作或环境描写）。" },
+      { key: "回复篇幅", label: "回复篇幅", type: "enum", default: "超短（50~110字）",
+        options: ["超短（50~110字）", "简短（90~150字）", "适中（130~190字）", "详细（170~230字）", "自由"],
+        hint: "选择回复字数档位。" }
+    ],
+    chatroom: [
+      { key: "emoji_probability", label: "发表情包概率", type: "float", default: 0.25,
+        min: 0, max: 1, step: 0.05, hint: "每条回复附带表情包的概率。" },
+      { key: "voice_probability", label: "生语音概率", type: "float", default: 0.2,
+        min: 0, max: 1, step: 0.05, hint: "0=全局关闭，1=全局开启，中间值=按钮开必生成、关则按此概率。" },
+      { key: "image_probability", label: "生图片概率", type: "float", default: 0.05,
+        min: 0, max: 1, step: 0.05, hint: "0=全局关闭，1=全局开启，中间值=按钮开必生成、关则按此概率。" },
+      { key: "media_gate_image_limit", label: "生图并发数", type: "int", default: 1,
+        min: 1, max: 8, hint: "基于同一生图 API Key 的前提：同一模型卡片下的生图任务共用这个并发数，超出会排队；不同模型卡片各自独立。" },
+      { key: "media_gate_image_wait_seconds", label: "生图排队超时（秒）", type: "int", default: 150,
+        min: 1, hint: "生图排队最多等待多久。" },
+      { key: "media_gate_voice_limit", label: "语音并发数", type: "int", default: 10,
+        min: 1, max: 64, hint: "一条语音回复可能有多个情绪标签，每个情绪标签都算一次并发任务。" },
+      { key: "media_gate_voice_wait_seconds", label: "语音生成超时（秒）", type: "int", default: 30,
+        min: 1, hint: "从排队到拿到最终语音的总时限；逐句并发合成也算在内，超时回退纯文字。" }
+    ],
+    memory_cross: [
+      { key: "enable_response_post_process", storeSection: "reply_format", label: "回复后处理", type: "bool", default: true,
+        hint: "让宿主继续修正回复文字。" },
+      { key: "remove_bracket_content", storeSection: "reply_format", label: "清理括号内容", type: "bool", default: false,
+        hint: "开启后会删掉动作描写，建议关闭。" },
+      { key: "heuristic_memory_cross_chat_enabled", label: "跨流记忆", type: "bool", default: true,
+        hint: "允许 Bot 读取其他聊天流的记忆。" },
+      { key: "heuristic_memory_group_to_private_enabled", label: "私聊读群聊记忆", type: "bool", default: true,
+        hint: "私聊时读取群聊里说过的话。" },
+      { key: "heuristic_memory_private_to_group_enabled", label: "群聊读私聊记忆", type: "bool", default: true,
+        hint: "群聊时读取私聊里说过的话。" },
+      { key: "mentioned_bot_reply", label: "提及必回复", type: "bool", default: false,
+        hint: "提到 Bot 名字时更容易触发回复。" },
+      { key: "chat_summary_writeback_message_threshold", label: "记忆摘要阈值", type: "int",
+        default: 18, min: 1, max: 1000, hint: "攒够多少条消息写一次记忆摘要。" },
+      { key: "heuristic_memory_recall_window_size", label: "记忆回看窗口", type: "int",
+        default: 20, min: 1, max: 1000, hint: "生成聊天印象时回看多少条消息。" }
+    ]
+  };
+  var GENERAL_CONFIG_SECTIONS = ["plugin", "reply_format", "chatroom", "memory_cross"];
+
+  function setGeneralConfigStatus(text, isError) {
+    var el = $("settings-config-status");
+    if (!el) { return; }
+    el.textContent = text || "";
+    el.style.color = isError ? "#e6a0a0" : "";
+  }
+
+  function makeGeneralConfigRow(groupSection, field, cfg) {
+    var section = field.storeSection || groupSection;
+    var sectionCfg = cfg[section] && typeof cfg[section] === "object" ? cfg[section] : {};
+    var value = sectionCfg[field.key];
+    var row = document.createElement("div");
+    row.className = "config-field";
+    var left = document.createElement("div");
+    var label = document.createElement("div");
+    label.className = "config-field-label";
+    label.textContent = field.label;
+    left.appendChild(label);
+    if (field.hint) {
+      var hint = document.createElement("div");
+      hint.className = "config-field-hint";
+      hint.textContent = field.hint;
+      left.appendChild(hint);
+    }
+    var controlWrap = document.createElement("div");
+    controlWrap.className = "config-field-control";
+    var input;
+    if (field.type === "bool") {
+      input = document.createElement("input");
+      input.type = "checkbox";
+      input.checked = value === undefined ? !!field.default : !!value;
+      var boolLabel = document.createElement("label");
+      boolLabel.appendChild(input);
+      boolLabel.appendChild(document.createTextNode(" 开启"));
+      controlWrap.appendChild(boolLabel);
+    } else if (field.type === "enum") {
+      input = document.createElement("select");
+      var options = field.options || [];
+      for (var i = 0; i < options.length; i += 1) {
+        var opt = document.createElement("option");
+        opt.value = options[i];
+        opt.textContent = options[i];
+        input.appendChild(opt);
+      }
+      input.value = value === undefined ? field.default : String(value);
+    } else if (field.type === "text" || field.type === "secret") {
+      input = document.createElement("input");
+      input.type = field.type === "secret" ? "password" : "text";
+      input.value = value === undefined || value === null ? String(field.default || "") : String(value);
+    } else {
+      input = document.createElement("input");
+      input.type = "number";
+      if (field.min !== undefined) { input.min = String(field.min); }
+      if (field.max !== undefined) { input.max = String(field.max); }
+      input.step = field.step !== undefined ? String(field.step) : "1";
+      input.value = value === undefined || value === null ? String(field.default) : String(value);
+    }
+    input.setAttribute("data-config-section", section);
+    input.setAttribute("data-config-key", field.key);
+    controlWrap.appendChild(input);
+    row.appendChild(left);
+    row.appendChild(controlWrap);
+    return row;
+  }
+
+  function renderGeneralConfig(config) {
+    var cfg = config && typeof config === "object" ? config : {};
+    for (var s = 0; s < GENERAL_CONFIG_SECTIONS.length; s += 1) {
+      var section = GENERAL_CONFIG_SECTIONS[s];
+      var box = document.querySelector('.config-fields[data-config-section="' + section + '"]');
+      if (!box) { continue; }
+      box.textContent = "";
+      var fields = GENERAL_CONFIG_FIELDS[section] || [];
+      for (var i = 0; i < fields.length; i += 1) {
+        box.appendChild(makeGeneralConfigRow(section, fields[i], cfg));
+      }
+    }
+  }
+
+  function readGeneralConfig() {
+    var patch = {};
+    for (var s = 0; s < GENERAL_CONFIG_SECTIONS.length; s += 1) {
+      patch[GENERAL_CONFIG_SECTIONS[s]] = {};
+    }
+    for (var g = 0; g < GENERAL_CONFIG_SECTIONS.length; g += 1) {
+      var group = GENERAL_CONFIG_SECTIONS[g];
+      var fields = GENERAL_CONFIG_FIELDS[group] || [];
+      for (var i = 0; i < fields.length; i += 1) {
+        var field = fields[i];
+        var storeSection = field.storeSection || group;
+        var input = document.querySelector(
+          '.config-field-control [data-config-section="' + storeSection + '"][data-config-key="' + field.key + '"]'
+        );
+        if (!input) { continue; }
+        if (field.type === "bool") {
+          patch[storeSection][field.key] = !!input.checked;
+        } else if (field.type === "enum") {
+          patch[storeSection][field.key] = input.value;
+        } else if (field.type === "text" || field.type === "secret") {
+          patch[storeSection][field.key] = String(input.value || "").trim();
+        } else {
+          var raw = String(input.value || "").trim();
+          if (raw === "") { throw new Error(field.label + " 不能为空"); }
+          if (input.checkValidity && !input.checkValidity()) {
+            throw new Error(field.label + " 的值不在允许范围");
+          }
+          var num = Number(raw);
+          if (!isFinite(num)) { throw new Error(field.label + " 不是有效数字"); }
+          patch[storeSection][field.key] = num;
+        }
+      }
+    }
+    return patch;
+  }
+
+  // 宿主快捷开关是每个 Bot 独立的：只要任一 Bot 偏离插件默认值就标红，
+  // 脱轨名单（含当前 Bot 自己）挂到 title 上。
+  function configDriftTooltip(f) {
+    var lines = (f.deviants || []).map(function (d) {
+      return d.name + (d.is_self ? "（当前 Bot）" : "") + "：" + d.value
+        + (d.reason ? "（" + d.reason + "）" : "");
+    });
+    return "宿主配置脱轨：" + f.label + " 插件默认「" + f.default + "」，"
+      + "但以下 Bot 不一致：\n" + lines.join("\n")
+      + "\n宿主配置属于各自 Bot，请在它们的宿主页面调整后重新读取。";
+  }
+
+  function applyGeneralConfigDrift(drift) {
+    var fields = (drift && drift.fields) || {};
+    var old = document.querySelectorAll(".config-field--drift");
+    for (var i = 0; i < old.length; i += 1) {
+      old[i].classList.remove("config-field--drift");
+      old[i].title = "";
+    }
+    var keys = Object.keys(fields);
+    for (var k = 0; k < keys.length; k += 1) {
+      var f = fields[keys[k]];
+      var input = document.querySelector(
+        '.config-field-control [data-config-section="' + f.section + '"][data-config-key="' + f.key + '"]'
+      );
+      if (!input) { continue; }
+      var row = input.closest ? input.closest(".config-field") : null;
+      if (!row) { continue; }
+      row.classList.add("config-field--drift");
+      row.title = configDriftTooltip(f);
+    }
+    return keys.length;
+  }
+
+  function loadGeneralConfig(announce) {
+    setGeneralConfigStatus("读取中…");
+    return enqueueQuery("shell_general_config_get").then(function (res) {
+      if (!res || !res.ok) { throw new Error((res && res.error) || "读取失败"); }
+      renderGeneralConfig(res.config);
+      var driftCount = applyGeneralConfigDrift(res.config_drift);
+      if (driftCount) {
+        setGeneralConfigStatus("检测到 " + driftCount + " 项宿主配置与其它 Bot 不一致（已标红，悬停看详情）", true);
+      } else {
+        setGeneralConfigStatus(announce ? "已读取当前配置" : "");
+      }
+      return res;
+    }).catch(function (err) {
+      setGeneralConfigStatus("读取失败：" + (err && err.message ? err.message : err), true);
+    });
+  }
+
+  function saveGeneralConfig() {
+    var patch;
+    try {
+      patch = readGeneralConfig();
+    } catch (err) {
+      setGeneralConfigStatus("保存失败：" + (err && err.message ? err.message : err), true);
+      return;
+    }
+    setGeneralConfigStatus("保存中…");
+    enqueueAction("shell_general_config_save", {
+      config_json: JSON.stringify(patch)
+    }).then(function (res) {
+      if (!res || !res.ok) { throw new Error((res && res.error) || "保存失败"); }
+      setGeneralConfigStatus("已保存，并同步到本机所有安装聊天室插件的 Bot");
+      loadMediaPrefs();
+      return loadGeneralConfig(false);
+    }).catch(function (err) {
+      setGeneralConfigStatus("保存失败：" + (err && err.message ? err.message : err), true);
+    });
+  }
+
+  renderGeneralConfig({});
+
+  /* ── 使用页 / 配置页整体切换（2026-12-17 壳子） ─────────── */
+  function switchPage(page) {
+    var toSettings = page === "settings";
+    $("usage-view").hidden = toSettings;
+    $("settings-view").hidden = !toSettings;
+  }
+
+  function selectSettingsTab(tab) {
+    var all = document.querySelectorAll(".settings-tab[data-setting-tab]");
+    for (var i = 0; i < all.length; i += 1) {
+      all[i].classList.toggle("is-active", all[i] === tab);
+    }
+    var tabName = tab.getAttribute("data-setting-tab");
+    var isGeneral = tabName === "basic";
+    var isVoice = tabName === "voice";
+    var isImage = tabName === "image";   // 2026-12-20：图片页（前端骨架）
+    $("settings-modules").hidden = !isGeneral;
+    $("settings-voice").hidden = !isVoice;
+    $("settings-image").hidden = !isImage;
+    $("settings-placeholder").hidden = isGeneral || isVoice || isImage;
+    if (!isGeneral && !isVoice && !isImage) {
+      $("settings-placeholder-title").textContent = tab.getAttribute("data-title") || "这里先占位，具体内容还没定。";
+      $("settings-placeholder-hint").textContent = tab.getAttribute("data-hint") || "这个标签还没想好放什么。";
+    }
+    if (isVoice && typeof loadVoiceStudio === "function") {
+      loadVoiceStudio();
+      loadBotVoiceRoutes();
+    }
+    // 2026-12-20：图片页首次进入时拉取模型配置/工作流/生图记录
+    if (isImage && typeof window.__imgTabEnsureLoaded === "function") {
+      window.__imgTabEnsureLoaded();
+    }
+  }
+
+  /* ── 图片标签页（2026-12-20）：内置生图的配置/试画入口，接后端 img_* 接口 ── */
+  (function bindImageTab() {
+    var addBtn = $("img-add-model");
+    var listBox = $("img-models");
+    if (!addBtn || !listBox) { return; }
+    // 模型卡片字段名/顺序/控件类型对齐画图插件（ui_schema.py）：
+    //   RunningHub：模型名字|服务来源 / API密钥|代理地址(+走代理) / 工作流文件|出图等待上限（秒）
+    //   本地 ComfyUI：把「API 密钥」换成「请求地址」，其余不变。
+    var IMG_SOURCE_OPTIONS = [
+      ["runninghub-intl", "RunningHub 国际版"],
+      ["runninghub-cn", "RunningHub 国内版"],
+      ["local", "本地 ComfyUI"]
+    ];
+    var imgState = {
+      loaded: false, busy: false, saving: false, dirty: false, promptBusy: false,
+      items: [], defaults: { default_txt2img_model: "" },
+      decrypt: { model_id: "", save_dir: "" },
+      promptLanguage: "en",
+      promptStyle: "sfw",
+      promptGender: "",
+      promptAge: "",
+      consoleWaitSeconds: null,
+      fields: {}, newModel: {},
+      revision: "", workflowFiles: [],
+      bots: [], botRoutes: {},
+      timer: null
+    };
+    var imgTrial = { jobId: "", running: false, cancelling: false, pollTimer: null, imageUrl: "", previewJobId: "", historySig: "" };
+
+    function imgMessage(text, isError) {
+      var el = $("img-status");
+      if (!el) { return; }
+      el.textContent = text || "";
+      el.className = isError ? "is-error" : "";
+    }
+    // 2026-12-22：出图等待上限输入解析（0=无限制；>600 或负数/小数视为非法；空串单独标记）
+    function imgParseWaitSeconds(raw) {
+      var text = String(raw == null ? "" : raw).trim();
+      if (text === "") { return { empty: true, value: null }; }
+      var n = Number(text);
+      if (!isFinite(n) || Math.floor(n) !== n || n < 0 || n > 600) { return { empty: false, value: null }; }
+      return { empty: false, value: n };
+    }
+    function imgModelTitle(item, index) {
+      return String((item && item.name) || "").trim() || ("模型 " + (index + 1));
+    }
+    function imgField(index, key, labelText, type, options) {
+      var wrap = document.createElement("div");
+      wrap.className = "img-field";
+      wrap.setAttribute("data-img-field", key);
+      var label = document.createElement("label");
+      label.textContent = labelText;
+      label.htmlFor = "img-model-" + index + "-" + key;
+      label.id = "img-label-model-" + index + "-" + key;
+      var input;
+      if (options) {
+        input = document.createElement("select");
+        options.forEach(function (opt) {
+          var value = Array.isArray(opt) ? opt[0] : opt;
+          var text = Array.isArray(opt) ? opt[1] : opt;
+          var option = document.createElement("option");
+          option.value = value; option.textContent = text;
+          input.append(option);
+        });
+      } else {
+        input = document.createElement("input");
+        input.type = type || "text";
+        input.placeholder = labelText;
+      }
+      input.id = label.htmlFor;
+      wrap.append(label, input);
+      return wrap;
+    }
+    function imgChanged() {
+      imgState.dirty = true;
+      clearTimeout(imgState.timer);
+      imgState.timer = setTimeout(function () { imgSave(); }, 600);
+    }
+    function imgModelCard(item, index) {
+      var card = document.createElement("section");
+      card.className = "img-card";
+      card.setAttribute("data-img-model-index", String(index));
+      card.setAttribute("data-img-model-id", item.id || "");
+      card.id = "img-model-card-" + index;
+      var head = document.createElement("div");
+      head.className = "img-model-head";
+      var no = document.createElement("span");
+      no.className = "img-model-no";
+      no.textContent = String(index + 1).padStart(2, "0");
+      var name = document.createElement("span");
+      name.className = "img-model-name";
+      name.textContent = imgModelTitle(item, index);
+      name.id = "img-model-name-" + index;
+      var del = document.createElement("button");
+      del.type = "button";
+      del.className = "maibot-button img-model-del";
+      del.textContent = "删除模型";
+      del.id = "img-model-delete-" + index;
+      del.onclick = function () {
+        var label = imgModelTitle(item, index);
+        askConfirm("删除模型", "删除「" + label + "」？删除后会自动保存。", function () {
+          var idx = imgState.items.indexOf(item);
+          if (idx < 0) { return; }
+          var removedId = item.id;
+          imgState.items.splice(idx, 1);
+          if (imgState.defaults.default_txt2img_model === removedId) { imgState.defaults.default_txt2img_model = ""; }
+          if (imgState.decrypt.model_id === removedId) { imgState.decrypt.model_id = ""; }
+          // 2026-12-20：删掉的模型卡片若正被某些 Bot 用作生图模型 ⇒ 同步清掉这些 Bot 的路由
+          var affectedBots = Object.keys(imgState.botRoutes || {}).filter(function (bid) {
+            return imgState.botRoutes[bid] === removedId;
+          });
+          imgRender();
+          imgChanged();
+          affectedBots.forEach(function (bid) { imgSaveBotRoute(bid, ""); });
+        });
+      };
+      head.append(no, name, del);
+
+      var grid = document.createElement("div");
+      grid.className = "img-grid img-model-grid";
+      grid.id = "img-model-grid-" + index;
+
+      // 第三格：API 密钥 / 请求地址（按来源切换）。切换来源只替换这一格，其余字段和值保留。
+      function buildThirdField() {
+        var isLocal = (item.source || "runninghub-intl") === "local";
+        var key = isLocal ? "local_url" : "api_key";
+        var wrap = imgField(index, key, isLocal ? "请求地址" : "API 密钥", "text", null);
+        var input = wrap.querySelector("input");
+        input.value = item[key] == null ? "" : String(item[key]);
+        input.oninput = function () { item[key] = input.value; imgChanged(); };
+        var oldThird = grid.querySelector('.img-field[data-img-field="api_key"], .img-field[data-img-field="local_url"]');
+        if (oldThird && oldThird.parentNode) {
+          oldThird.parentNode.replaceChild(wrap, oldThird);
+        } else {
+          var sourceField = grid.querySelector('[data-img-field="source"]');
+          if (sourceField && sourceField.nextSibling) {
+            grid.insertBefore(wrap, sourceField.nextSibling);
+          } else {
+            grid.append(wrap);
+          }
+        }
+      }
+
+      var fields = [
+        ["name", "模型名字", "text", null],
+        ["source", "服务来源", null, IMG_SOURCE_OPTIONS],
+        [null, null, null, null],  // 第三格：API 密钥 / 请求地址，按来源变化
+        ["proxy_url", "代理地址", "text", null],
+        ["model", "工作流文件", null, null],
+        ["wait_seconds", "出图等待上限（秒）", "number", null]
+      ];
+      fields.forEach(function (f, idx) {
+        var wrap;
+        if (idx === 2) {
+          wrap = imgField(index, "api_key", "API 密钥", "text", null);
+          var thirdInput = wrap.querySelector("input");
+          var isLocalInit = (item.source || "runninghub-intl") === "local";
+          if (isLocalInit) {
+            wrap = imgField(index, "local_url", "请求地址", "text", null);
+            thirdInput = wrap.querySelector("input");
+          }
+          var thirdKey = isLocalInit ? "local_url" : "api_key";
+          thirdInput.value = item[thirdKey] == null ? "" : String(item[thirdKey]);
+          thirdInput.oninput = function () { item[thirdKey] = thirdInput.value; imgChanged(); };
+        } else if (f[0] === "source") {
+          wrap = imgField(index, "source", "服务来源", null, IMG_SOURCE_OPTIONS);
+          var sourceSel = wrap.querySelector("select");
+          sourceSel.value = item.source || "runninghub-intl";
+          sourceSel.onchange = function () {
+            item.source = sourceSel.value;
+            buildThirdField();
+            imgChanged();
+          };
+        } else if (f[0] === "model") {
+          var choices = (imgState.workflowFiles || []).slice();
+          if (item.model && choices.indexOf(item.model) < 0) { choices.push(item.model); }
+          var wfOptions = [["", "请选择工作流文件"]];
+          choices.forEach(function (name) { wfOptions.push([name, name]); });
+          wrap = imgField(index, "model", "工作流文件", null, wfOptions);
+          var wfSel = wrap.querySelector("select");
+          wfSel.value = item.model || "";
+          wfSel.onchange = function () { item.model = wfSel.value; imgChanged(); };
+        } else if (f[0] === "wait_seconds") {
+          wrap = imgField(index, "wait_seconds", "出图等待上限（秒）", "number", null);
+          var waitInput = wrap.querySelector("input");
+          // 2026-12-22：必须 >=0（0=无限制），负数/非整数不写入，失焦回正
+          waitInput.min = "0"; waitInput.max = "600";
+          waitInput.value = item.wait_seconds == null ? "120" : String(item.wait_seconds);
+          waitInput.title = "0=无限制，其余 0–600 秒";
+          waitInput.oninput = function () {
+            var parsed = imgParseWaitSeconds(waitInput.value);
+            if (parsed.empty || parsed.value === null) {
+              waitInput.classList.add("is-invalid");
+              return;
+            }
+            waitInput.classList.remove("is-invalid");
+            item.wait_seconds = parsed.value;
+            imgChanged();
+          };
+          waitInput.onblur = function () {
+            var parsed = imgParseWaitSeconds(waitInput.value);
+            var next = parsed.value === null ? (item.wait_seconds == null ? 120 : item.wait_seconds) : parsed.value;
+            item.wait_seconds = next;
+            waitInput.value = String(next);
+            waitInput.classList.remove("is-invalid");
+            imgChanged();
+          };
+          // 2026-12-20：被选为解密模型的卡片 → 出图等待上限置灰（解密是寄生工作流，不单独计时）
+          if (item.id && imgState.decrypt.model_id === item.id) {
+            waitInput.disabled = true;
+            waitInput.title = "解密模型不单独计时，耗时计入主工作流";
+            wrap.classList.add("is-disabled");
+            var decryptHint = document.createElement("p");
+            decryptHint.className = "img-field-hint";
+            decryptHint.textContent = "解密模型是寄生工作流：无法自行启动，耗时计入主工作流，不单独设置等待上限。";
+            wrap.append(decryptHint);
+          }
+        } else if (f[0] === "name") {
+          wrap = imgField(index, "name", "模型名字", "text", null);
+          var nameInput = wrap.querySelector("input");
+          nameInput.value = item.name == null ? "" : String(item.name);
+          nameInput.oninput = function () {
+            item.name = nameInput.value;
+            name.textContent = imgModelTitle(item, index);
+            imgRenderDefaults();
+            imgRenderDecrypt();
+            imgChanged();
+          };
+        } else if (f[0] === "proxy_url") {
+          wrap = imgField(index, "proxy_url", "代理地址", "text", null);
+          var proxyInput = wrap.querySelector("input");
+          proxyInput.value = item.proxy_url == null ? "" : String(item.proxy_url);
+          proxyInput.oninput = function () { item.proxy_url = proxyInput.value; imgChanged(); };
+          var toggle = document.createElement("label");
+          toggle.className = "img-proxy-toggle";
+          toggle.id = "img-label-model-" + index + "-use_proxy";
+          var box = document.createElement("input");
+          box.type = "checkbox";
+          box.id = "img-model-" + index + "-use_proxy";
+          box.checked = item.use_proxy !== false;
+          box.onchange = function () { item.use_proxy = box.checked; imgChanged(); };
+          toggle.append(box, document.createTextNode("走代理"));
+          wrap.append(toggle);
+        }
+        grid.append(wrap);
+      });
+      card.append(head, grid);
+      return card;
+    }
+    // ── 2026-12-20：Bot 的生图模型使用情况（每 Bot 一行：只读输入框 Bot 名 + 下拉框模型卡片）──
+    var imgRouteSaveQueue = Promise.resolve();
+    // 2026-12-21：Bot 提示词语言/风格单选框的串行保存队列（与模型保存队列独立，互不阻塞）
+    var imgPromptSaveQueue = Promise.resolve();
+    function imgCurrentBotPrompt(botId) {
+      var bot = (imgState.bots || []).find(function (b) {
+        return b && String(b.bot_id) === botId;
+      });
+      return {
+        lang: String((bot && bot.prompt_language) || "en"),
+        style: String((bot && bot.prompt_style) || "sfw"),
+        multi: bot ? bot.multi_scene !== false : true   // 2026-12-22：缺省true，显式false才关
+      };
+    }
+    function imgSaveBotPrompt(botId, lang, style, multi) {
+      lang = (lang === "zh" || lang === "en") ? lang : "en";
+      style = (style === "sfw" || style === "nsfw") ? style : "sfw";
+      multi = multi !== false;   // 2026-12-22：多人场景优化开关，缺省开
+      // 乐观更新本地状态：连续切换语言/风格时，第二次 onchange 读到的是第一次的新值
+      var bot = (imgState.bots || []).find(function (b) {
+        return b && String(b.bot_id) === botId;
+      });
+      var prev = bot ? { lang: bot.prompt_language, style: bot.prompt_style, multi: bot.multi_scene } : null;
+      if (bot) { bot.prompt_language = lang; bot.prompt_style = style; bot.multi_scene = multi; }
+      imgPromptSaveQueue = imgPromptSaveQueue.then(function () {
+        return enqueueAction("save_bot_image_prompt", {
+          bot_id: botId, prompt_language: lang, prompt_style: style, multi_scene: multi
+        }).then(function (result) {
+          if (!result || !result.ok) {
+            throw new Error((result && result.error) || "保存失败");
+          }
+          imgMessage("已保存该 Bot 的提示词语言 / 风格 / 多人场景优化。");
+        }).catch(function (error) {
+          // 失败回滚乐观更新，避免界面显示与实际配置不一致
+          if (bot && prev) { bot.prompt_language = prev.lang; bot.prompt_style = prev.style; bot.multi_scene = prev.multi; }
+          imgRenderBotRoutes();
+          imgMessage("保存 Bot 提示词配置失败：" + (error && error.message ? error.message : error), true);
+        });
+      });
+    }
+    function imgApplyImageConfigured() {
+      var configured = {};
+      var decryptId = String((imgState.decrypt || {}).model_id || "");
+      (imgState.bots || []).forEach(function (bot) {
+        var id = String((bot && bot.bot_id) || "");
+        if (!id) { return; }
+        var mid = String((imgState.botRoutes || {})[id] || "");
+        configured[id] = !!(mid && mid !== decryptId && imgState.items.some(function (it) { return it.id === mid; }));
+      });
+      state.imageConfigured = configured;
+      if (typeof renderMembers === "function") { renderMembers(); }
+      if (typeof renderPrivatePeers === "function") { renderPrivatePeers(); }
+      if (typeof renderMyRoles === "function") { renderMyRoles(); }
+    }
+    function imgRenderBotRoutes() {
+      var root = $("img-bot-usage-rows");
+      if (!root) { return; }
+      root.replaceChildren();
+      var roster = (imgState.bots || []).filter(function (bot) {
+        return bot && bot.bot_id && bot.selectable !== false;
+      });
+      if (!roster.length) {
+        var empty = document.createElement("div");
+        empty.className = "img-bot-empty";
+        empty.textContent = "当前没有可配置的受管 Bot。";
+        root.appendChild(empty);
+        return;
+      }
+      roster.forEach(function (bot) {
+        var botId = String(bot.bot_id);
+        var row = document.createElement("div");
+        row.className = "img-bot-row";
+        row.setAttribute("data-bot-id", botId);
+        // 2026-12-21：与语音页同格式——纯文本名字，不要只读输入框的背景/边框
+        var nameLabel = document.createElement("div");
+        nameLabel.className = "img-bot-name";
+        nameLabel.textContent = formatBotUsageLabel(bot);
+        nameLabel.title = nameLabel.textContent;
+        nameLabel.setAttribute("aria-label", "Bot 名字");
+        var select = document.createElement("select");
+        select.setAttribute("aria-label", nameLabel.textContent + "生图模型");
+        var placeholder = document.createElement("option");
+        placeholder.value = "";
+        placeholder.textContent = "请选择生图模型";
+        select.appendChild(placeholder);
+        var decryptId = String((imgState.decrypt || {}).model_id || "");
+        imgState.items.forEach(function (item, index) {
+          // 2026-12-20：解密模型是寄生工作流，不能当生图模型用 —— 不出现在选项里
+          if (decryptId && item.id === decryptId) { return; }
+          var opt = document.createElement("option");
+          opt.value = item.id;
+          opt.textContent = imgModelTitle(item, index) + "（" + item.id + "）";
+          select.appendChild(opt);
+        });
+        var current = String((imgState.botRoutes || {})[botId] || "");
+        if (current && !imgState.items.some(function (it) { return it.id === current; })) {
+          var missing = document.createElement("option");
+          missing.value = current;
+          missing.textContent = current + "（模型不存在，请重新选择）";
+          select.appendChild(missing);
+        }
+        select.value = current;
+        select.onchange = function () { imgSaveBotRoute(botId, select.value || ""); };
+        row.appendChild(nameLabel);
+        row.appendChild(select);
+        // 2026-12-21：模型下拉框后两组单选框（最终提示词语言 / 提示词风格）。
+        //   按 Bot 持久化：值来自 bot.prompt_language / bot.prompt_style（缺省 en/sfw），
+        //   onchange 立即调 save_bot_image_prompt 写回 config.toml，刷新/切窗口不丢。
+        //   name 带 botId 避免与绘图区同名 radio 全局互斥。
+        var opts = document.createElement("div");
+        opts.className = "img-bot-prompt-opts";
+        var langSpan = document.createElement("span");
+        langSpan.className = "img-language";
+        langSpan.textContent = "最终提示词语言";
+        var curLang = String(bot.prompt_language || "en");
+        var langGroup = [["zh", "中文"], ["en", "英文"]];
+        langGroup.forEach(function (pair) {
+          var lb = document.createElement("label");
+          var ri = document.createElement("input");
+          ri.type = "radio";
+          ri.name = "img-bot-lang-" + botId;
+          ri.value = pair[0];
+          ri.checked = (pair[0] === curLang);
+          ri.onchange = function () {
+            var cur = imgCurrentBotPrompt(botId);
+            imgSaveBotPrompt(botId, pair[0], cur.style, cur.multi);
+          };
+          lb.appendChild(ri);
+          lb.appendChild(document.createTextNode(pair[1]));
+          langSpan.appendChild(lb);
+        });
+        var styleSpan = document.createElement("span");
+        styleSpan.className = "img-language";
+        var styleLabel = document.createElement("span");
+        styleLabel.className = "img-style-label";
+        styleLabel.appendChild(document.createTextNode("提示词风格"));
+        var curStyle = String(bot.prompt_style || "sfw");
+        var styleGroup = [["sfw", "SFW"], ["nsfw", "NSFW"]];
+        styleGroup.forEach(function (pair) {
+          var lb = document.createElement("label");
+          var ri = document.createElement("input");
+          ri.type = "radio";
+          ri.name = "img-bot-style-" + botId;
+          ri.value = pair[0];
+          ri.checked = (pair[0] === curStyle);
+          ri.onchange = function () {
+            var cur = imgCurrentBotPrompt(botId);
+            imgSaveBotPrompt(botId, cur.lang, pair[0], cur.multi);
+          };
+          lb.appendChild(ri);
+          lb.appendChild(document.createTextNode(pair[1]));
+          styleLabel.appendChild(lb);
+        });
+        styleSpan.appendChild(styleLabel);
+        // 2026-12-22：多人场景优化开关（Bot 级，贴提示词风格后）——开/关两档，样式照抄风格标签。
+        //   关掉时聊天室生图只画当前 Bot 自己（scene_characters 不传其他角色），不影响控制台。
+        var multiSpan = document.createElement("span");
+        multiSpan.className = "img-language";
+        var multiLabel = document.createElement("span");
+        multiLabel.className = "img-style-label";
+        multiLabel.appendChild(document.createTextNode("多人场景优化"));
+        var curMulti = bot.multi_scene !== false;
+        [["on", "开启", true], ["off", "关闭", false]].forEach(function (triple) {
+          var lb = document.createElement("label");
+          var ri = document.createElement("input");
+          ri.type = "radio";
+          ri.name = "img-bot-multi-" + botId;
+          ri.value = triple[0];
+          ri.checked = (triple[2] === curMulti);
+          ri.onchange = function () {
+            var cur = imgCurrentBotPrompt(botId);
+            imgSaveBotPrompt(botId, cur.lang, cur.style, triple[2]);
+          };
+          lb.appendChild(ri);
+          lb.appendChild(document.createTextNode(triple[1]));
+          multiLabel.appendChild(lb);
+        });
+        multiSpan.appendChild(multiLabel);
+        opts.appendChild(langSpan);
+        opts.appendChild(styleSpan);
+        opts.appendChild(multiSpan);
+        row.appendChild(opts);
+        root.appendChild(row);
+      });
+    }
+    function imgSaveBotRoute(botId, modelId) {
+      var next = Object.assign({}, imgState.botRoutes || {});
+      if (modelId) { next[botId] = modelId; } else { delete next[botId]; }
+      imgState.botRoutes = next;
+      imgApplyImageConfigured();
+      imgRenderBotRoutes();
+      imgMessage("Bot 的生图模型保存中…");
+      imgRouteSaveQueue = imgRouteSaveQueue.then(function () {
+        return enqueueQuery("shell_general_config_get").then(function (result) {
+          if (!result || !result.ok) { throw new Error((result && result.error) || "读取 Bot 生图模型配置失败"); }
+          var chat = ((result.config || {}).chatroom || {});
+          var raw = chat.bot_image_models_json || "{}";
+          var latest = {};
+          try { latest = typeof raw === "string" ? JSON.parse(raw || "{}") : (raw || {}); }
+          catch (e) { throw new Error("Bot 生图模型配置格式异常"); }
+          var merged = Object.assign({}, latest);
+          if (modelId) { merged[botId] = modelId; } else { delete merged[botId]; }
+          return enqueueAction("shell_general_config_save", {
+            config_json: JSON.stringify({ chatroom: { bot_image_models_json: JSON.stringify(merged) } })
+          }).then(function (saveResult) {
+            if (!saveResult || !saveResult.ok) {
+              throw new Error((saveResult && saveResult.error) || "保存 Bot 生图模型失败");
+            }
+            imgState.botRoutes = merged;
+            imgApplyImageConfigured();
+            imgRenderBotRoutes();
+            imgMessage("已保存 Bot 的生图模型。");
+            if (typeof loadMediaPrefs === "function") { loadMediaPrefs(); }
+          });
+        }).catch(function (error) {
+          imgMessage("保存 Bot 生图模型失败：" + (error && error.message ? error.message : error), true);
+          imgLoadBotRoutes();
+        });
+      });
+    }
+    function imgLoadBotRoutes() {
+      return Promise.all([
+        enqueueQuery("bot_image_routes"),
+        enqueueQuery("shell_general_config_get")
+      ]).then(function (results) {
+        var botsResult = results[0] || {};
+        var genResult = results[1] || {};
+        if (botsResult && botsResult.ok && Array.isArray(botsResult.bots)) {
+          imgState.bots = botsResult.bots;
+        }
+        var chat = (((genResult || {}).config || {}).chatroom || {});
+        var raw = chat.bot_image_models_json || "{}";
+        try { imgState.botRoutes = typeof raw === "string" ? JSON.parse(raw || "{}") : (raw || {}); }
+        catch (e) { imgState.botRoutes = {}; }
+        imgRenderBotRoutes();
+        imgApplyImageConfigured();
+      }).catch(function () { /* 读不到保持现状 */ });
+    }
+    // 2026-12-20：解密模型是寄生工作流，不能当生图模型用 —— 从主模型与 Bot 路由中剔除指向它的选择
+    function imgPurgeDecryptModel() {
+      var dec = String((imgState.decrypt || {}).model_id || "");
+      if (!dec) { return; }
+      if (imgState.defaults && imgState.defaults.default_txt2img_model === dec) {
+        imgState.defaults.default_txt2img_model = "";
+        imgChanged();
+      }
+      var routes = imgState.botRoutes || {};
+      Object.keys(routes).forEach(function (bid) {
+        if (String(routes[bid] || "") === dec) { imgSaveBotRoute(bid, ""); }
+      });
+    }
+    function imgRenderDefaults() {
+      var sel = $("img-default-model");
+      if (!sel) { return; }
+      var decryptId = String((imgState.decrypt || {}).model_id || "");
+      var current = imgState.defaults.default_txt2img_model || "";
+      if (decryptId && current === decryptId) {
+        current = "";
+        imgState.defaults.default_txt2img_model = "";
+      }
+      sel.replaceChildren();
+      var placeholder = document.createElement("option");
+      placeholder.value = ""; placeholder.textContent = "请选择模型";
+      sel.append(placeholder);
+      imgState.items.forEach(function (item, index) {
+        // 2026-12-20：解密模型不出现在主模型选项里
+        if (decryptId && item.id === decryptId) { return; }
+        var opt = document.createElement("option");
+        opt.value = item.id;
+        opt.textContent = imgModelTitle(item, index) + "（" + item.id + "）";
+        sel.append(opt);
+      });
+      if (current && !imgState.items.some(function (it) { return it.id === current; })) {
+        var missing = document.createElement("option");
+        missing.value = current; missing.textContent = current + "（模型不存在，请重新选择）";
+        sel.append(missing);
+      }
+      sel.value = current;
+    }
+    function imgRenderDecrypt() {
+      var sel = $("img-decrypt-model");
+      if (sel) {
+        var current = imgState.decrypt.model_id || "";
+        sel.replaceChildren();
+        var none = document.createElement("option");
+        none.value = ""; none.textContent = "不使用（关闭自动解密）";
+        sel.append(none);
+        imgState.items.forEach(function (item, index) {
+          var opt = document.createElement("option");
+          opt.value = item.id;
+          opt.textContent = imgModelTitle(item, index) + "（" + item.id + "）";
+          sel.append(opt);
+        });
+        if (current && !imgState.items.some(function (it) { return it.id === current; })) {
+          var missing = document.createElement("option");
+          missing.value = current; missing.textContent = current + "（模型不存在，请重新选择）";
+          sel.append(missing);
+        }
+        sel.value = current;
+      }
+      var dir = $("img-decrypt-save-dir");
+      if (dir && document.activeElement !== dir) { dir.value = imgState.decrypt.save_dir || ""; }
+      imgSyncDecryptWaitState();
+    }
+    // 2026-12-20：解密模型切换后，只更新各卡片的「出图等待上限」禁用态（不重建整张卡片）
+    function imgSyncDecryptWaitState() {
+      imgState.items.forEach(function (item, index) {
+        var card = $("img-model-card-" + index);
+        if (!card) { return; }
+        var field = card.querySelector('.img-field[data-img-field="wait_seconds"]');
+        if (!field) { return; }
+        var input = field.querySelector("input");
+        var isDecrypt = !!item.id && imgState.decrypt.model_id === item.id;
+        if (input) {
+          input.disabled = isDecrypt;
+          if (isDecrypt) { input.title = "解密模型不单独计时，耗时计入主工作流"; }
+          else { input.removeAttribute("title"); }
+        }
+        field.classList.toggle("is-disabled", isDecrypt);
+        var hint = field.querySelector(".img-field-hint");
+        if (isDecrypt && !hint) {
+          hint = document.createElement("p");
+          hint.className = "img-field-hint";
+          hint.textContent = "解密模型是寄生工作流：无法自行启动，耗时计入主工作流，不单独设置等待上限。";
+          field.append(hint);
+        } else if (!isDecrypt && hint) {
+          hint.remove();
+        }
+      });
+    }
+    function imgRender() {
+      listBox.replaceChildren();
+      imgState.items.forEach(function (item, index) { listBox.append(imgModelCard(item, index)); });
+      imgRenderDefaults();
+      imgRenderDecrypt();
+      imgRenderBotRoutes();
+      imgApplyImageConfigured();
+    }
+    async function imgSave() {
+      clearTimeout(imgState.timer); imgState.timer = null;
+      if (!imgState.loaded) { return false; }
+      if (imgState.busy || imgState.saving) {
+        if (imgState.dirty) { imgState.timer = setTimeout(function () { imgSave(); }, 500); }
+        return false;
+      }
+      if (!imgState.items.length) { imgMessage("配置尚未保存：请至少保留一个模型。", true); return false; }
+      var snapshot = JSON.stringify({
+        items: imgState.items,
+        defaults: imgState.defaults,
+        prompt_language: imgState.promptLanguage,
+        prompt_style: imgState.promptStyle,
+        prompt_gender: imgState.promptGender,
+        prompt_age: imgState.promptAge,
+        console_wait_seconds: imgState.consoleWaitSeconds,
+        decrypt: imgState.decrypt
+      });
+      imgState.saving = true;
+      try {
+        var result = await enqueueAction("img_save", { payload: snapshot, revision: imgState.revision });
+        if (!result || !result.success) { throw new Error((result && result.error) || "保存失败"); }
+        imgState.revision = result.revision || imgState.revision;
+        var localNow = JSON.stringify({
+          items: imgState.items,
+          defaults: imgState.defaults,
+          prompt_language: imgState.promptLanguage,
+          prompt_style: imgState.promptStyle,
+          prompt_gender: imgState.promptGender,
+          prompt_age: imgState.promptAge,
+          console_wait_seconds: imgState.consoleWaitSeconds,
+          decrypt: imgState.decrypt
+        });
+        if (localNow === snapshot) { imgState.dirty = false; }
+        imgMessage("已自动保存");
+        return true;
+      } catch (error) {
+        imgMessage("自动保存失败：" + (error && error.message ? error.message : error), true);
+        return false;
+      } finally {
+        imgState.saving = false;
+        if (imgState.dirty) { imgState.timer = setTimeout(function () { imgSave(); }, 500); }
+      }
+    }
+    async function imgLoad() {
+      clearTimeout(imgState.timer); imgState.timer = null;
+      imgState.busy = true;
+      try {
+        var results = await Promise.all([
+          enqueueQuery("img_load"),
+          enqueueQuery("img_workflow_files"),
+          enqueueQuery("bot_image_routes"),
+          enqueueQuery("shell_general_config_get")
+        ]);
+        var result = results[0] || {};
+        var wfResult = results[1] || {};
+        var botsResult = results[2] || {};
+        var genResult = results[3] || {};
+        if (!result.success) { throw new Error(result.error || "加载失败"); }
+        imgState.items = result.items || [];
+        imgState.defaults = result.defaults || { default_txt2img_model: "" };
+        imgState.fields = result.fields || {};
+        imgState.promptLanguage = result.prompt_language || "en";
+        imgState.promptStyle = result.prompt_style === "nsfw" ? "nsfw" : "sfw";
+        imgState.promptGender = result.prompt_gender || "";
+        imgState.promptAge = result.prompt_age || "";
+        imgState.consoleWaitSeconds = (typeof result.console_wait_seconds === "number") ? result.console_wait_seconds : null;
+        var consoleWaitEl = $("img-console-wait");
+        if (consoleWaitEl) {
+          consoleWaitEl.value = imgState.consoleWaitSeconds == null ? "" : String(imgState.consoleWaitSeconds);
+          consoleWaitEl.classList.remove("is-invalid");
+        }
+        imgSyncLangRadios();
+        imgSyncStyleRadios();
+        imgSyncIdentitySelects();
+        imgState.decrypt = {
+          model_id: (result.decrypt && result.decrypt.model_id) || "",
+          save_dir: (result.decrypt && result.decrypt.save_dir) || ""
+        };
+        imgState.newModel = result.new_model || {};
+        imgState.revision = result.revision || "";
+        imgState.workflowFiles = (wfResult.success && Array.isArray(wfResult.files)) ? wfResult.files : [];
+        imgState.bots = (botsResult.ok && Array.isArray(botsResult.bots)) ? botsResult.bots : [];
+        var chatCfg = (((genResult || {}).config || {}).chatroom || {});
+        var rawBotRoutes = chatCfg.bot_image_models_json || "{}";
+        try { imgState.botRoutes = typeof rawBotRoutes === "string" ? JSON.parse(rawBotRoutes || "{}") : (rawBotRoutes || {}); }
+        catch (e) { imgState.botRoutes = {}; }
+        imgPurgeDecryptModel();
+        imgState.loaded = true;
+        imgState.dirty = false;
+        imgRender();
+        imgMessage("");
+      } catch (error) {
+        imgMessage("加载失败：" + (error && error.message ? error.message : error), true);
+      } finally {
+        imgState.busy = false;
+        imgSyncTrialControls();
+        imgRefreshHistory();
+      }
+    }
+    addBtn.onclick = function () {
+      if (!imgState.loaded) { imgLoad(); imgMessage("模型配置尚未加载，正在重新加载…"); return; }
+      var item = Object.assign({}, imgState.newModel || {});
+      var number = 1;
+      while (imgState.items.some(function (m) { return m.id === "model" + number; })) { number += 1; }
+      item.id = "model" + number;
+      imgState.items.push(item);
+      if (imgState.items.length === 1) { imgState.defaults.default_txt2img_model = item.id; }
+      imgRender();
+      var last = listBox.lastElementChild;
+      if (last && last.scrollIntoView) { last.scrollIntoView({ block: "center" }); }
+      imgChanged();
+    };
+
+    var defaultSel = $("img-default-model");
+    if (defaultSel) {
+      defaultSel.onchange = function () {
+        imgState.defaults.default_txt2img_model = defaultSel.value;
+        imgChanged();
+      };
+    }
+    // 2026-12-22：控制台专用「出图等待上限」（留空=跟随模型卡片；0=无限制；优先级高于模型卡片）
+    var consoleWaitInput = $("img-console-wait");
+    if (consoleWaitInput) {
+      consoleWaitInput.oninput = function () {
+        var parsed = imgParseWaitSeconds(consoleWaitInput.value);
+        if (parsed.empty) {
+          consoleWaitInput.classList.remove("is-invalid");
+          imgState.consoleWaitSeconds = null;
+          imgChanged();
+          return;
+        }
+        if (parsed.value === null) {
+          consoleWaitInput.classList.add("is-invalid");
+          return;
+        }
+        consoleWaitInput.classList.remove("is-invalid");
+        imgState.consoleWaitSeconds = parsed.value;
+        imgChanged();
+      };
+      consoleWaitInput.onblur = function () {
+        var parsed = imgParseWaitSeconds(consoleWaitInput.value);
+        if (!parsed.empty && parsed.value === null) {
+          consoleWaitInput.value = imgState.consoleWaitSeconds == null ? "" : String(imgState.consoleWaitSeconds);
+          consoleWaitInput.classList.remove("is-invalid");
+        }
+      };
+    }
+    var decryptSel = $("img-decrypt-model");
+    if (decryptSel) {
+      decryptSel.onchange = function () {
+        imgState.decrypt.model_id = decryptSel.value;
+        imgPurgeDecryptModel();
+        imgSyncDecryptWaitState();
+        imgRenderDefaults();
+        imgRenderBotRoutes();
+        imgApplyImageConfigured();
+        imgChanged();
+      };
+    }
+    var decryptDir = $("img-decrypt-save-dir");
+    if (decryptDir) {
+      decryptDir.oninput = function () {
+        imgState.decrypt.save_dir = decryptDir.value;
+        imgChanged();
+      };
+    }
+    // 2026-12-20：最终提示词语言 —— 与配置同步，切换即写入配置（img_save 带 prompt_language）
+    function imgSyncLangRadios() {
+      var value = imgState.promptLanguage === "zh" ? "zh" : "en";
+      var radios = document.querySelectorAll('input[name="img-prompt-language"]');
+      for (var i = 0; i < radios.length; i += 1) {
+        radios[i].checked = radios[i].value === value;
+      }
+    }
+    Array.prototype.forEach.call(document.querySelectorAll('input[name="img-prompt-language"]'), function (radio) {
+      radio.onchange = function () {
+        if (!radio.checked) { return; }
+        imgState.promptLanguage = radio.value === "zh" ? "zh" : "en";
+        if (typeof imgSyncIdentitySelects === "function") { imgSyncIdentitySelects(); }
+        imgChanged();
+      };
+    });
+    // 2026-12-20：提示词风格（SFW / NSFW）—— 切换即写入配置，聊天室生图与绘图页共用同一套模板目录
+    function imgSyncStyleRadios() {
+      var value = imgState.promptStyle === "nsfw" ? "nsfw" : "sfw";
+      var radios = document.querySelectorAll('input[name="img-prompt-style"]');
+      for (var i = 0; i < radios.length; i += 1) {
+        radios[i].checked = radios[i].value === value;
+      }
+    }
+    Array.prototype.forEach.call(document.querySelectorAll('input[name="img-prompt-style"]'), function (radio) {
+      radio.onchange = function () {
+        if (!radio.checked) { return; }
+        imgState.promptStyle = radio.value === "nsfw" ? "nsfw" : "sfw";
+        imgChanged();
+      };
+    });
+    // 2026-12-21：控制台性别/年龄下拉框 —— 显示文本随「提示词最终语言」切换，value 恒定。
+    var IDENTITY_LABELS = {
+      zh: { gender: ["空白", "女", "男"], age: ["空白", "儿童", "少年", "青年", "中年", "老年"],
+            gLabel: "性别", aLabel: "年龄" },
+      en: { gender: ["blank", "female", "male"], age: ["blank", "child", "teenager", "young adult", "middle-aged", "elderly"],
+            gLabel: "Gender", aLabel: "Age" }
+    };
+    function imgSyncIdentitySelects() {
+      var dict = IDENTITY_LABELS[imgState.promptLanguage] || IDENTITY_LABELS.zh;
+      var gSel = $("img-console-gender");
+      var aSel = $("img-console-age");
+      if (gSel) {
+        var gVals = ["", "female", "male"];
+        Array.prototype.forEach.call(gSel.options, function (opt, i) { opt.textContent = dict.gender[i]; });
+        gSel.value = gVals.indexOf(imgState.promptGender) >= 0 ? imgState.promptGender : "";
+      }
+      if (aSel) {
+        var aVals = ["", "child", "teen", "young", "middle", "elder"];
+        Array.prototype.forEach.call(aSel.options, function (opt, i) { opt.textContent = dict.age[i]; });
+        aSel.value = aVals.indexOf(imgState.promptAge) >= 0 ? imgState.promptAge : "";
+      }
+      var gLabel = $("img-label-console-gender"); if (gLabel) { gLabel.textContent = dict.gLabel; }
+      var aLabel = $("img-label-console-age"); if (aLabel) { aLabel.textContent = dict.aLabel; }
+    }
+    var genderSel = $("img-console-gender");
+    if (genderSel) {
+      genderSel.onchange = function () { imgState.promptGender = genderSel.value; imgChanged(); };
+    }
+    var ageSel = $("img-console-age");
+    if (ageSel) {
+      ageSel.onchange = function () { imgState.promptAge = ageSel.value; imgChanged(); };
+    }
+    var uploadBtn = $("img-workflow-upload");
+    var fileInput = $("img-workflow-file");
+    if (uploadBtn && fileInput) {
+      uploadBtn.onclick = async function () {
+        var file = fileInput.files && fileInput.files[0];
+        if (!file) { imgMessage("请先选择一个 .json 工作流文件。", true); return; }
+        if (!/\.json$/i.test(file.name)) { imgMessage("只支持 .json 工作流文件。", true); return; }
+        if (file.size > 40 * 1024) { imgMessage("文件过大，请上传小于 40 KB 的工作流 JSON。", true); return; }
+        imgState.busy = true;
+        try {
+          var text = await file.text();
+          var bytes = new TextEncoder().encode(text);
+          var binary = "";
+          for (var i = 0; i < bytes.length; i += 1) { binary += String.fromCharCode(bytes[i]); }
+          var content_b64 = btoa(binary);
+          var result = await enqueueAction("img_upload_workflow", { filename: file.name, content_b64: content_b64 });
+          if (!result || !result.success) { throw new Error((result && result.error) || "上传失败"); }
+          var list = await enqueueQuery("img_workflow_files");
+          if (list && list.success && Array.isArray(list.files)) { imgState.workflowFiles = list.files; }
+          fileInput.value = "";
+          imgRender();
+          imgMessage("已上传工作流：" + result.filename + "，可在各模型的「工作流文件」下拉框选择。");
+        } catch (error) {
+          imgMessage("上传失败：" + (error && error.message ? error.message : error), true);
+        } finally {
+          imgState.busy = false;
+        }
+      };
+    }
+
+    // ── 试画：启动 → 轮询状态 → 分片取图 → 预览 ────────────────
+    function imgRequestId() {
+      var bytes = new Uint8Array(16);
+      if (window.crypto && window.crypto.getRandomValues) { window.crypto.getRandomValues(bytes); }
+      else { for (var i = 0; i < 16; i += 1) { bytes[i] = Math.floor(Math.random() * 256); } }
+      var hex = "";
+      for (var j = 0; j < bytes.length; j += 1) { hex += bytes[j].toString(16).padStart(2, "0"); }
+      return hex;
+    }
+    function imgShowPreview(url, jobId) {
+      var img = $("img-preview");
+      var empty = $("img-empty");
+      var actions = $("img-preview-actions");
+      if (imgTrial.imageUrl) { try { URL.revokeObjectURL(imgTrial.imageUrl); } catch (e) {} }
+      imgTrial.imageUrl = url || "";
+      imgTrial.previewJobId = url ? String(jobId || imgTrial.jobId || "") : "";
+      if (!img) { return; }
+      if (url) {
+        img.__fullUri = url;   // 点图放大复用消息窗口的 openImageViewer（它读 __fullUri）
+        img.src = url; img.hidden = false;
+        if (empty) { empty.hidden = true; }
+        if (actions) { actions.hidden = false; }
+      } else {
+        img.removeAttribute("src"); img.hidden = true;
+        delete img.__fullUri;
+        if (empty) { empty.hidden = false; }
+        if (actions) { actions.hidden = true; }
+      }
+    }
+    // 2026-12-20：生图记录的两段提示词（对齐画图插件 showTrialPromptRecord）。
+    // record 可以是试画任务快照（original_prompt/final_prompt）或历史记录行。
+    function imgShowPromptRecord(record) {
+      var box = $("img-prompt-record");
+      var rawEl = $("img-original-prompt");
+      var finalEl = $("img-final-prompt");
+      if (!box || !rawEl || !finalEl) { return; }
+      var original = record && record.original_prompt ? String(record.original_prompt) : "";
+      if (!original) {
+        box.hidden = true;
+        rawEl.value = "";
+        finalEl.value = "";
+        return;
+      }
+      box.hidden = false;
+      rawEl.value = original;
+      // 2026-12-21：最终提示词只在 LLM 优化完成后才有值；没回填前留空，不回退显示原始输入。
+      finalEl.value = String(record.final_prompt || "");
+    }
+    // 2026-12-20：提示词复制按钮（iframe 沙箱下 navigator.clipboard 不可用，走离屏 textarea + execCommand）
+    function imgCopyPrompt(inputId, btn) {
+      var input = $(inputId);
+      if (!input || !btn) { return; }
+      var text = String(input.value || "");
+      if (!text) { imgMessage("当前没有可复制的提示词。", true); return; }
+      var copied = false;
+      try {
+        var area = document.createElement("textarea");
+        area.value = text;
+        area.setAttribute("readonly", "");
+        area.style.position = "fixed";
+        area.style.left = "-9999px";
+        document.body.appendChild(area);
+        area.focus();
+        area.select();
+        copied = document.execCommand("copy");
+        document.body.removeChild(area);
+      } catch (error) { copied = false; }
+      var old = btn.textContent;
+      btn.textContent = copied ? "已复制" : "复制失败";
+      setTimeout(function () { btn.textContent = old; }, 1500);
+    }
+    function imgSyncTrialControls(submitting) {
+      var startBtn = $("img-start");
+      var randomBtn = $("img-random-prompt");
+      var optimizeBtn = $("img-optimize-prompt");
+      var busy = imgTrial.running || imgTrial.cancelling || !!submitting;
+      var promptBusy = !!imgState.promptBusy;
+      if (startBtn) {
+        // 2026-12-22：两个「开始绘图」合并为一个；提示词优化已解耦成独立按钮
+        startBtn.textContent = imgTrial.running ? "停止绘图" : "开始绘图";
+        startBtn.disabled = imgTrial.cancelling || !!submitting || (promptBusy && !imgTrial.running);
+      }
+      // 随机/优化是写提示词的按钮：生图进行中、提交中或正在处理提示词时禁用
+      if (randomBtn) { randomBtn.disabled = busy || promptBusy; }
+      if (optimizeBtn) { optimizeBtn.disabled = busy || promptBusy; }
+    }
+    function imgDecodeBlob(encoded, mime) {
+      var content = atob(encoded);
+      var bytes = new Uint8Array(content.length);
+      for (var i = 0; i < content.length; i += 1) { bytes[i] = content.charCodeAt(i); }
+      return URL.createObjectURL(new Blob([bytes], { type: mime || "image/png" }));
+    }
+    async function imgFetchTrialResult(job) {
+      try {
+        var count = Math.max(1, Number(job.chunks || 1));
+        var chunks = [];
+        for (var index = 0; index < count; index += 1) {
+          var part = await enqueueQuery("img_trial_result", { job_id: job.id, index: index });
+          if (!part || !part.success || typeof part.data !== "string") {
+            throw new Error((part && part.error) || "图片读取失败");
+          }
+          chunks.push(part.data);
+        }
+        imgShowPreview(imgDecodeBlob(chunks.join(""), job.mime || "image/png"), job.id);
+        imgMessage("生成完成。");
+        imgRefreshHistory(true);   // 2026-12-20：产出图片后自动刷新生图记录并选中这条
+      } catch (error) {
+        imgMessage("读取图片失败：" + (error && error.message ? error.message : error), true);
+      }
+    }
+    function imgSchedulePoll() {
+      clearTimeout(imgTrial.pollTimer);
+      imgTrial.pollTimer = setTimeout(imgPollTrial, 1000);
+    }
+    function imgAcceptJob(job) {
+      imgTrial.jobId = job.id || "";
+      imgTrial.running = job.state === "running";
+      imgShowPromptRecord(job);
+      if (imgTrial.running) {
+        imgMessage("正在生成，已等待 " + Math.floor(job.elapsed_seconds || 0) + " 秒…");
+        imgSchedulePoll();
+      } else if (job.state === "ready") {
+        imgMessage("生成完成，正在读取图片…");
+        imgFetchTrialResult(job);
+      } else if (job.state === "failed") {
+        imgMessage(job.error || "绘图失败，请检查模型配置。", true);
+      } else if (job.state === "cancelled") {
+        imgMessage("已停止等待；服务商已开始的请求可能仍会消耗额度。");
+      }
+      imgSyncTrialControls();
+    }
+    async function imgPollTrial() {
+      if (!imgTrial.jobId) { return; }
+      try {
+        var result = await enqueueQuery("img_trial_status", { job_id: imgTrial.jobId });
+        if (!result || !result.success) { throw new Error((result && result.error) || "状态读取失败"); }
+        var job = result.job || {};
+        if (job.state === "running") {
+          imgTrial.running = true;
+          imgMessage("正在生成，已等待 " + Math.floor(job.elapsed_seconds || 0) + " 秒…");
+          imgSyncTrialControls();
+          imgSchedulePoll();
+          return;
+        }
+        imgAcceptJob(job);
+      } catch (error) {
+        imgTrial.running = false;
+        imgSyncTrialControls();
+        imgMessage("读取绘图状态失败：" + (error && error.message ? error.message : error), true);
+      }
+    }
+    async function imgStartTrial(optimize) {
+      if (!imgState.loaded) { imgLoad(); imgMessage("模型配置尚未加载，正在重新加载…"); return; }
+      if (imgTrial.running) { return; }
+      var promptEl = $("img-prompt");
+      var prompt = promptEl ? promptEl.value.trim() : "";
+      if (!prompt) { imgMessage("请先填写想画什么。", true); if (promptEl) { promptEl.focus(); } return; }
+      var langEl = document.querySelector('input[name="img-prompt-language"]:checked');
+      var styleEl = document.querySelector('input[name="img-prompt-style"]:checked');
+      var request = {
+        prompt: prompt,
+        model_id: "",
+        size: "",
+        optimize_prompt: !!optimize,
+        prompt_language: langEl ? langEl.value : "en",
+        prompt_style: styleEl ? styleEl.value : (imgState.promptStyle || "sfw"),
+        prompt_gender: imgState.promptGender || "",
+        prompt_age: imgState.promptAge || "",
+        wait_seconds: imgState.consoleWaitSeconds == null ? null : imgState.consoleWaitSeconds
+      };
+      var requestId = imgRequestId();
+      imgSyncTrialControls(true);
+      imgMessage("正在提交绘图任务…");
+      try {
+        var result = await enqueueAction("img_trial_start", {
+          payload: JSON.stringify(request), request_id: requestId
+        });
+        if (!result || !result.success) { throw new Error((result && result.error) || "启动绘图失败"); }
+        imgAcceptJob(result.job || {});
+      } catch (error) {
+        imgTrial.running = false; imgTrial.jobId = "";
+        imgSyncTrialControls();
+        imgMessage("启动绘图失败：" + (error && error.message ? error.message : error), true);
+      }
+    }
+    async function imgCancelTrial() {
+      if (!imgTrial.jobId || imgTrial.cancelling) { return; }
+      imgTrial.cancelling = true;
+      imgSyncTrialControls();
+      try {
+        var result = await enqueueAction("img_trial_cancel", { job_id: imgTrial.jobId });
+        if (result && result.success && result.job) { imgAcceptJob(result.job); }
+        else { imgTrial.running = false; imgMessage((result && result.error) || "停止绘图失败", true); }
+      } catch (error) {
+        imgTrial.running = false;
+        imgMessage("停止绘图失败：" + (error && error.message ? error.message : error), true);
+      } finally {
+        imgTrial.cancelling = false;
+        imgSyncTrialControls();
+      }
+    }
+    var startBtn = $("img-start");
+    if (startBtn) {
+      startBtn.onclick = function () {
+        if (imgTrial.running) { imgCancelTrial(); return; }
+        imgStartTrial(false);
+      };
+    }
+    // 2026-12-22：写提示词与生图解耦——随机生成提示词（词表随机 + LLM 润色）、提示词优化各自独立
+    function imgPromptOptions() {
+      var genderEl = $("img-console-gender");
+      var ageEl = $("img-console-age");
+      var langEl = document.querySelector('input[name="img-prompt-language"]:checked');
+      var styleEl = document.querySelector('input[name="img-prompt-style"]:checked');
+      return {
+        gender: genderEl ? genderEl.value : "",
+        age: ageEl ? ageEl.value : "",
+        prompt_style: styleEl ? styleEl.value : "sfw",
+        prompt_language: langEl ? langEl.value : "en"
+      };
+    }
+    function imgSetPromptBusy(busy) {
+      imgState.promptBusy = !!busy;
+      imgSyncTrialControls();
+    }
+    var randomPromptBtn = $("img-random-prompt");
+    if (randomPromptBtn) {
+      randomPromptBtn.onclick = function () {
+        if (imgState.promptBusy || imgTrial.running) { return; }
+        var promptEl = $("img-prompt");
+        imgSetPromptBusy(true);
+        imgMessage("正在从词表随机并交给 LLM 润色，请稍候…");
+        runLlmJob("img_random_prompt", imgPromptOptions()).then(function (res) {
+          if (!res || !res.success) { throw new Error((res && res.error) || "随机生成失败"); }
+          if (promptEl) { promptEl.value = String(res.prompt || ""); }
+          if (res.optimized === false) {
+            imgMessage("已从词表随机（LLM 润色失败，填入的是词表原词）：" + String(res.warning || ""), true);
+          } else {
+            imgMessage("已生成随机提示词并完成润色。");
+          }
+        }).catch(function (error) {
+          imgMessage("随机生成失败：" + (error && error.message ? error.message : error), true);
+        }).then(function () {
+          imgSetPromptBusy(false);
+        });
+      };
+    }
+    var optimizePromptBtn = $("img-optimize-prompt");
+    if (optimizePromptBtn) {
+      optimizePromptBtn.onclick = function () {
+        if (imgState.promptBusy || imgTrial.running) { return; }
+        var promptEl = $("img-prompt");
+        var text = promptEl ? promptEl.value.trim() : "";
+        if (!text) { imgMessage("请先填写想画什么。", true); if (promptEl) { promptEl.focus(); } return; }
+        var modelEl = $("img-default-model");
+        var opts = imgPromptOptions();
+        // 注意参数名：img_optimize_prompt 声明的是 prompt_gender / prompt_age（img_random_prompt 才是 gender / age）
+        var payload = {
+          prompt: text,
+          prompt_language: opts.prompt_language,
+          prompt_style: opts.prompt_style,
+          prompt_gender: opts.gender,
+          prompt_age: opts.age,
+          model_id: modelEl ? modelEl.value : ""
+        };
+        imgSetPromptBusy(true);
+        imgMessage("正在优化提示词，请稍候…");
+        runLlmJob("img_optimize_prompt", payload).then(function (res) {
+          if (!res || !res.success) { throw new Error((res && res.error) || "提示词优化失败"); }
+          if (promptEl) { promptEl.value = String(res.prompt || ""); }
+          imgMessage("提示词优化完成。");
+        }).catch(function (error) {
+          imgMessage("提示词优化失败：" + (error && error.message ? error.message : error), true);
+        }).then(function () {
+          imgSetPromptBusy(false);
+        });
+      };
+    }
+
+    // ── 生图记录：列表 + 选中读图 ──────────────────────────────
+    async function imgFetchHistoryImage(item) {
+      var size = Number(item.image_size || 0);
+      var chunkBytes = 180000;
+      var count = Math.max(1, Math.ceil(size / chunkBytes));
+      var chunks = [];
+      for (var index = 0; index < count; index += 1) {
+        var part = await enqueueQuery("img_trial_history_result", { job_id: item.job_id, index: index });
+        if (!part || !part.success || typeof part.data !== "string" || part.data.length > 240000) {
+          throw new Error((part && part.error) || "历史图片读取失败");
+        }
+        chunks.push(part.data);
+      }
+      return imgDecodeBlob(chunks.join(""), item.image_mime || "image/png");
+    }
+    async function imgRefreshHistory(preferCurrent, silent) {
+      var sel = $("img-history-select");
+      if (!sel) { return; }
+      try {
+        var result = await enqueueQuery("img_trial_history", { limit: 100 });
+        if (!result || !result.success || !Array.isArray(result.items)) {
+          throw new Error((result && result.error) || "历史记录读取失败");
+        }
+        // 2026-12-20：自动刷新（无「刷新记录」按钮）——轮询时记录列表没变就不重建下拉框
+        var sig = result.items.map(function (it) { return it.job_id; }).join("|");
+        if (silent && sig === imgTrial.historySig) { return; }
+        imgTrial.historySig = sig;
+        var previous = sel.value;
+        sel.replaceChildren();
+        var placeholder = document.createElement("option");
+        placeholder.value = "";
+        placeholder.textContent = result.items.length ? "选择一条生图记录…" : "暂无生图记录";
+        sel.append(placeholder);
+        result.items.forEach(function (item) {
+          var date = item.created_at ? new Date(item.created_at * 1000).toLocaleString() : "未知时间";
+          var raw = String(item.original_prompt || "").replace(/\s+/g, " ");
+          var prompt = raw.length > 40 ? raw.slice(0, 40) + "…" : raw;
+          var option = document.createElement("option");
+          option.value = item.job_id;
+          option.textContent = date + " · " + prompt;
+          option.title = date + " · " + raw;
+          sel.append(option);
+        });
+        if (preferCurrent && imgTrial.jobId
+            && Array.prototype.some.call(sel.options, function (o) { return o.value === imgTrial.jobId; })) {
+          sel.value = imgTrial.jobId;
+        } else if (previous && Array.prototype.some.call(sel.options, function (o) { return o.value === previous; })) {
+          sel.value = previous;
+        } else {
+          // 2026-12-20：默认不选中任何记录（停在「选择一条生图记录…」占位项），两段提示词也不显示
+          sel.value = "";
+        }
+        // 2026-12-20：下拉框当前选中的记录 → 同步显示它的两段提示词
+        var current = null;
+        for (var ci = 0; ci < result.items.length; ci += 1) {
+          if (result.items[ci].job_id === sel.value) { current = result.items[ci]; break; }
+        }
+        imgShowPromptRecord(current);
+      } catch (error) {
+        imgShowPromptRecord(null);
+        sel.replaceChildren();
+        var failed = document.createElement("option");
+        failed.value = "";
+        failed.textContent = "读取失败：" + (error && error.message ? error.message : error);
+        sel.append(failed);
+      }
+    }
+    var historySel = $("img-history-select");
+    if (historySel) {
+      historySel.onchange = async function () {
+        var jobId = historySel.value;
+        if (!jobId) { imgShowPromptRecord(null); return; }
+        try {
+          var meta = await enqueueQuery("img_trial_history_item", { job_id: jobId });
+          if (!meta || !meta.success || !meta.item) { throw new Error((meta && meta.error) || "记录读取失败"); }
+          var item = meta.item;
+          imgShowPromptRecord(item);
+          if (item.state !== "ready" || !(item.image_size > 0)) {
+            imgShowPreview("");
+            imgMessage("这条记录没有可预览的图片：" + (item.error || item.state || ""), true);
+            return;
+          }
+          imgShowPreview(await imgFetchHistoryImage(item), item.job_id);
+          imgMessage("已加载历史记录" + (item.model_id ? "：" + item.model_id : "") + (item.size ? " · " + item.size : ""));
+        } catch (error) {
+          imgMessage("读取历史图片失败：" + (error && error.message ? error.message : error), true);
+        }
+      };
+    }
+    // 2026-12-20：删除「刷新记录」按钮 —— 改为自动刷新：产出图片后、删除后、切回图片页时，
+    // 以及图片页可见期间每 4 秒静默比对一次（记录没变不重建下拉框，聊天里产出的图也会自动出现）。
+    window.__imgTabRefreshHistory = function () { imgRefreshHistory(false, true); };
+    setInterval(function () {
+      var box = $("settings-image");
+      if (!box || box.hidden || document.hidden || !imgState.loaded || imgTrial.running) { return; }
+      imgRefreshHistory(false, true);
+    }, 4000);
+
+    // ── 预览区：点图放大 + 保存图片 / 删除图片（2026-12-20）────────
+    // 放大复用消息窗口的 openImageViewer，但隐藏「保存图片」「复制提示词」并关闭翻页
+    // （外面已经有保存/删除按钮，不需要两套；预览图也不属于聊天窗口的翻页序列）。
+    var previewImg = $("img-preview");
+    if (previewImg) {
+      previewImg.onclick = function () {
+        if (!imgTrial.imageUrl) { return; }
+        openImageViewer(previewImg, { hideActions: true, noNav: true, allowBlob: true });
+      };
+    }
+    function imgSleep(ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); }
+    async function imgSavePreviewImage() {
+      var jobId = imgTrial.previewJobId;
+      if (!jobId) { imgMessage("当前没有可保存的图片。", true); return; }
+      var btn = $("trial-image-save");
+      if (btn) { btn.disabled = true; }
+      try {
+        // 2026-12-20：不替用户决定保存路径 —— 后端弹系统「另存为」窗口（后台线程），
+        // 页面轮询结果（宿主页面 action 有 11 秒硬超时，不能同步等用户选完）。
+        var result = await enqueueAction("img_trial_save_image", { job_id: jobId, choose: true });
+        if (!result || !result.success) { throw new Error((result && result.error) || "保存失败"); }
+        if (!result.pending) {
+          if (result.path) { imgMessage("图片已保存到：" + result.path); }
+          return;
+        }
+        var dialogId = result.dialog_id || "";
+        imgMessage("请在弹出的窗口中选择保存位置…");
+        var deadline = Date.now() + 200000;
+        var dialog = null;
+        while (Date.now() < deadline) {
+          await imgSleep(500);
+          var status = await enqueueQuery("img_trial_save_status", { dialog_id: dialogId });
+          if (!status || !status.success || !status.dialog) {
+            throw new Error((status && status.error) || "读取保存结果失败");
+          }
+          dialog = status.dialog;
+          if (dialog.state !== "pending") { break; }
+        }
+        if (!dialog || dialog.state === "pending") { throw new Error("保存窗口等待超时"); }
+        if (dialog.state === "done") { imgMessage("图片已保存到：" + dialog.path); }
+        else if (dialog.state === "cancelled") { imgMessage("已取消保存。"); }
+        else { throw new Error(dialog.error || "保存失败"); }
+      } catch (error) {
+        imgMessage("保存失败：" + (error && error.message ? error.message : error), true);
+      } finally {
+        if (btn) { btn.disabled = false; }
+      }
+    }
+    async function imgDeletePreviewImage() {
+      var jobId = imgTrial.previewJobId;
+      if (!jobId) { imgMessage("当前没有可删除的图片。", true); return; }
+      var btn = $("trial-image-delete");
+      if (btn) { btn.disabled = true; }
+      try {
+        var result = await enqueueAction("img_trial_delete_image", { job_id: jobId });
+        if (!result || !result.success) { throw new Error((result && result.error) || "删除失败"); }
+        imgShowPreview("");
+        imgMessage("图片已删除。");
+        await imgRefreshHistory();
+      } catch (error) {
+        imgMessage("删除失败：" + (error && error.message ? error.message : error), true);
+      } finally {
+        if (btn) { btn.disabled = false; }
+      }
+    }
+    var saveImgBtn = $("trial-image-save");
+    if (saveImgBtn) { saveImgBtn.onclick = function () { imgSavePreviewImage(); }; }
+    var deleteImgBtn = $("trial-image-delete");
+    if (deleteImgBtn) { deleteImgBtn.onclick = function () { imgDeletePreviewImage(); }; }
+    var copyOriginalBtn = $("img-original-prompt-copy");
+    if (copyOriginalBtn) { copyOriginalBtn.onclick = function () { imgCopyPrompt("img-original-prompt", copyOriginalBtn); }; }
+    var copyFinalBtn = $("img-final-prompt-copy");
+    if (copyFinalBtn) { copyFinalBtn.onclick = function () { imgCopyPrompt("img-final-prompt", copyFinalBtn); }; }
+
+    window.__imgTabEnsureLoaded = function () {
+      if (!imgState.loaded && !imgState.busy) { imgLoad(); return; }
+      if (imgState.loaded) { imgRefreshHistory(false, true); imgLoadBotRoutes(); }
+    };
+    imgSyncTrialControls();
+  }());
+
+  /* ── 语音标签页：按原 TTS 工作台布局，第一版共用一套全局配置 ───────── */
+    var VOICE_PROVIDER_OPTIONS = [["tencenthub","腾讯云TokenHub"],["siliconflow","硅基流动"],["breeze","BreezeTTS"],["openai","OpenAI"],["qwen","阿里云_千问"],["cosyvoice","阿里云_CosyVoice"],["minimax","MiniMax"],["bailian_minimax","阿里云_MiniMax"],["volcengine","火山引擎"],["mimo","小米MiMo"],["gpt_sovits","GPT-SoVITS"],["compatible","OpenAI兼容服务"]];
+  var VOICE_PRESETS = {"breeze":{"label":"BreezeTTS","endpoint":"http://127.0.0.1:8080/v1/audio/speech","model":"breeze-tts-2","voice":""},"openai":{"label":"OpenAI","endpoint":"https://api.openai.com/v1/audio/speech","model":"gpt-4o-mini-tts","voice":"alloy"},"qwen":{"label":"阿里云_千问","endpoint":"https://dashscope.aliyuncs.com/api/v1/services/audio/tts/SpeechSynthesizer","model":"qwen-audio-3.1-tts-flash","voice":"longanhuan_v3.1"},"cosyvoice":{"label":"阿里云_CosyVoice","endpoint":"wss://dashscope.aliyuncs.com/api-ws/v1/inference","model":"cosyvoice-v3-flash","voice":"longanyang"},"minimax":{"label":"MiniMax","endpoint":"https://api.minimax.cn/v1/t2a_v2","model":"speech-2.8-hd","voice":"male-qn-qingse"},"bailian_minimax":{"label":"阿里云_MiniMax","endpoint":"https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation","model":"MiniMax/speech-2.8-turbo","voice":"male-qn-qingse"},"siliconflow":{"label":"硅基流动","endpoint":"https://api.siliconflow.cn/v1/audio/speech","model":"FunAudioLLM/CosyVoice2-0.5B","voice":"FunAudioLLM/CosyVoice2-0.5B:anna"},"volcengine":{"label":"火山引擎","endpoint":"https://openspeech.bytedance.com/api/v3/tts/unidirectional","model":"seed-tts-2.0","voice":"zh_female_vv_uranus_bigtts"},"mimo":{"label":"小米MiMo","endpoint":"https://api.xiaomimimo.com/v1/chat/completions","model":"mimo-v2.5-tts","voice":"mimo_default"},"gpt_sovits":{"label":"GPT-SoVITS","endpoint":"http://127.0.0.1:9880/tts","model":"","voice":""},"compatible":{"label":"OpenAI兼容服务","endpoint":"https://api.openai.com/v1/audio/speech","model":"tts-1","voice":"alloy"},"tencenthub":{"label":"腾讯云TokenHub","endpoint":"https://tokenhub.tencentmaas.com/v1/wand/minimax-tts/sync_tts","model":"minimax-speech-2.8-turbo","voice":"Chinese (Mandarin)_Warm_Girl"}};
+  var VOICE_MODEL_LABELS = {};
+  var VOICE_NAMES = {"alloy":"alloy","ash":"ash","coral":"coral","echo":"echo","fable":"fable","onyx":"onyx","nova":"nova","sage":"sage","shimmer":"shimmer","longanhuan_v3.1":"龙安欢_v3.1","longanlingxin_v3.1":"龙安灵心_v3.1","longanfengyue_v3.1":"龙安风悦_v3.1","xunanchuan_v3.1":"许南川","yuxiaoyun_v3.1":"于小云","qiaoxiaojiao_v3.1":"乔小娇","xiaxiaochen_v3.1":"夏小晨","anmingyuan_v3.1":"安明远","wenhuaiqing_v3.1":"温怀清","anxiaolan_v3.1":"安小岚","xieshurou_v3.1":"谢舒柔","baiqinglan_v3.1":"白清岚","xuyuyuan_v3.1":"许玉远","anruorou_v3.1":"安若柔","wenhuaizhi_v3.1":"闻怀之","xiaoxingzhi_v3.1":"萧行之","guyunshu_v3.1":"顾云舒","huozhuoshi_v3.1":"霍拙石","yeqinghe_v3.1":"叶清禾","yunhuanhuan_v3.1":"云欢欢","xuxiaoqiao_v3.1":"徐小俏","baianran_v3.1":"白安然","xuyanchu_v3.1":"许言初","yezhiqing_v3.1":"叶知晴","andi_v3.1":"安迪","anyuqing_v3.1":"安语晴","linxiaoling_v3.1":"林小灵","longfeifei_v3.1":"龙菲菲_v3.1","longjing_v3.1":"龙婧_v3.1","longqiang_v3.1":"龙嫱_v3.1","longyan_v3.1":"龙颜_v3.1","longxiaobai_v3.1":"龙小白_v3.1","longyue_v3.1":"龙悦_v3.1","longcheng_v3.1":"龙橙_v3.1","longlaotie_v3.1":"龙老铁_v3.1","longshao_v3.1":"龙邵_v3.1","longshu_v3.1":"龙书_v3.1","longze_v3.1":"龙泽_v3.1","longhao_v3.1":"龙浩_v3.1","longjin_v3.1":"龙津_v3.1","longnan_v3.1":"龙楠_v3.1","longshuo_v3.1":"龙硕_v3.1","longtian_v3.1":"龙天_v3.1","longxiaocheng_v3.1":"龙小诚_v3.1","longke_v3.1":"龙可_v3.1","loongbella_v3.1":"Bella_v3.1","Emily_v3.1":"Emily","Luna_v3.1":"Luna","Eric_v3.1":"Eric","Luca_v3.1":"Luca","Abby_v3.1":"Abby","Annie_v3.1":"Annie","Ava_v3.1":"Ava","Beth_v3.1":"Beth","Betty_v3.1":"Betty","Cally_v3.1":"Cally","Cindy_v3.1":"Cindy","Donna_v3.1":"Donna","Andy_v3.1":"Andy","Brian_v3.1":"Brian","David_v3.1":"David","longanyuanfei_v3.1":"龙安元妃_v3.1","longjielidou_v3.1":"龙杰力豆_v3.1","longanlingxi_v3.1":"龙安灵希_v3.1","longhuohuo_v3.1":"龙火火_v3.1","longyingtao_v3.1":"龙应桃_v3.1","longanya_v3.1":"龙安雅_v3.1","longwan_v3.1":"龙婉_v3.1","longxing_v3.1":"龙星_v3.1","longhua_v3.1":"龙华_v3.1","longhan_v3.1":"龙寒_v3.1","longanzhi_v3.1":"龙安智_v3.1","longzhe_v3.1":"龙哲_v3.1","longanyang_v3.1":"龙安洋_v3.1","libai_v3.1":"李白_v3.1","longling_v3.1":"龙铃_v3.1","longniuniu_v3.1":"龙牛牛_v3.1","longshanshan_v3.1":"龙闪闪_v3.1","longpaopao_v3.1":"龙泡泡_v3.1","loongstella_v3.1":"loongstella_v3.1","longyuan_v3.1":"龙媛_v3.1","longmiao_v3.1":"龙妙_v3.1","longsanshu_v3.1":"龙三叔_v3.1","longanli_v3.1":"龙安莉_v3.1","longanwen_v3.1":"龙安温_v3.1","longanlang_v3.1":"龙安朗_v3.1","longxiaoxia_v3.1":"龙小夏_v3.1","longanchong_v3.1":"龙安冲_v3.1","qwen-audio-3.1-tts-flash-zora_bg":"Zora本地名称: Зора","qwen-audio-3.1-tts-flash-linde_nl":"Linde本地名称: Linde","qwen-audio-3.1-tts-flash-hajnal_hu":"Hajnal本地名称: Hajnal","qwen-audio-3.1-tts-flash-senin_ro":"Senin本地名称: Senin","qwen-audio-3.1-tts-flash-birk_da":"Birk本地名称: Birk","qwen-audio-3.1-tts-flash-lipa_hr":"Lipa本地名称: Lipa","qwen-audio-3.1-tts-flash-avgi_el":"Avgi本地名称: Αυγή","qwen-audio-3.1-tts-flash-jitrenka_cs":"Jitrenka本地名称: Jitřenka","qwen-audio-3.1-tts-flash-solglimt_nn":"Solglimt本地名称: Solglimt","qwen-audio-3.1-tts-flash-glimma_sv":"Glimma本地名称: Glimma","qwen-audio-3.1-tts-flash-svar_hi":"Svar本地名称: स्वर","qwen-audio-3.1-tts-flash-iskra_sk":"Iskra本地名称: Iskra","qwen-audio-3.1-tts-flash-aava_fi":"Aava本地名称: Aava","qwen-audio-3.1-tts-flash-sahar_ur":"Sahar本地名称: سحر","qwen-audio-3.1-tts-flash-jasna_sr":"Jasna本地名称: Јасна","qwen-audio-3.1-tts-flash-brisa_es_mx":"Brisa本地名称: Brisa","qwen-audio-3.1-tts-flash-ausra_lt":"Ausra本地名称: Aušra","qwen-audio-3.1-tts-flash-rasa_lv":"Rasa本地名称: Rasa","qwen-audio-3.1-tts-flash-deniz_tr":"Deniz本地名称: Deniz","qwen-audio-3.1-tts-flash-ava_fa":"Ava本地名称: آوا","qwen-audio-3.1-tts-flash-or_he":"Or本地名称: אור","qwen-audio-3.1-tts-flash-ayalguu_mn":"Ayalguu本地名称: Аялгуу","qwen-audio-3.1-tts-flash-zarja_sl":"Zarja本地名称: Zarja","qwen-audio-3.1-tts-flash-ishiq_az":"Ishiq本地名称: İşıq","qwen-audio-3.1-tts-flash-zorza_pl":"Zorza本地名称: Zorza","qwen-audio-3.1-tts-flash-alba_ca":"Alba本地名称: Alba","qwen-audio-3.1-tts-flash-romduol_km":"Romduol本地名称: រំដួល","qwen-audio-3.1-tts-flash-aurora_pt_br":"Aurora本地名称: Aurora","qwen-audio-3.1-tts-flash-dao_lo":"Dao本地名称: ດາວ","qwen-audio-3.1-tts-flash-tsiskari_ka":"Tsiskari本地名称: ცისკარი","qwen-audio-3.1-tts-flash-lente_af":"Lente本地名称: Lente","qwen-audio-3.1-tts-flash-kiran_ne":"Kiran本地名称: किरण","qwen-audio-3.1-tts-flash-zorka_be":"Zorka本地名称: Зорка","qwen-audio-3.1-tts-flash-nilaav_ml":"Nilaav本地名称: നിലാവ്","qwen-audio-3.1-tts-flash-staer_lb":"Staer本地名称: Stär","qwen-audio-3.1-tts-flash-drita_sq":"Drita本地名称: Drita","qwen-audio-3.1-tts-flash-nila_ta":"Nila本地名称: நிலா","qwen-audio-3.1-tts-flash-aruna_si":"Aruna本地名称: අරුණ","qwen-audio-3.1-tts-flash-vennela_te":"Vennela本地名称: వెన్నెల","qwen-audio-3.1-tts-flash-sade_et":"Sade本地名称: Säde","qwen-audio-3.1-tts-flash-bituon_ceb":"Bituon本地名称: Bituon","qwen-audio-3.1-tts-flash-vedrina_bs":"Vedrina本地名称: Vedrina","qwen-audio-3.1-tts-flash-layaung_my":"LaYaung本地名称: လရောင်","qwen-audio-3.1-tts-flash-luys_hy":"Luys本地名称: Լույս","qwen-audio-3.1-tts-flash-lumen_la":"Lumen本地名称: Lumen","qwen-audio-3.1-tts-flash-birta_is":"Birta本地名称: Birta","qwen-audio-3.1-tts-flash-zerniq_mt":"Zerniq本地名称: Żerniq","qwen-audio-3.1-tts-flash-nuru_sw":"Nuru本地名称: Nuru","qwen-audio-3.1-tts-flash-arai_kk":"Arai本地名称: Арай","qwen-audio-3.1-tts-flash-zetwal_crs":"Zetwal本地名称: Zetwal","qwen-audio-3.1-tts-flash-zoria_uk":"Zoria本地名称: Зоря","longanfengyue":"龙安风悦","longanyuanfei":"龙安元妃","longanlingxi":"龙安灵希","longanxiaoxin":"龙安小昕","longanhuan_v3.6":"龙安欢","longjielidou_v3.6":"龙杰力豆","longpaopao_v3.6":"龙泡泡","longhuohuo_v3.6":"龙火火","longchuanshu_v3.6":"龙川叔","loongmary":"loongmary","loongeva_v3.6":"loongeva","loongjohn":"loongJohn","qwen-audio-3.0-tts-flash-longcanzhuyue":"龙璨竹月","qwen-audio-3.0-tts-flash-longrongzhihe":"龙蓉芷荷","qwen-audio-3.0-tts-flash-longlanghongmo":"龙朗虹沫","qwen-audio-3.0-tts-flash-longfengyueyao":"龙风月瑶","qwen-audio-3.0-tts-flash-longxiaoyuyue":"龙潇煜月","qwen-audio-3.0-tts-flash-longtongxuxian":"龙彤旭弦","qwen-audio-3.0-tts-flash-longzhiqingxi":"龙芷晴曦","qwen-audio-3.0-tts-flash-longlanbaixian":"龙嵐柏弦","qwen-audio-3.0-tts-flash-longyingsongliu":"龙莹松柳","qwen-audio-3.0-tts-flash-longzhengyaohe":"龙筝瑶鹤","qwen-audio-3.0-tts-flash-longlanyufu":"龙岚煜芙","qwen-audio-3.0-tts-flash-longnixiulian":"龙霓岫涟","qwen-audio-3.0-tts-flash-longxilingxuan":"龙溪凌璇","qwen-audio-3.0-tts-flash-longchengtaohui":"龙澄桃晦","qwen-audio-3.0-tts-flash-longxinruixuan":"龙昕蕊璇","qwen-audio-3.0-tts-flash-longqinheying":"龙琴鹤莹","qwen-audio-3.0-tts-flash-longxianshuohui":"龙弦朔晖","qwen-audio-3.0-tts-flash-longliannirong":"龙涟霓蓉","qwen-audio-3.0-tts-flash-longheweican":"龙鹤薇璨","qwen-audio-3.0-tts-flash-longzhishuoke":"龙芷朔珂","qwen-audio-3.0-tts-flash-longruifengyu":"龙蕊风瑜","qwen-audio-3.0-tts-flash-longluliuche":"龙露柳澈","qwen-audio-3.0-tts-flash-longliuxulan":"龙柳旭澜","qwen-audio-3.0-tts-flash-longjufuhe":"龙菊芙荷","qwen-audio-3.0-tts-flash-longxiamuyan":"龙霞暮燕","qwen-audio-3.0-tts-flash-longyuzhihe":"龙羽芷荷","qwen-audio-3.0-tts-flash-longyaolanshuang":"龙瑶岚霜","qwen-audio-3.0-tts-flash-longsongyibai":"龙松熠柏","qwen-audio-3.0-tts-flash-longyanhuilu":"龙燕辉露","qwen-audio-3.0-tts-flash-longhuifengyi":"龙辉峰漪","qwen-audio-3.0-tts-flash-longshuojizhu":"龙朔霁竹","qwen-audio-3.0-tts-flash-longhuiyanzhu":"龙晖妍竹","qwen-audio-3.0-tts-flash-longbaixiuyun":"龙柏岫云","qwen-audio-3.0-tts-flash-longxiaolanshan":"龙潇嵐杉","qwen-audio-3.0-tts-flash-longyilincan":"龙熠琳璨","qwen-audio-3.0-tts-flash-longsongyilan":"龙松翼嵐","qwen-audio-3.0-tts-flash-longhuikeyuan":"龙辉珂渊","qwen-audio-3.0-tts-flash-longyujunxuan":"龙羽珺萱","qwen-audio-3.0-tts-flash-longchexini":"龙澈溪霓","qwen-audio-3.0-tts-flash-longlanlianlan":"龙嵐涟兰","qwen-audio-3.0-tts-flash-longlingtongfu":"龙凌桐芙","qwen-audio-3.0-tts-flash-longliumolan":"龙柳沫岚","qwen-audio-3.0-tts-flash-longtongjunfeng":"龙彤珺凤","qwen-audio-3.0-tts-flash-longquetingqing":"龙鹊汀晴","qwen-audio-3.0-tts-flash-longzhiluyan":"龙芷露妍","qwen-audio-3.0-tts-flash-longxizhiyun":"龙曦芷云","qwen-audio-3.0-tts-flash-longruiloufeng":"龙蕊露风","qwen-audio-3.0-tts-flash-longquanxiangxuan":"龙泉湘萱","qwen-audio-3.0-tts-flash-longronglinglin":"龙蓉岭麟","qwen-audio-3.0-tts-flash-longqinxinque":"龙琴昕雀","qwen-audio-3.0-tts-flash-longlinfengni":"龙麟峰霓","qwen-audio-3.0-tts-flash-longyufengni":"龙雨凤霓","qwen-audio-3.0-tts-flash-longrongtaolian":"龙蓉桃涟","qwen-audio-3.0-tts-flash-longyanfengying":"龙燕枫莹","qwen-audio-3.0-tts-flash-longquanqueling":"龙泉鹊凌","qwen-audio-3.0-tts-flash-longxumoxiao":"龙旭沫晓","qwen-audio-3.0-tts-flash-longtonglinyuan":"龙桐麟渊","qwen-audio-3.0-tts-flash-longfengyutong":"龙凤雨桐","qwen-audio-3.0-tts-flash-longhongfuxiu":"龙鸿芙岫","qwen-audio-3.0-tts-flash-longxiannixiao":"龙弦霓霄","qwen-audio-3.0-tts-flash-longsongtaoxuan":"龙松桃璇","qwen-audio-3.0-tts-flash-longmuhongmo":"龙暮虹沫","qwen-audio-3.0-tts-flash-longyushuangmu":"龙雨霜暮","qwen-audio-3.0-tts-flash-longyuxiangxi":"龙雨湘溪","qwen-audio-3.0-tts-flash-longluhuilang":"龙露辉朗","qwen-audio-3.0-tts-flash-longfengmeiche":"龙凤梅澈","qwen-audio-3.0-tts-flash-longshuoxidie":"龙烁溪蝶","qwen-audio-3.0-tts-flash-longfuyingxuan":"龙芙樱暄","qwen-audio-3.0-tts-flash-longxuanfuluan":"龙萱芙鸾","qwen-audio-3.0-tts-flash-longxiuyulan":"龙岫瑜岚","qwen-audio-3.0-tts-flash-longxiushuoche":"龙岫烁澈","qwen-audio-3.0-tts-flash-longlianliuxiao":"龙涟柳潇","qwen-audio-3.0-tts-flash-longlanlurong":"龙岚露蓉","qwen-audio-3.0-tts-flash-longbaiquemo":"龙柏鹊沫","qwen-audio-3.0-tts-flash-longyanxuyi":"龙焱旭漪","qwen-audio-3.0-tts-flash-longxinzhenghe":"龙昕筝荷","qwen-audio-3.0-tts-flash-longzhengxialing":"龙筝霞凌","qwen-audio-3.0-tts-flash-longyingshuocan":"龙樱朔璨","qwen-audio-3.0-tts-flash-longlinghuiyan":"龙凌晦燕","qwen-audio-3.0-tts-flash-longzhuquanwang":"龙竹泉望","qwen-audio-3.0-tts-flash-longyimuling":"龙翼暮凌","qwen-audio-3.0-tts-flash-longlanxuejun":"龙兰雪珺","qwen-audio-3.0-tts-flash-longlingyingshuo":"龙翎樱朔","qwen-audio-3.0-tts-flash-longlingxiaolin":"龙翎霄麟","qwen-audio-3.0-tts-flash-longshanhongyue":"龙杉虹玥","qwen-audio-3.0-tts-flash-longxianzhenghe":"龙弦筝鹤","qwen-audio-3.0-tts-flash-longlingzhixing":"龙岭芷杏","qwen-audio-3.0-tts-flash-longlanjunrui":"龙岚珺蕊","qwen-audio-3.0-tts-flash-longxintaofeng":"龙昕桃凤","qwen-audio-3.0-tts-flash-longluyinglan":"龙露莹岚","qwen-audio-3.0-tts-flash-longlanglianyue":"龙朗涟玥","qwen-audio-3.0-tts-flash-longfushanmu":"龙芙杉暮","qwen-audio-3.0-tts-flash-longqueyuxiang":"龙雀煜湘","qwen-audio-3.0-tts-flash-longchengtaolian":"龙澄桃莲","qwen-audio-3.0-tts-flash-longyuntinglian":"龙云汀涟","qwen-audio-3.0-tts-flash-longyuquelu":"龙羽雀露","qwen-audio-3.0-tts-flash-longjilinxiao":"龙霁琳潇","qwen-audio-3.0-tts-flash-longyanchelin":"龙焱澈琳","qwen-audio-3.0-tts-flash-longlinjinying":"龙琳瑾樱","qwen-audio-3.0-tts-flash-longyaolanxuan":"龙瑶岚萱","qwen-audio-3.0-tts-flash-longzhixingju":"龙芷杏菊","qwen-audio-3.0-tts-flash-longronglingyan":"龙蓉岭焱","qwen-audio-3.0-tts-flash-longxiudieyi":"龙岫蝶熠","qwen-audio-3.0-tts-flash-longtongxianhong":"龙彤弦鸿","qwen-audio-3.0-tts-flash-longrongjuxu":"龙蓉菊旭","qwen-audio-3.0-tts-flash-longlanzhengyan":"龙岚筝燕","qwen-audio-3.0-tts-flash-longxiantingfeng":"龙弦汀峰","qwen-audio-3.0-tts-flash-longmeixiuhe":"龙梅岫荷","qwen-audio-3.0-tts-flash-longxuanyixiao":"龙暄漪霄","qwen-audio-3.0-tts-flash-longlanqueyan":"龙岚鹊焱","qwen-audio-3.0-tts-flash-longtingyuanyi":"龙汀渊熠","qwen-audio-3.0-tts-flash-longhesongrui":"龙荷松蕊","qwen-audio-3.0-tts-flash-longsonghuiliu":"龙松晦柳","qwen-audio-3.0-tts-flash-longlinyuemo":"龙麟玥沫","qwen-audio-3.0-tts-flash-longyuyingdie":"龙雨樱蝶","qwen-audio-3.0-tts-flash-longxianxinglan":"龙弦星嵐","qwen-audio-3.0-tts-flash-longchuanyunling":"龙川云翎","qwen-audio-3.0-tts-flash-longdielianxia":"龙蝶涟霞","qwen-audio-3.0-tts-flash-longyuanzhiwei":"龙渊芷薇","qwen-audio-3.0-tts-flash-longyuehongyan":"龙月鸿妍","qwen-audio-3.0-tts-flash-longjitongfeng":"龙霁桐峰","qwen-audio-3.0-tts-flash-longluanxiche":"龙鸾曦澈","qwen-audio-3.0-tts-flash-longxihuiyan":"龙溪晖燕","qwen-audio-3.0-tts-flash-longfengshuangfu":"龙枫霜芙","qwen-audio-3.0-tts-flash-longliuxiuke":"龙柳岫珂","qwen-audio-3.0-tts-flash-longyinglandie":"龙莹岚蝶","qwen-audio-3.0-tts-flash-longlingxingxia":"龙岭星霞","qwen-audio-3.0-tts-flash-longlanzhixu":"龙岚芷旭","qwen-audio-3.0-tts-flash-longlanyuerong":"龙岚月蓉","qwen-audio-3.0-tts-flash-longshuosongxuan":"龙烁松萱","qwen-audio-3.0-tts-flash-longxuanzhuche":"龙暄竹澈","qwen-audio-3.0-tts-flash-longxianlianyi":"龙弦莲翼","qwen-audio-3.0-tts-flash-longbaijunzheng":"龙柏珺筝","qwen-audio-3.0-tts-flash-longtongxingquan":"龙彤杏泉","qwen-audio-3.0-tts-flash-longyirongzheng":"龙熠蓉筝","qwen-audio-3.0-tts-flash-longshuohuimei":"龙朔辉梅","qwen-audio-3.0-tts-flash-longluxiaohui":"龙露潇晖","qwen-audio-3.0-tts-flash-longshanniting":"龙杉霓汀","qwen-audio-3.0-tts-flash-longnixiwei":"龙霓曦薇","qwen-audio-3.0-tts-flash-longcheyanxuan":"龙澈焱暄","qwen-audio-3.0-tts-flash-longyuelanke":"龙月澜珂","qwen-audio-3.0-tts-flash-longliulingfu":"龙柳翎芙","qwen-audio-3.0-tts-flash-longhuitongyuan":"龙晖彤渊","qwen-audio-3.0-tts-flash-longyaoxuanzhi":"龙瑶璇芷","qwen-audio-3.0-tts-flash-longjunxinmu":"龙珺昕暮","qwen-audio-3.0-tts-flash-longlingyilan":"龙凌漪岚","qwen-audio-3.0-tts-flash-longlingxianxiu":"龙翎弦岫","qwen-audio-3.0-tts-flash-longlianruimei":"龙莲蕊梅","qwen-audio-3.0-tts-flash-longyumeixia":"龙瑜梅霞","qwen-audio-3.0-tts-flash-longtaoliuhong":"龙桃柳虹","qwen-audio-3.0-tts-flash-longjixilan":"龙霁曦嵐","qwen-audio-3.0-tts-flash-longqintaoxuan":"龙琴桃璇","qwen-audio-3.0-tts-flash-longzhengxiaocheng":"龙筝晓澄","qwen-audio-3.0-tts-flash-longchuanqueyan":"龙川鹊妍","qwen-audio-3.0-tts-flash-longlianchuanzhu":"龙莲川竹","qwen-audio-3.0-tts-flash-longfengyuanquan":"龙凤渊泉","qwen-audio-3.0-tts-flash-longsongchelin":"龙松澈琳","qwen-audio-3.0-tts-flash-longmeixiaolan":"龙梅霄嵐","qwen-audio-3.0-tts-flash-longtingheqing":"龙汀鹤晴","qwen-audio-3.0-tts-flash-longxiyanjun":"龙曦燕珺","qwen-audio-3.0-tts-flash-longyanhongqin":"龙焱虹琴","qwen-audio-3.0-tts-flash-longyiliufu":"龙熠柳芙","qwen-audio-3.0-tts-flash-longbaixuanshan":"龙柏萱杉","qwen-audio-3.0-tts-flash-longbaiyunlin":"龙柏云麟","qwen-audio-3.0-tts-flash-longxuanfengrui":"龙璇风蕊","qwen-audio-3.0-tts-flash-longweijuquan":"龙薇菊泉","qwen-audio-3.0-tts-flash-longjunhuixia":"龙珺辉霞","qwen-audio-3.0-tts-flash-longquemeifeng":"龙鹊梅峰","qwen-audio-3.0-tts-flash-longxianfengwei":"龙弦凤薇","qwen-audio-3.0-tts-flash-longquexihui":"龙鹊溪辉","qwen-audio-3.0-tts-flash-longyaoruilang":"龙瑶蕊朗","qwen-audio-3.0-tts-flash-longlanlangwei":"龙嵐朗薇","qwen-audio-3.0-tts-flash-longyingfengmu":"龙莹枫暮","qwen-audio-3.0-tts-flash-longyaolinglan":"龙瑶岭岚","qwen-audio-3.0-tts-flash-longkexuanzheng":"龙珂暄筝","qwen-audio-3.0-tts-flash-longyuelinwang":"龙玥麟望","qwen-audio-3.0-tts-flash-longtaotingyu":"龙桃汀羽","qwen-audio-3.0-tts-flash-longxianyuanmei":"龙弦渊梅","qwen-audio-3.0-tts-flash-longhuibaijun":"龙晦柏珺","qwen-audio-3.0-tts-flash-longlinglinyao":"龙凌麟瑶","qwen-audio-3.0-tts-flash-longfengmeihui":"龙峰梅晖","qwen-audio-3.0-tts-flash-longlantongxuan":"龙澜彤璇","qwen-audio-3.0-tts-flash-longdiechuanling":"龙蝶川岭","qwen-audio-3.0-tts-flash-longlingjuhong":"龙凌菊鸿","qwen-audio-3.0-tts-flash-longyunjinji":"龙云瑾霁","qwen-audio-3.0-tts-flash-longsongqinglian":"龙松晴涟","qwen-audio-3.0-tts-flash-longyuelinglan":"龙玥凌嵐","qwen-audio-3.0-tts-flash-longxiuketao":"龙岫珂桃","qwen-audio-3.0-tts-flash-longchenghongrui":"龙澄鸿蕊","qwen-audio-3.0-tts-flash-longxueyuxia":"龙雪瑜霞","qwen-audio-3.0-tts-flash-longhongxinxu":"龙鸿昕旭","qwen-audio-3.0-tts-flash-longfenglanxiao":"龙风兰潇","qwen-audio-3.0-tts-flash-longqinqueyi":"龙琴鹊漪","qwen-audio-3.0-tts-flash-longquanlingfu":"龙泉岭芙","qwen-audio-3.0-tts-flash-longxuxiyue":"龙旭溪玥","qwen-audio-3.0-tts-flash-longmofengshuo":"龙沫风烁","qwen-audio-3.0-tts-flash-longyishuojin":"龙熠朔瑾","qwen-audio-3.0-tts-flash-longqueqinlan":"龙雀琴嵐","qwen-audio-3.0-tts-flash-longquetongwang":"龙鹊桐望","qwen-audio-3.0-tts-flash-longxuekeyu":"龙雪珂雨","qwen-audio-3.0-tts-flash-longyiqueju":"龙翼雀菊","qwen-audio-3.0-tts-flash-longcheshuofeng":"龙澈朔枫","qwen-audio-3.0-tts-flash-longlanmuju":"龙澜暮菊","qwen-audio-3.0-tts-flash-longcanlianxiu":"龙璨莲岫","qwen-audio-3.0-tts-flash-longcanyanwang":"龙璨燕望","qwen-audio-3.0-tts-flash-longlinxinghong":"龙琳杏鸿","qwen-audio-3.0-tts-flash-longchengxuanxian":"龙澄璇弦","qwen-audio-3.0-tts-flash-longyuxialan":"龙煜霞澜","qwen-audio-3.0-tts-flash-longruiyuling":"龙蕊煜翎","qwen-audio-3.0-tts-flash-longyiqinhui":"龙熠琴晖","qwen-audio-3.0-tts-flash-longquefengmu":"龙鹊风暮","qwen-audio-3.0-tts-flash-longyaoxuanke":"龙瑶璇珂","qwen-audio-3.0-tts-flash-longshanxinglan":"龙杉杏兰","qwen-audio-3.0-tts-flash-longyixiaowei":"龙漪潇薇","qwen-audio-3.0-tts-flash-longlianchuanxuan":"龙莲川璇","qwen-audio-3.0-tts-flash-longzhufengquan":"龙竹峰泉","qwen-audio-3.0-tts-flash-longlangjiluan":"龙朗霁鸾","qwen-audio-3.0-tts-flash-longyuyaoluan":"龙羽瑶鸾","qwen-audio-3.0-tts-flash-longlianmeixiu":"龙涟梅岫","qwen-audio-3.0-tts-flash-longmuhecan":"龙暮鹤璨","qwen-audio-3.0-tts-flash-longlangruiling":"龙朗蕊岭","qwen-audio-3.0-tts-flash-longyanzhihui":"龙焱芷晖","qwen-audio-3.0-tts-flash-longxianlinxu":"龙弦琳旭","qwen-audio-3.0-tts-flash-longhexuefeng":"龙荷雪风","qwen-audio-3.0-tts-flash-longzhuqinxuan":"龙竹琴萱","qwen-audio-3.0-tts-flash-longhongxiuyi":"龙鸿岫翼","qwen-audio-3.0-tts-flash-longxixiani":"龙曦霞霓","qwen-audio-3.0-tts-flash-longxuqinyuan":"龙旭琴渊","qwen-audio-3.0-tts-flash-longyingfengwang":"龙莹风望","qwen-audio-3.0-tts-flash-longquexuanyu":"龙鹊萱羽","qwen-audio-3.0-tts-flash-longmohuiling":"龙沫晖翎","qwen-audio-3.0-tts-flash-longyingtaomei":"龙莹桃梅","qwen-audio-3.0-tts-flash-longyaoxinliu":"龙瑶昕柳","qwen-audio-3.0-tts-flash-longshuangyuerong":"龙霜玥蓉","qwen-audio-3.0-tts-flash-longlulanling":"龙露嵐凌","qwen-audio-3.0-tts-flash-longruiyueju":"龙蕊玥菊","qwen-audio-3.0-tts-flash-longyingjulan":"龙莹菊兰","qwen-audio-3.0-tts-flash-longshanzhuxin":"龙杉竹昕","qwen-audio-3.0-tts-flash-longlanxiaoling":"龙兰晓翎","qwen-audio-3.0-tts-flash-longxikexing":"龙曦珂星","qwen-audio-3.0-tts-flash-longshuanglanhong":"龙霜兰虹","qwen-audio-3.0-tts-flash-longxialuling":"龙霞露岭","qwen-audio-3.0-tts-flash-longxiangxizheng":"龙湘曦筝","qwen-audio-3.0-tts-flash-longyanxueni":"龙焱雪霓","qwen-audio-3.0-tts-flash-longxiuhuiyue":"龙岫晖月","qwen-audio-3.0-tts-flash-longfengyanshuo":"龙凤燕朔","qwen-audio-3.0-tts-flash-longtongquequan":"龙彤鹊泉","qwen-audio-3.0-tts-flash-longyujulu":"龙煜菊露","qwen-audio-3.0-tts-flash-longshuocanmu":"龙烁璨暮","qwen-audio-3.0-tts-flash-longhehuiyi":"龙鹤辉漪","qwen-audio-3.0-tts-flash-longxiaoyuque":"龙潇煜雀","qwen-audio-3.0-tts-flash-longxulingji":"龙旭凌霁","qwen-audio-3.0-tts-flash-longqueqingrui":"龙雀晴蕊","qwen-audio-3.0-tts-flash-longxiufengdie":"龙岫凤蝶","qwen-audio-3.0-tts-flash-longyuyanxuan":"龙瑜燕暄","qwen-audio-3.0-tts-flash-longsongshuoling":"龙松朔岭","qwen-audio-3.0-tts-flash-longxiyaoque":"龙溪瑶雀","qwen-audio-3.0-tts-flash-longlanxiaoyu":"龙兰霄雨","qwen-audio-3.0-tts-flash-longxuanmeilin":"龙暄梅麟","qwen-audio-3.0-tts-flash-longjishuangjin":"龙霁霜瑾","qwen-audio-3.0-tts-flash-longlingzhengcheng":"龙翎筝澄","qwen-audio-3.0-tts-flash-longsongxinchuan":"龙松昕川","qwen-audio-3.0-tts-flash-longlanxiaoyi":"龙岚霄翼","qwen-audio-3.0-tts-flash-longchengzhiyan":"龙澄芷燕","qwen-audio-3.0-tts-flash-longyuxinwang":"龙煜昕望","qwen-audio-3.0-tts-flash-longfengweixian":"龙枫薇弦","qwen-audio-3.0-tts-flash-longyanlanyun":"龙妍岚云","qwen-audio-3.0-tts-flash-longchexinfeng":"龙澈昕凤","qwen-audio-3.0-tts-flash-longhongcanyue":"龙虹璨月","qwen-audio-3.0-tts-flash-longhediexiu":"龙鹤蝶岫","qwen-audio-3.0-tts-flash-longyijunji":"龙翼珺霁","qwen-audio-3.0-tts-flash-longshuangsongbai":"龙霜松柏","qwen-audio-3.0-tts-flash-longlangxiwei":"龙朗溪薇","qwen-audio-3.0-tts-flash-longyuanyuque":"龙渊煜鹊","qwen-audio-3.0-tts-flash-longliulanxiang":"龙柳岚湘","qwen-audio-3.0-tts-flash-longquezhujin":"龙雀竹瑾","qwen-audio-3.0-tts-flash-longyixuanjun":"龙漪暄珺","qwen-audio-3.0-tts-flash-longluanhuiyu":"龙鸾辉雨","qwen-audio-3.0-tts-flash-longlinliuhe":"龙琳柳荷","qwen-audio-3.0-tts-flash-longxuankemei":"龙璇珂梅","qwen-audio-3.0-tts-flash-longxiaqueshan":"龙霞雀杉","qwen-audio-3.0-tts-flash-longlianhuirui":"龙涟晦蕊","qwen-audio-3.0-tts-flash-longquanluanhong":"龙泉鸾虹","qwen-audio-3.0-tts-flash-longxingxiuquan":"龙星岫泉","qwen-audio-3.0-tts-flash-longchengyanfeng":"龙澄燕凤","qwen-audio-3.0-tts-flash-longxuanzhufeng":"龙璇竹凤","qwen-audio-3.0-tts-flash-longtongshuoxiu":"龙桐烁岫","qwen-audio-3.0-tts-flash-longyaoquezheng":"龙瑶雀筝","qwen-audio-3.0-tts-flash-longxifengyi":"龙曦凤漪","qwen-audio-3.0-tts-flash-longjunxiayan":"龙珺霞妍","qwen-audio-3.0-tts-flash-longtongquanxiang":"龙桐泉湘","qwen-audio-3.0-tts-flash-longyixiangtao":"龙漪湘桃","qwen-audio-3.0-tts-flash-longlannihui":"龙岚霓晖","qwen-audio-3.0-tts-flash-longxuanzhengju":"龙萱筝菊","qwen-audio-3.0-tts-flash-longshanyusong":"龙杉煜松","qwen-audio-3.0-tts-flash-longshanyilan":"龙杉熠澜","qwen-audio-3.0-tts-flash-longshuochehui":"龙朔澈晖","qwen-audio-3.0-tts-flash-longyiyusong":"龙熠瑜松","qwen-audio-3.0-tts-flash-longlingqueyi":"龙岭鹊熠","qwen-audio-3.0-tts-flash-longxiyuling":"龙曦雨翎","qwen-audio-3.0-tts-flash-longjunfengqing":"龙珺峰晴","qwen-audio-3.0-tts-flash-longyijinquan":"龙翼瑾泉","qwen-audio-3.0-tts-flash-longyanhuixiao":"龙焱辉潇","qwen-audio-3.0-tts-flash-longmulinghong":"龙暮凌虹","qwen-audio-3.0-tts-flash-longchengxutao":"龙澄旭桃","qwen-audio-3.0-tts-flash-longxiaosongyu":"龙潇松雨","qwen-audio-3.0-tts-flash-longyantongxi":"龙妍彤溪","qwen-audio-3.0-tts-flash-longxueronghui":"龙雪蓉晦","qwen-audio-3.0-tts-flash-longyitingyan":"龙漪汀焱","qwen-audio-3.0-tts-flash-longyijinhong":"龙翼瑾鸿","qwen-audio-3.0-tts-flash-longlanghuishuang":"龙朗辉霜","qwen-audio-3.0-tts-flash-longluyueqin":"龙露玥琴","qwen-audio-3.0-tts-flash-longjinlianji":"龙瑾莲霁","qwen-audio-3.0-tts-flash-longyueximu":"龙玥溪暮","qwen-audio-3.0-tts-flash-longlanjunxu":"龙岚珺旭","qwen-audio-3.0-tts-flash-longlanhuihui":"龙兰辉晦","qwen-audio-3.0-tts-flash-longxiaohehui":"龙霄鹤晖","qwen-audio-3.0-tts-flash-longlanxuanxian":"龙兰暄弦","qwen-audio-3.0-tts-flash-longhuixuanyan":"龙晖暄燕","qwen-audio-3.0-tts-flash-longxingyujun":"龙星羽珺","qwen-audio-3.0-tts-flash-longyanyuantao":"龙妍渊桃","qwen-audio-3.0-tts-flash-longsongquanxuan":"龙松泉璇","qwen-audio-3.0-tts-flash-longxiaomohong":"龙潇沫虹","qwen-audio-3.0-tts-flash-longxinyanshuo":"龙昕妍烁","qwen-audio-3.0-tts-flash-longsongbaifeng":"龙松柏枫","qwen-audio-3.0-tts-flash-longjiquexue":"龙霁鹊雪","qwen-audio-3.0-tts-flash-longlangjixuan":"龙朗霁萱","qwen-audio-3.0-tts-flash-longlanxiaqing":"龙岚霞晴","qwen-audio-3.0-tts-flash-longjunlingtao":"龙珺岭桃","qwen-audio-3.0-tts-flash-longfengjinhe":"龙峰瑾鹤","qwen-audio-3.0-tts-flash-longbaixingyu":"龙柏杏煜","qwen-audio-3.0-tts-flash-longshuanghuichuan":"龙霜晖川","qwen-audio-3.0-tts-flash-longlingzhengtong":"龙凌筝彤","qwen-audio-3.0-tts-flash-longjinxilan":"龙瑾溪嵐","qwen-audio-3.0-tts-flash-longqingxiangju":"龙晴湘菊","qwen-audio-3.0-tts-flash-longyaozhiqing":"龙瑶芷晴","qwen-audio-3.0-tts-flash-longdieshuangluan":"龙蝶霜鸾","qwen-audio-3.0-tts-flash-longxuanhongxi":"龙萱鸿溪","qwen-audio-3.0-tts-flash-longyueyuqin":"龙月瑜琴","qwen-audio-3.0-tts-flash-longjuhefeng":"龙菊荷风","qwen-audio-3.0-tts-flash-longxianhelan":"龙弦荷嵐","qwen-audio-3.0-tts-flash-longqingyanyun":"龙晴焱云","qwen-audio-3.0-tts-flash-longlianliusong":"龙莲柳松","qwen-audio-3.0-tts-flash-longzhujinxuan":"龙竹瑾萱","qwen-audio-3.0-tts-flash-longshuangxuandie":"龙霜萱蝶","qwen-audio-3.0-tts-flash-longluzhulan":"龙露竹澜","qwen-audio-3.0-tts-flash-longyixiangcheng":"龙熠湘澄","qwen-audio-3.0-tts-flash-longxuanyanyun":"龙璇燕云","qwen-audio-3.0-tts-flash-longxuanchengdie":"龙萱澄蝶","qwen-audio-3.0-tts-flash-longyiyulu":"龙漪羽露","qwen-audio-3.0-tts-flash-longhonglingxue":"龙鸿岭雪","qwen-audio-3.0-tts-flash-longyilianxia":"龙翼莲霞","qwen-audio-3.0-tts-flash-longlulanxuan":"龙露岚萱","qwen-audio-3.0-tts-flash-longyizhengmu":"龙熠筝暮","qwen-audio-3.0-tts-flash-longhexueling":"龙荷雪翎","qwen-audio-3.0-tts-flash-longhuishanshuo":"龙晖杉朔","qwen-audio-3.0-tts-flash-longyifenghe":"龙熠枫荷","qwen-audio-3.0-tts-flash-longfengxuanxing":"龙风璇杏","qwen-audio-3.0-tts-flash-longxueyujun":"龙雪瑜珺","qwen-audio-3.0-tts-flash-longmolinglian":"龙沫岭莲","qwen-audio-3.0-tts-flash-longjinlingshuang":"龙瑾翎霜","qwen-audio-3.0-tts-flash-longweimeiyi":"龙薇梅翼","qwen-audio-3.0-tts-flash-longxiaquehong":"龙霞鹊鸿","qwen-audio-3.0-tts-flash-longlanwangyi":"龙澜望翼","qwen-audio-3.0-tts-flash-longxiniyan":"龙溪霓燕","qwen-audio-3.0-tts-flash-longyufengmo":"龙煜枫沫","qwen-audio-3.0-tts-flash-longzhengxike":"龙筝溪珂","qwen-audio-3.0-tts-flash-longjunqingyu":"龙珺晴煜","qwen-audio-3.0-tts-flash-longtongwangque":"龙桐望鹊","qwen-audio-3.0-tts-flash-longxueniling":"龙雪霓翎","qwen-audio-3.0-tts-flash-longyuxiangxia":"龙羽湘霞","qwen-audio-3.0-tts-flash-longfenglanlu":"龙风兰露","qwen-audio-3.0-tts-flash-longyuhongche":"龙羽鸿澈","qwen-audio-3.0-tts-flash-longlangqingyi":"龙朗晴翼","qwen-audio-3.0-tts-flash-longlanquancheng":"龙嵐泉澄","qwen-audio-3.0-tts-flash-longluanyuxu":"龙鸾瑜旭","qwen-audio-3.0-tts-flash-longtinghongxiao":"龙汀鸿霄","qwen-audio-3.0-tts-flash-longfuhuiqing":"龙芙晦晴","qwen-audio-3.0-tts-flash-longwangyuanxing":"龙望渊杏","qwen-audio-3.0-tts-flash-longquanqingshan":"龙泉晴杉","qwen-audio-3.0-tts-flash-longyaoshuoyu":"龙瑶朔瑜","qwen-audio-3.0-tts-flash-longhuiluling":"龙晦露凌","qwen-audio-3.0-tts-flash-longlinbaitong":"龙琳柏彤","qwen-audio-3.0-tts-flash-longyuxiangzhi":"龙羽湘芷","qwen-audio-3.0-tts-flash-longhexuanlan":"龙荷萱澜","qwen-audio-3.0-tts-flash-longlingchengyi":"龙凌澄翼","qwen-audio-3.0-tts-flash-longyanyaolu":"龙焱瑶露","qwen-audio-3.0-tts-flash-longtongjichuan":"龙彤霁川","qwen-audio-3.0-tts-flash-longlinchengquan":"龙麟澄泉","qwen-audio-3.0-tts-flash-longhuiquanqing":"龙晖泉晴","qwen-audio-3.0-tts-flash-longlanlingcan":"龙兰凌璨","qwen-audio-3.0-tts-flash-longlanquexiao":"龙兰雀潇","qwen-audio-3.0-tts-flash-longmeitingsong":"龙梅汀松","qwen-audio-3.0-tts-flash-longbaikehui":"龙柏珂晦","qwen-audio-3.0-tts-flash-longtingjinxi":"龙汀瑾溪","qwen-audio-3.0-tts-flash-longcanlingying":"龙璨凌莹","qwen-audio-3.0-tts-flash-longyanlianyao":"龙焱涟瑶","qwen-audio-3.0-tts-flash-longximusong":"龙曦暮松","qwen-audio-3.0-tts-flash-longchexueyue":"龙澈雪月","qwen-audio-3.0-tts-flash-longhuichengfu":"龙晖澄芙","qwen-audio-3.0-tts-flash-longchengdieshuo":"龙澄蝶烁","qwen-audio-3.0-tts-flash-longlanyimo":"龙澜熠沫","qwen-audio-3.0-tts-flash-longchuanrongshuo":"龙川蓉朔","qwen-audio-3.0-tts-flash-longxiuquanwang":"龙岫泉望","qwen-audio-3.0-tts-flash-longquediechuan":"龙鹊蝶川","qwen-audio-3.0-tts-flash-longyanyuju":"龙妍煜菊","qwen-audio-3.0-tts-flash-longnilanfeng":"龙霓岚凤","qwen-audio-3.0-tts-flash-longxiangxiaozheng":"龙湘霄筝","qwen-audio-3.0-tts-flash-longfengmeiwei":"龙峰梅薇","qwen-audio-3.0-tts-flash-longjuqinshuang":"龙菊琴霜","qwen-audio-3.0-tts-flash-longyandierong":"龙焱蝶蓉","qwen-audio-3.0-tts-flash-longkechengji":"龙珂澄霁","qwen-audio-3.0-tts-flash-longlanbailan":"龙嵐柏澜","qwen-audio-3.0-tts-flash-longlanjunxing":"龙澜珺星","qwen-audio-3.0-tts-flash-longshuangjinlan":"龙霜瑾澜","qwen-audio-3.0-tts-flash-longjinlianxiao":"龙瑾涟晓","qwen-audio-3.0-tts-flash-longlanfengyu":"龙嵐凤羽","qwen-audio-3.0-tts-flash-longshuangchexiao":"龙霜澈霄","qwen-audio-3.0-tts-flash-longlingjinquan":"龙凌瑾泉","qwen-audio-3.0-tts-flash-longlanlingying":"龙嵐凌莹","qwen-audio-3.0-tts-flash-longlanqinluan":"龙兰琴鸾","qwen-audio-3.0-tts-flash-longxiaoyulan":"龙霄羽岚","qwen-audio-3.0-tts-flash-longyuxiangfeng":"龙煜湘凤","qwen-audio-3.0-tts-flash-longxuefenghe":"龙雪风荷","qwen-audio-3.0-tts-flash-longlingtingxiu":"龙岭汀岫","qwen-audio-3.0-tts-flash-longkeyanyu":"龙珂焱瑜","qwen-audio-3.0-tts-flash-longyanhonglin":"龙焱虹琳","qwen-audio-3.0-tts-flash-longxiaoxianglian":"龙潇湘涟","qwen-audio-3.0-tts-flash-longlingxingyi":"龙岭星翼","qwen-audio-3.0-tts-flash-longdiemujun":"龙蝶暮珺","qwen-audio-3.0-tts-flash-longhuilingfu":"龙辉岭芙","qwen-audio-3.0-tts-flash-longjishuangmu":"龙霁霜暮","qwen-audio-3.0-tts-flash-longjushuorong":"龙菊朔蓉","qwen-audio-3.0-tts-flash-longtaoxingque":"龙桃星鹊","qwen-audio-3.0-tts-flash-longsonglinwang":"龙松麟望","qwen-audio-3.0-tts-flash-longxiaoyanling":"龙潇焱岭","qwen-audio-3.0-tts-flash-longhuiheting":"龙晦荷汀","qwen-audio-3.0-tts-flash-longxinchuanyi":"龙昕川漪","qwen-audio-3.0-tts-flash-longshanxiulian":"龙杉岫涟","qwen-audio-3.0-tts-flash-longlangjishuo":"龙朗霁朔","qwen-audio-3.0-tts-flash-longyanchuantao":"龙焱川桃","qwen-audio-3.0-tts-flash-longxiaolinzhi":"龙霄琳芷","qwen-audio-3.0-tts-flash-longhuiyingwang":"龙晦樱望","qwen-audio-3.0-tts-flash-longyuchuanlan":"龙瑜川岚","qwen-audio-3.0-tts-flash-longjinmeicheng":"龙瑾梅澄","qwen-audio-3.0-tts-flash-longluanlanju":"龙鸾岚菊","qwen-audio-3.0-tts-flash-longjintongxi":"龙瑾彤溪","qwen-audio-3.0-tts-flash-longxulianxia":"龙旭莲霞","qwen-audio-3.0-tts-flash-longxinglianwei":"龙杏涟薇","qwen-audio-3.0-tts-flash-longweihezheng":"龙薇荷筝","qwen-audio-3.0-tts-flash-longrongshuangxuan":"龙蓉霜暄","qwen-audio-3.0-tts-flash-longcanruishuang":"龙璨蕊霜","qwen-audio-3.0-tts-flash-longyuetongling":"龙玥彤岭","qwen-audio-3.0-tts-flash-longyunlingbai":"龙云凌柏","qwen-audio-3.0-tts-flash-longchuanxuxing":"龙川旭杏","qwen-audio-3.0-tts-flash-longkejinhui":"龙珂瑾晖","qwen-audio-3.0-tts-flash-longxuchengrui":"龙旭澄蕊","qwen-audio-3.0-tts-flash-longshandiefeng":"龙杉蝶风","qwen-audio-3.0-tts-flash-longlanfengxia":"龙澜枫霞","qwen-audio-3.0-tts-flash-longfengxiaolin":"龙风晓琳","qwen-audio-3.0-tts-flash-longyuejinxiu":"龙玥瑾岫","qwen-audio-3.0-tts-flash-longhexiaofeng":"龙荷潇峰","qwen-audio-3.0-tts-flash-longzhuyuebai":"龙竹玥柏","qwen-audio-3.0-tts-flash-longhuiliantong":"龙晖莲彤","qwen-audio-3.0-tts-flash-longhongyanxuan":"龙虹妍璇","qwen-audio-3.0-tts-flash-longshanyancan":"龙杉焱璨","qwen-audio-3.0-tts-flash-longxiangkeyao":"龙湘珂瑶","qwen-audio-3.0-tts-flash-longfenghechuan":"龙枫荷川","qwen-audio-3.0-tts-flash-longyunfuhong":"龙云芙鸿","qwen-audio-3.0-tts-flash-longlanweiyue":"龙岚薇玥","qwen-audio-3.0-tts-flash-longfuxuyu":"龙芙旭羽","qwen-audio-3.0-tts-flash-longyuxuanmei":"龙雨暄梅","qwen-audio-3.0-tts-flash-longbaifengshuo":"龙柏凤朔","qwen-audio-3.0-tts-flash-longwangmeican":"龙望梅璨","qwen-audio-3.0-tts-flash-longyanzhihe":"龙焱芷荷","qwen-audio-3.0-tts-flash-longxiuxiayu":"龙岫霞煜","qwen-audio-3.0-tts-flash-longxianlingling":"龙弦凌岭","qwen-audio-3.0-tts-flash-longlanrongshuo":"龙嵐蓉朔","qwen-audio-3.0-tts-flash-longyiqinghui":"龙漪晴晦","qwen-audio-3.0-tts-flash-longchezhuyu":"龙澈竹雨","qwen-audio-3.0-tts-flash-longchengliansong":"龙澄涟松","qwen-audio-3.0-tts-flash-longtingquezhu":"龙汀鹊竹","qwen-audio-3.0-tts-flash-longtongmuyuan":"龙彤暮渊","qwen-audio-3.0-tts-flash-longyuxiulan":"龙雨岫兰","qwen-audio-3.0-tts-flash-longxiucheyu":"龙岫澈雨","qwen-audio-3.0-tts-flash-longlangjunji":"龙朗珺霁","qwen-audio-3.0-tts-flash-longlianyunxia":"龙莲云霞","qwen-audio-3.0-tts-flash-longmoyulu":"龙沫雨露","qwen-audio-3.0-tts-flash-longjinlinfeng":"龙瑾麟枫","qwen-audio-3.0-tts-flash-longqinghexi":"龙晴鹤溪","qwen-audio-3.0-tts-flash-longyilanni":"龙漪兰霓","qwen-audio-3.0-tts-flash-longlanxinglin":"龙岚星琳","qwen-audio-3.0-tts-flash-longjimoyan":"龙霁沫燕","qwen-audio-3.0-tts-flash-longruirongxiu":"龙蕊蓉岫","qwen-audio-3.0-tts-flash-longyingtaoji":"龙莹桃霁","qwen-audio-3.0-tts-flash-longfengxindie":"龙风昕蝶","qwen-audio-3.0-tts-flash-longxuanyinglu":"龙萱樱露","qwen-audio-3.0-tts-flash-longqinghuilang":"龙晴辉朗","qwen-audio-3.0-tts-flash-longronghongxue":"龙蓉虹雪","qwen-audio-3.0-tts-flash-longruimoliu":"龙蕊沫柳","qwen-audio-3.0-tts-flash-longhexiaoxuan":"龙荷潇璇","qwen-audio-3.0-tts-flash-longchengyuhui":"龙澄瑜辉","qwen-audio-3.0-tts-flash-longxuanlinju":"龙萱琳菊","qwen-audio-3.0-tts-flash-longlinlinying":"龙麟琳莹","qwen-audio-3.0-tts-flash-longyilangyan":"龙熠朗燕","qwen-audio-3.0-tts-flash-longshuanglanhui":"龙霜岚晖","qwen-audio-3.0-tts-flash-longyiyuxian":"龙漪瑜弦","qwen-audio-3.0-tts-flash-longsonglinhe":"龙松琳鹤","qwen-audio-3.0-tts-flash-longxuanzhilin":"龙萱芷琳","qwen-audio-3.0-tts-flash-longfengyuxiao":"龙峰雨霄","qwen-audio-3.0-tts-flash-longxiaoyihe":"龙霄漪荷","qwen-audio-3.0-tts-flash-longlianyingyue":"龙莲樱玥","qwen-audio-3.0-tts-flash-longqingyiyao":"龙晴翼瑶","qwen-audio-3.0-tts-flash-longshuangweihe":"龙霜薇鹤","qwen-audio-3.0-tts-flash-longquantaolan":"龙泉桃嵐","qwen-audio-3.0-tts-flash-longchuanyingyue":"龙川樱玥","qwen-audio-3.0-tts-flash-longliutaohong":"龙柳桃虹","qwen-audio-3.0-tts-flash-longrongxianyu":"龙蓉弦煜","qwen-audio-3.0-tts-flash-longluanxuanling":"龙鸾萱凌","qwen-audio-3.0-tts-flash-longhefenglian":"龙鹤峰涟","qwen-audio-3.0-tts-flash-longjunfuyu":"龙珺芙羽","qwen-audio-3.0-tts-flash-longfengqinji":"龙峰琴霁","qwen-audio-3.0-tts-flash-longyingyiyu":"龙樱翼瑜","qwen-audio-3.0-tts-flash-longchezhihong":"龙澈芷虹","qwen-audio-3.0-tts-flash-longfulingmu":"龙芙凌暮","qwen-audio-3.0-tts-flash-longxuansongxing":"龙璇松杏","qwen-audio-3.0-tts-flash-longhecherong":"龙鹤澈蓉","qwen-audio-3.0-tts-flash-longlianlanyuan":"龙莲嵐渊","qwen-audio-3.0-tts-flash-longxiutongni":"龙岫桐霓","qwen-audio-3.0-tts-flash-longtongheji":"龙桐荷霁","qwen-audio-3.0-tts-flash-longfengmohui":"龙枫沫晖","qwen-audio-3.0-tts-flash-longquanxuanshuang":"龙泉暄霜","qwen-audio-3.0-tts-flash-longlinheyi":"龙麟荷熠","qwen-audio-3.0-tts-flash-longhuisongxiao":"龙晦松晓","qwen-audio-3.0-tts-flash-longyiyushuo":"龙翼雨烁","qwen-audio-3.0-tts-flash-longxinyuanxing":"龙昕渊星","qwen-audio-3.0-tts-flash-longxiaoxingyi":"龙晓星漪","qwen-audio-3.0-tts-flash-longlianjinxing":"龙涟瑾星","qwen-audio-3.0-tts-flash-longshanzhengqin":"龙杉筝琴","qwen-audio-3.0-tts-flash-longxuantaoshuo":"龙萱桃烁","qwen-audio-3.0-tts-flash-longlingweiluan":"龙翎薇鸾","qwen-audio-3.0-tts-flash-longfengxiuche":"龙凤岫澈","qwen-audio-3.0-tts-flash-longlinshuoxi":"龙琳朔溪","qwen-audio-3.0-tts-flash-longyaofenghe":"龙瑶凤鹤","qwen-audio-3.0-tts-flash-longyucanxiao":"龙雨璨晓","qwen-audio-3.0-tts-flash-longxilanque":"龙溪澜雀","qwen-audio-3.0-tts-flash-longcheqinyi":"龙澈琴漪","qwen-audio-3.0-tts-flash-longxuequanshuo":"龙雪泉朔","qwen-audio-3.0-tts-flash-longshanyuxing":"龙杉瑜星","qwen-audio-3.0-tts-flash-longlantongluan":"龙岚彤鸾","qwen-audio-3.0-tts-flash-longbaichexuan":"龙柏澈萱","qwen-audio-3.0-tts-flash-longlangmoyue":"龙朗沫玥","qwen-audio-3.0-tts-flash-longwangjixi":"龙望霁溪","qwen-audio-3.0-tts-flash-longshuangqinque":"龙霜琴雀","qwen-audio-3.0-tts-flash-longkeyuecan":"龙珂月璨","qwen-audio-3.0-tts-flash-longyuanruiling":"龙渊蕊翎","qwen-audio-3.0-tts-flash-longquefengshuo":"龙雀枫朔","qwen-audio-3.0-tts-flash-longxishuoxuan":"龙溪烁璇","qwen-audio-3.0-tts-flash-longtongquanxi":"龙彤泉溪","qwen-audio-3.0-tts-flash-longhetongcan":"龙鹤彤璨","qwen-audio-3.0-tts-flash-longyuyuzheng":"龙瑜羽筝","qwen-audio-3.0-tts-flash-longjunqueyu":"龙珺鹊羽","qwen-audio-3.0-tts-flash-longzhenglanyao":"龙筝兰瑶","qwen-audio-3.0-tts-flash-longqingxiaoxiang":"龙晴霄湘","qwen-audio-3.0-tts-flash-longyueyaoling":"龙月瑶翎","qwen-audio-3.0-tts-flash-longlinhongxi":"龙麟鸿溪","qwen-audio-3.0-tts-flash-longchengtingtong":"龙澄汀桐","qwen-audio-3.0-tts-flash-longtonghewei":"龙桐荷薇","qwen-audio-3.0-tts-flash-longlanjulu":"龙澜菊露","qwen-audio-3.0-tts-flash-longyingdielin":"龙莹蝶琳","qwen-audio-3.0-tts-flash-longyulianrong":"龙羽莲蓉","qwen-audio-3.0-tts-flash-longhuiyanxing":"龙辉焱杏","qwen-audio-3.0-tts-flash-longquexuhui":"龙雀旭辉","qwen-audio-3.0-tts-flash-longkeyuwang":"龙珂煜望","qwen-audio-3.0-tts-flash-longyushanluan":"龙瑜杉鸾","qwen-audio-3.0-tts-flash-longweiquancheng":"龙薇泉澄","qwen-audio-3.0-tts-flash-loongolivialin":"Olivia Lin","qwen-audio-3.0-tts-flash-loonglunawang":"Luna Wang","qwen-audio-3.0-tts-flash-loongalexanderhu":"Alexander Hu","qwen-audio-3.0-tts-flash-loongnorahu":"Nora Hu","qwen-audio-3.0-tts-flash-loongadriangao":"Adrian Gao","qwen-audio-3.0-tts-flash-loongjameszhao":"James Zhao","qwen-audio-3.0-tts-flash-loongryanma":"Ryan Ma","qwen-audio-3.0-tts-flash-loongivyhu":"Ivy Hu","qwen-audio-3.0-tts-flash-longyingbaozi":"龙应宝子","qwen-audio-3.0-tts-flash-longyingyali":"龙应压力","qwen-audio-3.0-tts-flash-longyingyueyue":"龙应越越","qwen-audio-3.0-tts-flash-longyingxiaola":"龙应小辣","qwen-audio-3.0-tts-flash-longyingyifan":"龙应一帆","qwen-audio-3.0-tts-flash-longyinglanxin":"龙应岚心","qwen-audio-3.0-tts-flash-longyingmuyu":"龙应沐语","qwen-audio-3.0-tts-flash-longyingyulu":"龙应玉路","qwen-audio-3.0-tts-flash-longyingmomo":"龙应末末","qwen-audio-3.0-tts-flash-longyingshiyu":"龙应时渝","qwen-audio-3.0-tts-flash-longyinghaitai":"龙应海台","qwen-audio-3.0-tts-flash-longyinghaiyuan":"龙应海远","qwen-audio-3.0-tts-flash-longyingwumao":"龙应吾茂","longanlingxin":"龙安灵心","longanlufeng":"龙安鲁风","qwen-audio-3.0-tts-plus-longcanzhuyue":"龙璨竹月","qwen-audio-3.0-tts-plus-longrongzhihe":"龙蓉芷荷","qwen-audio-3.0-tts-plus-longlanghongmo":"龙朗虹沫","qwen-audio-3.0-tts-plus-longfengyueyao":"龙风月瑶","qwen-audio-3.0-tts-plus-longxiaoyuyue":"龙潇煜月","qwen-audio-3.0-tts-plus-longtongxuxian":"龙彤旭弦","qwen-audio-3.0-tts-plus-longzhiqingxi":"龙芷晴曦","qwen-audio-3.0-tts-plus-longlanbaixian":"龙嵐柏弦","qwen-audio-3.0-tts-plus-longyingsongliu":"龙莹松柳","qwen-audio-3.0-tts-plus-longzhengyaohe":"龙筝瑶鹤","qwen-audio-3.0-tts-plus-longlanyufu":"龙岚煜芙","qwen-audio-3.0-tts-plus-longnixiulian":"龙霓岫涟","qwen-audio-3.0-tts-plus-longxilingxuan":"龙溪凌璇","qwen-audio-3.0-tts-plus-longchengtaohui":"龙澄桃晦","qwen-audio-3.0-tts-plus-longxinruixuan":"龙昕蕊璇","qwen-audio-3.0-tts-plus-longqinheying":"龙琴鹤莹","qwen-audio-3.0-tts-plus-longxianshuohui":"龙弦朔晖","qwen-audio-3.0-tts-plus-longliannirong":"龙涟霓蓉","qwen-audio-3.0-tts-plus-longheweican":"龙鹤薇璨","qwen-audio-3.0-tts-plus-longzhishuoke":"龙芷朔珂","qwen-audio-3.0-tts-plus-longruifengyu":"龙蕊风瑜","qwen-audio-3.0-tts-plus-longluliuche":"龙露柳澈","qwen-audio-3.0-tts-plus-longliuxulan":"龙柳旭澜","qwen-audio-3.0-tts-plus-longjufuhe":"龙菊芙荷","qwen-audio-3.0-tts-plus-longxiamuyan":"龙霞暮燕","qwen-audio-3.0-tts-plus-longyuzhihe":"龙羽芷荷","qwen-audio-3.0-tts-plus-longyaolanshuang":"龙瑶岚霜","qwen-audio-3.0-tts-plus-longsongyibai":"龙松熠柏","qwen-audio-3.0-tts-plus-longyanhuilu":"龙燕辉露","qwen-audio-3.0-tts-plus-longhuifengyi":"龙辉峰漪","qwen-audio-3.0-tts-plus-longshuojizhu":"龙朔霁竹","qwen-audio-3.0-tts-plus-longhuiyanzhu":"龙晖妍竹","qwen-audio-3.0-tts-plus-longbaixiuyun":"龙柏岫云","qwen-audio-3.0-tts-plus-longxiaolanshan":"龙潇嵐杉","qwen-audio-3.0-tts-plus-longyilincan":"龙熠琳璨","qwen-audio-3.0-tts-plus-longsongyilan":"龙松翼嵐","qwen-audio-3.0-tts-plus-longhuikeyuan":"龙辉珂渊","qwen-audio-3.0-tts-plus-longyujunxuan":"龙羽珺萱","qwen-audio-3.0-tts-plus-longchexini":"龙澈溪霓","qwen-audio-3.0-tts-plus-longlanlianlan":"龙嵐涟兰","qwen-audio-3.0-tts-plus-longlingtongfu":"龙凌桐芙","qwen-audio-3.0-tts-plus-longliumolan":"龙柳沫岚","qwen-audio-3.0-tts-plus-longtongjunfeng":"龙彤珺凤","qwen-audio-3.0-tts-plus-longquetingqing":"龙鹊汀晴","qwen-audio-3.0-tts-plus-longzhiluyan":"龙芷露妍","qwen-audio-3.0-tts-plus-longxizhiyun":"龙曦芷云","qwen-audio-3.0-tts-plus-longruiloufeng":"龙蕊露风","qwen-audio-3.0-tts-plus-longquanxiangxuan":"龙泉湘萱","qwen-audio-3.0-tts-plus-longronglinglin":"龙蓉岭麟","qwen-audio-3.0-tts-plus-longqinxinque":"龙琴昕雀","qwen-audio-3.0-tts-plus-longlinfengni":"龙麟峰霓","qwen-audio-3.0-tts-plus-longyufengni":"龙雨凤霓","qwen-audio-3.0-tts-plus-longrongtaolian":"龙蓉桃涟","qwen-audio-3.0-tts-plus-longyanfengying":"龙燕枫莹","qwen-audio-3.0-tts-plus-longquanqueling":"龙泉鹊凌","qwen-audio-3.0-tts-plus-longxumoxiao":"龙旭沫晓","qwen-audio-3.0-tts-plus-longtonglinyuan":"龙桐麟渊","qwen-audio-3.0-tts-plus-longfengyutong":"龙凤雨桐","qwen-audio-3.0-tts-plus-longhongfuxiu":"龙鸿芙岫","qwen-audio-3.0-tts-plus-longxiannixiao":"龙弦霓霄","qwen-audio-3.0-tts-plus-longsongtaoxuan":"龙松桃璇","qwen-audio-3.0-tts-plus-longmuhongmo":"龙暮虹沫","qwen-audio-3.0-tts-plus-longyushuangmu":"龙雨霜暮","qwen-audio-3.0-tts-plus-longyuxiangxi":"龙雨湘溪","qwen-audio-3.0-tts-plus-longluhuilang":"龙露辉朗","qwen-audio-3.0-tts-plus-longfengmeiche":"龙凤梅澈","qwen-audio-3.0-tts-plus-longshuoxidie":"龙烁溪蝶","qwen-audio-3.0-tts-plus-longfuyingxuan":"龙芙樱暄","qwen-audio-3.0-tts-plus-longxuanfuluan":"龙萱芙鸾","qwen-audio-3.0-tts-plus-longxiuyulan":"龙岫瑜岚","qwen-audio-3.0-tts-plus-longxiushuoche":"龙岫烁澈","qwen-audio-3.0-tts-plus-longlianliuxiao":"龙涟柳潇","qwen-audio-3.0-tts-plus-longlanlurong":"龙岚露蓉","qwen-audio-3.0-tts-plus-longbaiquemo":"龙柏鹊沫","qwen-audio-3.0-tts-plus-longyanxuyi":"龙焱旭漪","qwen-audio-3.0-tts-plus-longxinzhenghe":"龙昕筝荷","qwen-audio-3.0-tts-plus-longzhengxialing":"龙筝霞凌","qwen-audio-3.0-tts-plus-longyingshuocan":"龙樱朔璨","qwen-audio-3.0-tts-plus-longlinghuiyan":"龙凌晦燕","qwen-audio-3.0-tts-plus-longzhuquanwang":"龙竹泉望","qwen-audio-3.0-tts-plus-longyimuling":"龙翼暮凌","qwen-audio-3.0-tts-plus-longlanxuejun":"龙兰雪珺","qwen-audio-3.0-tts-plus-longlingyingshuo":"龙翎樱朔","qwen-audio-3.0-tts-plus-longlingxiaolin":"龙翎霄麟","qwen-audio-3.0-tts-plus-longshanhongyue":"龙杉虹玥","qwen-audio-3.0-tts-plus-longxianzhenghe":"龙弦筝鹤","qwen-audio-3.0-tts-plus-longlingzhixing":"龙岭芷杏","qwen-audio-3.0-tts-plus-longlanjunrui":"龙岚珺蕊","qwen-audio-3.0-tts-plus-longxintaofeng":"龙昕桃凤","qwen-audio-3.0-tts-plus-longluyinglan":"龙露莹岚","qwen-audio-3.0-tts-plus-longlanglianyue":"龙朗涟玥","qwen-audio-3.0-tts-plus-longfushanmu":"龙芙杉暮","qwen-audio-3.0-tts-plus-longqueyuxiang":"龙雀煜湘","qwen-audio-3.0-tts-plus-longchengtaolian":"龙澄桃莲","qwen-audio-3.0-tts-plus-longyuntinglian":"龙云汀涟","qwen-audio-3.0-tts-plus-longyuquelu":"龙羽雀露","qwen-audio-3.0-tts-plus-longjilinxiao":"龙霁琳潇","qwen-audio-3.0-tts-plus-longyanchelin":"龙焱澈琳","qwen-audio-3.0-tts-plus-longlinjinying":"龙琳瑾樱","qwen-audio-3.0-tts-plus-longyaolanxuan":"龙瑶岚萱","qwen-audio-3.0-tts-plus-longzhixingju":"龙芷杏菊","qwen-audio-3.0-tts-plus-longronglingyan":"龙蓉岭焱","qwen-audio-3.0-tts-plus-longxiudieyi":"龙岫蝶熠","qwen-audio-3.0-tts-plus-longtongxianhong":"龙彤弦鸿","qwen-audio-3.0-tts-plus-longrongjuxu":"龙蓉菊旭","qwen-audio-3.0-tts-plus-longlanzhengyan":"龙岚筝燕","qwen-audio-3.0-tts-plus-longxiantingfeng":"龙弦汀峰","qwen-audio-3.0-tts-plus-longmeixiuhe":"龙梅岫荷","qwen-audio-3.0-tts-plus-longxuanyixiao":"龙暄漪霄","qwen-audio-3.0-tts-plus-longlanqueyan":"龙岚鹊焱","qwen-audio-3.0-tts-plus-longtingyuanyi":"龙汀渊熠","qwen-audio-3.0-tts-plus-longhesongrui":"龙荷松蕊","qwen-audio-3.0-tts-plus-longsonghuiliu":"龙松晦柳","qwen-audio-3.0-tts-plus-longlinyuemo":"龙麟玥沫","qwen-audio-3.0-tts-plus-longyuyingdie":"龙雨樱蝶","qwen-audio-3.0-tts-plus-longxianxinglan":"龙弦星嵐","qwen-audio-3.0-tts-plus-longchuanyunling":"龙川云翎","qwen-audio-3.0-tts-plus-longdielianxia":"龙蝶涟霞","qwen-audio-3.0-tts-plus-longyuanzhiwei":"龙渊芷薇","qwen-audio-3.0-tts-plus-longyuehongyan":"龙月鸿妍","qwen-audio-3.0-tts-plus-longjitongfeng":"龙霁桐峰","qwen-audio-3.0-tts-plus-longluanxiche":"龙鸾曦澈","qwen-audio-3.0-tts-plus-longxihuiyan":"龙溪晖燕","qwen-audio-3.0-tts-plus-longfengshuangfu":"龙枫霜芙","qwen-audio-3.0-tts-plus-longliuxiuke":"龙柳岫珂","qwen-audio-3.0-tts-plus-longyinglandie":"龙莹岚蝶","qwen-audio-3.0-tts-plus-longlingxingxia":"龙岭星霞","qwen-audio-3.0-tts-plus-longlanzhixu":"龙岚芷旭","qwen-audio-3.0-tts-plus-longlanyuerong":"龙岚月蓉","qwen-audio-3.0-tts-plus-longshuosongxuan":"龙烁松萱","qwen-audio-3.0-tts-plus-longxuanzhuche":"龙暄竹澈","qwen-audio-3.0-tts-plus-longxianlianyi":"龙弦莲翼","qwen-audio-3.0-tts-plus-longbaijunzheng":"龙柏珺筝","qwen-audio-3.0-tts-plus-longtongxingquan":"龙彤杏泉","qwen-audio-3.0-tts-plus-longyirongzheng":"龙熠蓉筝","qwen-audio-3.0-tts-plus-longshuohuimei":"龙朔辉梅","qwen-audio-3.0-tts-plus-longluxiaohui":"龙露潇晖","qwen-audio-3.0-tts-plus-longshanniting":"龙杉霓汀","qwen-audio-3.0-tts-plus-longnixiwei":"龙霓曦薇","qwen-audio-3.0-tts-plus-longcheyanxuan":"龙澈焱暄","qwen-audio-3.0-tts-plus-longyuelanke":"龙月澜珂","qwen-audio-3.0-tts-plus-longliulingfu":"龙柳翎芙","qwen-audio-3.0-tts-plus-longhuitongyuan":"龙晖彤渊","qwen-audio-3.0-tts-plus-longyaoxuanzhi":"龙瑶璇芷","qwen-audio-3.0-tts-plus-longjunxinmu":"龙珺昕暮","qwen-audio-3.0-tts-plus-longlingyilan":"龙凌漪岚","qwen-audio-3.0-tts-plus-longlingxianxiu":"龙翎弦岫","qwen-audio-3.0-tts-plus-longlianruimei":"龙莲蕊梅","qwen-audio-3.0-tts-plus-longyumeixia":"龙瑜梅霞","qwen-audio-3.0-tts-plus-longtaoliuhong":"龙桃柳虹","qwen-audio-3.0-tts-plus-longjixilan":"龙霁曦嵐","qwen-audio-3.0-tts-plus-longqintaoxuan":"龙琴桃璇","qwen-audio-3.0-tts-plus-longzhengxiaocheng":"龙筝晓澄","qwen-audio-3.0-tts-plus-longchuanqueyan":"龙川鹊妍","qwen-audio-3.0-tts-plus-longlianchuanzhu":"龙莲川竹","qwen-audio-3.0-tts-plus-longfengyuanquan":"龙凤渊泉","qwen-audio-3.0-tts-plus-longsongchelin":"龙松澈琳","qwen-audio-3.0-tts-plus-longmeixiaolan":"龙梅霄嵐","qwen-audio-3.0-tts-plus-longtingheqing":"龙汀鹤晴","qwen-audio-3.0-tts-plus-longxiyanjun":"龙曦燕珺","qwen-audio-3.0-tts-plus-longyanhongqin":"龙焱虹琴","qwen-audio-3.0-tts-plus-longyiliufu":"龙熠柳芙","qwen-audio-3.0-tts-plus-longbaixuanshan":"龙柏萱杉","qwen-audio-3.0-tts-plus-longbaiyunlin":"龙柏云麟","qwen-audio-3.0-tts-plus-longxuanfengrui":"龙璇风蕊","qwen-audio-3.0-tts-plus-longweijuquan":"龙薇菊泉","qwen-audio-3.0-tts-plus-longjunhuixia":"龙珺辉霞","qwen-audio-3.0-tts-plus-longquemeifeng":"龙鹊梅峰","qwen-audio-3.0-tts-plus-longxianfengwei":"龙弦凤薇","qwen-audio-3.0-tts-plus-longquexihui":"龙鹊溪辉","qwen-audio-3.0-tts-plus-longyaoruilang":"龙瑶蕊朗","qwen-audio-3.0-tts-plus-longlanlangwei":"龙嵐朗薇","qwen-audio-3.0-tts-plus-longyingfengmu":"龙莹枫暮","qwen-audio-3.0-tts-plus-longyaolinglan":"龙瑶岭岚","qwen-audio-3.0-tts-plus-longkexuanzheng":"龙珂暄筝","qwen-audio-3.0-tts-plus-longyuelinwang":"龙玥麟望","qwen-audio-3.0-tts-plus-longtaotingyu":"龙桃汀羽","qwen-audio-3.0-tts-plus-longxianyuanmei":"龙弦渊梅","qwen-audio-3.0-tts-plus-longhuibaijun":"龙晦柏珺","qwen-audio-3.0-tts-plus-longlinglinyao":"龙凌麟瑶","qwen-audio-3.0-tts-plus-longfengmeihui":"龙峰梅晖","qwen-audio-3.0-tts-plus-longlantongxuan":"龙澜彤璇","qwen-audio-3.0-tts-plus-longdiechuanling":"龙蝶川岭","qwen-audio-3.0-tts-plus-longlingjuhong":"龙凌菊鸿","qwen-audio-3.0-tts-plus-longyunjinji":"龙云瑾霁","qwen-audio-3.0-tts-plus-longsongqinglian":"龙松晴涟","qwen-audio-3.0-tts-plus-longyuelinglan":"龙玥凌嵐","qwen-audio-3.0-tts-plus-longxiuketao":"龙岫珂桃","qwen-audio-3.0-tts-plus-longchenghongrui":"龙澄鸿蕊","qwen-audio-3.0-tts-plus-longxueyuxia":"龙雪瑜霞","qwen-audio-3.0-tts-plus-longhongxinxu":"龙鸿昕旭","qwen-audio-3.0-tts-plus-longfenglanxiao":"龙风兰潇","qwen-audio-3.0-tts-plus-longqinqueyi":"龙琴鹊漪","qwen-audio-3.0-tts-plus-longquanlingfu":"龙泉岭芙","qwen-audio-3.0-tts-plus-longxuxiyue":"龙旭溪玥","qwen-audio-3.0-tts-plus-longmofengshuo":"龙沫风烁","qwen-audio-3.0-tts-plus-longyishuojin":"龙熠朔瑾","qwen-audio-3.0-tts-plus-longqueqinlan":"龙雀琴嵐","qwen-audio-3.0-tts-plus-longquetongwang":"龙鹊桐望","qwen-audio-3.0-tts-plus-longxuekeyu":"龙雪珂雨","qwen-audio-3.0-tts-plus-longyiqueju":"龙翼雀菊","qwen-audio-3.0-tts-plus-longcheshuofeng":"龙澈朔枫","qwen-audio-3.0-tts-plus-longlanmuju":"龙澜暮菊","qwen-audio-3.0-tts-plus-longcanlianxiu":"龙璨莲岫","qwen-audio-3.0-tts-plus-longcanyanwang":"龙璨燕望","qwen-audio-3.0-tts-plus-longlinxinghong":"龙琳杏鸿","qwen-audio-3.0-tts-plus-longchengxuanxian":"龙澄璇弦","qwen-audio-3.0-tts-plus-longyuxialan":"龙煜霞澜","qwen-audio-3.0-tts-plus-longruiyuling":"龙蕊煜翎","qwen-audio-3.0-tts-plus-longyiqinhui":"龙熠琴晖","qwen-audio-3.0-tts-plus-longquefengmu":"龙鹊风暮","qwen-audio-3.0-tts-plus-longyaoxuanke":"龙瑶璇珂","qwen-audio-3.0-tts-plus-longshanxinglan":"龙杉杏兰","qwen-audio-3.0-tts-plus-longyixiaowei":"龙漪潇薇","qwen-audio-3.0-tts-plus-longlianchuanxuan":"龙莲川璇","qwen-audio-3.0-tts-plus-longzhufengquan":"龙竹峰泉","qwen-audio-3.0-tts-plus-longlangjiluan":"龙朗霁鸾","qwen-audio-3.0-tts-plus-longyuyaoluan":"龙羽瑶鸾","qwen-audio-3.0-tts-plus-longlianmeixiu":"龙涟梅岫","qwen-audio-3.0-tts-plus-longmuhecan":"龙暮鹤璨","qwen-audio-3.0-tts-plus-longlangruiling":"龙朗蕊岭","qwen-audio-3.0-tts-plus-longyanzhihui":"龙焱芷晖","qwen-audio-3.0-tts-plus-longxianlinxu":"龙弦琳旭","qwen-audio-3.0-tts-plus-longhexuefeng":"龙荷雪风","qwen-audio-3.0-tts-plus-longzhuqinxuan":"龙竹琴萱","qwen-audio-3.0-tts-plus-longhongxiuyi":"龙鸿岫翼","qwen-audio-3.0-tts-plus-longxixiani":"龙曦霞霓","qwen-audio-3.0-tts-plus-longxuqinyuan":"龙旭琴渊","qwen-audio-3.0-tts-plus-longyingfengwang":"龙莹风望","qwen-audio-3.0-tts-plus-longquexuanyu":"龙鹊萱羽","qwen-audio-3.0-tts-plus-longmohuiling":"龙沫晖翎","qwen-audio-3.0-tts-plus-longyingtaomei":"龙莹桃梅","qwen-audio-3.0-tts-plus-longyaoxinliu":"龙瑶昕柳","qwen-audio-3.0-tts-plus-longshuangyuerong":"龙霜玥蓉","qwen-audio-3.0-tts-plus-longlulanling":"龙露嵐凌","qwen-audio-3.0-tts-plus-longruiyueju":"龙蕊玥菊","qwen-audio-3.0-tts-plus-longyingjulan":"龙莹菊兰","qwen-audio-3.0-tts-plus-longshanzhuxin":"龙杉竹昕","qwen-audio-3.0-tts-plus-longlanxiaoling":"龙兰晓翎","qwen-audio-3.0-tts-plus-longxikexing":"龙曦珂星","qwen-audio-3.0-tts-plus-longshuanglanhong":"龙霜兰虹","qwen-audio-3.0-tts-plus-longxialuling":"龙霞露岭","qwen-audio-3.0-tts-plus-longxiangxizheng":"龙湘曦筝","qwen-audio-3.0-tts-plus-longyanxueni":"龙焱雪霓","qwen-audio-3.0-tts-plus-longxiuhuiyue":"龙岫晖月","qwen-audio-3.0-tts-plus-longfengyanshuo":"龙凤燕朔","qwen-audio-3.0-tts-plus-longtongquequan":"龙彤鹊泉","qwen-audio-3.0-tts-plus-longyujulu":"龙煜菊露","qwen-audio-3.0-tts-plus-longshuocanmu":"龙烁璨暮","qwen-audio-3.0-tts-plus-longhehuiyi":"龙鹤辉漪","qwen-audio-3.0-tts-plus-longxiaoyuque":"龙潇煜雀","qwen-audio-3.0-tts-plus-longxulingji":"龙旭凌霁","qwen-audio-3.0-tts-plus-longqueqingrui":"龙雀晴蕊","qwen-audio-3.0-tts-plus-longxiufengdie":"龙岫凤蝶","qwen-audio-3.0-tts-plus-longyuyanxuan":"龙瑜燕暄","qwen-audio-3.0-tts-plus-longsongshuoling":"龙松朔岭","qwen-audio-3.0-tts-plus-longxiyaoque":"龙溪瑶雀","qwen-audio-3.0-tts-plus-longlanxiaoyu":"龙兰霄雨","qwen-audio-3.0-tts-plus-longxuanmeilin":"龙暄梅麟","qwen-audio-3.0-tts-plus-longjishuangjin":"龙霁霜瑾","qwen-audio-3.0-tts-plus-longlingzhengcheng":"龙翎筝澄","qwen-audio-3.0-tts-plus-longsongxinchuan":"龙松昕川","qwen-audio-3.0-tts-plus-longlanxiaoyi":"龙岚霄翼","qwen-audio-3.0-tts-plus-longchengzhiyan":"龙澄芷燕","qwen-audio-3.0-tts-plus-longyuxinwang":"龙煜昕望","qwen-audio-3.0-tts-plus-longfengweixian":"龙枫薇弦","qwen-audio-3.0-tts-plus-longyanlanyun":"龙妍岚云","qwen-audio-3.0-tts-plus-longchexinfeng":"龙澈昕凤","qwen-audio-3.0-tts-plus-longhongcanyue":"龙虹璨月","qwen-audio-3.0-tts-plus-longhediexiu":"龙鹤蝶岫","qwen-audio-3.0-tts-plus-longyijunji":"龙翼珺霁","qwen-audio-3.0-tts-plus-longshuangsongbai":"龙霜松柏","qwen-audio-3.0-tts-plus-longlangxiwei":"龙朗溪薇","qwen-audio-3.0-tts-plus-longyuanyuque":"龙渊煜鹊","qwen-audio-3.0-tts-plus-longliulanxiang":"龙柳岚湘","qwen-audio-3.0-tts-plus-longquezhujin":"龙雀竹瑾","qwen-audio-3.0-tts-plus-longyixuanjun":"龙漪暄珺","qwen-audio-3.0-tts-plus-longluanhuiyu":"龙鸾辉雨","qwen-audio-3.0-tts-plus-longlinliuhe":"龙琳柳荷","qwen-audio-3.0-tts-plus-longxuankemei":"龙璇珂梅","qwen-audio-3.0-tts-plus-longxiaqueshan":"龙霞雀杉","qwen-audio-3.0-tts-plus-longlianhuirui":"龙涟晦蕊","qwen-audio-3.0-tts-plus-longquanluanhong":"龙泉鸾虹","qwen-audio-3.0-tts-plus-longxingxiuquan":"龙星岫泉","qwen-audio-3.0-tts-plus-longchengyanfeng":"龙澄燕凤","qwen-audio-3.0-tts-plus-longxuanzhufeng":"龙璇竹凤","qwen-audio-3.0-tts-plus-longtongshuoxiu":"龙桐烁岫","qwen-audio-3.0-tts-plus-longyaoquezheng":"龙瑶雀筝","qwen-audio-3.0-tts-plus-longxifengyi":"龙曦凤漪","qwen-audio-3.0-tts-plus-longjunxiayan":"龙珺霞妍","qwen-audio-3.0-tts-plus-longtongquanxiang":"龙桐泉湘","qwen-audio-3.0-tts-plus-longyixiangtao":"龙漪湘桃","qwen-audio-3.0-tts-plus-longlannihui":"龙岚霓晖","qwen-audio-3.0-tts-plus-longxuanzhengju":"龙萱筝菊","qwen-audio-3.0-tts-plus-longshanyusong":"龙杉煜松","qwen-audio-3.0-tts-plus-longshanyilan":"龙杉熠澜","qwen-audio-3.0-tts-plus-longshuochehui":"龙朔澈晖","qwen-audio-3.0-tts-plus-longyiyusong":"龙熠瑜松","qwen-audio-3.0-tts-plus-longlingqueyi":"龙岭鹊熠","qwen-audio-3.0-tts-plus-longxiyuling":"龙曦雨翎","qwen-audio-3.0-tts-plus-longjunfengqing":"龙珺峰晴","qwen-audio-3.0-tts-plus-longyijinquan":"龙翼瑾泉","qwen-audio-3.0-tts-plus-longyanhuixiao":"龙焱辉潇","qwen-audio-3.0-tts-plus-longmulinghong":"龙暮凌虹","qwen-audio-3.0-tts-plus-longchengxutao":"龙澄旭桃","qwen-audio-3.0-tts-plus-longxiaosongyu":"龙潇松雨","qwen-audio-3.0-tts-plus-longyantongxi":"龙妍彤溪","qwen-audio-3.0-tts-plus-longxueronghui":"龙雪蓉晦","qwen-audio-3.0-tts-plus-longyitingyan":"龙漪汀焱","qwen-audio-3.0-tts-plus-longyijinhong":"龙翼瑾鸿","qwen-audio-3.0-tts-plus-longlanghuishuang":"龙朗辉霜","qwen-audio-3.0-tts-plus-longluyueqin":"龙露玥琴","qwen-audio-3.0-tts-plus-longjinlianji":"龙瑾莲霁","qwen-audio-3.0-tts-plus-longyueximu":"龙玥溪暮","qwen-audio-3.0-tts-plus-longlanjunxu":"龙岚珺旭","qwen-audio-3.0-tts-plus-longlanhuihui":"龙兰辉晦","qwen-audio-3.0-tts-plus-longxiaohehui":"龙霄鹤晖","qwen-audio-3.0-tts-plus-longlanxuanxian":"龙兰暄弦","qwen-audio-3.0-tts-plus-longhuixuanyan":"龙晖暄燕","qwen-audio-3.0-tts-plus-longxingyujun":"龙星羽珺","qwen-audio-3.0-tts-plus-longyanyuantao":"龙妍渊桃","qwen-audio-3.0-tts-plus-longsongquanxuan":"龙松泉璇","qwen-audio-3.0-tts-plus-longxiaomohong":"龙潇沫虹","qwen-audio-3.0-tts-plus-longxinyanshuo":"龙昕妍烁","qwen-audio-3.0-tts-plus-longsongbaifeng":"龙松柏枫","qwen-audio-3.0-tts-plus-longjiquexue":"龙霁鹊雪","qwen-audio-3.0-tts-plus-longlangjixuan":"龙朗霁萱","qwen-audio-3.0-tts-plus-longlanxiaqing":"龙岚霞晴","qwen-audio-3.0-tts-plus-longjunlingtao":"龙珺岭桃","qwen-audio-3.0-tts-plus-longfengjinhe":"龙峰瑾鹤","qwen-audio-3.0-tts-plus-longbaixingyu":"龙柏杏煜","qwen-audio-3.0-tts-plus-longshuanghuichuan":"龙霜晖川","qwen-audio-3.0-tts-plus-longlingzhengtong":"龙凌筝彤","qwen-audio-3.0-tts-plus-longjinxilan":"龙瑾溪嵐","qwen-audio-3.0-tts-plus-longqingxiangju":"龙晴湘菊","qwen-audio-3.0-tts-plus-longyaozhiqing":"龙瑶芷晴","qwen-audio-3.0-tts-plus-longdieshuangluan":"龙蝶霜鸾","qwen-audio-3.0-tts-plus-longxuanhongxi":"龙萱鸿溪","qwen-audio-3.0-tts-plus-longyueyuqin":"龙月瑜琴","qwen-audio-3.0-tts-plus-longjuhefeng":"龙菊荷风","qwen-audio-3.0-tts-plus-longxianhelan":"龙弦荷嵐","qwen-audio-3.0-tts-plus-longqingyanyun":"龙晴焱云","qwen-audio-3.0-tts-plus-longlianliusong":"龙莲柳松","qwen-audio-3.0-tts-plus-longzhujinxuan":"龙竹瑾萱","qwen-audio-3.0-tts-plus-longshuangxuandie":"龙霜萱蝶","qwen-audio-3.0-tts-plus-longluzhulan":"龙露竹澜","qwen-audio-3.0-tts-plus-longyixiangcheng":"龙熠湘澄","qwen-audio-3.0-tts-plus-longxuanyanyun":"龙璇燕云","qwen-audio-3.0-tts-plus-longxuanchengdie":"龙萱澄蝶","qwen-audio-3.0-tts-plus-longyiyulu":"龙漪羽露","qwen-audio-3.0-tts-plus-longhonglingxue":"龙鸿岭雪","qwen-audio-3.0-tts-plus-longyilianxia":"龙翼莲霞","qwen-audio-3.0-tts-plus-longlulanxuan":"龙露岚萱","qwen-audio-3.0-tts-plus-longyizhengmu":"龙熠筝暮","qwen-audio-3.0-tts-plus-longhexueling":"龙荷雪翎","qwen-audio-3.0-tts-plus-longhuishanshuo":"龙晖杉朔","qwen-audio-3.0-tts-plus-longyifenghe":"龙熠枫荷","qwen-audio-3.0-tts-plus-longfengxuanxing":"龙风璇杏","qwen-audio-3.0-tts-plus-longxueyujun":"龙雪瑜珺","qwen-audio-3.0-tts-plus-longmolinglian":"龙沫岭莲","qwen-audio-3.0-tts-plus-longjinlingshuang":"龙瑾翎霜","qwen-audio-3.0-tts-plus-longweimeiyi":"龙薇梅翼","qwen-audio-3.0-tts-plus-longxiaquehong":"龙霞鹊鸿","qwen-audio-3.0-tts-plus-longlanwangyi":"龙澜望翼","qwen-audio-3.0-tts-plus-longxiniyan":"龙溪霓燕","qwen-audio-3.0-tts-plus-longyufengmo":"龙煜枫沫","qwen-audio-3.0-tts-plus-longzhengxike":"龙筝溪珂","qwen-audio-3.0-tts-plus-longjunqingyu":"龙珺晴煜","qwen-audio-3.0-tts-plus-longtongwangque":"龙桐望鹊","qwen-audio-3.0-tts-plus-longxueniling":"龙雪霓翎","qwen-audio-3.0-tts-plus-longyuxiangxia":"龙羽湘霞","qwen-audio-3.0-tts-plus-longfenglanlu":"龙风兰露","qwen-audio-3.0-tts-plus-longyuhongche":"龙羽鸿澈","qwen-audio-3.0-tts-plus-longlangqingyi":"龙朗晴翼","qwen-audio-3.0-tts-plus-longlanquancheng":"龙嵐泉澄","qwen-audio-3.0-tts-plus-longluanyuxu":"龙鸾瑜旭","qwen-audio-3.0-tts-plus-longtinghongxiao":"龙汀鸿霄","qwen-audio-3.0-tts-plus-longfuhuiqing":"龙芙晦晴","qwen-audio-3.0-tts-plus-longwangyuanxing":"龙望渊杏","qwen-audio-3.0-tts-plus-longquanqingshan":"龙泉晴杉","qwen-audio-3.0-tts-plus-longyaoshuoyu":"龙瑶朔瑜","qwen-audio-3.0-tts-plus-longhuiluling":"龙晦露凌","qwen-audio-3.0-tts-plus-longlinbaitong":"龙琳柏彤","qwen-audio-3.0-tts-plus-longyuxiangzhi":"龙羽湘芷","qwen-audio-3.0-tts-plus-longhexuanlan":"龙荷萱澜","qwen-audio-3.0-tts-plus-longlingchengyi":"龙凌澄翼","qwen-audio-3.0-tts-plus-longyanyaolu":"龙焱瑶露","qwen-audio-3.0-tts-plus-longtongjichuan":"龙彤霁川","qwen-audio-3.0-tts-plus-longlinchengquan":"龙麟澄泉","qwen-audio-3.0-tts-plus-longhuiquanqing":"龙晖泉晴","qwen-audio-3.0-tts-plus-longlanlingcan":"龙兰凌璨","qwen-audio-3.0-tts-plus-longlanquexiao":"龙兰雀潇","qwen-audio-3.0-tts-plus-longmeitingsong":"龙梅汀松","qwen-audio-3.0-tts-plus-longbaikehui":"龙柏珂晦","qwen-audio-3.0-tts-plus-longtingjinxi":"龙汀瑾溪","qwen-audio-3.0-tts-plus-longcanlingying":"龙璨凌莹","qwen-audio-3.0-tts-plus-longyanlianyao":"龙焱涟瑶","qwen-audio-3.0-tts-plus-longximusong":"龙曦暮松","qwen-audio-3.0-tts-plus-longchexueyue":"龙澈雪月","qwen-audio-3.0-tts-plus-longhuichengfu":"龙晖澄芙","qwen-audio-3.0-tts-plus-longchengdieshuo":"龙澄蝶烁","qwen-audio-3.0-tts-plus-longlanyimo":"龙澜熠沫","qwen-audio-3.0-tts-plus-longchuanrongshuo":"龙川蓉朔","qwen-audio-3.0-tts-plus-longxiuquanwang":"龙岫泉望","qwen-audio-3.0-tts-plus-longquediechuan":"龙鹊蝶川","qwen-audio-3.0-tts-plus-longyanyuju":"龙妍煜菊","qwen-audio-3.0-tts-plus-longnilanfeng":"龙霓岚凤","qwen-audio-3.0-tts-plus-longxiangxiaozheng":"龙湘霄筝","qwen-audio-3.0-tts-plus-longfengmeiwei":"龙峰梅薇","qwen-audio-3.0-tts-plus-longjuqinshuang":"龙菊琴霜","qwen-audio-3.0-tts-plus-longyandierong":"龙焱蝶蓉","qwen-audio-3.0-tts-plus-longkechengji":"龙珂澄霁","qwen-audio-3.0-tts-plus-longlanbailan":"龙嵐柏澜","qwen-audio-3.0-tts-plus-longlanjunxing":"龙澜珺星","qwen-audio-3.0-tts-plus-longshuangjinlan":"龙霜瑾澜","qwen-audio-3.0-tts-plus-longjinlianxiao":"龙瑾涟晓","qwen-audio-3.0-tts-plus-longlanfengyu":"龙嵐凤羽","qwen-audio-3.0-tts-plus-longshuangchexiao":"龙霜澈霄","qwen-audio-3.0-tts-plus-longlingjinquan":"龙凌瑾泉","qwen-audio-3.0-tts-plus-longlanlingying":"龙嵐凌莹","qwen-audio-3.0-tts-plus-longlanqinluan":"龙兰琴鸾","qwen-audio-3.0-tts-plus-longxiaoyulan":"龙霄羽岚","qwen-audio-3.0-tts-plus-longyuxiangfeng":"龙煜湘凤","qwen-audio-3.0-tts-plus-longxuefenghe":"龙雪风荷","qwen-audio-3.0-tts-plus-longlingtingxiu":"龙岭汀岫","qwen-audio-3.0-tts-plus-longkeyanyu":"龙珂焱瑜","qwen-audio-3.0-tts-plus-longyanhonglin":"龙焱虹琳","qwen-audio-3.0-tts-plus-longxiaoxianglian":"龙潇湘涟","qwen-audio-3.0-tts-plus-longlingxingyi":"龙岭星翼","qwen-audio-3.0-tts-plus-longdiemujun":"龙蝶暮珺","qwen-audio-3.0-tts-plus-longhuilingfu":"龙辉岭芙","qwen-audio-3.0-tts-plus-longjishuangmu":"龙霁霜暮","qwen-audio-3.0-tts-plus-longjushuorong":"龙菊朔蓉","qwen-audio-3.0-tts-plus-longtaoxingque":"龙桃星鹊","qwen-audio-3.0-tts-plus-longsonglinwang":"龙松麟望","qwen-audio-3.0-tts-plus-longxiaoyanling":"龙潇焱岭","qwen-audio-3.0-tts-plus-longhuiheting":"龙晦荷汀","qwen-audio-3.0-tts-plus-longxinchuanyi":"龙昕川漪","qwen-audio-3.0-tts-plus-longshanxiulian":"龙杉岫涟","qwen-audio-3.0-tts-plus-longlangjishuo":"龙朗霁朔","qwen-audio-3.0-tts-plus-longyanchuantao":"龙焱川桃","qwen-audio-3.0-tts-plus-longxiaolinzhi":"龙霄琳芷","qwen-audio-3.0-tts-plus-longhuiyingwang":"龙晦樱望","qwen-audio-3.0-tts-plus-longyuchuanlan":"龙瑜川岚","qwen-audio-3.0-tts-plus-longjinmeicheng":"龙瑾梅澄","qwen-audio-3.0-tts-plus-longluanlanju":"龙鸾岚菊","qwen-audio-3.0-tts-plus-longjintongxi":"龙瑾彤溪","qwen-audio-3.0-tts-plus-longxulianxia":"龙旭莲霞","qwen-audio-3.0-tts-plus-longxinglianwei":"龙杏涟薇","qwen-audio-3.0-tts-plus-longweihezheng":"龙薇荷筝","qwen-audio-3.0-tts-plus-longrongshuangxuan":"龙蓉霜暄","qwen-audio-3.0-tts-plus-longcanruishuang":"龙璨蕊霜","qwen-audio-3.0-tts-plus-longyuetongling":"龙玥彤岭","qwen-audio-3.0-tts-plus-longyunlingbai":"龙云凌柏","qwen-audio-3.0-tts-plus-longchuanxuxing":"龙川旭杏","qwen-audio-3.0-tts-plus-longkejinhui":"龙珂瑾晖","qwen-audio-3.0-tts-plus-longxuchengrui":"龙旭澄蕊","qwen-audio-3.0-tts-plus-longshandiefeng":"龙杉蝶风","qwen-audio-3.0-tts-plus-longlanfengxia":"龙澜枫霞","qwen-audio-3.0-tts-plus-longfengxiaolin":"龙风晓琳","qwen-audio-3.0-tts-plus-longyuejinxiu":"龙玥瑾岫","qwen-audio-3.0-tts-plus-longhexiaofeng":"龙荷潇峰","qwen-audio-3.0-tts-plus-longzhuyuebai":"龙竹玥柏","qwen-audio-3.0-tts-plus-longhuiliantong":"龙晖莲彤","qwen-audio-3.0-tts-plus-longhongyanxuan":"龙虹妍璇","qwen-audio-3.0-tts-plus-longshanyancan":"龙杉焱璨","qwen-audio-3.0-tts-plus-longxiangkeyao":"龙湘珂瑶","qwen-audio-3.0-tts-plus-longfenghechuan":"龙枫荷川","qwen-audio-3.0-tts-plus-longyunfuhong":"龙云芙鸿","qwen-audio-3.0-tts-plus-longlanweiyue":"龙岚薇玥","qwen-audio-3.0-tts-plus-longfuxuyu":"龙芙旭羽","qwen-audio-3.0-tts-plus-longyuxuanmei":"龙雨暄梅","qwen-audio-3.0-tts-plus-longbaifengshuo":"龙柏凤朔","qwen-audio-3.0-tts-plus-longwangmeican":"龙望梅璨","qwen-audio-3.0-tts-plus-longyanzhihe":"龙焱芷荷","qwen-audio-3.0-tts-plus-longxiuxiayu":"龙岫霞煜","qwen-audio-3.0-tts-plus-longxianlingling":"龙弦凌岭","qwen-audio-3.0-tts-plus-longlanrongshuo":"龙嵐蓉朔","qwen-audio-3.0-tts-plus-longyiqinghui":"龙漪晴晦","qwen-audio-3.0-tts-plus-longchezhuyu":"龙澈竹雨","qwen-audio-3.0-tts-plus-longchengliansong":"龙澄涟松","qwen-audio-3.0-tts-plus-longtingquezhu":"龙汀鹊竹","qwen-audio-3.0-tts-plus-longtongmuyuan":"龙彤暮渊","qwen-audio-3.0-tts-plus-longyuxiulan":"龙雨岫兰","qwen-audio-3.0-tts-plus-longxiucheyu":"龙岫澈雨","qwen-audio-3.0-tts-plus-longlangjunji":"龙朗珺霁","qwen-audio-3.0-tts-plus-longlianyunxia":"龙莲云霞","qwen-audio-3.0-tts-plus-longmoyulu":"龙沫雨露","qwen-audio-3.0-tts-plus-longjinlinfeng":"龙瑾麟枫","qwen-audio-3.0-tts-plus-longqinghexi":"龙晴鹤溪","qwen-audio-3.0-tts-plus-longyilanni":"龙漪兰霓","qwen-audio-3.0-tts-plus-longlanxinglin":"龙岚星琳","qwen-audio-3.0-tts-plus-longjimoyan":"龙霁沫燕","qwen-audio-3.0-tts-plus-longruirongxiu":"龙蕊蓉岫","qwen-audio-3.0-tts-plus-longyingtaoji":"龙莹桃霁","qwen-audio-3.0-tts-plus-longfengxindie":"龙风昕蝶","qwen-audio-3.0-tts-plus-longxuanyinglu":"龙萱樱露","qwen-audio-3.0-tts-plus-longqinghuilang":"龙晴辉朗","qwen-audio-3.0-tts-plus-longronghongxue":"龙蓉虹雪","qwen-audio-3.0-tts-plus-longruimoliu":"龙蕊沫柳","qwen-audio-3.0-tts-plus-longhexiaoxuan":"龙荷潇璇","qwen-audio-3.0-tts-plus-longchengyuhui":"龙澄瑜辉","qwen-audio-3.0-tts-plus-longxuanlinju":"龙萱琳菊","qwen-audio-3.0-tts-plus-longlinlinying":"龙麟琳莹","qwen-audio-3.0-tts-plus-longyilangyan":"龙熠朗燕","qwen-audio-3.0-tts-plus-longshuanglanhui":"龙霜岚晖","qwen-audio-3.0-tts-plus-longyiyuxian":"龙漪瑜弦","qwen-audio-3.0-tts-plus-longsonglinhe":"龙松琳鹤","qwen-audio-3.0-tts-plus-longxuanzhilin":"龙萱芷琳","qwen-audio-3.0-tts-plus-longfengyuxiao":"龙峰雨霄","qwen-audio-3.0-tts-plus-longxiaoyihe":"龙霄漪荷","qwen-audio-3.0-tts-plus-longlianyingyue":"龙莲樱玥","qwen-audio-3.0-tts-plus-longqingyiyao":"龙晴翼瑶","qwen-audio-3.0-tts-plus-longshuangweihe":"龙霜薇鹤","qwen-audio-3.0-tts-plus-longquantaolan":"龙泉桃嵐","qwen-audio-3.0-tts-plus-longchuanyingyue":"龙川樱玥","qwen-audio-3.0-tts-plus-longliutaohong":"龙柳桃虹","qwen-audio-3.0-tts-plus-longrongxianyu":"龙蓉弦煜","qwen-audio-3.0-tts-plus-longluanxuanling":"龙鸾萱凌","qwen-audio-3.0-tts-plus-longhefenglian":"龙鹤峰涟","qwen-audio-3.0-tts-plus-longjunfuyu":"龙珺芙羽","qwen-audio-3.0-tts-plus-longfengqinji":"龙峰琴霁","qwen-audio-3.0-tts-plus-longyingyiyu":"龙樱翼瑜","qwen-audio-3.0-tts-plus-longchezhihong":"龙澈芷虹","qwen-audio-3.0-tts-plus-longfulingmu":"龙芙凌暮","qwen-audio-3.0-tts-plus-longxuansongxing":"龙璇松杏","qwen-audio-3.0-tts-plus-longhecherong":"龙鹤澈蓉","qwen-audio-3.0-tts-plus-longlianlanyuan":"龙莲嵐渊","qwen-audio-3.0-tts-plus-longxiutongni":"龙岫桐霓","qwen-audio-3.0-tts-plus-longtongheji":"龙桐荷霁","qwen-audio-3.0-tts-plus-longfengmohui":"龙枫沫晖","qwen-audio-3.0-tts-plus-longquanxuanshuang":"龙泉暄霜","qwen-audio-3.0-tts-plus-longlinheyi":"龙麟荷熠","qwen-audio-3.0-tts-plus-longhuisongxiao":"龙晦松晓","qwen-audio-3.0-tts-plus-longyiyushuo":"龙翼雨烁","qwen-audio-3.0-tts-plus-longxinyuanxing":"龙昕渊星","qwen-audio-3.0-tts-plus-longxiaoxingyi":"龙晓星漪","qwen-audio-3.0-tts-plus-longlianjinxing":"龙涟瑾星","qwen-audio-3.0-tts-plus-longshanzhengqin":"龙杉筝琴","qwen-audio-3.0-tts-plus-longxuantaoshuo":"龙萱桃烁","qwen-audio-3.0-tts-plus-longlingweiluan":"龙翎薇鸾","qwen-audio-3.0-tts-plus-longfengxiuche":"龙凤岫澈","qwen-audio-3.0-tts-plus-longlinshuoxi":"龙琳朔溪","qwen-audio-3.0-tts-plus-longyaofenghe":"龙瑶凤鹤","qwen-audio-3.0-tts-plus-longyucanxiao":"龙雨璨晓","qwen-audio-3.0-tts-plus-longxilanque":"龙溪澜雀","qwen-audio-3.0-tts-plus-longcheqinyi":"龙澈琴漪","qwen-audio-3.0-tts-plus-longxuequanshuo":"龙雪泉朔","qwen-audio-3.0-tts-plus-longshanyuxing":"龙杉瑜星","qwen-audio-3.0-tts-plus-longlantongluan":"龙岚彤鸾","qwen-audio-3.0-tts-plus-longbaichexuan":"龙柏澈萱","qwen-audio-3.0-tts-plus-longlangmoyue":"龙朗沫玥","qwen-audio-3.0-tts-plus-longwangjixi":"龙望霁溪","qwen-audio-3.0-tts-plus-longshuangqinque":"龙霜琴雀","qwen-audio-3.0-tts-plus-longkeyuecan":"龙珂月璨","qwen-audio-3.0-tts-plus-longyuanruiling":"龙渊蕊翎","qwen-audio-3.0-tts-plus-longquefengshuo":"龙雀枫朔","qwen-audio-3.0-tts-plus-longxishuoxuan":"龙溪烁璇","qwen-audio-3.0-tts-plus-longtongquanxi":"龙彤泉溪","qwen-audio-3.0-tts-plus-longhetongcan":"龙鹤彤璨","qwen-audio-3.0-tts-plus-longyuyuzheng":"龙瑜羽筝","qwen-audio-3.0-tts-plus-longjunqueyu":"龙珺鹊羽","qwen-audio-3.0-tts-plus-longzhenglanyao":"龙筝兰瑶","qwen-audio-3.0-tts-plus-longqingxiaoxiang":"龙晴霄湘","qwen-audio-3.0-tts-plus-longyueyaoling":"龙月瑶翎","qwen-audio-3.0-tts-plus-longlinhongxi":"龙麟鸿溪","qwen-audio-3.0-tts-plus-longchengtingtong":"龙澄汀桐","qwen-audio-3.0-tts-plus-longtonghewei":"龙桐荷薇","qwen-audio-3.0-tts-plus-longlanjulu":"龙澜菊露","qwen-audio-3.0-tts-plus-longyingdielin":"龙莹蝶琳","qwen-audio-3.0-tts-plus-longyulianrong":"龙羽莲蓉","qwen-audio-3.0-tts-plus-longhuiyanxing":"龙辉焱杏","qwen-audio-3.0-tts-plus-longquexuhui":"龙雀旭辉","qwen-audio-3.0-tts-plus-longkeyuwang":"龙珂煜望","qwen-audio-3.0-tts-plus-longyushanluan":"龙瑜杉鸾","qwen-audio-3.0-tts-plus-longweiquancheng":"龙薇泉澄","qwen-audio-3.0-tts-plus-loongolivialin":"Olivia Lin","qwen-audio-3.0-tts-plus-loonglunawang":"Luna Wang","qwen-audio-3.0-tts-plus-loongalexanderhu":"Alexander Hu","qwen-audio-3.0-tts-plus-loongnorahu":"Nora Hu","qwen-audio-3.0-tts-plus-loongadriangao":"Adrian Gao","qwen-audio-3.0-tts-plus-loongjameszhao":"James Zhao","qwen-audio-3.0-tts-plus-loongryanma":"Ryan Ma","qwen-audio-3.0-tts-plus-loongivyhu":"Ivy Hu","qwen-audio-3.0-tts-plus-longyingbaozi":"龙应宝子","qwen-audio-3.0-tts-plus-longyingyali":"龙应压力","qwen-audio-3.0-tts-plus-longyingyueyue":"龙应越越","qwen-audio-3.0-tts-plus-longyingxiaola":"龙应小辣","qwen-audio-3.0-tts-plus-longyingyifan":"龙应一帆","qwen-audio-3.0-tts-plus-longyinglanxin":"龙应岚心","qwen-audio-3.0-tts-plus-longyingmuyu":"龙应沐语","qwen-audio-3.0-tts-plus-longyingyulu":"龙应玉路","qwen-audio-3.0-tts-plus-longyingmomo":"龙应末末","qwen-audio-3.0-tts-plus-longyingshiyu":"龙应时渝","qwen-audio-3.0-tts-plus-longyinghaitai":"龙应海台","qwen-audio-3.0-tts-plus-longyinghaiyuan":"龙应海远","qwen-audio-3.0-tts-plus-longyingwumao":"龙应吾茂","Cherry":"芊悦","Serena":"苏瑶","Ethan":"晨煦","Chelsie":"千雪","Momo":"茉兔","Vivian":"十三","Moon":"月白","Maia":"四月","Kai":"凯","Nofish":"不吃鱼","Bella":"萌宝","Jennifer":"詹妮弗","Ryan":"甜茶","Katerina":"卡捷琳娜","Aiden":"艾登","Eldric":"沧明子","Mia":"Mia","Mochi":"沙小弥","Bellona":"燕铮莺","Vincent":"田叔","Bunny":"萌小姬","Neil":"阿闻","Elias":"墨讲师","Arthur":"徐大爷","Nini":"邻家妹妹","Seren":"小婉","Pip":"顽屁小孩","Stella":"少女阿月","Bodega":"博德加","Sonrisa":"索尼莎","Alek":"阿列克","Dolce":"多尔切","Sohee":"素熙","Ono":"小野杏","Lenn":"莱恩","Emilien":"埃米尔安","Andre":"安德雷","Radio":"拉迪奥·戈尔","Jada":"上海-阿珍","Dylan":"北京-晓东","Li":"南京-老李","Marcus":"陕西-秦川","Roy":"闽南-阿杰","Peter":"天津-李彼得","Sunny":"四川-晴儿","Eric":"四川-程川","Rocky":"粤语-阿强","Kiki":"粤语-阿清","longanyang":"龙安洋","longanhuan_v3":"龙安欢（V3）","longanhuan":"龙安欢","longhuhu_v3":"龙呼呼","longpaopao_v3":"龙泡泡","longjielidou_v3":"龙杰力豆","longxian_v3":"龙仙","longling_v3":"龙铃","longshanshan_v3":"龙闪闪","longniuniu_v3":"龙牛牛","longjiaxin_v3":"龙嘉欣","longjiayi_v3":"龙嘉怡","longanyue_v3":"龙安粤","longlaotie_v3":"龙老铁","longshange_v3":"龙陕哥","longanmin_v3":"龙安闽","loongkyong_v3":"loongkyong","loongriko_v3":"Riko","loongtomoka_v3":"loongtomoka","loongabby_v3":"loongabby","loongandy_v3":"loongandy","loongannie_v3":"loongannie","loongava_v3":"loongava","loongbeth_v3":"loongbeth","loongbetty_v3":"loongbetty","loongcally_v3":"loongcally","loongcindy_v3":"loongcindy","loongdavid_v3":"loongdavid","loongdonna_v3":"loongdonna","loongemily_v3":"loongemily","loongeric_v3":"loongeric","loongluna_v3":"loongluna","loongluca_v3":"loongluca","loongtomoya_v3":"loongtomoya","loongyuuna_v3":"Yuuna","loongyuuma_v3":"Yuuma","loongjihun_v3":"Jihun","loongindah_v3":"loongindah","longfei_v3":"龙飞","longyingxiao_v3":"龙应笑","longyingxun_v3":"龙应询","longyingjing_v3":"龙应静","longyingling_v3":"龙应聆","longyingtao_v3":"龙应桃","longxiaochun_v3":"龙小淳","longxiaoxia_v3":"龙小夏","longyumi_v3":"YUMI","longanyun_v3":"龙安昀","longanwen_v3":"龙安温","longanli_v3":"龙安莉","longanlang_v3":"龙安朗","longyingmu_v3":"龙应沐","longantai_v3":"龙安台","longhua_v3":"龙华","longcheng_v3":"龙橙","longze_v3":"龙泽","longzhe_v3":"龙哲","longyan_v3":"龙颜","longxing_v3":"龙星","longtian_v3":"龙天","longwan_v3":"龙婉","longqiang_v3":"龙嫱","longfeifei_v3":"龙菲菲","longhao_v3":"龙浩","longanrou_v3":"龙安柔","longhan_v3":"龙寒","longanzhi_v3":"龙安智","longanling_v3":"龙安灵","longanya_v3":"龙安雅","longanqin_v3":"龙安亲","longmiao_v3":"龙妙","longsanshu_v3":"龙三叔","longyuan_v3":"龙媛","longyue_v3":"龙悦","longxiu_v3":"龙修","longnan_v3":"龙楠","longwanjun_v3":"龙婉君","longyichen_v3":"龙逸尘","longlaobo_v3":"龙老伯","longlaoyi_v3":"龙老姨","longjiqi_v3":"龙机器","longhouge_v3":"龙猴哥","longdaiyu_v3":"龙黛玉","longanran_v3":"龙安燃","longanxuan_v3":"龙安宣","longshuo_v3":"龙硕","longshu_v3":"龙书","loongbella_v3":"Bella3.0","longyingxiao":"龙应笑","longjiqi":"龙机器","longhouge":"龙猴哥","longjixin":"龙机心","longanyue":"龙安粤","longshange":"龙陕哥","longanmin":"龙安敏","longdaiyu":"龙黛玉","longgaoseng":"龙高僧","longanli":"龙安莉","longanlang":"龙安朗","longanwen":"龙安温","longanyun":"龙安昀","longyumi_v2":"YUMI","longxiaochun_v2":"龙小淳","longxiaoxia_v2":"龙小夏","longyichen":"龙逸尘","longwanjun":"龙婉君","longlaobo":"龙老伯","longlaoyi":"龙老姨","longbaizhi":"龙白芷","longsanshu":"龙三叔","longxiu_v2":"龙修","longmiao_v2":"龙妙","longyue_v2":"龙悦","longnan_v2":"龙楠","longyuan_v2":"龙媛","longanqin":"龙安亲","longanya":"龙安雅","longanshuo":"龙安朔","longanling":"龙安灵","longanzhi":"龙安智","longanrou":"龙安柔","longqiang_v2":"龙嫱","longhan_v2":"龙寒","longxing_v2":"龙星","longhua_v2":"龙华","longwan_v2":"龙婉","longcheng_v2":"龙橙","longfeifei_v2":"龙菲菲","longxiaocheng_v2":"龙小诚","longzhe_v2":"龙哲","longyan_v2":"龙颜","longtian_v2":"龙天","longze_v2":"龙泽","longshao_v2":"龙邵","longhao_v2":"龙浩","kabuleshen_v2":"龙深","longhuhu":"龙呼呼","longanpei":"龙安培","longwangwang":"龙汪汪","longpaopao":"龙泡泡","longshanshan":"龙闪闪","longniuniu":"龙牛牛","longyingmu":"龙应沐","longyingxun":"龙应询","longyingcui":"龙应催","longyingda":"龙应答","longyingjing":"龙应静","longyingyan":"龙应严","longyingtian":"龙应甜","longyingbing":"龙应冰","longyingtao":"龙应桃","longyingling":"龙应聆","longanran":"龙安燃","longanxuan":"龙安宣","longanchong":"龙安冲","longanping":"龙安萍","longjielidou_v2":"龙杰力豆","longling_v2":"龙铃","longke_v2":"龙可","longxian_v2":"龙仙","longlaotie_v2":"龙老铁","longjiayi_v2":"龙嘉怡","longtao_v2":"龙桃","longfei_v2":"龙飞","libai_v2":"李白","longjin_v2":"龙津","longshu_v2":"龙书","loongbella_v2":"Bella2.0","longshuo_v2":"龙硕","longxiaobai_v2":"龙小白","longjing_v2":"龙婧","loongstella_v2":"loongstella","loongyuuna_v2":"loongyuuna","loongyuuma_v2":"loongyuuma","loongjihun_v2":"loongjihun","loongeva_v2":"loongeva","loongbrian_v2":"loongbrian","loongluna_v2":"loongluna","loongluca_v2":"loongluca","loongemily_v2":"loongemily","loongeric_v2":"loongeric","loongabby_v2":"loongabby","loongannie_v2":"loongannie","loongandy_v2":"loongandy","loongava_v2":"loongava","loongbeth_v2":"loongbeth","loongbetty_v2":"loongbetty","loongcindy_v2":"loongcindy","loongcally_v2":"loongcally","loongdavid_v2":"loongdavid","loongdonna_v2":"loongdonna","loongkyong_v2":"loongkyong","loongtomoka_v2":"loongtomoka","loongtomoya_v2":"loongtomoya","male-qn-qingse":"青涩青年音色","male-qn-jingying":"精英青年音色","male-qn-badao":"霸道青年音色","male-qn-daxuesheng":"青年大学生音色","female-shaonv":"少女音色","female-yujie":"御姐音色","female-chengshu":"成熟女性音色","female-tianmei":"甜美女性音色","male-qn-qingse-jingpin":"青涩青年音色-beta","male-qn-jingying-jingpin":"精英青年音色-beta","male-qn-badao-jingpin":"霸道青年音色-beta","male-qn-daxuesheng-jingpin":"青年大学生音色-beta","female-shaonv-jingpin":"少女音色-beta","female-yujie-jingpin":"御姐音色-beta","female-chengshu-jingpin":"成熟女性音色-beta","female-tianmei-jingpin":"甜美女性音色-beta","clever_boy":"聪明男童","cute_boy":"可爱男童","lovely_girl":"萌萌女童","cartoon_pig":"卡通猪小琪","bingjiao_didi":"病娇弟弟","junlang_nanyou":"俊朗男友","chunzhen_xuedi":"纯真学弟","lengdan_xiongzhang":"冷淡学长","badao_shaoye":"霸道少爷","tianxin_xiaoling":"甜心小玲","qiaopi_mengmei":"俏皮萌妹","wumei_yujie":"妩媚御姐","diadia_xuemei":"嗲嗲学妹","danya_xuejie":"淡雅学姐","Chinese (Mandarin)_Reliable_Executive":"沉稳高管","Chinese (Mandarin)_News_Anchor":"新闻女声","Chinese (Mandarin)_Mature_Woman":"傲娇御姐","Chinese (Mandarin)_Unrestrained_Young_Man":"不羁青年","Arrogant_Miss":"嚣张小姐","Robot_Armor":"机械战甲","Chinese (Mandarin)_Kind-hearted_Antie":"热心大婶","Chinese (Mandarin)_HK_Flight_Attendant":"港普空姐","Chinese (Mandarin)_Humorous_Elder":"搞笑大爷","Chinese (Mandarin)_Gentleman":"温润男声","Chinese (Mandarin)_Warm_Bestie":"温暖闺蜜","Chinese (Mandarin)_Male_Announcer":"播报男声","Chinese (Mandarin)_Sweet_Lady":"甜美女声","Chinese (Mandarin)_Southern_Young_Man":"南方小哥","Chinese (Mandarin)_Wise_Women":"阅历姐姐","Chinese (Mandarin)_Gentle_Youth":"温润青年","Chinese (Mandarin)_Warm_Girl":"温暖少女","Chinese (Mandarin)_Kind-hearted_Elder":"花甲奶奶","Chinese (Mandarin)_Cute_Spirit":"憨憨萌兽","Chinese (Mandarin)_Radio_Host":"电台男主播","Chinese (Mandarin)_Lyrical_Voice":"抒情男声","Chinese (Mandarin)_Straightforward_Boy":"率真弟弟","Chinese (Mandarin)_Sincere_Adult":"真诚青年","Chinese (Mandarin)_Gentle_Senior":"温柔学姐","Chinese (Mandarin)_Stubborn_Friend":"嘴硬竹马","Chinese (Mandarin)_Crisp_Girl":"清脆少女","Chinese (Mandarin)_Pure-hearted_Boy":"清澈邻家弟弟","Chinese (Mandarin)_Soft_Girl":"软软女孩","Cantonese_ProfessionalHost（F)":"专业女主持","Cantonese_GentleLady":"温柔女声","Cantonese_ProfessionalHost（M)":"专业男主持","Cantonese_PlayfulMan":"活泼男声","Cantonese_CuteGirl":"可爱女孩","Cantonese_KindWoman":"善良女声","Santa_Claus":"Santa Claus","Grinch":"Grinch","Rudolph":"Rudolph","Arnold":"Arnold","Charming_Santa":"Charming Santa","Charming_Lady":"Charming Lady","Sweet_Girl":"Sweet Girl","Cute_Elf":"Cute Elf","Attractive_Girl":"Attractive Girl","Serene_Woman":"Serene Woman","English_Trustworthy_Man":"Trustworthy Man","English_Graceful_Lady":"Graceful Lady","English_Aussie_Bloke":"Aussie Bloke","English_Whispering_girl":"Whispering girl","English_Diligent_Man":"Diligent Man","English_Gentle-voiced_man":"Gentle-voiced man","Japanese_IntellectualSenior":"Intellectual Senior","Japanese_DecisivePrincess":"Decisive Princess","Japanese_LoyalKnight":"Loyal Knight","Japanese_DominantMan":"Dominant Man","Japanese_SeriousCommander":"Serious Commander","Japanese_ColdQueen":"Cold Queen","Japanese_DependableWoman":"Dependable Woman","Japanese_GentleButler":"Gentle Butler","Japanese_KindLady":"Kind Lady","Japanese_CalmLady":"Calm Lady","Japanese_OptimisticYouth":"Optimistic Youth","Japanese_GenerousIzakayaOwner":"Generous Izakaya Owner","Japanese_SportyStudent":"Sporty Student","Japanese_InnocentBoy":"Innocent Boy","Japanese_GracefulMaiden":"Graceful Maiden","Korean_SweetGirl":"Sweet Girl","Korean_CheerfulBoyfriend":"Cheerful Boyfriend","Korean_EnchantingSister":"Enchanting Sister","Korean_ShyGirl":"Shy Girl","Korean_ReliableSister":"Reliable Sister","Korean_StrictBoss":"Strict Boss","Korean_SassyGirl":"Sassy Girl","Korean_ChildhoodFriendGirl":"Childhood Friend Girl","Korean_PlayboyCharmer":"Playboy Charmer","Korean_ElegantPrincess":"Elegant Princess","Korean_BraveFemaleWarrior":"Brave Female Warrior","Korean_BraveYouth":"Brave Youth","Korean_CalmLady":"Calm Lady","Korean_EnthusiasticTeen":"Enthusiastic Teen","Korean_SoothingLady":"Soothing Lady","Korean_IntellectualSenior":"Intellectual Senior","Korean_LonelyWarrior":"Lonely Warrior","Korean_MatureLady":"Mature Lady","Korean_InnocentBoy":"Innocent Boy","Korean_CharmingSister":"Charming Sister","Korean_AthleticStudent":"Athletic Student","Korean_BraveAdventurer":"Brave Adventurer","Korean_CalmGentleman":"Calm Gentleman","Korean_WiseElf":"Wise Elf","Korean_CheerfulCoolJunior":"Cheerful Cool Junior","Korean_DecisiveQueen":"Decisive Queen","Korean_ColdYoungMan":"Cold Young Man","Korean_MysteriousGirl":"Mysterious Girl","Korean_QuirkyGirl":"Quirky Girl","Korean_ConsiderateSenior":"Considerate Senior","Korean_CheerfulLittleSister":"Cheerful Little Sister","Korean_DominantMan":"Dominant Man","Korean_AirheadedGirl":"Airheaded Girl","Korean_ReliableYouth":"Reliable Youth","Korean_FriendlyBigSister":"Friendly Big Sister","Korean_GentleBoss":"Gentle Boss","Korean_ColdGirl":"Cold Girl","Korean_HaughtyLady":"Haughty Lady","Korean_CharmingElderSister":"Charming Elder Sister","Korean_IntellectualMan":"Intellectual Man","Korean_CaringWoman":"Caring Woman","Korean_WiseTeacher":"Wise Teacher","Korean_ConfidentBoss":"Confident Boss","Korean_AthleticGirl":"Athletic Girl","Korean_PossessiveMan":"Possessive Man","Korean_GentleWoman":"Gentle Woman","Korean_CockyGuy":"Cocky Guy","Korean_ThoughtfulWoman":"Thoughtful Woman","Korean_OptimisticYouth":"Optimistic Youth","Spanish_SereneWoman":"Serene Woman","Spanish_MaturePartner":"Mature Partner","Spanish_CaptivatingStoryteller":"Captivating Storyteller","Spanish_Narrator":"Narrator","Spanish_WiseScholar":"Wise Scholar","Spanish_Kind-heartedGirl":"Kind-hearted Girl","Spanish_DeterminedManager":"Determined Manager","Spanish_BossyLeader":"Bossy Leader","Spanish_ReservedYoungMan":"Reserved Young Man","Spanish_ConfidentWoman":"Confident Woman","Spanish_ThoughtfulMan":"Thoughtful Man","Spanish_Strong-WilledBoy":"Strong-willed Boy","Spanish_SophisticatedLady":"Sophisticated Lady","Spanish_RationalMan":"Rational Man","Spanish_AnimeCharacter":"Anime Character","Spanish_Deep-tonedMan":"Deep-toned Man","Spanish_Fussyhostess":"Fussy hostess","Spanish_SincereTeen":"Sincere Teen","Spanish_FrankLady":"Frank Lady","Spanish_Comedian":"Comedian","Spanish_Debator":"Debator","Spanish_ToughBoss":"Tough Boss","Spanish_Wiselady":"Wise Lady","Spanish_Steadymentor":"Steady Mentor","Spanish_Jovialman":"Jovial Man","Spanish_SantaClaus":"Santa Claus","Spanish_Rudolph":"Rudolph","Spanish_Intonategirl":"Intonate Girl","Spanish_Arnold":"Arnold","Spanish_Ghost":"Ghost","Spanish_HumorousElder":"Humorous Elder","Spanish_EnergeticBoy":"Energetic Boy","Spanish_WhimsicalGirl":"Whimsical Girl","Spanish_StrictBoss":"Strict Boss","Spanish_ReliableMan":"Reliable Man","Spanish_SereneElder":"Serene Elder","Spanish_AngryMan":"Angry Man","Spanish_AssertiveQueen":"Assertive Queen","Spanish_CaringGirlfriend":"Caring Girlfriend","Spanish_PowerfulSoldier":"Powerful Soldier","Spanish_PassionateWarrior":"Passionate Warrior","Spanish_ChattyGirl":"Chatty Girl","Spanish_RomanticHusband":"Romantic Husband","Spanish_CompellingGirl":"Compelling Girl","Spanish_PowerfulVeteran":"Powerful Veteran","Spanish_SensibleManager":"Sensible Manager","Spanish_ThoughtfulLady":"Thoughtful Lady","Portuguese_SentimentalLady":"Sentimental Lady","Portuguese_BossyLeader":"Bossy Leader","Portuguese_Wiselady":"Wise lady","Portuguese_Strong-WilledBoy":"Strong-willed Boy","Portuguese_Deep-VoicedGentleman":"Deep-voiced Gentleman","Portuguese_UpsetGirl":"Upset Girl","Portuguese_PassionateWarrior":"Passionate Warrior","Portuguese_AnimeCharacter":"Anime Character","Portuguese_ConfidentWoman":"Confident Woman","Portuguese_AngryMan":"Angry Man","Portuguese_CaptivatingStoryteller":"Captivating Storyteller","Portuguese_Godfather":"Godfather","Portuguese_ReservedYoungMan":"Reserved Young Man","Portuguese_SmartYoungGirl":"Smart Young Girl","Portuguese_Kind-heartedGirl":"Kind-hearted Girl","Portuguese_Pompouslady":"Pompous lady","Portuguese_Grinch":"Grinch","Portuguese_Debator":"Debator","Portuguese_SweetGirl":"Sweet Girl","Portuguese_AttractiveGirl":"Attractive Girl","Portuguese_ThoughtfulMan":"Thoughtful Man","Portuguese_PlayfulGirl":"Playful Girl","Portuguese_GorgeousLady":"Gorgeous Lady","Portuguese_LovelyLady":"Lovely Lady","Portuguese_SereneWoman":"Serene Woman","Portuguese_SadTeen":"Sad Teen","Portuguese_MaturePartner":"Mature Partner","Portuguese_Comedian":"Comedian","Portuguese_NaughtySchoolgirl":"Naughty Schoolgirl","Portuguese_Narrator":"Narrator","Portuguese_ToughBoss":"Tough Boss","Portuguese_Fussyhostess":"Fussy hostess","Portuguese_Dramatist":"Dramatist","Portuguese_Steadymentor":"Steady Mentor","Portuguese_Jovialman":"Jovial Man","Portuguese_CharmingQueen":"Charming Queen","Portuguese_SantaClaus":"Santa Claus","Portuguese_Rudolph":"Rudolph","Portuguese_Arnold":"Arnold","Portuguese_CharmingSanta":"Charming Santa","Portuguese_CharmingLady":"Charming Lady","Portuguese_Ghost":"Ghost","Portuguese_HumorousElder":"Humorous Elder","Portuguese_CalmLeader":"Calm Leader","Portuguese_GentleTeacher":"Gentle Teacher","Portuguese_EnergeticBoy":"Energetic Boy","Portuguese_ReliableMan":"Reliable Man","Portuguese_SereneElder":"Serene Elder","Portuguese_GrimReaper":"Grim Reaper","Portuguese_AssertiveQueen":"Assertive Queen","Portuguese_WhimsicalGirl":"Whimsical Girl","Portuguese_StressedLady":"Stressed Lady","Portuguese_FriendlyNeighbor":"Friendly Neighbor","Portuguese_CaringGirlfriend":"Caring Girlfriend","Portuguese_PowerfulSoldier":"Powerful Soldier","Portuguese_FascinatingBoy":"Fascinating Boy","Portuguese_RomanticHusband":"Romantic Husband","Portuguese_StrictBoss":"Strict Boss","Portuguese_InspiringLady":"Inspiring Lady","Portuguese_PlayfulSpirit":"Playful Spirit","Portuguese_ElegantGirl":"Elegant Girl","Portuguese_CompellingGirl":"Compelling Girl","Portuguese_PowerfulVeteran":"Powerful Veteran","Portuguese_SensibleManager":"Sensible Manager","Portuguese_ThoughtfulLady":"Thoughtful Lady","Portuguese_TheatricalActor":"Theatrical Actor","Portuguese_FragileBoy":"Fragile Boy","Portuguese_ChattyGirl":"Chatty Girl","Portuguese_Conscientiousinstructor":"Conscientious Instructor","Portuguese_RationalMan":"Rational Man","Portuguese_WiseScholar":"Wise Scholar","Portuguese_FrankLady":"Frank Lady","Portuguese_DeterminedManager":"Determined Manager","French_Male_Speech_New":"Level-Headed Man","French_Female_News Anchor":"Patient Female Presenter","French_CasualMan":"Casual Man","French_MovieLeadFemale":"Movie Lead Female","French_FemaleAnchor":"Female Anchor","French_MaleNarrator":"Male Narrator","Indonesian_SweetGirl":"Sweet Girl","Indonesian_ReservedYoungMan":"Reserved Young Man","Indonesian_CharmingGirl":"Charming Girl","Indonesian_CalmWoman":"Calm Woman","Indonesian_ConfidentWoman":"Confident Woman","Indonesian_CaringMan":"Caring Man","Indonesian_BossyLeader":"Bossy Leader","Indonesian_DeterminedBoy":"Determined Boy","Indonesian_GentleGirl":"Gentle Girl","German_FriendlyMan":"Friendly Man","German_SweetLady":"Sweet Lady","German_PlayfulMan":"Playful Man","Russian_HandsomeChildhoodFriend":"Handsome Childhood Friend","Russian_BrightHeroine":"Bright Queen","Russian_AmbitiousWoman":"Ambitious Woman","Russian_ReliableMan":"Reliable Man","Russian_CrazyQueen":"Crazy Girl","Russian_PessimisticGirl":"Pessimistic Girl","Russian_AttractiveGuy":"Attractive Guy","Russian_Bad-temperedBoy":"Bad-tempered Boy","Italian_BraveHeroine":"Brave Heroine","Italian_Narrator":"Narrator","Italian_WanderingSorcerer":"Wandering Sorcerer","Italian_DiligentLeader":"Diligent Leader","Arabic_CalmWoman":"Calm Woman","Arabic_FriendlyGuy":"Friendly Guy","Turkish_CalmWoman":"Calm Woman","Turkish_Trustworthyman":"Trustworthy man","Ukrainian_CalmWoman":"Calm Woman","Ukrainian_WiseScholar":"Wise Scholar","Dutch_kindhearted_girl":"Kind-hearted girl","Dutch_bossy_leader":"Bossy leader","Vietnamese_kindhearted_girl":"Kind-hearted girl","Thai_male_1_sample8":"Serene Man","Thai_male_2_sample2":"Friendly Man","Thai_female_1_sample1":"Confident Woman","Thai_female_2_sample2":"Energetic Woman","Polish_male_1_sample4":"Male Narrator","Polish_male_2_sample3":"Male Anchor","Polish_female_1_sample1":"Calm Woman","Polish_female_2_sample3":"Casual Woman","Romanian_male_1_sample2":"Reliable Man","Romanian_male_2_sample1":"Energetic Youth","Romanian_female_1_sample4":"Optimistic Youth","Romanian_female_2_sample1":"Gentle Woman","greek_male_1a_v1":"Thoughtful Mentor","Greek_female_1_sample1":"Gentle Lady","Greek_female_2_sample3":"Girl Next Door","czech_male_1_v1":"Assured Presenter","czech_female_5_v7":"Steadfast Narrator","czech_female_2_v2":"Elegant Lady","finnish_male_3_v1":"Upbeat Man","finnish_male_1_v2":"Friendly Boy","finnish_female_4_v1":"Assetive Woman","hindi_male_1_v2":"Trustworthy Advisor","hindi_female_2_v1":"Tranquil Woman","hindi_female_1_v2":"News Anchor","FunAudioLLM/CosyVoice2-0.5B:alex":"alex","FunAudioLLM/CosyVoice2-0.5B:benjamin":"benjamin","FunAudioLLM/CosyVoice2-0.5B:charles":"charles","FunAudioLLM/CosyVoice2-0.5B:david":"david","FunAudioLLM/CosyVoice2-0.5B:anna":"anna","FunAudioLLM/CosyVoice2-0.5B:bella":"bella","FunAudioLLM/CosyVoice2-0.5B:claire":"claire","FunAudioLLM/CosyVoice2-0.5B:diana":"diana","fnlp/MOSS-TTSD-v0.5:alex":"Alex（官方接口示例）","zh_female_vv_uranus_bigtts":"Vivi 2.0","zh_female_xiaohe_uranus_bigtts":"小何 2.0","zh_male_m191_uranus_bigtts":"云舟 2.0","zh_male_taocheng_uranus_bigtts":"小天 2.0","zh_male_liufei_uranus_bigtts":"刘飞 2.0","zh_female_sophie_uranus_bigtts":"魅力苏菲 2.0","zh_female_qingxinnvsheng_uranus_bigtts":"清新女声 2.0","zh_female_cancan_uranus_bigtts":"知性灿灿 2.0","zh_female_sajiaoxuemei_uranus_bigtts":"撒娇学妹 2.0","zh_female_tianmeixiaoyuan_uranus_bigtts":"甜美小源 2.0","zh_female_tianmeitaozi_uranus_bigtts":"甜美桃子 2.0","zh_female_shuangkuaisisi_uranus_bigtts":"爽快思思 2.0","zh_female_peiqi_uranus_bigtts":"佩奇猪 2.0","zh_female_linjianvhai_uranus_bigtts":"邻家女孩 2.0","zh_male_shaonianzixin_uranus_bigtts":"少年梓辛 2.0","zh_male_sunwukong_uranus_bigtts":"猴哥 2.0","zh_female_yingyujiaoxue_uranus_bigtts":"Tina老师 2.0","zh_female_kefunvsheng_uranus_bigtts":"暖阳女声 2.0","zh_female_xiaoxue_uranus_bigtts":"儿童绘本 2.0","zh_male_dayi_uranus_bigtts":"大壹 2.0","zh_female_mizai_uranus_bigtts":"黑猫侦探社咪仔 2.0","zh_female_jitangnv_uranus_bigtts":"鸡汤女 2.0","zh_female_meilinvyou_uranus_bigtts":"魅力女友 2.0","zh_female_liuchangnv_uranus_bigtts":"流畅女声 2.0","zh_male_ruyayichen_uranus_bigtts":"儒雅逸辰 2.0","en_male_tim_uranus_bigtts":"Tim","en_female_dacey_uranus_bigtts":"Dacey","en_female_stokie_uranus_bigtts":"Stokie","zh_female_wenroumama_uranus_bigtts":"温柔妈妈 2.0","zh_male_jieshuoxiaoming_uranus_bigtts":"解说小明 2.0","zh_female_tvbnv_uranus_bigtts":"TVB女声 2.0","zh_male_yizhipiannan_uranus_bigtts":"译制片男 2.0","zh_female_qiaopinv_uranus_bigtts":"俏皮女声 2.0","zh_female_zhishuaiyingzi_uranus_bigtts":"直率英子 2.0","zh_male_linjiananhai_uranus_bigtts":"邻家男孩 2.0","zh_male_silang_uranus_bigtts":"四郎 2.0","zh_male_ruyaqingnian_uranus_bigtts":"儒雅青年 2.0","zh_male_qingcang_uranus_bigtts":"擎苍 2.0","zh_male_xionger_uranus_bigtts":"熊二 2.0","zh_female_yingtaowanzi_uranus_bigtts":"樱桃丸子 2.0","zh_male_wennuanahu_uranus_bigtts":"温暖阿虎 2.0","zh_male_naiqimengwa_uranus_bigtts":"奶气萌娃 2.0","zh_female_popo_uranus_bigtts":"婆婆 2.0","zh_female_gaolengyujie_uranus_bigtts":"高冷御姐 2.0","zh_male_aojiaobazong_uranus_bigtts":"傲娇霸总 2.0","zh_male_lanyinmianbao_uranus_bigtts":"懒音绵宝 2.0","zh_male_fanjuanqingnian_uranus_bigtts":"反卷青年 2.0","zh_female_wenroushunv_uranus_bigtts":"温柔淑女 2.0","zh_female_gufengshaoyu_uranus_bigtts":"古风少御 2.0","zh_male_huolixiaoge_uranus_bigtts":"活力小哥 2.0","zh_male_baqiqingshu_uranus_bigtts":"霸气青叔 2.0","zh_male_xuanyijieshuo_uranus_bigtts":"悬疑解说 2.0","zh_female_mengyatou_uranus_bigtts":"萌丫头 2.0","zh_female_tiexinnvsheng_uranus_bigtts":"贴心女声 2.0","zh_female_jitangmei_uranus_bigtts":"鸡汤妹妹 2.0","zh_male_cixingjieshuonan_uranus_bigtts":"磁性解说男声 2.0","zh_male_liangsangmengzai_uranus_bigtts":"亮嗓萌仔 2.0","zh_female_kailangjiejie_uranus_bigtts":"开朗姐姐 2.0","zh_male_gaolengchenwen_uranus_bigtts":"高冷沉稳 2.0","zh_male_shenyeboke_uranus_bigtts":"深夜播客 2.0","zh_male_lubanqihao_uranus_bigtts":"鲁班七号 2.0","zh_female_jiaochuannv_uranus_bigtts":"娇喘女声 2.0","zh_female_linxiao_uranus_bigtts":"林潇 2.0","zh_female_lingling_uranus_bigtts":"玲玲姐姐 2.0","zh_female_chunribu_uranus_bigtts":"春日部姐姐 2.0","zh_male_tangseng_uranus_bigtts":"唐僧 2.0","zh_male_zhuangzhou_uranus_bigtts":"庄周 2.0","zh_male_kailangdidi_uranus_bigtts":"开朗弟弟 2.0","zh_male_zhubajie_uranus_bigtts":"猪八戒 2.0","zh_female_ganmaodianyin_uranus_bigtts":"感冒电音姐姐 2.0","zh_female_chanmeinv_uranus_bigtts":"谄媚女声 2.0","zh_female_nvleishen_uranus_bigtts":"女雷神 2.0","zh_female_qinqienv_uranus_bigtts":"亲切女声 2.0","zh_male_kuailexiaodong_uranus_bigtts":"快乐小东 2.0","zh_male_kailangxuezhang_uranus_bigtts":"开朗学长 2.0","zh_male_youyoujunzi_uranus_bigtts":"悠悠君子 2.0","zh_female_wenjingmaomao_uranus_bigtts":"文静毛毛 2.0","zh_female_zhixingnv_uranus_bigtts":"知性女声 2.0","zh_male_qingshuangnanda_uranus_bigtts":"清爽男大 2.0","zh_male_yuanboxiaoshu_uranus_bigtts":"渊博小叔 2.0","zh_male_yangguangqingnian_uranus_bigtts":"阳光青年 2.0","zh_female_qingchezizi_uranus_bigtts":"清澈梓梓 2.0","zh_female_tianmeiyueyue_uranus_bigtts":"甜美悦悦 2.0","zh_female_xinlingjitang_uranus_bigtts":"心灵鸡汤 2.0","zh_male_wenrouxiaoge_uranus_bigtts":"温柔小哥 2.0","zh_female_roumeinvyou_uranus_bigtts":"柔美女友 2.0","zh_male_dongfanghaoran_uranus_bigtts":"东方浩然 2.0","zh_female_wenrouxiaoya_uranus_bigtts":"温柔小雅 2.0","zh_male_tiancaitongsheng_uranus_bigtts":"天才童声 2.0","zh_female_wuzetian_uranus_bigtts":"武则天 2.0","zh_female_gujie_uranus_bigtts":"顾姐 2.0","zh_male_guanggaojieshuo_uranus_bigtts":"广告解说 2.0","zh_female_shaoergushi_uranus_bigtts":"少儿故事 2.0","ICL_uranus_en_female_charlie_tob":"Charlie 2.0","ICL_uranus_en_male_ethan_tob":"Ethan 2.0","ICL_uranus_en_male_alastor_tob":"Alastor 2.0","ICL_uranus_en_male_chucky_tob":"Chucky 2.0","ICL_uranus_en_male_noah_tob":"Noah 2.0","ICL_uranus_en_male_jigsaw_tob":"Jigsaw 2.0","ICL_uranus_en_male_clown_man_tob":"Clown Man 2.0","ICL_uranus_en_male_cartoon_chef_tob":"Cartoon Chef 2.0","ICL_uranus_en_male_frosty_man_tob":"Frosty Man 2.0","ICL_uranus_en_male_the_grinch_tob":"The Grinch 2.0","ICL_uranus_en_male_kevin_mccallister_tob":"Kevin McCallister 2.0","ICL_uranus_en_male_michael_tob":"Michael 2.0","ICL_uranus_en_male_big_boogie_tob":"Big Boogie 2.0","ICL_uranus_en_male_xavier_tob":"Xavier 2.0","ICL_uranus_en_male_zayne_tob":"Zayne 2.0","ICL_uranus_zh_female_kefuwanjun_tob":"客服婉君 2.0","ICL_uranus_zh_female_yingxiaokefu_v2_tob":"营销小楠 2.0","ICL_uranus_zh_female_aojiaonvyou_tob":"傲娇女友 2.0","ICL_uranus_zh_female_aomanjiaosheng_tob":"傲慢娇声 2.0","ICL_uranus_zh_female_xiemeinvwang_tob":"邪魅女王 2.0","ICL_uranus_zh_female_bingjiaojiejie_tob":"病娇姐姐 2.0","ICL_uranus_zh_female_bingjiaomengmei_tob":"病娇萌妹 2.0","ICL_uranus_zh_female_bingruoshaonv_tob":"病弱少女 2.0","ICL_uranus_zh_female_chengshuwenrou_tob":"成熟温柔 2.0","ICL_uranus_zh_female_chengshujiejie_tob":"成熟姐姐 2.0","ICL_uranus_zh_female_chunzhenshaonv_tob":"纯真少女 2.0","ICL_uranus_zh_female_chunchenvsheng_tob":"纯澈女生 2.0","ICL_uranus_zh_female_wumeikeren_tob":"妩媚可人 2.0","ICL_uranus_zh_female_guaiqiaokeer_tob":"乖巧可儿 2.0","ICL_uranus_zh_female_heainainai_tob":"和蔼奶奶 2.0","ICL_uranus_zh_female_huopodiaoman_tob":"活泼刁蛮 2.0","ICL_uranus_zh_female_huoponvhai_tob":"活泼女孩 2.0","ICL_uranus_zh_female_jiaohannvwang_tob":"娇憨女王 2.0","ICL_uranus_zh_female_jiaoruoluoli_tob":"娇弱萝莉 2.0","ICL_uranus_zh_female_jiaxiaozi_tob":"假小子 2.0","ICL_uranus_zh_female_jinglingxiangdao_tob":"精灵向导 2.0","ICL_uranus_zh_female_kailangtingting_tob":"开朗婷婷 2.0","ICL_uranus_zh_female_kefunvshengwenhecuishou_tob":"外呼凌凌 2.0","ICL_uranus_zh_female_kaixinxiaohong_tob":"开心小鸿 2.0","ICL_uranus_zh_female_keainvsheng_tob":"可爱女生 2.0","ICL_uranus_zh_female_lingdongxinxin_tob":"灵动欣欣 2.0","ICL_uranus_zh_female_linjuayi_tob":"邻居阿姨 2.0","ICL_uranus_zh_female_tianmeijiaoqiao_tob":"甜美娇俏 2.0","ICL_uranus_zh_female_qinglenggaoya_tob":"清冷高雅 2.0","ICL_uranus_zh_female_lixingyuanzi_tob":"理性圆子 2.0","ICL_uranus_zh_female_xingganmeihuo_tob":"性感魅惑 2.0","ICL_uranus_zh_female_nuanxinqianqian_tob":"暖心茜茜 2.0","ICL_uranus_zh_female_nuanxinxuejie_tob":"暖心学姐 2.0","ICL_uranus_zh_female_qingtianmeimei_tob":"清甜莓莓 2.0","ICL_uranus_zh_female_qingtiantaotao_tob":"清甜桃桃 2.0","ICL_uranus_zh_female_qingxixiaoxue_tob":"清晰小雪 2.0","ICL_uranus_zh_female_qingxinshaonv_tob":"倾心少女 2.0","ICL_uranus_zh_female_rouguhunshi_tob":"柔骨魂师 2.0","ICL_uranus_zh_female_ruanmengtangtang_tob":"软萌糖糖 2.0","ICL_uranus_zh_female_ruanmengtuanzi_tob":"软萌团子 2.0","ICL_uranus_zh_female_tianmeihuopo_tob":"甜美活泼 2.0","ICL_uranus_zh_female_tianmeixiaoju_tob":"甜美小橘 2.0","ICL_uranus_zh_female_tianmeixiaoyu_tob":"甜美小雨 2.0","ICL_uranus_zh_female_tiaopigongzhu_tob":"调皮公主 2.0","ICL_uranus_zh_female_tiexinnvyou_tob":"贴心女友 2.0","ICL_uranus_zh_female_wenrounvshen_tob":"温柔女神 2.0","ICL_uranus_zh_female_wenrouwenya_tob":"温柔文雅 2.0","ICL_uranus_zh_female_zhixinjiejie_tob":"知心姐姐 2.0","ICL_uranus_zh_female_wumeiyujie_tob":"妩媚御姐 2.0","ICL_uranus_zh_female_yuanqitianmei_tob":"元气甜妹 2.0","ICL_uranus_zh_female_xiemeiyujie_tob":"邪魅御姐 2.0","ICL_uranus_zh_female_xingganyujie_tob":"性感御姐 2.0","ICL_uranus_zh_female_xiuliqianqian_tob":"秀丽倩倩 2.0","ICL_uranus_zh_female_tiexinguimi_tob":"贴心闺蜜 2.0","ICL_uranus_zh_female_tiexinmeimei_tob":"贴心妹妹 2.0","ICL_uranus_zh_female_wenroubaiyueguang_tob":"温柔白月光 2.0","ICL_uranus_zh_female_chuliannvyou_tob":"初恋女友 2.0","ICL_uranus_zh_female_zhixingwenwan_tob":"知性温婉 2.0","ICL_uranus_zh_male_aoqilingren_tob":"傲气凌人 2.0","ICL_uranus_zh_male_anrenqinzhu_tob":"黯刃秦主 2.0","ICL_uranus_zh_male_aojiaogongzi_tob":"傲娇公子 2.0","ICL_uranus_zh_male_aojiaojingying_tob":"傲娇精英 2.0","ICL_uranus_zh_male_aomanqingnian_tob":"傲慢青年 2.0","ICL_uranus_zh_male_aomanshaoye_tob":"傲慢少爷 2.0","ICL_uranus_zh_male_zhenbiandiyu_tob":"枕边低语 2.0","ICL_uranus_zh_male_badaoshaoye_tob":"霸道少爷 2.0","ICL_uranus_zh_male_badaozongcai_tob":"霸道总裁 2.0","ICL_uranus_zh_male_bingjiaobailian_tob":"病娇白莲 2.0","ICL_uranus_zh_male_bingjiaodidi_tob":"病娇弟弟 2.0","ICL_uranus_zh_male_bingjiaogege_tob":"病娇哥哥 2.0","ICL_uranus_zh_male_bingjiaonanyou_tob":"病娇男友 2.0","ICL_uranus_zh_male_bingjiaoshaonian_tob":"病娇少年 2.0","ICL_uranus_zh_male_bingruogongzi_tob":"病弱公子 2.0","ICL_uranus_zh_male_bingruoshaonian_tob":"病弱少年 2.0","ICL_uranus_zh_male_bujiqingnian_tob":"不羁青年 2.0","ICL_uranus_zh_male_chunhoudiyin_tob":"醇厚低音 2.0","ICL_uranus_zh_male_paoxiaoxiaoge_tob":"咆哮小哥 2.0","ICL_uranus_zh_male_yangyang_tob":"炀炀 2.0","ICL_uranus_zh_male_chanruoshaoye_tob":"孱弱少爷 2.0","ICL_uranus_zh_male_chengshuzongcai_tob":"成熟总裁 2.0","ICL_uranus_zh_male_chenwenmingzai_tob":"沉稳明仔 2.0","ICL_uranus_zh_male_qingyisugan_tob":"清逸苏感 2.0","ICL_uranus_zh_male_chunzhenxuedi_tob":"纯真学弟 2.0","ICL_uranus_zh_male_cixingnansang_tob":"磁性男嗓 2.0","ICL_uranus_zh_male_cujingnansheng_tob":"醋精男生 2.0","ICL_uranus_zh_male_cujingnanyou_tob":"醋精男友 2.0","ICL_uranus_zh_male_diyinchenyu_tob":"低音沉郁 2.0","ICL_uranus_zh_male_fengfashaonian_tob":"风发少年 2.0","ICL_uranus_zh_male_ruyagongzi_tob":"儒雅公子 2.0","ICL_uranus_zh_male_fuheigongzi_tob":"腹黑公子 2.0","ICL_uranus_zh_male_ganjingshaonian_tob":"干净少年 2.0","ICL_uranus_zh_male_gaolengzongcai_tob":"高冷总裁 2.0","ICL_uranus_zh_male_guaogongzi_tob":"孤傲公子 2.0","ICL_uranus_zh_male_gugaogongzi_tob":"孤高公子 2.0","ICL_uranus_zh_male_guiyishenmi_tob":"诡异神秘 2.0","ICL_uranus_zh_male_guzhibingjiao_tob":"固执病娇 2.0","ICL_uranus_zh_male_hanhoudunshi_tob":"憨厚敦实 2.0","ICL_uranus_zh_male_huoliqingnian_tob":"活力青年 2.0","ICL_uranus_zh_male_huoponanyou_tob":"活泼男友 2.0","ICL_uranus_zh_male_huoposhuanglang_tob":"活泼爽朗 2.0","ICL_uranus_zh_male_huzishushu_tob":"胡子叔叔 2.0","ICL_uranus_zh_male_jijiazhineng_tob":"机甲智能 2.0","ICL_uranus_zh_male_jingyingqingnian_tob":"精英青年 2.0","ICL_uranus_zh_male_junyigongzi_tob":"俊逸公子 2.0","ICL_uranus_zh_male_kailangqingkuai_tob":"开朗轻快 2.0","ICL_uranus_zh_male_kailangqingnian_tob":"开朗青年 2.0","ICL_uranus_zh_male_lanyincaohunshi_tob":"蓝银草魂师 2.0","ICL_uranus_zh_male_lengaozongcai_tob":"冷傲总裁 2.0","ICL_uranus_zh_male_lengdanshuli_tob":"冷淡疏离 2.0","ICL_uranus_zh_male_lengjungaozhi_tob":"冷峻高智 2.0","ICL_uranus_zh_male_lengjunshangsi_tob":"冷峻上司 2.0","ICL_uranus_zh_male_lengkugege_tob":"冷酷哥哥 2.0","ICL_uranus_zh_male_lenglianxiongzhang_tob":"冷脸兄长 2.0","ICL_uranus_zh_male_lenglianxueba_tob":"冷脸学霸 2.0","ICL_uranus_zh_male_lengmonanyou_tob":"冷漠男友 2.0","ICL_uranus_zh_male_lengmoxiongzhang_tob":"冷漠兄长 2.0","ICL_uranus_zh_male_lingyunqingnian_tob":"凌云青年 2.0","ICL_uranus_zh_male_qinglengjingui_tob":"清冷矜贵 2.0","ICL_uranus_zh_male_lvchaxiaoge_tob":"绿茶小哥 2.0","ICL_uranus_zh_male_mengdongqingnian_tob":"懵懂青年 2.0","ICL_uranus_zh_male_menyoupingxiaoge_tob":"闷油瓶小哥 2.0","ICL_uranus_zh_male_xiaozhangxiaoge_tob":"嚣张小哥 2.0","ICL_uranus_zh_male_nianrennanyou_tob":"粘人男友 2.0","ICL_uranus_zh_male_neiliancaijun_tob":"内敛才俊 2.0","ICL_uranus_zh_male_nuanxintitie_tob":"暖心体贴 2.0","ICL_uranus_zh_male_pianpiangongzi_tob":"翩翩公子 2.0","ICL_uranus_zh_male_chenwenyouya_tob":"沉稳优雅 2.0","ICL_uranus_zh_male_qingsexiaosheng_tob":"青涩小生 2.0","ICL_uranus_zh_male_qingseqingnian_tob":"青涩青年 2.0","ICL_uranus_zh_male_qingshuangshaonian_tob":"清爽少年 2.0","ICL_uranus_zh_male_qingxinbobo_tob":"清新波波 2.0","ICL_uranus_zh_male_qinqieqingnian_tob":"亲切青年 2.0","ICL_uranus_zh_male_qinqiexiaozhuo_tob":"亲切小卓 2.0","ICL_uranus_zh_male_qinglangwenrun_tob":"清朗温润 2.0","ICL_uranus_zh_male_rexueshaonian_tob":"热血少年 2.0","ICL_uranus_zh_male_ruyacaijun_tob":"儒雅才俊 2.0","ICL_uranus_zh_male_ruyajunzi_tob":"儒雅君子 2.0","ICL_uranus_zh_male_ruyazongcai_tob":"儒雅总裁 2.0","ICL_uranus_zh_male_sajiaonansheng_tob":"撒娇男生 2.0","ICL_uranus_zh_male_sajiaonanyou_tob":"撒娇男友 2.0","ICL_uranus_zh_male_sajiaonianren_tob":"撒娇粘人 2.0","ICL_uranus_zh_male_satuoqingnian_tob":"洒脱青年 2.0","ICL_uranus_zh_male_shaonianjiangjun_tob":"少年将军 2.0","ICL_uranus_zh_male_shenchenzongcai_tob":"深沉总裁 2.0","ICL_uranus_zh_male_jilingxiaohuo_tob":"机灵小伙 2.0","ICL_uranus_zh_male_shenmifashi_tob":"神秘法师 2.0","ICL_uranus_zh_male_shuaizhenxiaohuo_tob":"率真小伙 2.0","ICL_uranus_zh_male_shuanglangxiaoyang_tob":"爽朗小阳 2.0","ICL_uranus_zh_male_dichenqianquan_tob":"低沉缱绻 2.0","ICL_uranus_zh_male_siwenqingnian_tob":"斯文青年 2.0","ICL_uranus_zh_male_tianxinanyou_tob":"甜系男友 2.0","ICL_uranus_zh_male_tiexinnanyou_tob":"贴心男友 2.0","ICL_uranus_zh_male_wenrounantongzhuo_tob":"温柔男同桌 2.0","ICL_uranus_zh_male_wenrounanyou_tob":"温柔男友 2.0","ICL_uranus_zh_male_wenrouxuezhang_tob":"温柔学长 2.0","ICL_uranus_zh_male_wenrunxuezhe_tob":"温润学者 2.0","ICL_uranus_zh_male_wenshunshaonian_tob":"温顺少年 2.0","ICL_uranus_zh_male_guayanxiaoge_tob":"寡言小哥 2.0","ICL_uranus_zh_male_xiaohouye_tob":"小侯爷 2.0","ICL_uranus_zh_male_naiqixiaosheng_tob":"奶气小生 2.0","ICL_uranus_zh_male_xiaosasuixing_tob":"潇洒随性 2.0","ICL_uranus_zh_male_wenrouneilian_tob":"温柔内敛 2.0","ICL_uranus_zh_male_xuebanantongzhuo_tob":"学霸男同桌 2.0","ICL_uranus_zh_male_xuebatongzhuo_tob":"学霸同桌 2.0","ICL_uranus_zh_male_yangguangyangyang_tob":"阳光洋洋 2.0","ICL_uranus_zh_male_wennuanshaonian_tob":"温暖少年 2.0","ICL_uranus_zh_male_yiqishaonian_tob":"意气少年 2.0","ICL_uranus_zh_male_younidashu_tob":"油腻大叔 2.0","ICL_uranus_zh_male_youmodaye_tob":"幽默大爷 2.0","ICL_uranus_zh_male_youmoshushu_tob":"幽默叔叔 2.0","ICL_uranus_zh_male_youroubangzhu_tob":"优柔帮主 2.0","ICL_uranus_zh_male_yourougongzi_tob":"优柔公子 2.0","ICL_uranus_zh_male_yuanqishaonian_tob":"元气少年 2.0","ICL_uranus_zh_male_zhangjianjunzi_tob":"仗剑君子 2.0","ICL_uranus_zh_male_zhangjianxiake_tob":"仗剑侠客 2.0","ICL_uranus_zh_male_zhengzhiqingnian_tob":"正直青年 2.0","ICL_uranus_zh_male_zhishuaiqingnian_tob":"直率青年 2.0","ICL_uranus_zh_male_zhongerqingnian_tob":"中二青年 2.0","ICL_uranus_zh_male_zifuqingnian_tob":"自负青年 2.0","ICL_uranus_zh_male_zixinqingnian_tob":"自信青年 2.0","ICL_uranus_zh_male_tiancaitongzhuo_tob":"天才同桌 2.0","ICL_uranus_zh_male_qingxinmumu_tob":"清新沐沐 2.0","ICL_uranus_zh_female_wenwanshanshan_tob":"温婉珊珊 2.0","ICL_uranus_zh_female_reqingaina_tob":"热情艾娜 2.0","ICL_uranus_zh_male_shuanglangshaonian_tob":"爽朗少年 2.0","ICL_uranus_zh_female_qingyingduoduo_tob":"轻盈朵朵 2.0","id_female_cesna_uranus_bigtts":"Cesna","id_male_ikbal_uranus_bigtts":"Ikbal","vi_female_f01507b_uranus_bigtts":"Hannah","es_male_mariano_uranus_bigtts":"Mariano","es_female_romina_uranus_bigtts":"Romina","ms_male_hazeem_uranus_bigtts":"Hazeem","ms_female_qis_uranus_bigtts":"Qis","th_male_angpao_uranus_bigtts":"Angpao","th_female_elle_uranus_bigtts":"Elle","th_female_cake_uranus_bigtts":"Cake","th_male_paran_uranus_bigtts":"Paran","id_female_prisma_uranus_bigtts":"Prisma","en_male_ryan_uranus_bigtts":"Ryan","ja_male_yusuke_uranus_bigtts":"Yusuke","mx_male_migu_uranus_bigtts":"Migu","it_male_luca_uranus_bigtts":"Luca","it_male_enzo2_uranus_bigtts":"Enzo2","es_male_angel_uranus_bigtts":"Angel","es_male_francisc_uranus_bigtts":"Francisc","ar_female_dina_uranus_bigtts":"Dina","ar_female_fatma_uranus_bigtts":"Fatma","ar_male_youssef_uranus_bigtts":"Youssef","de_female_bv081_uranus_bigtts":"Stella","de_male_sven_uranus_bigtts":"Sven","en_male_alberto_uranus_bigtts":"Alberto","en_male_alex_uranus_bigtts":"Alex","en_female_allison_uranus_bigtts":"Allison","en_male_bill_jones_corey_uranus_bigtts":"Bill","en_male_brad_pitt_p1_uranus_bigtts":"Brad_Pitt","en_female_brittney_uranus_bigtts":"Brittney","en_female_brittney_pimintel_uranus_bigtts":"Zoe","en_male_bruce_uranus_bigtts":"Adrian","en_male_chandler_p1_uranus_bigtts":"Leo","en_male_cowboy_john_b_uranus_bigtts":"John","en_male_david_uranus_bigtts":"David","en_male_diyuwenrounan_uranus_bigtts":"Julian","en_male_godfather_uranus_bigtts":"Godfather","en_male_gollum_uranus_bigtts":"Gollum","en_male_hades_uranus_bigtts":"Beau","en_female_hayley_uranus_bigtts":"Hayley","en_male_jamie_uranus_bigtts":"Jamie","en_female_jane_uranus_bigtts":"Jane","en_female_jenny_uranus_bigtts":"Jenny","en_male_jidongchuanjiaoshi_uranus_bigtts":"Blaze","en_male_jimmy_uranus_bigtts":"Jimmy","en_female_joanne_uranus_bigtts":"Joanne","en_male_joker_uranus_bigtts":"Joker","en_male_josh_uranus_bigtts":"Josh","en_male_josh_coery_uranus_bigtts":"Josiah","en_male_kevin_uranus_bigtts":"Kevin","en_male_knightley_uranus_bigtts":"Knightley","en_female_lana_del_rey_kelley_d_p1_uranus_bigtts":"Lynn","en_female_lana_del_rey_parky_s_p1_uranus_bigtts":"Ivy","en_male_marcus_uranus_bigtts":"Marcus","en_female_mel_uranus_bigtts":"Mel","en_male_michael_uranus_bigtts":"Hank","en_male_michael_kevin_uranus_bigtts":"Michael_Kevin","en_female_myra_uranus_bigtts":"Myra","en_female_myra_cmb_uranus_bigtts":"Sunny","en_female_nadia_uranus_bigtts":"Blair","en_female_natasha_uranus_bigtts":"Natasha","en_female_rachel_p1_uranus_bigtts":"Rachel","en_male_ronald_uranus_bigtts":"Ronald","en_male_russell_uranus_bigtts":"Russell","en_female_scarlet_p1_uranus_bigtts":"Scarlet","en_female_sharron_uranus_bigtts":"Sharron","en_male_simba_p1_uranus_bigtts":"Simba","en_female_skye_uranus_bigtts":"Skye","en_male_tom_hiddleston_p1_uranus_bigtts":"Tom","en_male_valentino_uranus_bigtts":"Valentino","en_male_valentino_corey_uranus_bigtts":"Clark","en_female_wenrouzhishijieshuonv_uranus_bigtts":"Megan","en_female_xinwenjieshuonv_uranus_bigtts":"Kayla","en_male_yangguangjieshuonan_uranus_bigtts":"Dylan","en_female_zendaya_p1_uranus_bigtts":"Zendaya","es_female_bv084_uranus_bigtts":"Gracie","es_male_dani_uranus_bigtts":"Dani","es_male_guillem_uranus_bigtts":"Guillem","es_female_ht_mx_f6_uranus_bigtts":"Marisol","fr_female_fr_bv078_uranus_bigtts":"Simone","fr_female_fr_f47_uranus_bigtts":"Camille","fr_male_fr_m29_uranus_bigtts":"Maurice","fr_male_usseau_uranus_bigtts":"Usseau","id_male_bv160_uranus_bigtts":"Rocco","id_male_bv160dialogue_uranus_bigtts":"Jude","id_male_bv160narration_uranus_bigtts":"Hugo","id_female_bv161_uranus_bigtts":"Clara","id_female_bv161dialogue_uranus_bigtts":"Sylvia","id_female_bv161narration_uranus_bigtts":"Celeste","id_female_bv164_uranus_bigtts":"Crew","id_male_bv164dialogue_uranus_bigtts":"Elian","id_male_bv164narration_uranus_bigtts":"Ronan","id_female_f20_uranus_bigtts":"Chloe","id_male_han_uranus_bigtts":"Han","id_male_m08_uranus_bigtts":"Kyle","id_female_phulia_uranus_bigtts":"Phulia","ja_female_bv024_uranus_bigtts":"Bonnie","ja_female_bv520_uranus_bigtts":"Poppy","ja_female_bv521_uranus_bigtts":"Aoi","ja_female_bv522_uranus_bigtts":"Hana","ja_female_bv523_uranus_bigtts":"Lily","ja_male_bv524_uranus_bigtts":"Ken","ja_female_minimi_uranus_bigtts":"Minimi","ja_female_shirou_uranus_bigtts":"Shirou","ko_male_bv545_uranus_bigtts":"Jay","ko_female_bv546_uranus_bigtts":"Momo","ko_male_m03_uranus_bigtts":"Minho","ko_male_shane_uranus_bigtts":"Shane","ms_male_ham_uranus_bigtts":"Ham","ms_male_naim_uranus_bigtts":"Naim","mx_female_bv065_uranus_bigtts":"Irene","mx_male_bv165dialogue_uranus_bigtts":"Diego","mx_male_bv165narrator_uranus_bigtts":"Marcos","mx_female_bv166dialogue_uranus_bigtts":"Lucy","mx_female_bv166emotion_uranus_bigtts":"Rosa","mx_female_bv166narrator_uranus_bigtts":"Freya","mx_male_felipe_uranus_bigtts":"Felipe","mx_male_ht_mx_m012_uranus_bigtts":"Derek","mx_female_leslie_uranus_bigtts":"Leslie","mx_male_marcelo_uranus_bigtts":"Marcelo","pt_male_bv172_uranus_bigtts":"Sam","pt_male_bv172dialogue_uranus_bigtts":"Walter","pt_male_bv172emotion_uranus_bigtts":"Vincent","pt_male_bv172narrator_uranus_bigtts":"Miles","pt_female_bv173_uranus_bigtts":"Diana","pt_female_bv173dialogue_uranus_bigtts":"Elena","pt_female_bv173emotion_uranus_bigtts":"Lola","pt_female_bv173narrator_uranus_bigtts":"Emma","pt_female_bv530_uranus_bigtts":"Sofia","pt_male_bv531_uranus_bigtts":"Arthur","pt_female_mari_uranus_bigtts":"Mari","pt_male_martins_uranus_bigtts":"Toby","pt_male_rael_uranus_bigtts":"Rael","ru_female_af07_uranus_bigtts":"Amelia","ru_female_irinae_uranus_bigtts":"Irinae","ru_male_pavel_uranus_bigtts":"Pavel","ru_female_sophie_uranus_bigtts":"Ksenia","ru_male_vlad_uranus_bigtts":"Silas","th_female_bv568_angry_uranus_bigtts":"Valeria","th_female_bv568_fear_uranus_bigtts":"Iris","th_female_bv568_happy_uranus_bigtts":"Zara","th_female_bv568_hate_uranus_bigtts":"Valentina","th_female_bv568_neutral_uranus_bigtts":"Mildred","th_female_bv568_sad_uranus_bigtts":"Lydia","th_female_bv568_suprise_uranus_bigtts":"Phoebe","tl_female_annika_uranus_bigtts":"Annika","tl_male_ed_uranus_bigtts":"Ed","tl_female_hervie_uranus_bigtts":"Hervie","vi_female_hong_uranus_bigtts":"Hong","vi_female_ling_uranus_bigtts":"Ling","vi_female_linh_uranus_bigtts":"Linh","vi_female_partner_uranus_bigtts":"Partner","vi_female_ruan_uranus_bigtts":"Ruan","vi_female_wu_uranus_bigtts":"Wu","vi_male_wumg_uranus_bigtts":"Wumg","it_male_enzo_uranus_bigtts":"Enzo","mimo_default":"mimo_default","冰糖":"冰糖","茉莉":"茉莉","苏打":"苏打","白桦":"白桦","Chloe":"Chloe","Milo":"Milo","Dean":"Dean","ref-sample-1":"音色素材 1","ref-sample-2":"音色素材 2","ref-sample-3":"音色素材 3","ref-sample-4":"音色素材 4","ref-sample-5":"音色素材 5","ref-sample-6":"音色素材 6","ref-sample-7":"音色素材 7","ref-hinata-shaonv":"日向雏田·少女（中文）","hinata-tencent":"雏田(腾讯云克隆)","Chinese_wenrounvxing":"治愈博主","Chinese_huolishaonv":"元气少女","Chinese_worker_female":"班味女社畜","Chinese_patitent_teacher":"温柔女教师","Chinese_sweet_girl_nv1":"甜美少女","Chinese_news_anchor_nv1":"新闻主播","Chinese_crisp_podcaster_nv1":"清爽女声","moss_audio_3dee3d0c-7ce6-11f0-8ff8-2a857e2646d2":"Wary Willow","moss_audio_aaa1346a-7ce7-11f0-8e61-2e6e3c7ee85d":"Grounded Grace","Chinese (Mandarin)_IntellectualGirl":"智性少女","Chinese (Mandarin)_Warm_HeartedGirl":"热心女孩","Chinese (Mandarin)_Laid_BackGirl":"松弛女声","Chinese (Mandarin)_ExplorativeGirl":"漫游少女","Chinese (Mandarin)_BashfulGirl":"腼腆女孩"};
+  var VOICE_CATALOG = {"breeze":{"models":[["breeze-tts-2","breeze-tts-2"],["breeze-tts-2-multilingual","breeze-tts-2-multilingual"]],"voices":{"breeze-tts-2":[],"breeze-tts-2-multilingual":[]}},"openai":{"models":[["gpt-4o-mini-tts","gpt-4o-mini-tts"],["gpt-4o-mini-tts-2025-12-15","gpt-4o-mini-tts-2025-12-15"],["gpt-4o-mini-tts-2025-03-20","gpt-4o-mini-tts-2025-03-20"],["tts-1","tts-1"],["tts-1-hd","tts-1-hd"]],"voices":{"gpt-4o-mini-tts":[],"gpt-4o-mini-tts-2025-12-15":[],"gpt-4o-mini-tts-2025-03-20":[],"tts-1":[["alloy","alloy"],["ash","ash"],["coral","coral"],["echo","echo"],["fable","fable"],["onyx","onyx"],["nova","nova"],["sage","sage"],["shimmer","shimmer"]],"tts-1-hd":[["alloy","alloy"],["ash","ash"],["coral","coral"],["echo","echo"],["fable","fable"],["onyx","onyx"],["nova","nova"],["sage","sage"],["shimmer","shimmer"]]}},"qwen":{"models":[["qwen-audio-3.1-tts-flash","qwen-audio-3.1-tts-flash"],["qwen-audio-3.1-tts-plus","qwen-audio-3.1-tts-plus"],["qwen-audio-3.0-tts-flash","qwen-audio-3.0-tts-flash"],["qwen-audio-3.0-tts-plus","qwen-audio-3.0-tts-plus"],["qwen3-tts-flash","qwen3-tts-flash"],["qwen3-tts-instruct-flash","qwen3-tts-instruct-flash"],["qwen3-tts-instruct-flash-realtime","qwen3-tts-instruct-flash-realtime"],["qwen-tts","qwen-tts"],["qwen3-tts-vc-realtime-2026-01-15","qwen3-tts-vc-realtime-2026-01-15"],["qwen3-tts-flash-realtime","qwen3-tts-flash-realtime"]],"voices":{"qwen-audio-3.1-tts-flash":[["longanhuan_v3.1","龙安欢_v3.1"],["longanlingxin_v3.1","龙安灵心_v3.1"],["longanfengyue_v3.1","龙安风悦_v3.1"],["xunanchuan_v3.1","许南川"],["yuxiaoyun_v3.1","于小云"],["qiaoxiaojiao_v3.1","乔小娇"],["xiaxiaochen_v3.1","夏小晨"],["anmingyuan_v3.1","安明远"],["wenhuaiqing_v3.1","温怀清"],["anxiaolan_v3.1","安小岚"],["xieshurou_v3.1","谢舒柔"],["baiqinglan_v3.1","白清岚"],["xuyuyuan_v3.1","许玉远"],["anruorou_v3.1","安若柔"],["wenhuaizhi_v3.1","闻怀之"],["xiaoxingzhi_v3.1","萧行之"],["guyunshu_v3.1","顾云舒"],["huozhuoshi_v3.1","霍拙石"],["yeqinghe_v3.1","叶清禾"],["yunhuanhuan_v3.1","云欢欢"],["xuxiaoqiao_v3.1","徐小俏"],["baianran_v3.1","白安然"],["xuyanchu_v3.1","许言初"],["yezhiqing_v3.1","叶知晴"],["andi_v3.1","安迪"],["anyuqing_v3.1","安语晴"],["linxiaoling_v3.1","林小灵"],["longfeifei_v3.1","龙菲菲_v3.1"],["longjing_v3.1","龙婧_v3.1"],["longqiang_v3.1","龙嫱_v3.1"],["longyan_v3.1","龙颜_v3.1"],["longxiaobai_v3.1","龙小白_v3.1"],["longyue_v3.1","龙悦_v3.1"],["longcheng_v3.1","龙橙_v3.1"],["longlaotie_v3.1","龙老铁_v3.1"],["longshao_v3.1","龙邵_v3.1"],["longshu_v3.1","龙书_v3.1"],["longze_v3.1","龙泽_v3.1"],["longhao_v3.1","龙浩_v3.1"],["longjin_v3.1","龙津_v3.1"],["longnan_v3.1","龙楠_v3.1"],["longshuo_v3.1","龙硕_v3.1"],["longtian_v3.1","龙天_v3.1"],["longxiaocheng_v3.1","龙小诚_v3.1"],["longke_v3.1","龙可_v3.1"],["loongbella_v3.1","Bella_v3.1"],["Emily_v3.1","Emily"],["Luna_v3.1","Luna"],["Eric_v3.1","Eric"],["Luca_v3.1","Luca"],["Abby_v3.1","Abby"],["Annie_v3.1","Annie"],["Ava_v3.1","Ava"],["Beth_v3.1","Beth"],["Betty_v3.1","Betty"],["Cally_v3.1","Cally"],["Cindy_v3.1","Cindy"],["Donna_v3.1","Donna"],["Andy_v3.1","Andy"],["Brian_v3.1","Brian"],["David_v3.1","David"],["longanyuanfei_v3.1","龙安元妃_v3.1"],["longjielidou_v3.1","龙杰力豆_v3.1"],["longanlingxi_v3.1","龙安灵希_v3.1"],["longhuohuo_v3.1","龙火火_v3.1"],["longyingtao_v3.1","龙应桃_v3.1"],["longanya_v3.1","龙安雅_v3.1"],["longwan_v3.1","龙婉_v3.1"],["longxing_v3.1","龙星_v3.1"],["longhua_v3.1","龙华_v3.1"],["longhan_v3.1","龙寒_v3.1"],["longanzhi_v3.1","龙安智_v3.1"],["longzhe_v3.1","龙哲_v3.1"],["longanyang_v3.1","龙安洋_v3.1"],["libai_v3.1","李白_v3.1"],["longling_v3.1","龙铃_v3.1"],["longniuniu_v3.1","龙牛牛_v3.1"],["longshanshan_v3.1","龙闪闪_v3.1"],["longpaopao_v3.1","龙泡泡_v3.1"],["loongstella_v3.1","loongstella_v3.1"],["longyuan_v3.1","龙媛_v3.1"],["longmiao_v3.1","龙妙_v3.1"],["longsanshu_v3.1","龙三叔_v3.1"],["longanli_v3.1","龙安莉_v3.1"],["longanwen_v3.1","龙安温_v3.1"],["longanlang_v3.1","龙安朗_v3.1"],["longxiaoxia_v3.1","龙小夏_v3.1"],["longanchong_v3.1","龙安冲_v3.1"],["qwen-audio-3.1-tts-flash-zora_bg","Zora本地名称: Зора"],["qwen-audio-3.1-tts-flash-linde_nl","Linde本地名称: Linde"],["qwen-audio-3.1-tts-flash-hajnal_hu","Hajnal本地名称: Hajnal"],["qwen-audio-3.1-tts-flash-senin_ro","Senin本地名称: Senin"],["qwen-audio-3.1-tts-flash-birk_da","Birk本地名称: Birk"],["qwen-audio-3.1-tts-flash-lipa_hr","Lipa本地名称: Lipa"],["qwen-audio-3.1-tts-flash-avgi_el","Avgi本地名称: Αυγή"],["qwen-audio-3.1-tts-flash-jitrenka_cs","Jitrenka本地名称: Jitřenka"],["qwen-audio-3.1-tts-flash-solglimt_nn","Solglimt本地名称: Solglimt"],["qwen-audio-3.1-tts-flash-glimma_sv","Glimma本地名称: Glimma"],["qwen-audio-3.1-tts-flash-svar_hi","Svar本地名称: स्वर"],["qwen-audio-3.1-tts-flash-iskra_sk","Iskra本地名称: Iskra"],["qwen-audio-3.1-tts-flash-aava_fi","Aava本地名称: Aava"],["qwen-audio-3.1-tts-flash-sahar_ur","Sahar本地名称: سحر"],["qwen-audio-3.1-tts-flash-jasna_sr","Jasna本地名称: Јасна"],["qwen-audio-3.1-tts-flash-brisa_es_mx","Brisa本地名称: Brisa"],["qwen-audio-3.1-tts-flash-ausra_lt","Ausra本地名称: Aušra"],["qwen-audio-3.1-tts-flash-rasa_lv","Rasa本地名称: Rasa"],["qwen-audio-3.1-tts-flash-deniz_tr","Deniz本地名称: Deniz"],["qwen-audio-3.1-tts-flash-ava_fa","Ava本地名称: آوا"],["qwen-audio-3.1-tts-flash-or_he","Or本地名称: אור"],["qwen-audio-3.1-tts-flash-ayalguu_mn","Ayalguu本地名称: Аялгуу"],["qwen-audio-3.1-tts-flash-zarja_sl","Zarja本地名称: Zarja"],["qwen-audio-3.1-tts-flash-ishiq_az","Ishiq本地名称: İşıq"],["qwen-audio-3.1-tts-flash-zorza_pl","Zorza本地名称: Zorza"],["qwen-audio-3.1-tts-flash-alba_ca","Alba本地名称: Alba"],["qwen-audio-3.1-tts-flash-romduol_km","Romduol本地名称: រំដួល"],["qwen-audio-3.1-tts-flash-aurora_pt_br","Aurora本地名称: Aurora"],["qwen-audio-3.1-tts-flash-dao_lo","Dao本地名称: ດາວ"],["qwen-audio-3.1-tts-flash-tsiskari_ka","Tsiskari本地名称: ცისკარი"],["qwen-audio-3.1-tts-flash-lente_af","Lente本地名称: Lente"],["qwen-audio-3.1-tts-flash-kiran_ne","Kiran本地名称: किरण"],["qwen-audio-3.1-tts-flash-zorka_be","Zorka本地名称: Зорка"],["qwen-audio-3.1-tts-flash-nilaav_ml","Nilaav本地名称: നിലാവ്"],["qwen-audio-3.1-tts-flash-staer_lb","Staer本地名称: Stär"],["qwen-audio-3.1-tts-flash-drita_sq","Drita本地名称: Drita"],["qwen-audio-3.1-tts-flash-nila_ta","Nila本地名称: நிலா"],["qwen-audio-3.1-tts-flash-aruna_si","Aruna本地名称: අරුණ"],["qwen-audio-3.1-tts-flash-vennela_te","Vennela本地名称: వెన్నెల"],["qwen-audio-3.1-tts-flash-sade_et","Sade本地名称: Säde"],["qwen-audio-3.1-tts-flash-bituon_ceb","Bituon本地名称: Bituon"],["qwen-audio-3.1-tts-flash-vedrina_bs","Vedrina本地名称: Vedrina"],["qwen-audio-3.1-tts-flash-layaung_my","LaYaung本地名称: လရောင်"],["qwen-audio-3.1-tts-flash-luys_hy","Luys本地名称: Լույս"],["qwen-audio-3.1-tts-flash-lumen_la","Lumen本地名称: Lumen"],["qwen-audio-3.1-tts-flash-birta_is","Birta本地名称: Birta"],["qwen-audio-3.1-tts-flash-zerniq_mt","Zerniq本地名称: Żerniq"],["qwen-audio-3.1-tts-flash-nuru_sw","Nuru本地名称: Nuru"],["qwen-audio-3.1-tts-flash-arai_kk","Arai本地名称: Арай"],["qwen-audio-3.1-tts-flash-zetwal_crs","Zetwal本地名称: Zetwal"],["qwen-audio-3.1-tts-flash-zoria_uk","Zoria本地名称: Зоря"]],"qwen-audio-3.1-tts-plus":[["longanlingxin_v3.1","龙安灵心_v3.1"],["xunanchuan_v3.1","许南川"],["longanhuan_v3.1","龙安欢_v3.1"],["longanfengyue_v3.1","龙安风悦_v3.1"]],"qwen-audio-3.0-tts-flash":[["longanfengyue","龙安风悦"],["longanyuanfei","龙安元妃"],["longanlingxi","龙安灵希"],["longanxiaoxin","龙安小昕"],["longanhuan_v3.6","龙安欢"],["longjielidou_v3.6","龙杰力豆"],["longpaopao_v3.6","龙泡泡"],["longhuohuo_v3.6","龙火火"],["longchuanshu_v3.6","龙川叔"],["loongmary","loongmary"],["loongeva_v3.6","loongeva"],["loongjohn","loongJohn"],["qwen-audio-3.0-tts-flash-longcanzhuyue","龙璨竹月"],["qwen-audio-3.0-tts-flash-longrongzhihe","龙蓉芷荷"],["qwen-audio-3.0-tts-flash-longlanghongmo","龙朗虹沫"],["qwen-audio-3.0-tts-flash-longfengyueyao","龙风月瑶"],["qwen-audio-3.0-tts-flash-longxiaoyuyue","龙潇煜月"],["qwen-audio-3.0-tts-flash-longtongxuxian","龙彤旭弦"],["qwen-audio-3.0-tts-flash-longzhiqingxi","龙芷晴曦"],["qwen-audio-3.0-tts-flash-longlanbaixian","龙嵐柏弦"],["qwen-audio-3.0-tts-flash-longyingsongliu","龙莹松柳"],["qwen-audio-3.0-tts-flash-longzhengyaohe","龙筝瑶鹤"],["qwen-audio-3.0-tts-flash-longlanyufu","龙岚煜芙"],["qwen-audio-3.0-tts-flash-longnixiulian","龙霓岫涟"],["qwen-audio-3.0-tts-flash-longxilingxuan","龙溪凌璇"],["qwen-audio-3.0-tts-flash-longchengtaohui","龙澄桃晦"],["qwen-audio-3.0-tts-flash-longxinruixuan","龙昕蕊璇"],["qwen-audio-3.0-tts-flash-longqinheying","龙琴鹤莹"],["qwen-audio-3.0-tts-flash-longxianshuohui","龙弦朔晖"],["qwen-audio-3.0-tts-flash-longliannirong","龙涟霓蓉"],["qwen-audio-3.0-tts-flash-longheweican","龙鹤薇璨"],["qwen-audio-3.0-tts-flash-longzhishuoke","龙芷朔珂"],["qwen-audio-3.0-tts-flash-longruifengyu","龙蕊风瑜"],["qwen-audio-3.0-tts-flash-longluliuche","龙露柳澈"],["qwen-audio-3.0-tts-flash-longliuxulan","龙柳旭澜"],["qwen-audio-3.0-tts-flash-longjufuhe","龙菊芙荷"],["qwen-audio-3.0-tts-flash-longxiamuyan","龙霞暮燕"],["qwen-audio-3.0-tts-flash-longyuzhihe","龙羽芷荷"],["qwen-audio-3.0-tts-flash-longyaolanshuang","龙瑶岚霜"],["qwen-audio-3.0-tts-flash-longsongyibai","龙松熠柏"],["qwen-audio-3.0-tts-flash-longyanhuilu","龙燕辉露"],["qwen-audio-3.0-tts-flash-longhuifengyi","龙辉峰漪"],["qwen-audio-3.0-tts-flash-longshuojizhu","龙朔霁竹"],["qwen-audio-3.0-tts-flash-longhuiyanzhu","龙晖妍竹"],["qwen-audio-3.0-tts-flash-longbaixiuyun","龙柏岫云"],["qwen-audio-3.0-tts-flash-longxiaolanshan","龙潇嵐杉"],["qwen-audio-3.0-tts-flash-longyilincan","龙熠琳璨"],["qwen-audio-3.0-tts-flash-longsongyilan","龙松翼嵐"],["qwen-audio-3.0-tts-flash-longhuikeyuan","龙辉珂渊"],["qwen-audio-3.0-tts-flash-longyujunxuan","龙羽珺萱"],["qwen-audio-3.0-tts-flash-longchexini","龙澈溪霓"],["qwen-audio-3.0-tts-flash-longlanlianlan","龙嵐涟兰"],["qwen-audio-3.0-tts-flash-longlingtongfu","龙凌桐芙"],["qwen-audio-3.0-tts-flash-longliumolan","龙柳沫岚"],["qwen-audio-3.0-tts-flash-longtongjunfeng","龙彤珺凤"],["qwen-audio-3.0-tts-flash-longquetingqing","龙鹊汀晴"],["qwen-audio-3.0-tts-flash-longzhiluyan","龙芷露妍"],["qwen-audio-3.0-tts-flash-longxizhiyun","龙曦芷云"],["qwen-audio-3.0-tts-flash-longruiloufeng","龙蕊露风"],["qwen-audio-3.0-tts-flash-longquanxiangxuan","龙泉湘萱"],["qwen-audio-3.0-tts-flash-longronglinglin","龙蓉岭麟"],["qwen-audio-3.0-tts-flash-longqinxinque","龙琴昕雀"],["qwen-audio-3.0-tts-flash-longlinfengni","龙麟峰霓"],["qwen-audio-3.0-tts-flash-longyufengni","龙雨凤霓"],["qwen-audio-3.0-tts-flash-longrongtaolian","龙蓉桃涟"],["qwen-audio-3.0-tts-flash-longyanfengying","龙燕枫莹"],["qwen-audio-3.0-tts-flash-longquanqueling","龙泉鹊凌"],["qwen-audio-3.0-tts-flash-longxumoxiao","龙旭沫晓"],["qwen-audio-3.0-tts-flash-longtonglinyuan","龙桐麟渊"],["qwen-audio-3.0-tts-flash-longfengyutong","龙凤雨桐"],["qwen-audio-3.0-tts-flash-longhongfuxiu","龙鸿芙岫"],["qwen-audio-3.0-tts-flash-longxiannixiao","龙弦霓霄"],["qwen-audio-3.0-tts-flash-longsongtaoxuan","龙松桃璇"],["qwen-audio-3.0-tts-flash-longmuhongmo","龙暮虹沫"],["qwen-audio-3.0-tts-flash-longyushuangmu","龙雨霜暮"],["qwen-audio-3.0-tts-flash-longyuxiangxi","龙雨湘溪"],["qwen-audio-3.0-tts-flash-longluhuilang","龙露辉朗"],["qwen-audio-3.0-tts-flash-longfengmeiche","龙凤梅澈"],["qwen-audio-3.0-tts-flash-longshuoxidie","龙烁溪蝶"],["qwen-audio-3.0-tts-flash-longfuyingxuan","龙芙樱暄"],["qwen-audio-3.0-tts-flash-longxuanfuluan","龙萱芙鸾"],["qwen-audio-3.0-tts-flash-longxiuyulan","龙岫瑜岚"],["qwen-audio-3.0-tts-flash-longxiushuoche","龙岫烁澈"],["qwen-audio-3.0-tts-flash-longlianliuxiao","龙涟柳潇"],["qwen-audio-3.0-tts-flash-longlanlurong","龙岚露蓉"],["qwen-audio-3.0-tts-flash-longbaiquemo","龙柏鹊沫"],["qwen-audio-3.0-tts-flash-longyanxuyi","龙焱旭漪"],["qwen-audio-3.0-tts-flash-longxinzhenghe","龙昕筝荷"],["qwen-audio-3.0-tts-flash-longzhengxialing","龙筝霞凌"],["qwen-audio-3.0-tts-flash-longyingshuocan","龙樱朔璨"],["qwen-audio-3.0-tts-flash-longlinghuiyan","龙凌晦燕"],["qwen-audio-3.0-tts-flash-longzhuquanwang","龙竹泉望"],["qwen-audio-3.0-tts-flash-longyimuling","龙翼暮凌"],["qwen-audio-3.0-tts-flash-longlanxuejun","龙兰雪珺"],["qwen-audio-3.0-tts-flash-longlingyingshuo","龙翎樱朔"],["qwen-audio-3.0-tts-flash-longlingxiaolin","龙翎霄麟"],["qwen-audio-3.0-tts-flash-longshanhongyue","龙杉虹玥"],["qwen-audio-3.0-tts-flash-longxianzhenghe","龙弦筝鹤"],["qwen-audio-3.0-tts-flash-longlingzhixing","龙岭芷杏"],["qwen-audio-3.0-tts-flash-longlanjunrui","龙岚珺蕊"],["qwen-audio-3.0-tts-flash-longxintaofeng","龙昕桃凤"],["qwen-audio-3.0-tts-flash-longluyinglan","龙露莹岚"],["qwen-audio-3.0-tts-flash-longlanglianyue","龙朗涟玥"],["qwen-audio-3.0-tts-flash-longfushanmu","龙芙杉暮"],["qwen-audio-3.0-tts-flash-longqueyuxiang","龙雀煜湘"],["qwen-audio-3.0-tts-flash-longchengtaolian","龙澄桃莲"],["qwen-audio-3.0-tts-flash-longyuntinglian","龙云汀涟"],["qwen-audio-3.0-tts-flash-longyuquelu","龙羽雀露"],["qwen-audio-3.0-tts-flash-longjilinxiao","龙霁琳潇"],["qwen-audio-3.0-tts-flash-longyanchelin","龙焱澈琳"],["qwen-audio-3.0-tts-flash-longlinjinying","龙琳瑾樱"],["qwen-audio-3.0-tts-flash-longyaolanxuan","龙瑶岚萱"],["qwen-audio-3.0-tts-flash-longzhixingju","龙芷杏菊"],["qwen-audio-3.0-tts-flash-longronglingyan","龙蓉岭焱"],["qwen-audio-3.0-tts-flash-longxiudieyi","龙岫蝶熠"],["qwen-audio-3.0-tts-flash-longtongxianhong","龙彤弦鸿"],["qwen-audio-3.0-tts-flash-longrongjuxu","龙蓉菊旭"],["qwen-audio-3.0-tts-flash-longlanzhengyan","龙岚筝燕"],["qwen-audio-3.0-tts-flash-longxiantingfeng","龙弦汀峰"],["qwen-audio-3.0-tts-flash-longmeixiuhe","龙梅岫荷"],["qwen-audio-3.0-tts-flash-longxuanyixiao","龙暄漪霄"],["qwen-audio-3.0-tts-flash-longlanqueyan","龙岚鹊焱"],["qwen-audio-3.0-tts-flash-longtingyuanyi","龙汀渊熠"],["qwen-audio-3.0-tts-flash-longhesongrui","龙荷松蕊"],["qwen-audio-3.0-tts-flash-longsonghuiliu","龙松晦柳"],["qwen-audio-3.0-tts-flash-longlinyuemo","龙麟玥沫"],["qwen-audio-3.0-tts-flash-longyuyingdie","龙雨樱蝶"],["qwen-audio-3.0-tts-flash-longxianxinglan","龙弦星嵐"],["qwen-audio-3.0-tts-flash-longchuanyunling","龙川云翎"],["qwen-audio-3.0-tts-flash-longdielianxia","龙蝶涟霞"],["qwen-audio-3.0-tts-flash-longyuanzhiwei","龙渊芷薇"],["qwen-audio-3.0-tts-flash-longyuehongyan","龙月鸿妍"],["qwen-audio-3.0-tts-flash-longjitongfeng","龙霁桐峰"],["qwen-audio-3.0-tts-flash-longluanxiche","龙鸾曦澈"],["qwen-audio-3.0-tts-flash-longxihuiyan","龙溪晖燕"],["qwen-audio-3.0-tts-flash-longfengshuangfu","龙枫霜芙"],["qwen-audio-3.0-tts-flash-longliuxiuke","龙柳岫珂"],["qwen-audio-3.0-tts-flash-longyinglandie","龙莹岚蝶"],["qwen-audio-3.0-tts-flash-longlingxingxia","龙岭星霞"],["qwen-audio-3.0-tts-flash-longlanzhixu","龙岚芷旭"],["qwen-audio-3.0-tts-flash-longlanyuerong","龙岚月蓉"],["qwen-audio-3.0-tts-flash-longshuosongxuan","龙烁松萱"],["qwen-audio-3.0-tts-flash-longxuanzhuche","龙暄竹澈"],["qwen-audio-3.0-tts-flash-longxianlianyi","龙弦莲翼"],["qwen-audio-3.0-tts-flash-longbaijunzheng","龙柏珺筝"],["qwen-audio-3.0-tts-flash-longtongxingquan","龙彤杏泉"],["qwen-audio-3.0-tts-flash-longyirongzheng","龙熠蓉筝"],["qwen-audio-3.0-tts-flash-longshuohuimei","龙朔辉梅"],["qwen-audio-3.0-tts-flash-longluxiaohui","龙露潇晖"],["qwen-audio-3.0-tts-flash-longshanniting","龙杉霓汀"],["qwen-audio-3.0-tts-flash-longnixiwei","龙霓曦薇"],["qwen-audio-3.0-tts-flash-longcheyanxuan","龙澈焱暄"],["qwen-audio-3.0-tts-flash-longyuelanke","龙月澜珂"],["qwen-audio-3.0-tts-flash-longliulingfu","龙柳翎芙"],["qwen-audio-3.0-tts-flash-longhuitongyuan","龙晖彤渊"],["qwen-audio-3.0-tts-flash-longyaoxuanzhi","龙瑶璇芷"],["qwen-audio-3.0-tts-flash-longjunxinmu","龙珺昕暮"],["qwen-audio-3.0-tts-flash-longlingyilan","龙凌漪岚"],["qwen-audio-3.0-tts-flash-longlingxianxiu","龙翎弦岫"],["qwen-audio-3.0-tts-flash-longlianruimei","龙莲蕊梅"],["qwen-audio-3.0-tts-flash-longyumeixia","龙瑜梅霞"],["qwen-audio-3.0-tts-flash-longtaoliuhong","龙桃柳虹"],["qwen-audio-3.0-tts-flash-longjixilan","龙霁曦嵐"],["qwen-audio-3.0-tts-flash-longqintaoxuan","龙琴桃璇"],["qwen-audio-3.0-tts-flash-longzhengxiaocheng","龙筝晓澄"],["qwen-audio-3.0-tts-flash-longchuanqueyan","龙川鹊妍"],["qwen-audio-3.0-tts-flash-longlianchuanzhu","龙莲川竹"],["qwen-audio-3.0-tts-flash-longfengyuanquan","龙凤渊泉"],["qwen-audio-3.0-tts-flash-longsongchelin","龙松澈琳"],["qwen-audio-3.0-tts-flash-longmeixiaolan","龙梅霄嵐"],["qwen-audio-3.0-tts-flash-longtingheqing","龙汀鹤晴"],["qwen-audio-3.0-tts-flash-longxiyanjun","龙曦燕珺"],["qwen-audio-3.0-tts-flash-longyanhongqin","龙焱虹琴"],["qwen-audio-3.0-tts-flash-longyiliufu","龙熠柳芙"],["qwen-audio-3.0-tts-flash-longbaixuanshan","龙柏萱杉"],["qwen-audio-3.0-tts-flash-longbaiyunlin","龙柏云麟"],["qwen-audio-3.0-tts-flash-longxuanfengrui","龙璇风蕊"],["qwen-audio-3.0-tts-flash-longweijuquan","龙薇菊泉"],["qwen-audio-3.0-tts-flash-longjunhuixia","龙珺辉霞"],["qwen-audio-3.0-tts-flash-longquemeifeng","龙鹊梅峰"],["qwen-audio-3.0-tts-flash-longxianfengwei","龙弦凤薇"],["qwen-audio-3.0-tts-flash-longquexihui","龙鹊溪辉"],["qwen-audio-3.0-tts-flash-longyaoruilang","龙瑶蕊朗"],["qwen-audio-3.0-tts-flash-longlanlangwei","龙嵐朗薇"],["qwen-audio-3.0-tts-flash-longyingfengmu","龙莹枫暮"],["qwen-audio-3.0-tts-flash-longyaolinglan","龙瑶岭岚"],["qwen-audio-3.0-tts-flash-longkexuanzheng","龙珂暄筝"],["qwen-audio-3.0-tts-flash-longyuelinwang","龙玥麟望"],["qwen-audio-3.0-tts-flash-longtaotingyu","龙桃汀羽"],["qwen-audio-3.0-tts-flash-longxianyuanmei","龙弦渊梅"],["qwen-audio-3.0-tts-flash-longhuibaijun","龙晦柏珺"],["qwen-audio-3.0-tts-flash-longlinglinyao","龙凌麟瑶"],["qwen-audio-3.0-tts-flash-longfengmeihui","龙峰梅晖"],["qwen-audio-3.0-tts-flash-longlantongxuan","龙澜彤璇"],["qwen-audio-3.0-tts-flash-longdiechuanling","龙蝶川岭"],["qwen-audio-3.0-tts-flash-longlingjuhong","龙凌菊鸿"],["qwen-audio-3.0-tts-flash-longyunjinji","龙云瑾霁"],["qwen-audio-3.0-tts-flash-longsongqinglian","龙松晴涟"],["qwen-audio-3.0-tts-flash-longyuelinglan","龙玥凌嵐"],["qwen-audio-3.0-tts-flash-longxiuketao","龙岫珂桃"],["qwen-audio-3.0-tts-flash-longchenghongrui","龙澄鸿蕊"],["qwen-audio-3.0-tts-flash-longxueyuxia","龙雪瑜霞"],["qwen-audio-3.0-tts-flash-longhongxinxu","龙鸿昕旭"],["qwen-audio-3.0-tts-flash-longfenglanxiao","龙风兰潇"],["qwen-audio-3.0-tts-flash-longqinqueyi","龙琴鹊漪"],["qwen-audio-3.0-tts-flash-longquanlingfu","龙泉岭芙"],["qwen-audio-3.0-tts-flash-longxuxiyue","龙旭溪玥"],["qwen-audio-3.0-tts-flash-longmofengshuo","龙沫风烁"],["qwen-audio-3.0-tts-flash-longyishuojin","龙熠朔瑾"],["qwen-audio-3.0-tts-flash-longqueqinlan","龙雀琴嵐"],["qwen-audio-3.0-tts-flash-longquetongwang","龙鹊桐望"],["qwen-audio-3.0-tts-flash-longxuekeyu","龙雪珂雨"],["qwen-audio-3.0-tts-flash-longyiqueju","龙翼雀菊"],["qwen-audio-3.0-tts-flash-longcheshuofeng","龙澈朔枫"],["qwen-audio-3.0-tts-flash-longlanmuju","龙澜暮菊"],["qwen-audio-3.0-tts-flash-longcanlianxiu","龙璨莲岫"],["qwen-audio-3.0-tts-flash-longcanyanwang","龙璨燕望"],["qwen-audio-3.0-tts-flash-longlinxinghong","龙琳杏鸿"],["qwen-audio-3.0-tts-flash-longchengxuanxian","龙澄璇弦"],["qwen-audio-3.0-tts-flash-longyuxialan","龙煜霞澜"],["qwen-audio-3.0-tts-flash-longruiyuling","龙蕊煜翎"],["qwen-audio-3.0-tts-flash-longyiqinhui","龙熠琴晖"],["qwen-audio-3.0-tts-flash-longquefengmu","龙鹊风暮"],["qwen-audio-3.0-tts-flash-longyaoxuanke","龙瑶璇珂"],["qwen-audio-3.0-tts-flash-longshanxinglan","龙杉杏兰"],["qwen-audio-3.0-tts-flash-longyixiaowei","龙漪潇薇"],["qwen-audio-3.0-tts-flash-longlianchuanxuan","龙莲川璇"],["qwen-audio-3.0-tts-flash-longzhufengquan","龙竹峰泉"],["qwen-audio-3.0-tts-flash-longlangjiluan","龙朗霁鸾"],["qwen-audio-3.0-tts-flash-longyuyaoluan","龙羽瑶鸾"],["qwen-audio-3.0-tts-flash-longlianmeixiu","龙涟梅岫"],["qwen-audio-3.0-tts-flash-longmuhecan","龙暮鹤璨"],["qwen-audio-3.0-tts-flash-longlangruiling","龙朗蕊岭"],["qwen-audio-3.0-tts-flash-longyanzhihui","龙焱芷晖"],["qwen-audio-3.0-tts-flash-longxianlinxu","龙弦琳旭"],["qwen-audio-3.0-tts-flash-longhexuefeng","龙荷雪风"],["qwen-audio-3.0-tts-flash-longzhuqinxuan","龙竹琴萱"],["qwen-audio-3.0-tts-flash-longhongxiuyi","龙鸿岫翼"],["qwen-audio-3.0-tts-flash-longxixiani","龙曦霞霓"],["qwen-audio-3.0-tts-flash-longxuqinyuan","龙旭琴渊"],["qwen-audio-3.0-tts-flash-longyingfengwang","龙莹风望"],["qwen-audio-3.0-tts-flash-longquexuanyu","龙鹊萱羽"],["qwen-audio-3.0-tts-flash-longmohuiling","龙沫晖翎"],["qwen-audio-3.0-tts-flash-longyingtaomei","龙莹桃梅"],["qwen-audio-3.0-tts-flash-longyaoxinliu","龙瑶昕柳"],["qwen-audio-3.0-tts-flash-longshuangyuerong","龙霜玥蓉"],["qwen-audio-3.0-tts-flash-longlulanling","龙露嵐凌"],["qwen-audio-3.0-tts-flash-longruiyueju","龙蕊玥菊"],["qwen-audio-3.0-tts-flash-longyingjulan","龙莹菊兰"],["qwen-audio-3.0-tts-flash-longshanzhuxin","龙杉竹昕"],["qwen-audio-3.0-tts-flash-longlanxiaoling","龙兰晓翎"],["qwen-audio-3.0-tts-flash-longxikexing","龙曦珂星"],["qwen-audio-3.0-tts-flash-longshuanglanhong","龙霜兰虹"],["qwen-audio-3.0-tts-flash-longxialuling","龙霞露岭"],["qwen-audio-3.0-tts-flash-longxiangxizheng","龙湘曦筝"],["qwen-audio-3.0-tts-flash-longyanxueni","龙焱雪霓"],["qwen-audio-3.0-tts-flash-longxiuhuiyue","龙岫晖月"],["qwen-audio-3.0-tts-flash-longfengyanshuo","龙凤燕朔"],["qwen-audio-3.0-tts-flash-longtongquequan","龙彤鹊泉"],["qwen-audio-3.0-tts-flash-longyujulu","龙煜菊露"],["qwen-audio-3.0-tts-flash-longshuocanmu","龙烁璨暮"],["qwen-audio-3.0-tts-flash-longhehuiyi","龙鹤辉漪"],["qwen-audio-3.0-tts-flash-longxiaoyuque","龙潇煜雀"],["qwen-audio-3.0-tts-flash-longxulingji","龙旭凌霁"],["qwen-audio-3.0-tts-flash-longqueqingrui","龙雀晴蕊"],["qwen-audio-3.0-tts-flash-longxiufengdie","龙岫凤蝶"],["qwen-audio-3.0-tts-flash-longyuyanxuan","龙瑜燕暄"],["qwen-audio-3.0-tts-flash-longsongshuoling","龙松朔岭"],["qwen-audio-3.0-tts-flash-longxiyaoque","龙溪瑶雀"],["qwen-audio-3.0-tts-flash-longlanxiaoyu","龙兰霄雨"],["qwen-audio-3.0-tts-flash-longxuanmeilin","龙暄梅麟"],["qwen-audio-3.0-tts-flash-longjishuangjin","龙霁霜瑾"],["qwen-audio-3.0-tts-flash-longlingzhengcheng","龙翎筝澄"],["qwen-audio-3.0-tts-flash-longsongxinchuan","龙松昕川"],["qwen-audio-3.0-tts-flash-longlanxiaoyi","龙岚霄翼"],["qwen-audio-3.0-tts-flash-longchengzhiyan","龙澄芷燕"],["qwen-audio-3.0-tts-flash-longyuxinwang","龙煜昕望"],["qwen-audio-3.0-tts-flash-longfengweixian","龙枫薇弦"],["qwen-audio-3.0-tts-flash-longyanlanyun","龙妍岚云"],["qwen-audio-3.0-tts-flash-longchexinfeng","龙澈昕凤"],["qwen-audio-3.0-tts-flash-longhongcanyue","龙虹璨月"],["qwen-audio-3.0-tts-flash-longhediexiu","龙鹤蝶岫"],["qwen-audio-3.0-tts-flash-longyijunji","龙翼珺霁"],["qwen-audio-3.0-tts-flash-longshuangsongbai","龙霜松柏"],["qwen-audio-3.0-tts-flash-longlangxiwei","龙朗溪薇"],["qwen-audio-3.0-tts-flash-longyuanyuque","龙渊煜鹊"],["qwen-audio-3.0-tts-flash-longliulanxiang","龙柳岚湘"],["qwen-audio-3.0-tts-flash-longquezhujin","龙雀竹瑾"],["qwen-audio-3.0-tts-flash-longyixuanjun","龙漪暄珺"],["qwen-audio-3.0-tts-flash-longluanhuiyu","龙鸾辉雨"],["qwen-audio-3.0-tts-flash-longlinliuhe","龙琳柳荷"],["qwen-audio-3.0-tts-flash-longxuankemei","龙璇珂梅"],["qwen-audio-3.0-tts-flash-longxiaqueshan","龙霞雀杉"],["qwen-audio-3.0-tts-flash-longlianhuirui","龙涟晦蕊"],["qwen-audio-3.0-tts-flash-longquanluanhong","龙泉鸾虹"],["qwen-audio-3.0-tts-flash-longxingxiuquan","龙星岫泉"],["qwen-audio-3.0-tts-flash-longchengyanfeng","龙澄燕凤"],["qwen-audio-3.0-tts-flash-longxuanzhufeng","龙璇竹凤"],["qwen-audio-3.0-tts-flash-longtongshuoxiu","龙桐烁岫"],["qwen-audio-3.0-tts-flash-longyaoquezheng","龙瑶雀筝"],["qwen-audio-3.0-tts-flash-longxifengyi","龙曦凤漪"],["qwen-audio-3.0-tts-flash-longjunxiayan","龙珺霞妍"],["qwen-audio-3.0-tts-flash-longtongquanxiang","龙桐泉湘"],["qwen-audio-3.0-tts-flash-longyixiangtao","龙漪湘桃"],["qwen-audio-3.0-tts-flash-longlannihui","龙岚霓晖"],["qwen-audio-3.0-tts-flash-longxuanzhengju","龙萱筝菊"],["qwen-audio-3.0-tts-flash-longshanyusong","龙杉煜松"],["qwen-audio-3.0-tts-flash-longshanyilan","龙杉熠澜"],["qwen-audio-3.0-tts-flash-longshuochehui","龙朔澈晖"],["qwen-audio-3.0-tts-flash-longyiyusong","龙熠瑜松"],["qwen-audio-3.0-tts-flash-longlingqueyi","龙岭鹊熠"],["qwen-audio-3.0-tts-flash-longxiyuling","龙曦雨翎"],["qwen-audio-3.0-tts-flash-longjunfengqing","龙珺峰晴"],["qwen-audio-3.0-tts-flash-longyijinquan","龙翼瑾泉"],["qwen-audio-3.0-tts-flash-longyanhuixiao","龙焱辉潇"],["qwen-audio-3.0-tts-flash-longmulinghong","龙暮凌虹"],["qwen-audio-3.0-tts-flash-longchengxutao","龙澄旭桃"],["qwen-audio-3.0-tts-flash-longxiaosongyu","龙潇松雨"],["qwen-audio-3.0-tts-flash-longyantongxi","龙妍彤溪"],["qwen-audio-3.0-tts-flash-longxueronghui","龙雪蓉晦"],["qwen-audio-3.0-tts-flash-longyitingyan","龙漪汀焱"],["qwen-audio-3.0-tts-flash-longyijinhong","龙翼瑾鸿"],["qwen-audio-3.0-tts-flash-longlanghuishuang","龙朗辉霜"],["qwen-audio-3.0-tts-flash-longluyueqin","龙露玥琴"],["qwen-audio-3.0-tts-flash-longjinlianji","龙瑾莲霁"],["qwen-audio-3.0-tts-flash-longyueximu","龙玥溪暮"],["qwen-audio-3.0-tts-flash-longlanjunxu","龙岚珺旭"],["qwen-audio-3.0-tts-flash-longlanhuihui","龙兰辉晦"],["qwen-audio-3.0-tts-flash-longxiaohehui","龙霄鹤晖"],["qwen-audio-3.0-tts-flash-longlanxuanxian","龙兰暄弦"],["qwen-audio-3.0-tts-flash-longhuixuanyan","龙晖暄燕"],["qwen-audio-3.0-tts-flash-longxingyujun","龙星羽珺"],["qwen-audio-3.0-tts-flash-longyanyuantao","龙妍渊桃"],["qwen-audio-3.0-tts-flash-longsongquanxuan","龙松泉璇"],["qwen-audio-3.0-tts-flash-longxiaomohong","龙潇沫虹"],["qwen-audio-3.0-tts-flash-longxinyanshuo","龙昕妍烁"],["qwen-audio-3.0-tts-flash-longsongbaifeng","龙松柏枫"],["qwen-audio-3.0-tts-flash-longjiquexue","龙霁鹊雪"],["qwen-audio-3.0-tts-flash-longlangjixuan","龙朗霁萱"],["qwen-audio-3.0-tts-flash-longlanxiaqing","龙岚霞晴"],["qwen-audio-3.0-tts-flash-longjunlingtao","龙珺岭桃"],["qwen-audio-3.0-tts-flash-longfengjinhe","龙峰瑾鹤"],["qwen-audio-3.0-tts-flash-longbaixingyu","龙柏杏煜"],["qwen-audio-3.0-tts-flash-longshuanghuichuan","龙霜晖川"],["qwen-audio-3.0-tts-flash-longlingzhengtong","龙凌筝彤"],["qwen-audio-3.0-tts-flash-longjinxilan","龙瑾溪嵐"],["qwen-audio-3.0-tts-flash-longqingxiangju","龙晴湘菊"],["qwen-audio-3.0-tts-flash-longyaozhiqing","龙瑶芷晴"],["qwen-audio-3.0-tts-flash-longdieshuangluan","龙蝶霜鸾"],["qwen-audio-3.0-tts-flash-longxuanhongxi","龙萱鸿溪"],["qwen-audio-3.0-tts-flash-longyueyuqin","龙月瑜琴"],["qwen-audio-3.0-tts-flash-longjuhefeng","龙菊荷风"],["qwen-audio-3.0-tts-flash-longxianhelan","龙弦荷嵐"],["qwen-audio-3.0-tts-flash-longqingyanyun","龙晴焱云"],["qwen-audio-3.0-tts-flash-longlianliusong","龙莲柳松"],["qwen-audio-3.0-tts-flash-longzhujinxuan","龙竹瑾萱"],["qwen-audio-3.0-tts-flash-longshuangxuandie","龙霜萱蝶"],["qwen-audio-3.0-tts-flash-longluzhulan","龙露竹澜"],["qwen-audio-3.0-tts-flash-longyixiangcheng","龙熠湘澄"],["qwen-audio-3.0-tts-flash-longxuanyanyun","龙璇燕云"],["qwen-audio-3.0-tts-flash-longxuanchengdie","龙萱澄蝶"],["qwen-audio-3.0-tts-flash-longyiyulu","龙漪羽露"],["qwen-audio-3.0-tts-flash-longhonglingxue","龙鸿岭雪"],["qwen-audio-3.0-tts-flash-longyilianxia","龙翼莲霞"],["qwen-audio-3.0-tts-flash-longlulanxuan","龙露岚萱"],["qwen-audio-3.0-tts-flash-longyizhengmu","龙熠筝暮"],["qwen-audio-3.0-tts-flash-longhexueling","龙荷雪翎"],["qwen-audio-3.0-tts-flash-longhuishanshuo","龙晖杉朔"],["qwen-audio-3.0-tts-flash-longyifenghe","龙熠枫荷"],["qwen-audio-3.0-tts-flash-longfengxuanxing","龙风璇杏"],["qwen-audio-3.0-tts-flash-longxueyujun","龙雪瑜珺"],["qwen-audio-3.0-tts-flash-longmolinglian","龙沫岭莲"],["qwen-audio-3.0-tts-flash-longjinlingshuang","龙瑾翎霜"],["qwen-audio-3.0-tts-flash-longweimeiyi","龙薇梅翼"],["qwen-audio-3.0-tts-flash-longxiaquehong","龙霞鹊鸿"],["qwen-audio-3.0-tts-flash-longlanwangyi","龙澜望翼"],["qwen-audio-3.0-tts-flash-longxiniyan","龙溪霓燕"],["qwen-audio-3.0-tts-flash-longyufengmo","龙煜枫沫"],["qwen-audio-3.0-tts-flash-longzhengxike","龙筝溪珂"],["qwen-audio-3.0-tts-flash-longjunqingyu","龙珺晴煜"],["qwen-audio-3.0-tts-flash-longtongwangque","龙桐望鹊"],["qwen-audio-3.0-tts-flash-longxueniling","龙雪霓翎"],["qwen-audio-3.0-tts-flash-longyuxiangxia","龙羽湘霞"],["qwen-audio-3.0-tts-flash-longfenglanlu","龙风兰露"],["qwen-audio-3.0-tts-flash-longyuhongche","龙羽鸿澈"],["qwen-audio-3.0-tts-flash-longlangqingyi","龙朗晴翼"],["qwen-audio-3.0-tts-flash-longlanquancheng","龙嵐泉澄"],["qwen-audio-3.0-tts-flash-longluanyuxu","龙鸾瑜旭"],["qwen-audio-3.0-tts-flash-longtinghongxiao","龙汀鸿霄"],["qwen-audio-3.0-tts-flash-longfuhuiqing","龙芙晦晴"],["qwen-audio-3.0-tts-flash-longwangyuanxing","龙望渊杏"],["qwen-audio-3.0-tts-flash-longquanqingshan","龙泉晴杉"],["qwen-audio-3.0-tts-flash-longyaoshuoyu","龙瑶朔瑜"],["qwen-audio-3.0-tts-flash-longhuiluling","龙晦露凌"],["qwen-audio-3.0-tts-flash-longlinbaitong","龙琳柏彤"],["qwen-audio-3.0-tts-flash-longyuxiangzhi","龙羽湘芷"],["qwen-audio-3.0-tts-flash-longhexuanlan","龙荷萱澜"],["qwen-audio-3.0-tts-flash-longlingchengyi","龙凌澄翼"],["qwen-audio-3.0-tts-flash-longyanyaolu","龙焱瑶露"],["qwen-audio-3.0-tts-flash-longtongjichuan","龙彤霁川"],["qwen-audio-3.0-tts-flash-longlinchengquan","龙麟澄泉"],["qwen-audio-3.0-tts-flash-longhuiquanqing","龙晖泉晴"],["qwen-audio-3.0-tts-flash-longlanlingcan","龙兰凌璨"],["qwen-audio-3.0-tts-flash-longlanquexiao","龙兰雀潇"],["qwen-audio-3.0-tts-flash-longmeitingsong","龙梅汀松"],["qwen-audio-3.0-tts-flash-longbaikehui","龙柏珂晦"],["qwen-audio-3.0-tts-flash-longtingjinxi","龙汀瑾溪"],["qwen-audio-3.0-tts-flash-longcanlingying","龙璨凌莹"],["qwen-audio-3.0-tts-flash-longyanlianyao","龙焱涟瑶"],["qwen-audio-3.0-tts-flash-longximusong","龙曦暮松"],["qwen-audio-3.0-tts-flash-longchexueyue","龙澈雪月"],["qwen-audio-3.0-tts-flash-longhuichengfu","龙晖澄芙"],["qwen-audio-3.0-tts-flash-longchengdieshuo","龙澄蝶烁"],["qwen-audio-3.0-tts-flash-longlanyimo","龙澜熠沫"],["qwen-audio-3.0-tts-flash-longchuanrongshuo","龙川蓉朔"],["qwen-audio-3.0-tts-flash-longxiuquanwang","龙岫泉望"],["qwen-audio-3.0-tts-flash-longquediechuan","龙鹊蝶川"],["qwen-audio-3.0-tts-flash-longyanyuju","龙妍煜菊"],["qwen-audio-3.0-tts-flash-longnilanfeng","龙霓岚凤"],["qwen-audio-3.0-tts-flash-longxiangxiaozheng","龙湘霄筝"],["qwen-audio-3.0-tts-flash-longfengmeiwei","龙峰梅薇"],["qwen-audio-3.0-tts-flash-longjuqinshuang","龙菊琴霜"],["qwen-audio-3.0-tts-flash-longyandierong","龙焱蝶蓉"],["qwen-audio-3.0-tts-flash-longkechengji","龙珂澄霁"],["qwen-audio-3.0-tts-flash-longlanbailan","龙嵐柏澜"],["qwen-audio-3.0-tts-flash-longlanjunxing","龙澜珺星"],["qwen-audio-3.0-tts-flash-longshuangjinlan","龙霜瑾澜"],["qwen-audio-3.0-tts-flash-longjinlianxiao","龙瑾涟晓"],["qwen-audio-3.0-tts-flash-longlanfengyu","龙嵐凤羽"],["qwen-audio-3.0-tts-flash-longshuangchexiao","龙霜澈霄"],["qwen-audio-3.0-tts-flash-longlingjinquan","龙凌瑾泉"],["qwen-audio-3.0-tts-flash-longlanlingying","龙嵐凌莹"],["qwen-audio-3.0-tts-flash-longlanqinluan","龙兰琴鸾"],["qwen-audio-3.0-tts-flash-longxiaoyulan","龙霄羽岚"],["qwen-audio-3.0-tts-flash-longyuxiangfeng","龙煜湘凤"],["qwen-audio-3.0-tts-flash-longxuefenghe","龙雪风荷"],["qwen-audio-3.0-tts-flash-longlingtingxiu","龙岭汀岫"],["qwen-audio-3.0-tts-flash-longkeyanyu","龙珂焱瑜"],["qwen-audio-3.0-tts-flash-longyanhonglin","龙焱虹琳"],["qwen-audio-3.0-tts-flash-longxiaoxianglian","龙潇湘涟"],["qwen-audio-3.0-tts-flash-longlingxingyi","龙岭星翼"],["qwen-audio-3.0-tts-flash-longdiemujun","龙蝶暮珺"],["qwen-audio-3.0-tts-flash-longhuilingfu","龙辉岭芙"],["qwen-audio-3.0-tts-flash-longjishuangmu","龙霁霜暮"],["qwen-audio-3.0-tts-flash-longjushuorong","龙菊朔蓉"],["qwen-audio-3.0-tts-flash-longtaoxingque","龙桃星鹊"],["qwen-audio-3.0-tts-flash-longsonglinwang","龙松麟望"],["qwen-audio-3.0-tts-flash-longxiaoyanling","龙潇焱岭"],["qwen-audio-3.0-tts-flash-longhuiheting","龙晦荷汀"],["qwen-audio-3.0-tts-flash-longxinchuanyi","龙昕川漪"],["qwen-audio-3.0-tts-flash-longshanxiulian","龙杉岫涟"],["qwen-audio-3.0-tts-flash-longlangjishuo","龙朗霁朔"],["qwen-audio-3.0-tts-flash-longyanchuantao","龙焱川桃"],["qwen-audio-3.0-tts-flash-longxiaolinzhi","龙霄琳芷"],["qwen-audio-3.0-tts-flash-longhuiyingwang","龙晦樱望"],["qwen-audio-3.0-tts-flash-longyuchuanlan","龙瑜川岚"],["qwen-audio-3.0-tts-flash-longjinmeicheng","龙瑾梅澄"],["qwen-audio-3.0-tts-flash-longluanlanju","龙鸾岚菊"],["qwen-audio-3.0-tts-flash-longjintongxi","龙瑾彤溪"],["qwen-audio-3.0-tts-flash-longxulianxia","龙旭莲霞"],["qwen-audio-3.0-tts-flash-longxinglianwei","龙杏涟薇"],["qwen-audio-3.0-tts-flash-longweihezheng","龙薇荷筝"],["qwen-audio-3.0-tts-flash-longrongshuangxuan","龙蓉霜暄"],["qwen-audio-3.0-tts-flash-longcanruishuang","龙璨蕊霜"],["qwen-audio-3.0-tts-flash-longyuetongling","龙玥彤岭"],["qwen-audio-3.0-tts-flash-longyunlingbai","龙云凌柏"],["qwen-audio-3.0-tts-flash-longchuanxuxing","龙川旭杏"],["qwen-audio-3.0-tts-flash-longkejinhui","龙珂瑾晖"],["qwen-audio-3.0-tts-flash-longxuchengrui","龙旭澄蕊"],["qwen-audio-3.0-tts-flash-longshandiefeng","龙杉蝶风"],["qwen-audio-3.0-tts-flash-longlanfengxia","龙澜枫霞"],["qwen-audio-3.0-tts-flash-longfengxiaolin","龙风晓琳"],["qwen-audio-3.0-tts-flash-longyuejinxiu","龙玥瑾岫"],["qwen-audio-3.0-tts-flash-longhexiaofeng","龙荷潇峰"],["qwen-audio-3.0-tts-flash-longzhuyuebai","龙竹玥柏"],["qwen-audio-3.0-tts-flash-longhuiliantong","龙晖莲彤"],["qwen-audio-3.0-tts-flash-longhongyanxuan","龙虹妍璇"],["qwen-audio-3.0-tts-flash-longshanyancan","龙杉焱璨"],["qwen-audio-3.0-tts-flash-longxiangkeyao","龙湘珂瑶"],["qwen-audio-3.0-tts-flash-longfenghechuan","龙枫荷川"],["qwen-audio-3.0-tts-flash-longyunfuhong","龙云芙鸿"],["qwen-audio-3.0-tts-flash-longlanweiyue","龙岚薇玥"],["qwen-audio-3.0-tts-flash-longfuxuyu","龙芙旭羽"],["qwen-audio-3.0-tts-flash-longyuxuanmei","龙雨暄梅"],["qwen-audio-3.0-tts-flash-longbaifengshuo","龙柏凤朔"],["qwen-audio-3.0-tts-flash-longwangmeican","龙望梅璨"],["qwen-audio-3.0-tts-flash-longyanzhihe","龙焱芷荷"],["qwen-audio-3.0-tts-flash-longxiuxiayu","龙岫霞煜"],["qwen-audio-3.0-tts-flash-longxianlingling","龙弦凌岭"],["qwen-audio-3.0-tts-flash-longlanrongshuo","龙嵐蓉朔"],["qwen-audio-3.0-tts-flash-longyiqinghui","龙漪晴晦"],["qwen-audio-3.0-tts-flash-longchezhuyu","龙澈竹雨"],["qwen-audio-3.0-tts-flash-longchengliansong","龙澄涟松"],["qwen-audio-3.0-tts-flash-longtingquezhu","龙汀鹊竹"],["qwen-audio-3.0-tts-flash-longtongmuyuan","龙彤暮渊"],["qwen-audio-3.0-tts-flash-longyuxiulan","龙雨岫兰"],["qwen-audio-3.0-tts-flash-longxiucheyu","龙岫澈雨"],["qwen-audio-3.0-tts-flash-longlangjunji","龙朗珺霁"],["qwen-audio-3.0-tts-flash-longlianyunxia","龙莲云霞"],["qwen-audio-3.0-tts-flash-longmoyulu","龙沫雨露"],["qwen-audio-3.0-tts-flash-longjinlinfeng","龙瑾麟枫"],["qwen-audio-3.0-tts-flash-longqinghexi","龙晴鹤溪"],["qwen-audio-3.0-tts-flash-longyilanni","龙漪兰霓"],["qwen-audio-3.0-tts-flash-longlanxinglin","龙岚星琳"],["qwen-audio-3.0-tts-flash-longjimoyan","龙霁沫燕"],["qwen-audio-3.0-tts-flash-longruirongxiu","龙蕊蓉岫"],["qwen-audio-3.0-tts-flash-longyingtaoji","龙莹桃霁"],["qwen-audio-3.0-tts-flash-longfengxindie","龙风昕蝶"],["qwen-audio-3.0-tts-flash-longxuanyinglu","龙萱樱露"],["qwen-audio-3.0-tts-flash-longqinghuilang","龙晴辉朗"],["qwen-audio-3.0-tts-flash-longronghongxue","龙蓉虹雪"],["qwen-audio-3.0-tts-flash-longruimoliu","龙蕊沫柳"],["qwen-audio-3.0-tts-flash-longhexiaoxuan","龙荷潇璇"],["qwen-audio-3.0-tts-flash-longchengyuhui","龙澄瑜辉"],["qwen-audio-3.0-tts-flash-longxuanlinju","龙萱琳菊"],["qwen-audio-3.0-tts-flash-longlinlinying","龙麟琳莹"],["qwen-audio-3.0-tts-flash-longyilangyan","龙熠朗燕"],["qwen-audio-3.0-tts-flash-longshuanglanhui","龙霜岚晖"],["qwen-audio-3.0-tts-flash-longyiyuxian","龙漪瑜弦"],["qwen-audio-3.0-tts-flash-longsonglinhe","龙松琳鹤"],["qwen-audio-3.0-tts-flash-longxuanzhilin","龙萱芷琳"],["qwen-audio-3.0-tts-flash-longfengyuxiao","龙峰雨霄"],["qwen-audio-3.0-tts-flash-longxiaoyihe","龙霄漪荷"],["qwen-audio-3.0-tts-flash-longlianyingyue","龙莲樱玥"],["qwen-audio-3.0-tts-flash-longqingyiyao","龙晴翼瑶"],["qwen-audio-3.0-tts-flash-longshuangweihe","龙霜薇鹤"],["qwen-audio-3.0-tts-flash-longquantaolan","龙泉桃嵐"],["qwen-audio-3.0-tts-flash-longchuanyingyue","龙川樱玥"],["qwen-audio-3.0-tts-flash-longliutaohong","龙柳桃虹"],["qwen-audio-3.0-tts-flash-longrongxianyu","龙蓉弦煜"],["qwen-audio-3.0-tts-flash-longluanxuanling","龙鸾萱凌"],["qwen-audio-3.0-tts-flash-longhefenglian","龙鹤峰涟"],["qwen-audio-3.0-tts-flash-longjunfuyu","龙珺芙羽"],["qwen-audio-3.0-tts-flash-longfengqinji","龙峰琴霁"],["qwen-audio-3.0-tts-flash-longyingyiyu","龙樱翼瑜"],["qwen-audio-3.0-tts-flash-longchezhihong","龙澈芷虹"],["qwen-audio-3.0-tts-flash-longfulingmu","龙芙凌暮"],["qwen-audio-3.0-tts-flash-longxuansongxing","龙璇松杏"],["qwen-audio-3.0-tts-flash-longhecherong","龙鹤澈蓉"],["qwen-audio-3.0-tts-flash-longlianlanyuan","龙莲嵐渊"],["qwen-audio-3.0-tts-flash-longxiutongni","龙岫桐霓"],["qwen-audio-3.0-tts-flash-longtongheji","龙桐荷霁"],["qwen-audio-3.0-tts-flash-longfengmohui","龙枫沫晖"],["qwen-audio-3.0-tts-flash-longquanxuanshuang","龙泉暄霜"],["qwen-audio-3.0-tts-flash-longlinheyi","龙麟荷熠"],["qwen-audio-3.0-tts-flash-longhuisongxiao","龙晦松晓"],["qwen-audio-3.0-tts-flash-longyiyushuo","龙翼雨烁"],["qwen-audio-3.0-tts-flash-longxinyuanxing","龙昕渊星"],["qwen-audio-3.0-tts-flash-longxiaoxingyi","龙晓星漪"],["qwen-audio-3.0-tts-flash-longlianjinxing","龙涟瑾星"],["qwen-audio-3.0-tts-flash-longshanzhengqin","龙杉筝琴"],["qwen-audio-3.0-tts-flash-longxuantaoshuo","龙萱桃烁"],["qwen-audio-3.0-tts-flash-longlingweiluan","龙翎薇鸾"],["qwen-audio-3.0-tts-flash-longfengxiuche","龙凤岫澈"],["qwen-audio-3.0-tts-flash-longlinshuoxi","龙琳朔溪"],["qwen-audio-3.0-tts-flash-longyaofenghe","龙瑶凤鹤"],["qwen-audio-3.0-tts-flash-longyucanxiao","龙雨璨晓"],["qwen-audio-3.0-tts-flash-longxilanque","龙溪澜雀"],["qwen-audio-3.0-tts-flash-longcheqinyi","龙澈琴漪"],["qwen-audio-3.0-tts-flash-longxuequanshuo","龙雪泉朔"],["qwen-audio-3.0-tts-flash-longshanyuxing","龙杉瑜星"],["qwen-audio-3.0-tts-flash-longlantongluan","龙岚彤鸾"],["qwen-audio-3.0-tts-flash-longbaichexuan","龙柏澈萱"],["qwen-audio-3.0-tts-flash-longlangmoyue","龙朗沫玥"],["qwen-audio-3.0-tts-flash-longwangjixi","龙望霁溪"],["qwen-audio-3.0-tts-flash-longshuangqinque","龙霜琴雀"],["qwen-audio-3.0-tts-flash-longkeyuecan","龙珂月璨"],["qwen-audio-3.0-tts-flash-longyuanruiling","龙渊蕊翎"],["qwen-audio-3.0-tts-flash-longquefengshuo","龙雀枫朔"],["qwen-audio-3.0-tts-flash-longxishuoxuan","龙溪烁璇"],["qwen-audio-3.0-tts-flash-longtongquanxi","龙彤泉溪"],["qwen-audio-3.0-tts-flash-longhetongcan","龙鹤彤璨"],["qwen-audio-3.0-tts-flash-longyuyuzheng","龙瑜羽筝"],["qwen-audio-3.0-tts-flash-longjunqueyu","龙珺鹊羽"],["qwen-audio-3.0-tts-flash-longzhenglanyao","龙筝兰瑶"],["qwen-audio-3.0-tts-flash-longqingxiaoxiang","龙晴霄湘"],["qwen-audio-3.0-tts-flash-longyueyaoling","龙月瑶翎"],["qwen-audio-3.0-tts-flash-longlinhongxi","龙麟鸿溪"],["qwen-audio-3.0-tts-flash-longchengtingtong","龙澄汀桐"],["qwen-audio-3.0-tts-flash-longtonghewei","龙桐荷薇"],["qwen-audio-3.0-tts-flash-longlanjulu","龙澜菊露"],["qwen-audio-3.0-tts-flash-longyingdielin","龙莹蝶琳"],["qwen-audio-3.0-tts-flash-longyulianrong","龙羽莲蓉"],["qwen-audio-3.0-tts-flash-longhuiyanxing","龙辉焱杏"],["qwen-audio-3.0-tts-flash-longquexuhui","龙雀旭辉"],["qwen-audio-3.0-tts-flash-longkeyuwang","龙珂煜望"],["qwen-audio-3.0-tts-flash-longyushanluan","龙瑜杉鸾"],["qwen-audio-3.0-tts-flash-longweiquancheng","龙薇泉澄"],["qwen-audio-3.0-tts-flash-loongolivialin","Olivia Lin"],["qwen-audio-3.0-tts-flash-loonglunawang","Luna Wang"],["qwen-audio-3.0-tts-flash-loongalexanderhu","Alexander Hu"],["qwen-audio-3.0-tts-flash-loongnorahu","Nora Hu"],["qwen-audio-3.0-tts-flash-loongadriangao","Adrian Gao"],["qwen-audio-3.0-tts-flash-loongjameszhao","James Zhao"],["qwen-audio-3.0-tts-flash-loongryanma","Ryan Ma"],["qwen-audio-3.0-tts-flash-loongivyhu","Ivy Hu"],["qwen-audio-3.0-tts-flash-longyingbaozi","龙应宝子"],["qwen-audio-3.0-tts-flash-longyingyali","龙应压力"],["qwen-audio-3.0-tts-flash-longyingyueyue","龙应越越"],["qwen-audio-3.0-tts-flash-longyingxiaola","龙应小辣"],["qwen-audio-3.0-tts-flash-longyingyifan","龙应一帆"],["qwen-audio-3.0-tts-flash-longyinglanxin","龙应岚心"],["qwen-audio-3.0-tts-flash-longyingmuyu","龙应沐语"],["qwen-audio-3.0-tts-flash-longyingyulu","龙应玉路"],["qwen-audio-3.0-tts-flash-longyingmomo","龙应末末"],["qwen-audio-3.0-tts-flash-longyingshiyu","龙应时渝"],["qwen-audio-3.0-tts-flash-longyinghaitai","龙应海台"],["qwen-audio-3.0-tts-flash-longyinghaiyuan","龙应海远"],["qwen-audio-3.0-tts-flash-longyingwumao","龙应吾茂"]],"qwen-audio-3.0-tts-plus":[["longanlingxin","龙安灵心"],["longanlufeng","龙安鲁风"],["qwen-audio-3.0-tts-plus-longcanzhuyue","龙璨竹月"],["qwen-audio-3.0-tts-plus-longrongzhihe","龙蓉芷荷"],["qwen-audio-3.0-tts-plus-longlanghongmo","龙朗虹沫"],["qwen-audio-3.0-tts-plus-longfengyueyao","龙风月瑶"],["qwen-audio-3.0-tts-plus-longxiaoyuyue","龙潇煜月"],["qwen-audio-3.0-tts-plus-longtongxuxian","龙彤旭弦"],["qwen-audio-3.0-tts-plus-longzhiqingxi","龙芷晴曦"],["qwen-audio-3.0-tts-plus-longlanbaixian","龙嵐柏弦"],["qwen-audio-3.0-tts-plus-longyingsongliu","龙莹松柳"],["qwen-audio-3.0-tts-plus-longzhengyaohe","龙筝瑶鹤"],["qwen-audio-3.0-tts-plus-longlanyufu","龙岚煜芙"],["qwen-audio-3.0-tts-plus-longnixiulian","龙霓岫涟"],["qwen-audio-3.0-tts-plus-longxilingxuan","龙溪凌璇"],["qwen-audio-3.0-tts-plus-longchengtaohui","龙澄桃晦"],["qwen-audio-3.0-tts-plus-longxinruixuan","龙昕蕊璇"],["qwen-audio-3.0-tts-plus-longqinheying","龙琴鹤莹"],["qwen-audio-3.0-tts-plus-longxianshuohui","龙弦朔晖"],["qwen-audio-3.0-tts-plus-longliannirong","龙涟霓蓉"],["qwen-audio-3.0-tts-plus-longheweican","龙鹤薇璨"],["qwen-audio-3.0-tts-plus-longzhishuoke","龙芷朔珂"],["qwen-audio-3.0-tts-plus-longruifengyu","龙蕊风瑜"],["qwen-audio-3.0-tts-plus-longluliuche","龙露柳澈"],["qwen-audio-3.0-tts-plus-longliuxulan","龙柳旭澜"],["qwen-audio-3.0-tts-plus-longjufuhe","龙菊芙荷"],["qwen-audio-3.0-tts-plus-longxiamuyan","龙霞暮燕"],["qwen-audio-3.0-tts-plus-longyuzhihe","龙羽芷荷"],["qwen-audio-3.0-tts-plus-longyaolanshuang","龙瑶岚霜"],["qwen-audio-3.0-tts-plus-longsongyibai","龙松熠柏"],["qwen-audio-3.0-tts-plus-longyanhuilu","龙燕辉露"],["qwen-audio-3.0-tts-plus-longhuifengyi","龙辉峰漪"],["qwen-audio-3.0-tts-plus-longshuojizhu","龙朔霁竹"],["qwen-audio-3.0-tts-plus-longhuiyanzhu","龙晖妍竹"],["qwen-audio-3.0-tts-plus-longbaixiuyun","龙柏岫云"],["qwen-audio-3.0-tts-plus-longxiaolanshan","龙潇嵐杉"],["qwen-audio-3.0-tts-plus-longyilincan","龙熠琳璨"],["qwen-audio-3.0-tts-plus-longsongyilan","龙松翼嵐"],["qwen-audio-3.0-tts-plus-longhuikeyuan","龙辉珂渊"],["qwen-audio-3.0-tts-plus-longyujunxuan","龙羽珺萱"],["qwen-audio-3.0-tts-plus-longchexini","龙澈溪霓"],["qwen-audio-3.0-tts-plus-longlanlianlan","龙嵐涟兰"],["qwen-audio-3.0-tts-plus-longlingtongfu","龙凌桐芙"],["qwen-audio-3.0-tts-plus-longliumolan","龙柳沫岚"],["qwen-audio-3.0-tts-plus-longtongjunfeng","龙彤珺凤"],["qwen-audio-3.0-tts-plus-longquetingqing","龙鹊汀晴"],["qwen-audio-3.0-tts-plus-longzhiluyan","龙芷露妍"],["qwen-audio-3.0-tts-plus-longxizhiyun","龙曦芷云"],["qwen-audio-3.0-tts-plus-longruiloufeng","龙蕊露风"],["qwen-audio-3.0-tts-plus-longquanxiangxuan","龙泉湘萱"],["qwen-audio-3.0-tts-plus-longronglinglin","龙蓉岭麟"],["qwen-audio-3.0-tts-plus-longqinxinque","龙琴昕雀"],["qwen-audio-3.0-tts-plus-longlinfengni","龙麟峰霓"],["qwen-audio-3.0-tts-plus-longyufengni","龙雨凤霓"],["qwen-audio-3.0-tts-plus-longrongtaolian","龙蓉桃涟"],["qwen-audio-3.0-tts-plus-longyanfengying","龙燕枫莹"],["qwen-audio-3.0-tts-plus-longquanqueling","龙泉鹊凌"],["qwen-audio-3.0-tts-plus-longxumoxiao","龙旭沫晓"],["qwen-audio-3.0-tts-plus-longtonglinyuan","龙桐麟渊"],["qwen-audio-3.0-tts-plus-longfengyutong","龙凤雨桐"],["qwen-audio-3.0-tts-plus-longhongfuxiu","龙鸿芙岫"],["qwen-audio-3.0-tts-plus-longxiannixiao","龙弦霓霄"],["qwen-audio-3.0-tts-plus-longsongtaoxuan","龙松桃璇"],["qwen-audio-3.0-tts-plus-longmuhongmo","龙暮虹沫"],["qwen-audio-3.0-tts-plus-longyushuangmu","龙雨霜暮"],["qwen-audio-3.0-tts-plus-longyuxiangxi","龙雨湘溪"],["qwen-audio-3.0-tts-plus-longluhuilang","龙露辉朗"],["qwen-audio-3.0-tts-plus-longfengmeiche","龙凤梅澈"],["qwen-audio-3.0-tts-plus-longshuoxidie","龙烁溪蝶"],["qwen-audio-3.0-tts-plus-longfuyingxuan","龙芙樱暄"],["qwen-audio-3.0-tts-plus-longxuanfuluan","龙萱芙鸾"],["qwen-audio-3.0-tts-plus-longxiuyulan","龙岫瑜岚"],["qwen-audio-3.0-tts-plus-longxiushuoche","龙岫烁澈"],["qwen-audio-3.0-tts-plus-longlianliuxiao","龙涟柳潇"],["qwen-audio-3.0-tts-plus-longlanlurong","龙岚露蓉"],["qwen-audio-3.0-tts-plus-longbaiquemo","龙柏鹊沫"],["qwen-audio-3.0-tts-plus-longyanxuyi","龙焱旭漪"],["qwen-audio-3.0-tts-plus-longxinzhenghe","龙昕筝荷"],["qwen-audio-3.0-tts-plus-longzhengxialing","龙筝霞凌"],["qwen-audio-3.0-tts-plus-longyingshuocan","龙樱朔璨"],["qwen-audio-3.0-tts-plus-longlinghuiyan","龙凌晦燕"],["qwen-audio-3.0-tts-plus-longzhuquanwang","龙竹泉望"],["qwen-audio-3.0-tts-plus-longyimuling","龙翼暮凌"],["qwen-audio-3.0-tts-plus-longlanxuejun","龙兰雪珺"],["qwen-audio-3.0-tts-plus-longlingyingshuo","龙翎樱朔"],["qwen-audio-3.0-tts-plus-longlingxiaolin","龙翎霄麟"],["qwen-audio-3.0-tts-plus-longshanhongyue","龙杉虹玥"],["qwen-audio-3.0-tts-plus-longxianzhenghe","龙弦筝鹤"],["qwen-audio-3.0-tts-plus-longlingzhixing","龙岭芷杏"],["qwen-audio-3.0-tts-plus-longlanjunrui","龙岚珺蕊"],["qwen-audio-3.0-tts-plus-longxintaofeng","龙昕桃凤"],["qwen-audio-3.0-tts-plus-longluyinglan","龙露莹岚"],["qwen-audio-3.0-tts-plus-longlanglianyue","龙朗涟玥"],["qwen-audio-3.0-tts-plus-longfushanmu","龙芙杉暮"],["qwen-audio-3.0-tts-plus-longqueyuxiang","龙雀煜湘"],["qwen-audio-3.0-tts-plus-longchengtaolian","龙澄桃莲"],["qwen-audio-3.0-tts-plus-longyuntinglian","龙云汀涟"],["qwen-audio-3.0-tts-plus-longyuquelu","龙羽雀露"],["qwen-audio-3.0-tts-plus-longjilinxiao","龙霁琳潇"],["qwen-audio-3.0-tts-plus-longyanchelin","龙焱澈琳"],["qwen-audio-3.0-tts-plus-longlinjinying","龙琳瑾樱"],["qwen-audio-3.0-tts-plus-longyaolanxuan","龙瑶岚萱"],["qwen-audio-3.0-tts-plus-longzhixingju","龙芷杏菊"],["qwen-audio-3.0-tts-plus-longronglingyan","龙蓉岭焱"],["qwen-audio-3.0-tts-plus-longxiudieyi","龙岫蝶熠"],["qwen-audio-3.0-tts-plus-longtongxianhong","龙彤弦鸿"],["qwen-audio-3.0-tts-plus-longrongjuxu","龙蓉菊旭"],["qwen-audio-3.0-tts-plus-longlanzhengyan","龙岚筝燕"],["qwen-audio-3.0-tts-plus-longxiantingfeng","龙弦汀峰"],["qwen-audio-3.0-tts-plus-longmeixiuhe","龙梅岫荷"],["qwen-audio-3.0-tts-plus-longxuanyixiao","龙暄漪霄"],["qwen-audio-3.0-tts-plus-longlanqueyan","龙岚鹊焱"],["qwen-audio-3.0-tts-plus-longtingyuanyi","龙汀渊熠"],["qwen-audio-3.0-tts-plus-longhesongrui","龙荷松蕊"],["qwen-audio-3.0-tts-plus-longsonghuiliu","龙松晦柳"],["qwen-audio-3.0-tts-plus-longlinyuemo","龙麟玥沫"],["qwen-audio-3.0-tts-plus-longyuyingdie","龙雨樱蝶"],["qwen-audio-3.0-tts-plus-longxianxinglan","龙弦星嵐"],["qwen-audio-3.0-tts-plus-longchuanyunling","龙川云翎"],["qwen-audio-3.0-tts-plus-longdielianxia","龙蝶涟霞"],["qwen-audio-3.0-tts-plus-longyuanzhiwei","龙渊芷薇"],["qwen-audio-3.0-tts-plus-longyuehongyan","龙月鸿妍"],["qwen-audio-3.0-tts-plus-longjitongfeng","龙霁桐峰"],["qwen-audio-3.0-tts-plus-longluanxiche","龙鸾曦澈"],["qwen-audio-3.0-tts-plus-longxihuiyan","龙溪晖燕"],["qwen-audio-3.0-tts-plus-longfengshuangfu","龙枫霜芙"],["qwen-audio-3.0-tts-plus-longliuxiuke","龙柳岫珂"],["qwen-audio-3.0-tts-plus-longyinglandie","龙莹岚蝶"],["qwen-audio-3.0-tts-plus-longlingxingxia","龙岭星霞"],["qwen-audio-3.0-tts-plus-longlanzhixu","龙岚芷旭"],["qwen-audio-3.0-tts-plus-longlanyuerong","龙岚月蓉"],["qwen-audio-3.0-tts-plus-longshuosongxuan","龙烁松萱"],["qwen-audio-3.0-tts-plus-longxuanzhuche","龙暄竹澈"],["qwen-audio-3.0-tts-plus-longxianlianyi","龙弦莲翼"],["qwen-audio-3.0-tts-plus-longbaijunzheng","龙柏珺筝"],["qwen-audio-3.0-tts-plus-longtongxingquan","龙彤杏泉"],["qwen-audio-3.0-tts-plus-longyirongzheng","龙熠蓉筝"],["qwen-audio-3.0-tts-plus-longshuohuimei","龙朔辉梅"],["qwen-audio-3.0-tts-plus-longluxiaohui","龙露潇晖"],["qwen-audio-3.0-tts-plus-longshanniting","龙杉霓汀"],["qwen-audio-3.0-tts-plus-longnixiwei","龙霓曦薇"],["qwen-audio-3.0-tts-plus-longcheyanxuan","龙澈焱暄"],["qwen-audio-3.0-tts-plus-longyuelanke","龙月澜珂"],["qwen-audio-3.0-tts-plus-longliulingfu","龙柳翎芙"],["qwen-audio-3.0-tts-plus-longhuitongyuan","龙晖彤渊"],["qwen-audio-3.0-tts-plus-longyaoxuanzhi","龙瑶璇芷"],["qwen-audio-3.0-tts-plus-longjunxinmu","龙珺昕暮"],["qwen-audio-3.0-tts-plus-longlingyilan","龙凌漪岚"],["qwen-audio-3.0-tts-plus-longlingxianxiu","龙翎弦岫"],["qwen-audio-3.0-tts-plus-longlianruimei","龙莲蕊梅"],["qwen-audio-3.0-tts-plus-longyumeixia","龙瑜梅霞"],["qwen-audio-3.0-tts-plus-longtaoliuhong","龙桃柳虹"],["qwen-audio-3.0-tts-plus-longjixilan","龙霁曦嵐"],["qwen-audio-3.0-tts-plus-longqintaoxuan","龙琴桃璇"],["qwen-audio-3.0-tts-plus-longzhengxiaocheng","龙筝晓澄"],["qwen-audio-3.0-tts-plus-longchuanqueyan","龙川鹊妍"],["qwen-audio-3.0-tts-plus-longlianchuanzhu","龙莲川竹"],["qwen-audio-3.0-tts-plus-longfengyuanquan","龙凤渊泉"],["qwen-audio-3.0-tts-plus-longsongchelin","龙松澈琳"],["qwen-audio-3.0-tts-plus-longmeixiaolan","龙梅霄嵐"],["qwen-audio-3.0-tts-plus-longtingheqing","龙汀鹤晴"],["qwen-audio-3.0-tts-plus-longxiyanjun","龙曦燕珺"],["qwen-audio-3.0-tts-plus-longyanhongqin","龙焱虹琴"],["qwen-audio-3.0-tts-plus-longyiliufu","龙熠柳芙"],["qwen-audio-3.0-tts-plus-longbaixuanshan","龙柏萱杉"],["qwen-audio-3.0-tts-plus-longbaiyunlin","龙柏云麟"],["qwen-audio-3.0-tts-plus-longxuanfengrui","龙璇风蕊"],["qwen-audio-3.0-tts-plus-longweijuquan","龙薇菊泉"],["qwen-audio-3.0-tts-plus-longjunhuixia","龙珺辉霞"],["qwen-audio-3.0-tts-plus-longquemeifeng","龙鹊梅峰"],["qwen-audio-3.0-tts-plus-longxianfengwei","龙弦凤薇"],["qwen-audio-3.0-tts-plus-longquexihui","龙鹊溪辉"],["qwen-audio-3.0-tts-plus-longyaoruilang","龙瑶蕊朗"],["qwen-audio-3.0-tts-plus-longlanlangwei","龙嵐朗薇"],["qwen-audio-3.0-tts-plus-longyingfengmu","龙莹枫暮"],["qwen-audio-3.0-tts-plus-longyaolinglan","龙瑶岭岚"],["qwen-audio-3.0-tts-plus-longkexuanzheng","龙珂暄筝"],["qwen-audio-3.0-tts-plus-longyuelinwang","龙玥麟望"],["qwen-audio-3.0-tts-plus-longtaotingyu","龙桃汀羽"],["qwen-audio-3.0-tts-plus-longxianyuanmei","龙弦渊梅"],["qwen-audio-3.0-tts-plus-longhuibaijun","龙晦柏珺"],["qwen-audio-3.0-tts-plus-longlinglinyao","龙凌麟瑶"],["qwen-audio-3.0-tts-plus-longfengmeihui","龙峰梅晖"],["qwen-audio-3.0-tts-plus-longlantongxuan","龙澜彤璇"],["qwen-audio-3.0-tts-plus-longdiechuanling","龙蝶川岭"],["qwen-audio-3.0-tts-plus-longlingjuhong","龙凌菊鸿"],["qwen-audio-3.0-tts-plus-longyunjinji","龙云瑾霁"],["qwen-audio-3.0-tts-plus-longsongqinglian","龙松晴涟"],["qwen-audio-3.0-tts-plus-longyuelinglan","龙玥凌嵐"],["qwen-audio-3.0-tts-plus-longxiuketao","龙岫珂桃"],["qwen-audio-3.0-tts-plus-longchenghongrui","龙澄鸿蕊"],["qwen-audio-3.0-tts-plus-longxueyuxia","龙雪瑜霞"],["qwen-audio-3.0-tts-plus-longhongxinxu","龙鸿昕旭"],["qwen-audio-3.0-tts-plus-longfenglanxiao","龙风兰潇"],["qwen-audio-3.0-tts-plus-longqinqueyi","龙琴鹊漪"],["qwen-audio-3.0-tts-plus-longquanlingfu","龙泉岭芙"],["qwen-audio-3.0-tts-plus-longxuxiyue","龙旭溪玥"],["qwen-audio-3.0-tts-plus-longmofengshuo","龙沫风烁"],["qwen-audio-3.0-tts-plus-longyishuojin","龙熠朔瑾"],["qwen-audio-3.0-tts-plus-longqueqinlan","龙雀琴嵐"],["qwen-audio-3.0-tts-plus-longquetongwang","龙鹊桐望"],["qwen-audio-3.0-tts-plus-longxuekeyu","龙雪珂雨"],["qwen-audio-3.0-tts-plus-longyiqueju","龙翼雀菊"],["qwen-audio-3.0-tts-plus-longcheshuofeng","龙澈朔枫"],["qwen-audio-3.0-tts-plus-longlanmuju","龙澜暮菊"],["qwen-audio-3.0-tts-plus-longcanlianxiu","龙璨莲岫"],["qwen-audio-3.0-tts-plus-longcanyanwang","龙璨燕望"],["qwen-audio-3.0-tts-plus-longlinxinghong","龙琳杏鸿"],["qwen-audio-3.0-tts-plus-longchengxuanxian","龙澄璇弦"],["qwen-audio-3.0-tts-plus-longyuxialan","龙煜霞澜"],["qwen-audio-3.0-tts-plus-longruiyuling","龙蕊煜翎"],["qwen-audio-3.0-tts-plus-longyiqinhui","龙熠琴晖"],["qwen-audio-3.0-tts-plus-longquefengmu","龙鹊风暮"],["qwen-audio-3.0-tts-plus-longyaoxuanke","龙瑶璇珂"],["qwen-audio-3.0-tts-plus-longshanxinglan","龙杉杏兰"],["qwen-audio-3.0-tts-plus-longyixiaowei","龙漪潇薇"],["qwen-audio-3.0-tts-plus-longlianchuanxuan","龙莲川璇"],["qwen-audio-3.0-tts-plus-longzhufengquan","龙竹峰泉"],["qwen-audio-3.0-tts-plus-longlangjiluan","龙朗霁鸾"],["qwen-audio-3.0-tts-plus-longyuyaoluan","龙羽瑶鸾"],["qwen-audio-3.0-tts-plus-longlianmeixiu","龙涟梅岫"],["qwen-audio-3.0-tts-plus-longmuhecan","龙暮鹤璨"],["qwen-audio-3.0-tts-plus-longlangruiling","龙朗蕊岭"],["qwen-audio-3.0-tts-plus-longyanzhihui","龙焱芷晖"],["qwen-audio-3.0-tts-plus-longxianlinxu","龙弦琳旭"],["qwen-audio-3.0-tts-plus-longhexuefeng","龙荷雪风"],["qwen-audio-3.0-tts-plus-longzhuqinxuan","龙竹琴萱"],["qwen-audio-3.0-tts-plus-longhongxiuyi","龙鸿岫翼"],["qwen-audio-3.0-tts-plus-longxixiani","龙曦霞霓"],["qwen-audio-3.0-tts-plus-longxuqinyuan","龙旭琴渊"],["qwen-audio-3.0-tts-plus-longyingfengwang","龙莹风望"],["qwen-audio-3.0-tts-plus-longquexuanyu","龙鹊萱羽"],["qwen-audio-3.0-tts-plus-longmohuiling","龙沫晖翎"],["qwen-audio-3.0-tts-plus-longyingtaomei","龙莹桃梅"],["qwen-audio-3.0-tts-plus-longyaoxinliu","龙瑶昕柳"],["qwen-audio-3.0-tts-plus-longshuangyuerong","龙霜玥蓉"],["qwen-audio-3.0-tts-plus-longlulanling","龙露嵐凌"],["qwen-audio-3.0-tts-plus-longruiyueju","龙蕊玥菊"],["qwen-audio-3.0-tts-plus-longyingjulan","龙莹菊兰"],["qwen-audio-3.0-tts-plus-longshanzhuxin","龙杉竹昕"],["qwen-audio-3.0-tts-plus-longlanxiaoling","龙兰晓翎"],["qwen-audio-3.0-tts-plus-longxikexing","龙曦珂星"],["qwen-audio-3.0-tts-plus-longshuanglanhong","龙霜兰虹"],["qwen-audio-3.0-tts-plus-longxialuling","龙霞露岭"],["qwen-audio-3.0-tts-plus-longxiangxizheng","龙湘曦筝"],["qwen-audio-3.0-tts-plus-longyanxueni","龙焱雪霓"],["qwen-audio-3.0-tts-plus-longxiuhuiyue","龙岫晖月"],["qwen-audio-3.0-tts-plus-longfengyanshuo","龙凤燕朔"],["qwen-audio-3.0-tts-plus-longtongquequan","龙彤鹊泉"],["qwen-audio-3.0-tts-plus-longyujulu","龙煜菊露"],["qwen-audio-3.0-tts-plus-longshuocanmu","龙烁璨暮"],["qwen-audio-3.0-tts-plus-longhehuiyi","龙鹤辉漪"],["qwen-audio-3.0-tts-plus-longxiaoyuque","龙潇煜雀"],["qwen-audio-3.0-tts-plus-longxulingji","龙旭凌霁"],["qwen-audio-3.0-tts-plus-longqueqingrui","龙雀晴蕊"],["qwen-audio-3.0-tts-plus-longxiufengdie","龙岫凤蝶"],["qwen-audio-3.0-tts-plus-longyuyanxuan","龙瑜燕暄"],["qwen-audio-3.0-tts-plus-longsongshuoling","龙松朔岭"],["qwen-audio-3.0-tts-plus-longxiyaoque","龙溪瑶雀"],["qwen-audio-3.0-tts-plus-longlanxiaoyu","龙兰霄雨"],["qwen-audio-3.0-tts-plus-longxuanmeilin","龙暄梅麟"],["qwen-audio-3.0-tts-plus-longjishuangjin","龙霁霜瑾"],["qwen-audio-3.0-tts-plus-longlingzhengcheng","龙翎筝澄"],["qwen-audio-3.0-tts-plus-longsongxinchuan","龙松昕川"],["qwen-audio-3.0-tts-plus-longlanxiaoyi","龙岚霄翼"],["qwen-audio-3.0-tts-plus-longchengzhiyan","龙澄芷燕"],["qwen-audio-3.0-tts-plus-longyuxinwang","龙煜昕望"],["qwen-audio-3.0-tts-plus-longfengweixian","龙枫薇弦"],["qwen-audio-3.0-tts-plus-longyanlanyun","龙妍岚云"],["qwen-audio-3.0-tts-plus-longchexinfeng","龙澈昕凤"],["qwen-audio-3.0-tts-plus-longhongcanyue","龙虹璨月"],["qwen-audio-3.0-tts-plus-longhediexiu","龙鹤蝶岫"],["qwen-audio-3.0-tts-plus-longyijunji","龙翼珺霁"],["qwen-audio-3.0-tts-plus-longshuangsongbai","龙霜松柏"],["qwen-audio-3.0-tts-plus-longlangxiwei","龙朗溪薇"],["qwen-audio-3.0-tts-plus-longyuanyuque","龙渊煜鹊"],["qwen-audio-3.0-tts-plus-longliulanxiang","龙柳岚湘"],["qwen-audio-3.0-tts-plus-longquezhujin","龙雀竹瑾"],["qwen-audio-3.0-tts-plus-longyixuanjun","龙漪暄珺"],["qwen-audio-3.0-tts-plus-longluanhuiyu","龙鸾辉雨"],["qwen-audio-3.0-tts-plus-longlinliuhe","龙琳柳荷"],["qwen-audio-3.0-tts-plus-longxuankemei","龙璇珂梅"],["qwen-audio-3.0-tts-plus-longxiaqueshan","龙霞雀杉"],["qwen-audio-3.0-tts-plus-longlianhuirui","龙涟晦蕊"],["qwen-audio-3.0-tts-plus-longquanluanhong","龙泉鸾虹"],["qwen-audio-3.0-tts-plus-longxingxiuquan","龙星岫泉"],["qwen-audio-3.0-tts-plus-longchengyanfeng","龙澄燕凤"],["qwen-audio-3.0-tts-plus-longxuanzhufeng","龙璇竹凤"],["qwen-audio-3.0-tts-plus-longtongshuoxiu","龙桐烁岫"],["qwen-audio-3.0-tts-plus-longyaoquezheng","龙瑶雀筝"],["qwen-audio-3.0-tts-plus-longxifengyi","龙曦凤漪"],["qwen-audio-3.0-tts-plus-longjunxiayan","龙珺霞妍"],["qwen-audio-3.0-tts-plus-longtongquanxiang","龙桐泉湘"],["qwen-audio-3.0-tts-plus-longyixiangtao","龙漪湘桃"],["qwen-audio-3.0-tts-plus-longlannihui","龙岚霓晖"],["qwen-audio-3.0-tts-plus-longxuanzhengju","龙萱筝菊"],["qwen-audio-3.0-tts-plus-longshanyusong","龙杉煜松"],["qwen-audio-3.0-tts-plus-longshanyilan","龙杉熠澜"],["qwen-audio-3.0-tts-plus-longshuochehui","龙朔澈晖"],["qwen-audio-3.0-tts-plus-longyiyusong","龙熠瑜松"],["qwen-audio-3.0-tts-plus-longlingqueyi","龙岭鹊熠"],["qwen-audio-3.0-tts-plus-longxiyuling","龙曦雨翎"],["qwen-audio-3.0-tts-plus-longjunfengqing","龙珺峰晴"],["qwen-audio-3.0-tts-plus-longyijinquan","龙翼瑾泉"],["qwen-audio-3.0-tts-plus-longyanhuixiao","龙焱辉潇"],["qwen-audio-3.0-tts-plus-longmulinghong","龙暮凌虹"],["qwen-audio-3.0-tts-plus-longchengxutao","龙澄旭桃"],["qwen-audio-3.0-tts-plus-longxiaosongyu","龙潇松雨"],["qwen-audio-3.0-tts-plus-longyantongxi","龙妍彤溪"],["qwen-audio-3.0-tts-plus-longxueronghui","龙雪蓉晦"],["qwen-audio-3.0-tts-plus-longyitingyan","龙漪汀焱"],["qwen-audio-3.0-tts-plus-longyijinhong","龙翼瑾鸿"],["qwen-audio-3.0-tts-plus-longlanghuishuang","龙朗辉霜"],["qwen-audio-3.0-tts-plus-longluyueqin","龙露玥琴"],["qwen-audio-3.0-tts-plus-longjinlianji","龙瑾莲霁"],["qwen-audio-3.0-tts-plus-longyueximu","龙玥溪暮"],["qwen-audio-3.0-tts-plus-longlanjunxu","龙岚珺旭"],["qwen-audio-3.0-tts-plus-longlanhuihui","龙兰辉晦"],["qwen-audio-3.0-tts-plus-longxiaohehui","龙霄鹤晖"],["qwen-audio-3.0-tts-plus-longlanxuanxian","龙兰暄弦"],["qwen-audio-3.0-tts-plus-longhuixuanyan","龙晖暄燕"],["qwen-audio-3.0-tts-plus-longxingyujun","龙星羽珺"],["qwen-audio-3.0-tts-plus-longyanyuantao","龙妍渊桃"],["qwen-audio-3.0-tts-plus-longsongquanxuan","龙松泉璇"],["qwen-audio-3.0-tts-plus-longxiaomohong","龙潇沫虹"],["qwen-audio-3.0-tts-plus-longxinyanshuo","龙昕妍烁"],["qwen-audio-3.0-tts-plus-longsongbaifeng","龙松柏枫"],["qwen-audio-3.0-tts-plus-longjiquexue","龙霁鹊雪"],["qwen-audio-3.0-tts-plus-longlangjixuan","龙朗霁萱"],["qwen-audio-3.0-tts-plus-longlanxiaqing","龙岚霞晴"],["qwen-audio-3.0-tts-plus-longjunlingtao","龙珺岭桃"],["qwen-audio-3.0-tts-plus-longfengjinhe","龙峰瑾鹤"],["qwen-audio-3.0-tts-plus-longbaixingyu","龙柏杏煜"],["qwen-audio-3.0-tts-plus-longshuanghuichuan","龙霜晖川"],["qwen-audio-3.0-tts-plus-longlingzhengtong","龙凌筝彤"],["qwen-audio-3.0-tts-plus-longjinxilan","龙瑾溪嵐"],["qwen-audio-3.0-tts-plus-longqingxiangju","龙晴湘菊"],["qwen-audio-3.0-tts-plus-longyaozhiqing","龙瑶芷晴"],["qwen-audio-3.0-tts-plus-longdieshuangluan","龙蝶霜鸾"],["qwen-audio-3.0-tts-plus-longxuanhongxi","龙萱鸿溪"],["qwen-audio-3.0-tts-plus-longyueyuqin","龙月瑜琴"],["qwen-audio-3.0-tts-plus-longjuhefeng","龙菊荷风"],["qwen-audio-3.0-tts-plus-longxianhelan","龙弦荷嵐"],["qwen-audio-3.0-tts-plus-longqingyanyun","龙晴焱云"],["qwen-audio-3.0-tts-plus-longlianliusong","龙莲柳松"],["qwen-audio-3.0-tts-plus-longzhujinxuan","龙竹瑾萱"],["qwen-audio-3.0-tts-plus-longshuangxuandie","龙霜萱蝶"],["qwen-audio-3.0-tts-plus-longluzhulan","龙露竹澜"],["qwen-audio-3.0-tts-plus-longyixiangcheng","龙熠湘澄"],["qwen-audio-3.0-tts-plus-longxuanyanyun","龙璇燕云"],["qwen-audio-3.0-tts-plus-longxuanchengdie","龙萱澄蝶"],["qwen-audio-3.0-tts-plus-longyiyulu","龙漪羽露"],["qwen-audio-3.0-tts-plus-longhonglingxue","龙鸿岭雪"],["qwen-audio-3.0-tts-plus-longyilianxia","龙翼莲霞"],["qwen-audio-3.0-tts-plus-longlulanxuan","龙露岚萱"],["qwen-audio-3.0-tts-plus-longyizhengmu","龙熠筝暮"],["qwen-audio-3.0-tts-plus-longhexueling","龙荷雪翎"],["qwen-audio-3.0-tts-plus-longhuishanshuo","龙晖杉朔"],["qwen-audio-3.0-tts-plus-longyifenghe","龙熠枫荷"],["qwen-audio-3.0-tts-plus-longfengxuanxing","龙风璇杏"],["qwen-audio-3.0-tts-plus-longxueyujun","龙雪瑜珺"],["qwen-audio-3.0-tts-plus-longmolinglian","龙沫岭莲"],["qwen-audio-3.0-tts-plus-longjinlingshuang","龙瑾翎霜"],["qwen-audio-3.0-tts-plus-longweimeiyi","龙薇梅翼"],["qwen-audio-3.0-tts-plus-longxiaquehong","龙霞鹊鸿"],["qwen-audio-3.0-tts-plus-longlanwangyi","龙澜望翼"],["qwen-audio-3.0-tts-plus-longxiniyan","龙溪霓燕"],["qwen-audio-3.0-tts-plus-longyufengmo","龙煜枫沫"],["qwen-audio-3.0-tts-plus-longzhengxike","龙筝溪珂"],["qwen-audio-3.0-tts-plus-longjunqingyu","龙珺晴煜"],["qwen-audio-3.0-tts-plus-longtongwangque","龙桐望鹊"],["qwen-audio-3.0-tts-plus-longxueniling","龙雪霓翎"],["qwen-audio-3.0-tts-plus-longyuxiangxia","龙羽湘霞"],["qwen-audio-3.0-tts-plus-longfenglanlu","龙风兰露"],["qwen-audio-3.0-tts-plus-longyuhongche","龙羽鸿澈"],["qwen-audio-3.0-tts-plus-longlangqingyi","龙朗晴翼"],["qwen-audio-3.0-tts-plus-longlanquancheng","龙嵐泉澄"],["qwen-audio-3.0-tts-plus-longluanyuxu","龙鸾瑜旭"],["qwen-audio-3.0-tts-plus-longtinghongxiao","龙汀鸿霄"],["qwen-audio-3.0-tts-plus-longfuhuiqing","龙芙晦晴"],["qwen-audio-3.0-tts-plus-longwangyuanxing","龙望渊杏"],["qwen-audio-3.0-tts-plus-longquanqingshan","龙泉晴杉"],["qwen-audio-3.0-tts-plus-longyaoshuoyu","龙瑶朔瑜"],["qwen-audio-3.0-tts-plus-longhuiluling","龙晦露凌"],["qwen-audio-3.0-tts-plus-longlinbaitong","龙琳柏彤"],["qwen-audio-3.0-tts-plus-longyuxiangzhi","龙羽湘芷"],["qwen-audio-3.0-tts-plus-longhexuanlan","龙荷萱澜"],["qwen-audio-3.0-tts-plus-longlingchengyi","龙凌澄翼"],["qwen-audio-3.0-tts-plus-longyanyaolu","龙焱瑶露"],["qwen-audio-3.0-tts-plus-longtongjichuan","龙彤霁川"],["qwen-audio-3.0-tts-plus-longlinchengquan","龙麟澄泉"],["qwen-audio-3.0-tts-plus-longhuiquanqing","龙晖泉晴"],["qwen-audio-3.0-tts-plus-longlanlingcan","龙兰凌璨"],["qwen-audio-3.0-tts-plus-longlanquexiao","龙兰雀潇"],["qwen-audio-3.0-tts-plus-longmeitingsong","龙梅汀松"],["qwen-audio-3.0-tts-plus-longbaikehui","龙柏珂晦"],["qwen-audio-3.0-tts-plus-longtingjinxi","龙汀瑾溪"],["qwen-audio-3.0-tts-plus-longcanlingying","龙璨凌莹"],["qwen-audio-3.0-tts-plus-longyanlianyao","龙焱涟瑶"],["qwen-audio-3.0-tts-plus-longximusong","龙曦暮松"],["qwen-audio-3.0-tts-plus-longchexueyue","龙澈雪月"],["qwen-audio-3.0-tts-plus-longhuichengfu","龙晖澄芙"],["qwen-audio-3.0-tts-plus-longchengdieshuo","龙澄蝶烁"],["qwen-audio-3.0-tts-plus-longlanyimo","龙澜熠沫"],["qwen-audio-3.0-tts-plus-longchuanrongshuo","龙川蓉朔"],["qwen-audio-3.0-tts-plus-longxiuquanwang","龙岫泉望"],["qwen-audio-3.0-tts-plus-longquediechuan","龙鹊蝶川"],["qwen-audio-3.0-tts-plus-longyanyuju","龙妍煜菊"],["qwen-audio-3.0-tts-plus-longnilanfeng","龙霓岚凤"],["qwen-audio-3.0-tts-plus-longxiangxiaozheng","龙湘霄筝"],["qwen-audio-3.0-tts-plus-longfengmeiwei","龙峰梅薇"],["qwen-audio-3.0-tts-plus-longjuqinshuang","龙菊琴霜"],["qwen-audio-3.0-tts-plus-longyandierong","龙焱蝶蓉"],["qwen-audio-3.0-tts-plus-longkechengji","龙珂澄霁"],["qwen-audio-3.0-tts-plus-longlanbailan","龙嵐柏澜"],["qwen-audio-3.0-tts-plus-longlanjunxing","龙澜珺星"],["qwen-audio-3.0-tts-plus-longshuangjinlan","龙霜瑾澜"],["qwen-audio-3.0-tts-plus-longjinlianxiao","龙瑾涟晓"],["qwen-audio-3.0-tts-plus-longlanfengyu","龙嵐凤羽"],["qwen-audio-3.0-tts-plus-longshuangchexiao","龙霜澈霄"],["qwen-audio-3.0-tts-plus-longlingjinquan","龙凌瑾泉"],["qwen-audio-3.0-tts-plus-longlanlingying","龙嵐凌莹"],["qwen-audio-3.0-tts-plus-longlanqinluan","龙兰琴鸾"],["qwen-audio-3.0-tts-plus-longxiaoyulan","龙霄羽岚"],["qwen-audio-3.0-tts-plus-longyuxiangfeng","龙煜湘凤"],["qwen-audio-3.0-tts-plus-longxuefenghe","龙雪风荷"],["qwen-audio-3.0-tts-plus-longlingtingxiu","龙岭汀岫"],["qwen-audio-3.0-tts-plus-longkeyanyu","龙珂焱瑜"],["qwen-audio-3.0-tts-plus-longyanhonglin","龙焱虹琳"],["qwen-audio-3.0-tts-plus-longxiaoxianglian","龙潇湘涟"],["qwen-audio-3.0-tts-plus-longlingxingyi","龙岭星翼"],["qwen-audio-3.0-tts-plus-longdiemujun","龙蝶暮珺"],["qwen-audio-3.0-tts-plus-longhuilingfu","龙辉岭芙"],["qwen-audio-3.0-tts-plus-longjishuangmu","龙霁霜暮"],["qwen-audio-3.0-tts-plus-longjushuorong","龙菊朔蓉"],["qwen-audio-3.0-tts-plus-longtaoxingque","龙桃星鹊"],["qwen-audio-3.0-tts-plus-longsonglinwang","龙松麟望"],["qwen-audio-3.0-tts-plus-longxiaoyanling","龙潇焱岭"],["qwen-audio-3.0-tts-plus-longhuiheting","龙晦荷汀"],["qwen-audio-3.0-tts-plus-longxinchuanyi","龙昕川漪"],["qwen-audio-3.0-tts-plus-longshanxiulian","龙杉岫涟"],["qwen-audio-3.0-tts-plus-longlangjishuo","龙朗霁朔"],["qwen-audio-3.0-tts-plus-longyanchuantao","龙焱川桃"],["qwen-audio-3.0-tts-plus-longxiaolinzhi","龙霄琳芷"],["qwen-audio-3.0-tts-plus-longhuiyingwang","龙晦樱望"],["qwen-audio-3.0-tts-plus-longyuchuanlan","龙瑜川岚"],["qwen-audio-3.0-tts-plus-longjinmeicheng","龙瑾梅澄"],["qwen-audio-3.0-tts-plus-longluanlanju","龙鸾岚菊"],["qwen-audio-3.0-tts-plus-longjintongxi","龙瑾彤溪"],["qwen-audio-3.0-tts-plus-longxulianxia","龙旭莲霞"],["qwen-audio-3.0-tts-plus-longxinglianwei","龙杏涟薇"],["qwen-audio-3.0-tts-plus-longweihezheng","龙薇荷筝"],["qwen-audio-3.0-tts-plus-longrongshuangxuan","龙蓉霜暄"],["qwen-audio-3.0-tts-plus-longcanruishuang","龙璨蕊霜"],["qwen-audio-3.0-tts-plus-longyuetongling","龙玥彤岭"],["qwen-audio-3.0-tts-plus-longyunlingbai","龙云凌柏"],["qwen-audio-3.0-tts-plus-longchuanxuxing","龙川旭杏"],["qwen-audio-3.0-tts-plus-longkejinhui","龙珂瑾晖"],["qwen-audio-3.0-tts-plus-longxuchengrui","龙旭澄蕊"],["qwen-audio-3.0-tts-plus-longshandiefeng","龙杉蝶风"],["qwen-audio-3.0-tts-plus-longlanfengxia","龙澜枫霞"],["qwen-audio-3.0-tts-plus-longfengxiaolin","龙风晓琳"],["qwen-audio-3.0-tts-plus-longyuejinxiu","龙玥瑾岫"],["qwen-audio-3.0-tts-plus-longhexiaofeng","龙荷潇峰"],["qwen-audio-3.0-tts-plus-longzhuyuebai","龙竹玥柏"],["qwen-audio-3.0-tts-plus-longhuiliantong","龙晖莲彤"],["qwen-audio-3.0-tts-plus-longhongyanxuan","龙虹妍璇"],["qwen-audio-3.0-tts-plus-longshanyancan","龙杉焱璨"],["qwen-audio-3.0-tts-plus-longxiangkeyao","龙湘珂瑶"],["qwen-audio-3.0-tts-plus-longfenghechuan","龙枫荷川"],["qwen-audio-3.0-tts-plus-longyunfuhong","龙云芙鸿"],["qwen-audio-3.0-tts-plus-longlanweiyue","龙岚薇玥"],["qwen-audio-3.0-tts-plus-longfuxuyu","龙芙旭羽"],["qwen-audio-3.0-tts-plus-longyuxuanmei","龙雨暄梅"],["qwen-audio-3.0-tts-plus-longbaifengshuo","龙柏凤朔"],["qwen-audio-3.0-tts-plus-longwangmeican","龙望梅璨"],["qwen-audio-3.0-tts-plus-longyanzhihe","龙焱芷荷"],["qwen-audio-3.0-tts-plus-longxiuxiayu","龙岫霞煜"],["qwen-audio-3.0-tts-plus-longxianlingling","龙弦凌岭"],["qwen-audio-3.0-tts-plus-longlanrongshuo","龙嵐蓉朔"],["qwen-audio-3.0-tts-plus-longyiqinghui","龙漪晴晦"],["qwen-audio-3.0-tts-plus-longchezhuyu","龙澈竹雨"],["qwen-audio-3.0-tts-plus-longchengliansong","龙澄涟松"],["qwen-audio-3.0-tts-plus-longtingquezhu","龙汀鹊竹"],["qwen-audio-3.0-tts-plus-longtongmuyuan","龙彤暮渊"],["qwen-audio-3.0-tts-plus-longyuxiulan","龙雨岫兰"],["qwen-audio-3.0-tts-plus-longxiucheyu","龙岫澈雨"],["qwen-audio-3.0-tts-plus-longlangjunji","龙朗珺霁"],["qwen-audio-3.0-tts-plus-longlianyunxia","龙莲云霞"],["qwen-audio-3.0-tts-plus-longmoyulu","龙沫雨露"],["qwen-audio-3.0-tts-plus-longjinlinfeng","龙瑾麟枫"],["qwen-audio-3.0-tts-plus-longqinghexi","龙晴鹤溪"],["qwen-audio-3.0-tts-plus-longyilanni","龙漪兰霓"],["qwen-audio-3.0-tts-plus-longlanxinglin","龙岚星琳"],["qwen-audio-3.0-tts-plus-longjimoyan","龙霁沫燕"],["qwen-audio-3.0-tts-plus-longruirongxiu","龙蕊蓉岫"],["qwen-audio-3.0-tts-plus-longyingtaoji","龙莹桃霁"],["qwen-audio-3.0-tts-plus-longfengxindie","龙风昕蝶"],["qwen-audio-3.0-tts-plus-longxuanyinglu","龙萱樱露"],["qwen-audio-3.0-tts-plus-longqinghuilang","龙晴辉朗"],["qwen-audio-3.0-tts-plus-longronghongxue","龙蓉虹雪"],["qwen-audio-3.0-tts-plus-longruimoliu","龙蕊沫柳"],["qwen-audio-3.0-tts-plus-longhexiaoxuan","龙荷潇璇"],["qwen-audio-3.0-tts-plus-longchengyuhui","龙澄瑜辉"],["qwen-audio-3.0-tts-plus-longxuanlinju","龙萱琳菊"],["qwen-audio-3.0-tts-plus-longlinlinying","龙麟琳莹"],["qwen-audio-3.0-tts-plus-longyilangyan","龙熠朗燕"],["qwen-audio-3.0-tts-plus-longshuanglanhui","龙霜岚晖"],["qwen-audio-3.0-tts-plus-longyiyuxian","龙漪瑜弦"],["qwen-audio-3.0-tts-plus-longsonglinhe","龙松琳鹤"],["qwen-audio-3.0-tts-plus-longxuanzhilin","龙萱芷琳"],["qwen-audio-3.0-tts-plus-longfengyuxiao","龙峰雨霄"],["qwen-audio-3.0-tts-plus-longxiaoyihe","龙霄漪荷"],["qwen-audio-3.0-tts-plus-longlianyingyue","龙莲樱玥"],["qwen-audio-3.0-tts-plus-longqingyiyao","龙晴翼瑶"],["qwen-audio-3.0-tts-plus-longshuangweihe","龙霜薇鹤"],["qwen-audio-3.0-tts-plus-longquantaolan","龙泉桃嵐"],["qwen-audio-3.0-tts-plus-longchuanyingyue","龙川樱玥"],["qwen-audio-3.0-tts-plus-longliutaohong","龙柳桃虹"],["qwen-audio-3.0-tts-plus-longrongxianyu","龙蓉弦煜"],["qwen-audio-3.0-tts-plus-longluanxuanling","龙鸾萱凌"],["qwen-audio-3.0-tts-plus-longhefenglian","龙鹤峰涟"],["qwen-audio-3.0-tts-plus-longjunfuyu","龙珺芙羽"],["qwen-audio-3.0-tts-plus-longfengqinji","龙峰琴霁"],["qwen-audio-3.0-tts-plus-longyingyiyu","龙樱翼瑜"],["qwen-audio-3.0-tts-plus-longchezhihong","龙澈芷虹"],["qwen-audio-3.0-tts-plus-longfulingmu","龙芙凌暮"],["qwen-audio-3.0-tts-plus-longxuansongxing","龙璇松杏"],["qwen-audio-3.0-tts-plus-longhecherong","龙鹤澈蓉"],["qwen-audio-3.0-tts-plus-longlianlanyuan","龙莲嵐渊"],["qwen-audio-3.0-tts-plus-longxiutongni","龙岫桐霓"],["qwen-audio-3.0-tts-plus-longtongheji","龙桐荷霁"],["qwen-audio-3.0-tts-plus-longfengmohui","龙枫沫晖"],["qwen-audio-3.0-tts-plus-longquanxuanshuang","龙泉暄霜"],["qwen-audio-3.0-tts-plus-longlinheyi","龙麟荷熠"],["qwen-audio-3.0-tts-plus-longhuisongxiao","龙晦松晓"],["qwen-audio-3.0-tts-plus-longyiyushuo","龙翼雨烁"],["qwen-audio-3.0-tts-plus-longxinyuanxing","龙昕渊星"],["qwen-audio-3.0-tts-plus-longxiaoxingyi","龙晓星漪"],["qwen-audio-3.0-tts-plus-longlianjinxing","龙涟瑾星"],["qwen-audio-3.0-tts-plus-longshanzhengqin","龙杉筝琴"],["qwen-audio-3.0-tts-plus-longxuantaoshuo","龙萱桃烁"],["qwen-audio-3.0-tts-plus-longlingweiluan","龙翎薇鸾"],["qwen-audio-3.0-tts-plus-longfengxiuche","龙凤岫澈"],["qwen-audio-3.0-tts-plus-longlinshuoxi","龙琳朔溪"],["qwen-audio-3.0-tts-plus-longyaofenghe","龙瑶凤鹤"],["qwen-audio-3.0-tts-plus-longyucanxiao","龙雨璨晓"],["qwen-audio-3.0-tts-plus-longxilanque","龙溪澜雀"],["qwen-audio-3.0-tts-plus-longcheqinyi","龙澈琴漪"],["qwen-audio-3.0-tts-plus-longxuequanshuo","龙雪泉朔"],["qwen-audio-3.0-tts-plus-longshanyuxing","龙杉瑜星"],["qwen-audio-3.0-tts-plus-longlantongluan","龙岚彤鸾"],["qwen-audio-3.0-tts-plus-longbaichexuan","龙柏澈萱"],["qwen-audio-3.0-tts-plus-longlangmoyue","龙朗沫玥"],["qwen-audio-3.0-tts-plus-longwangjixi","龙望霁溪"],["qwen-audio-3.0-tts-plus-longshuangqinque","龙霜琴雀"],["qwen-audio-3.0-tts-plus-longkeyuecan","龙珂月璨"],["qwen-audio-3.0-tts-plus-longyuanruiling","龙渊蕊翎"],["qwen-audio-3.0-tts-plus-longquefengshuo","龙雀枫朔"],["qwen-audio-3.0-tts-plus-longxishuoxuan","龙溪烁璇"],["qwen-audio-3.0-tts-plus-longtongquanxi","龙彤泉溪"],["qwen-audio-3.0-tts-plus-longhetongcan","龙鹤彤璨"],["qwen-audio-3.0-tts-plus-longyuyuzheng","龙瑜羽筝"],["qwen-audio-3.0-tts-plus-longjunqueyu","龙珺鹊羽"],["qwen-audio-3.0-tts-plus-longzhenglanyao","龙筝兰瑶"],["qwen-audio-3.0-tts-plus-longqingxiaoxiang","龙晴霄湘"],["qwen-audio-3.0-tts-plus-longyueyaoling","龙月瑶翎"],["qwen-audio-3.0-tts-plus-longlinhongxi","龙麟鸿溪"],["qwen-audio-3.0-tts-plus-longchengtingtong","龙澄汀桐"],["qwen-audio-3.0-tts-plus-longtonghewei","龙桐荷薇"],["qwen-audio-3.0-tts-plus-longlanjulu","龙澜菊露"],["qwen-audio-3.0-tts-plus-longyingdielin","龙莹蝶琳"],["qwen-audio-3.0-tts-plus-longyulianrong","龙羽莲蓉"],["qwen-audio-3.0-tts-plus-longhuiyanxing","龙辉焱杏"],["qwen-audio-3.0-tts-plus-longquexuhui","龙雀旭辉"],["qwen-audio-3.0-tts-plus-longkeyuwang","龙珂煜望"],["qwen-audio-3.0-tts-plus-longyushanluan","龙瑜杉鸾"],["qwen-audio-3.0-tts-plus-longweiquancheng","龙薇泉澄"],["qwen-audio-3.0-tts-plus-loongolivialin","Olivia Lin"],["qwen-audio-3.0-tts-plus-loonglunawang","Luna Wang"],["qwen-audio-3.0-tts-plus-loongalexanderhu","Alexander Hu"],["qwen-audio-3.0-tts-plus-loongnorahu","Nora Hu"],["qwen-audio-3.0-tts-plus-loongadriangao","Adrian Gao"],["qwen-audio-3.0-tts-plus-loongjameszhao","James Zhao"],["qwen-audio-3.0-tts-plus-loongryanma","Ryan Ma"],["qwen-audio-3.0-tts-plus-loongivyhu","Ivy Hu"],["qwen-audio-3.0-tts-plus-longyingbaozi","龙应宝子"],["qwen-audio-3.0-tts-plus-longyingyali","龙应压力"],["qwen-audio-3.0-tts-plus-longyingyueyue","龙应越越"],["qwen-audio-3.0-tts-plus-longyingxiaola","龙应小辣"],["qwen-audio-3.0-tts-plus-longyingyifan","龙应一帆"],["qwen-audio-3.0-tts-plus-longyinglanxin","龙应岚心"],["qwen-audio-3.0-tts-plus-longyingmuyu","龙应沐语"],["qwen-audio-3.0-tts-plus-longyingyulu","龙应玉路"],["qwen-audio-3.0-tts-plus-longyingmomo","龙应末末"],["qwen-audio-3.0-tts-plus-longyingshiyu","龙应时渝"],["qwen-audio-3.0-tts-plus-longyinghaitai","龙应海台"],["qwen-audio-3.0-tts-plus-longyinghaiyuan","龙应海远"],["qwen-audio-3.0-tts-plus-longyingwumao","龙应吾茂"]],"qwen3-tts-flash":[["Cherry","芊悦"],["Serena","苏瑶"],["Ethan","晨煦"],["Chelsie","千雪"],["Momo","茉兔"],["Vivian","十三"],["Moon","月白"],["Maia","四月"],["Kai","凯"],["Nofish","不吃鱼"],["Bella","萌宝"],["Jennifer","詹妮弗"],["Ryan","甜茶"],["Katerina","卡捷琳娜"],["Aiden","艾登"],["Eldric","沧明子"],["Mia","乖小妹"],["Mochi","沙小弥"],["Bellona","燕铮莺"],["Vincent","田叔"],["Bunny","萌小姬"],["Neil","阿闻"],["Elias","墨讲师"],["Arthur","徐大爷"],["Nini","邻家妹妹"],["Seren","小婉"],["Pip","顽屁小孩"],["Stella","少女阿月"],["Bodega","博德加"],["Sonrisa","索尼莎"],["Alek","阿列克"],["Dolce","多尔切"],["Sohee","素熙"],["Ono","小野杏"],["Lenn","莱恩"],["Emilien","埃米尔安"],["Andre","安德雷"],["Radio","拉迪奥·戈尔"],["Jada","上海-阿珍"],["Dylan","北京-晓东"],["Li","南京-老李"],["Marcus","陕西-秦川"],["Roy","闽南-阿杰"],["Peter","天津-李彼得"],["Sunny","四川-晴儿"],["Eric","四川-程川"],["Rocky","粤语-阿强"],["Kiki","粤语-阿清"]],"qwen3-tts-instruct-flash":[],"qwen3-tts-instruct-flash-realtime":[],"qwen-tts":[],"qwen3-tts-vc-realtime-2026-01-15":[],"qwen3-tts-flash-realtime":[["Cherry","芊悦"],["Serena","苏瑶"],["Ethan","晨煦"],["Chelsie","千雪"],["Momo","茉兔"],["Vivian","十三"],["Moon","月白"],["Maia","四月"],["Kai","凯"],["Nofish","不吃鱼"],["Bella","萌宝"],["Jennifer","詹妮弗"],["Ryan","甜茶"],["Katerina","卡捷琳娜"],["Aiden","艾登"],["Eldric","沧明子"],["Mia","乖小妹"],["Mochi","沙小弥"],["Bellona","燕铮莺"],["Vincent","田叔"],["Bunny","萌小姬"],["Neil","阿闻"],["Elias","墨讲师"],["Arthur","徐大爷"],["Nini","邻家妹妹"],["Seren","小婉"],["Pip","顽屁小孩"],["Stella","少女阿月"],["Bodega","博德加"],["Sonrisa","索尼莎"],["Alek","阿列克"],["Dolce","多尔切"],["Sohee","素熙"],["Ono","小野杏"],["Lenn","莱恩"],["Emilien","埃米尔安"],["Andre","安德雷"],["Radio","拉迪奥·戈尔"],["Jada","上海-阿珍"],["Dylan","北京-晓东"],["Li","南京-老李"],["Marcus","陕西-秦川"],["Roy","闽南-阿杰"],["Peter","天津-李彼得"],["Sunny","四川-晴儿"],["Eric","四川-程川"],["Rocky","粤语-阿强"],["Kiki","粤语-阿清"]]}},"cosyvoice":{"models":[["cosyvoice-v3-flash","cosyvoice-v3-flash"],["cosyvoice-v3-plus","cosyvoice-v3-plus"],["cosyvoice-v3.5-flash","cosyvoice-v3.5-flash"],["cosyvoice-v3.5-plus","cosyvoice-v3.5-plus"],["cosyvoice-v2","cosyvoice-v2"]],"voices":{"cosyvoice-v3-flash":[["longanyang","龙安洋"],["longanhuan_v3","龙安欢（V3）"],["longanhuan","龙安欢"],["longhuhu_v3","龙呼呼"],["longpaopao_v3","龙泡泡"],["longjielidou_v3","龙杰力豆"],["longxian_v3","龙仙"],["longling_v3","龙铃"],["longshanshan_v3","龙闪闪"],["longniuniu_v3","龙牛牛"],["longjiaxin_v3","龙嘉欣"],["longjiayi_v3","龙嘉怡"],["longanyue_v3","龙安粤"],["longlaotie_v3","龙老铁"],["longshange_v3","龙陕哥"],["longanmin_v3","龙安闽"],["loongkyong_v3","loongkyong"],["loongriko_v3","Riko"],["loongtomoka_v3","loongtomoka"],["loongabby_v3","loongabby"],["loongandy_v3","loongandy"],["loongannie_v3","loongannie"],["loongava_v3","loongava"],["loongbeth_v3","loongbeth"],["loongbetty_v3","loongbetty"],["loongcally_v3","loongcally"],["loongcindy_v3","loongcindy"],["loongdavid_v3","loongdavid"],["loongdonna_v3","loongdonna"],["loongemily_v3","loongemily"],["loongeric_v3","loongeric"],["loongluna_v3","loongluna"],["loongluca_v3","loongluca"],["loongtomoya_v3","loongtomoya"],["loongyuuna_v3","Yuuna"],["loongyuuma_v3","Yuuma"],["loongjihun_v3","Jihun"],["loongindah_v3","loongindah"],["longfei_v3","龙飞"],["longyingxiao_v3","龙应笑"],["longyingxun_v3","龙应询"],["longyingjing_v3","龙应静"],["longyingling_v3","龙应聆"],["longyingtao_v3","龙应桃"],["longxiaochun_v3","龙小淳"],["longxiaoxia_v3","龙小夏"],["longyumi_v3","YUMI"],["longanyun_v3","龙安昀"],["longanwen_v3","龙安温"],["longanli_v3","龙安莉"],["longanlang_v3","龙安朗"],["longyingmu_v3","龙应沐"],["longantai_v3","龙安台"],["longhua_v3","龙华"],["longcheng_v3","龙橙"],["longze_v3","龙泽"],["longzhe_v3","龙哲"],["longyan_v3","龙颜"],["longxing_v3","龙星"],["longtian_v3","龙天"],["longwan_v3","龙婉"],["longqiang_v3","龙嫱"],["longfeifei_v3","龙菲菲"],["longhao_v3","龙浩"],["longanrou_v3","龙安柔"],["longhan_v3","龙寒"],["longanzhi_v3","龙安智"],["longanling_v3","龙安灵"],["longanya_v3","龙安雅"],["longanqin_v3","龙安亲"],["longmiao_v3","龙妙"],["longsanshu_v3","龙三叔"],["longyuan_v3","龙媛"],["longyue_v3","龙悦"],["longxiu_v3","龙修"],["longnan_v3","龙楠"],["longwanjun_v3","龙婉君"],["longyichen_v3","龙逸尘"],["longlaobo_v3","龙老伯"],["longlaoyi_v3","龙老姨"],["longjiqi_v3","龙机器"],["longhouge_v3","龙猴哥"],["longdaiyu_v3","龙黛玉"],["longanran_v3","龙安燃"],["longanxuan_v3","龙安宣"],["longshuo_v3","龙硕"],["longshu_v3","龙书"],["loongbella_v3","Bella3.0"]],"cosyvoice-v3-plus":[["longanyang","龙安洋"],["longanhuan","龙安欢"]],"cosyvoice-v3.5-flash":[],"cosyvoice-v3.5-plus":[],"cosyvoice-v2":[["longyingxiao","龙应笑"],["longjiqi","龙机器"],["longhouge","龙猴哥"],["longjixin","龙机心"],["longanyue","龙安粤"],["longshange","龙陕哥"],["longanmin","龙安敏"],["longdaiyu","龙黛玉"],["longgaoseng","龙高僧"],["longanli","龙安莉"],["longanlang","龙安朗"],["longanwen","龙安温"],["longanyun","龙安昀"],["longyumi_v2","YUMI"],["longxiaochun_v2","龙小淳"],["longxiaoxia_v2","龙小夏"],["longyichen","龙逸尘"],["longwanjun","龙婉君"],["longlaobo","龙老伯"],["longlaoyi","龙老姨"],["longbaizhi","龙白芷"],["longsanshu","龙三叔"],["longxiu_v2","龙修"],["longmiao_v2","龙妙"],["longyue_v2","龙悦"],["longnan_v2","龙楠"],["longyuan_v2","龙媛"],["longanqin","龙安亲"],["longanya","龙安雅"],["longanshuo","龙安朔"],["longanling","龙安灵"],["longanzhi","龙安智"],["longanrou","龙安柔"],["longqiang_v2","龙嫱"],["longhan_v2","龙寒"],["longxing_v2","龙星"],["longhua_v2","龙华"],["longwan_v2","龙婉"],["longcheng_v2","龙橙"],["longfeifei_v2","龙菲菲"],["longxiaocheng_v2","龙小诚"],["longzhe_v2","龙哲"],["longyan_v2","龙颜"],["longtian_v2","龙天"],["longze_v2","龙泽"],["longshao_v2","龙邵"],["longhao_v2","龙浩"],["kabuleshen_v2","龙深"],["longhuhu","龙呼呼"],["longanpei","龙安培"],["longwangwang","龙汪汪"],["longpaopao","龙泡泡"],["longshanshan","龙闪闪"],["longniuniu","龙牛牛"],["longyingmu","龙应沐"],["longyingxun","龙应询"],["longyingcui","龙应催"],["longyingda","龙应答"],["longyingjing","龙应静"],["longyingyan","龙应严"],["longyingtian","龙应甜"],["longyingbing","龙应冰"],["longyingtao","龙应桃"],["longyingling","龙应聆"],["longanran","龙安燃"],["longanxuan","龙安宣"],["longanchong","龙安冲"],["longanping","龙安萍"],["longjielidou_v2","龙杰力豆"],["longling_v2","龙铃"],["longke_v2","龙可"],["longxian_v2","龙仙"],["longlaotie_v2","龙老铁"],["longjiayi_v2","龙嘉怡"],["longtao_v2","龙桃"],["longfei_v2","龙飞"],["libai_v2","李白"],["longjin_v2","龙津"],["longshu_v2","龙书"],["loongbella_v2","Bella2.0"],["longshuo_v2","龙硕"],["longxiaobai_v2","龙小白"],["longjing_v2","龙婧"],["loongstella_v2","loongstella"],["loongyuuna_v2","loongyuuna"],["loongyuuma_v2","loongyuuma"],["loongjihun_v2","loongjihun"],["loongeva_v2","loongeva"],["loongbrian_v2","loongbrian"],["loongluna_v2","loongluna"],["loongluca_v2","loongluca"],["loongemily_v2","loongemily"],["loongeric_v2","loongeric"],["loongabby_v2","loongabby"],["loongannie_v2","loongannie"],["loongandy_v2","loongandy"],["loongava_v2","loongava"],["loongbeth_v2","loongbeth"],["loongbetty_v2","loongbetty"],["loongcindy_v2","loongcindy"],["loongcally_v2","loongcally"],["loongdavid_v2","loongdavid"],["loongdonna_v2","loongdonna"],["loongkyong_v2","loongkyong"],["loongtomoka_v2","loongtomoka"],["loongtomoya_v2","loongtomoya"]]}},"minimax":{"models":[["speech-2.8-hd","speech-2.8-hd"],["speech-2.8-turbo","speech-2.8-turbo"],["speech-2.6-hd","speech-2.6-hd"],["speech-2.6-turbo","speech-2.6-turbo"],["speech-02-hd","speech-02-hd"],["speech-02-turbo","speech-02-turbo"],["speech-01-hd","speech-01-hd"],["speech-01-turbo","speech-01-turbo"]],"voices":{"speech-2.8-hd":[["male-qn-qingse","青涩青年音色"],["male-qn-jingying","精英青年音色"],["male-qn-badao","霸道青年音色"],["male-qn-daxuesheng","青年大学生音色"],["female-shaonv","少女音色"],["female-yujie","御姐音色"],["female-chengshu","成熟女性音色"],["female-tianmei","甜美女性音色"],["male-qn-qingse-jingpin","青涩青年音色-beta"],["male-qn-jingying-jingpin","精英青年音色-beta"],["male-qn-badao-jingpin","霸道青年音色-beta"],["male-qn-daxuesheng-jingpin","青年大学生音色-beta"],["female-shaonv-jingpin","少女音色-beta"],["female-yujie-jingpin","御姐音色-beta"],["female-chengshu-jingpin","成熟女性音色-beta"],["female-tianmei-jingpin","甜美女性音色-beta"],["clever_boy","聪明男童"],["cute_boy","可爱男童"],["lovely_girl","萌萌女童"],["cartoon_pig","卡通猪小琪"],["bingjiao_didi","病娇弟弟"],["junlang_nanyou","俊朗男友"],["chunzhen_xuedi","纯真学弟"],["lengdan_xiongzhang","冷淡学长"],["badao_shaoye","霸道少爷"],["tianxin_xiaoling","甜心小玲"],["qiaopi_mengmei","俏皮萌妹"],["wumei_yujie","妩媚御姐"],["diadia_xuemei","嗲嗲学妹"],["danya_xuejie","淡雅学姐"],["Chinese (Mandarin)_Reliable_Executive","沉稳高管"],["Chinese (Mandarin)_News_Anchor","新闻女声"],["Chinese (Mandarin)_Mature_Woman","傲娇御姐"],["Chinese (Mandarin)_Unrestrained_Young_Man","不羁青年"],["Arrogant_Miss","嚣张小姐"],["Robot_Armor","机械战甲"],["Chinese (Mandarin)_Kind-hearted_Antie","热心大婶"],["Chinese (Mandarin)_HK_Flight_Attendant","港普空姐"],["Chinese (Mandarin)_Humorous_Elder","搞笑大爷"],["Chinese (Mandarin)_Gentleman","温润男声"],["Chinese (Mandarin)_Warm_Bestie","温暖闺蜜"],["Chinese (Mandarin)_Male_Announcer","播报男声"],["Chinese (Mandarin)_Sweet_Lady","甜美女声"],["Chinese (Mandarin)_Southern_Young_Man","南方小哥"],["Chinese (Mandarin)_Wise_Women","阅历姐姐"],["Chinese (Mandarin)_Gentle_Youth","温润青年"],["Chinese (Mandarin)_Warm_Girl","温暖少女"],["Chinese (Mandarin)_Kind-hearted_Elder","花甲奶奶"],["Chinese (Mandarin)_Cute_Spirit","憨憨萌兽"],["Chinese (Mandarin)_Radio_Host","电台男主播"],["Chinese (Mandarin)_Lyrical_Voice","抒情男声"],["Chinese (Mandarin)_Straightforward_Boy","率真弟弟"],["Chinese (Mandarin)_Sincere_Adult","真诚青年"],["Chinese (Mandarin)_Gentle_Senior","温柔学姐"],["Chinese (Mandarin)_Stubborn_Friend","嘴硬竹马"],["Chinese (Mandarin)_Crisp_Girl","清脆少女"],["Chinese (Mandarin)_Pure-hearted_Boy","清澈邻家弟弟"],["Chinese (Mandarin)_Soft_Girl","柔和少女"],["Cantonese_ProfessionalHost（F)","专业女主持"],["Cantonese_GentleLady","温柔女声"],["Cantonese_ProfessionalHost（M)","专业男主持"],["Cantonese_PlayfulMan","活泼男声"],["Cantonese_CuteGirl","可爱女孩"],["Cantonese_KindWoman","善良女声"],["Santa_Claus","Santa Claus"],["Grinch","Grinch"],["Rudolph","Rudolph"],["Arnold","Arnold"],["Charming_Santa","Charming Santa"],["Charming_Lady","Charming Lady"],["Sweet_Girl","Sweet Girl"],["Cute_Elf","Cute Elf"],["Attractive_Girl","Attractive Girl"],["Serene_Woman","Serene Woman"],["English_Trustworthy_Man","Trustworthy Man"],["English_Graceful_Lady","Graceful Lady"],["English_Aussie_Bloke","Aussie Bloke"],["English_Whispering_girl","Whispering girl"],["English_Diligent_Man","Diligent Man"],["English_Gentle-voiced_man","Gentle-voiced man"],["Japanese_IntellectualSenior","Intellectual Senior"],["Japanese_DecisivePrincess","Decisive Princess"],["Japanese_LoyalKnight","Loyal Knight"],["Japanese_DominantMan","Dominant Man"],["Japanese_SeriousCommander","Serious Commander"],["Japanese_ColdQueen","Cold Queen"],["Japanese_DependableWoman","Dependable Woman"],["Japanese_GentleButler","Gentle Butler"],["Japanese_KindLady","Kind Lady"],["Japanese_CalmLady","Calm Lady"],["Japanese_OptimisticYouth","Optimistic Youth"],["Japanese_GenerousIzakayaOwner","Generous Izakaya Owner"],["Japanese_SportyStudent","Sporty Student"],["Japanese_InnocentBoy","Innocent Boy"],["Japanese_GracefulMaiden","Graceful Maiden"],["Korean_SweetGirl","Sweet Girl"],["Korean_CheerfulBoyfriend","Cheerful Boyfriend"],["Korean_EnchantingSister","Enchanting Sister"],["Korean_ShyGirl","Shy Girl"],["Korean_ReliableSister","Reliable Sister"],["Korean_StrictBoss","Strict Boss"],["Korean_SassyGirl","Sassy Girl"],["Korean_ChildhoodFriendGirl","Childhood Friend Girl"],["Korean_PlayboyCharmer","Playboy Charmer"],["Korean_ElegantPrincess","Elegant Princess"],["Korean_BraveFemaleWarrior","Brave Female Warrior"],["Korean_BraveYouth","Brave Youth"],["Korean_CalmLady","Calm Lady"],["Korean_EnthusiasticTeen","Enthusiastic Teen"],["Korean_SoothingLady","Soothing Lady"],["Korean_IntellectualSenior","Intellectual Senior"],["Korean_LonelyWarrior","Lonely Warrior"],["Korean_MatureLady","Mature Lady"],["Korean_InnocentBoy","Innocent Boy"],["Korean_CharmingSister","Charming Sister"],["Korean_AthleticStudent","Athletic Student"],["Korean_BraveAdventurer","Brave Adventurer"],["Korean_CalmGentleman","Calm Gentleman"],["Korean_WiseElf","Wise Elf"],["Korean_CheerfulCoolJunior","Cheerful Cool Junior"],["Korean_DecisiveQueen","Decisive Queen"],["Korean_ColdYoungMan","Cold Young Man"],["Korean_MysteriousGirl","Mysterious Girl"],["Korean_QuirkyGirl","Quirky Girl"],["Korean_ConsiderateSenior","Considerate Senior"],["Korean_CheerfulLittleSister","Cheerful Little Sister"],["Korean_DominantMan","Dominant Man"],["Korean_AirheadedGirl","Airheaded Girl"],["Korean_ReliableYouth","Reliable Youth"],["Korean_FriendlyBigSister","Friendly Big Sister"],["Korean_GentleBoss","Gentle Boss"],["Korean_ColdGirl","Cold Girl"],["Korean_HaughtyLady","Haughty Lady"],["Korean_CharmingElderSister","Charming Elder Sister"],["Korean_IntellectualMan","Intellectual Man"],["Korean_CaringWoman","Caring Woman"],["Korean_WiseTeacher","Wise Teacher"],["Korean_ConfidentBoss","Confident Boss"],["Korean_AthleticGirl","Athletic Girl"],["Korean_PossessiveMan","Possessive Man"],["Korean_GentleWoman","Gentle Woman"],["Korean_CockyGuy","Cocky Guy"],["Korean_ThoughtfulWoman","Thoughtful Woman"],["Korean_OptimisticYouth","Optimistic Youth"],["Spanish_SereneWoman","Serene Woman"],["Spanish_MaturePartner","Mature Partner"],["Spanish_CaptivatingStoryteller","Captivating Storyteller"],["Spanish_Narrator","Narrator"],["Spanish_WiseScholar","Wise Scholar"],["Spanish_Kind-heartedGirl","Kind-hearted Girl"],["Spanish_DeterminedManager","Determined Manager"],["Spanish_BossyLeader","Bossy Leader"],["Spanish_ReservedYoungMan","Reserved Young Man"],["Spanish_ConfidentWoman","Confident Woman"],["Spanish_ThoughtfulMan","Thoughtful Man"],["Spanish_Strong-WilledBoy","Strong-willed Boy"],["Spanish_SophisticatedLady","Sophisticated Lady"],["Spanish_RationalMan","Rational Man"],["Spanish_AnimeCharacter","Anime Character"],["Spanish_Deep-tonedMan","Deep-toned Man"],["Spanish_Fussyhostess","Fussy hostess"],["Spanish_SincereTeen","Sincere Teen"],["Spanish_FrankLady","Frank Lady"],["Spanish_Comedian","Comedian"],["Spanish_Debator","Debator"],["Spanish_ToughBoss","Tough Boss"],["Spanish_Wiselady","Wise Lady"],["Spanish_Steadymentor","Steady Mentor"],["Spanish_Jovialman","Jovial Man"],["Spanish_SantaClaus","Santa Claus"],["Spanish_Rudolph","Rudolph"],["Spanish_Intonategirl","Intonate Girl"],["Spanish_Arnold","Arnold"],["Spanish_Ghost","Ghost"],["Spanish_HumorousElder","Humorous Elder"],["Spanish_EnergeticBoy","Energetic Boy"],["Spanish_WhimsicalGirl","Whimsical Girl"],["Spanish_StrictBoss","Strict Boss"],["Spanish_ReliableMan","Reliable Man"],["Spanish_SereneElder","Serene Elder"],["Spanish_AngryMan","Angry Man"],["Spanish_AssertiveQueen","Assertive Queen"],["Spanish_CaringGirlfriend","Caring Girlfriend"],["Spanish_PowerfulSoldier","Powerful Soldier"],["Spanish_PassionateWarrior","Passionate Warrior"],["Spanish_ChattyGirl","Chatty Girl"],["Spanish_RomanticHusband","Romantic Husband"],["Spanish_CompellingGirl","Compelling Girl"],["Spanish_PowerfulVeteran","Powerful Veteran"],["Spanish_SensibleManager","Sensible Manager"],["Spanish_ThoughtfulLady","Thoughtful Lady"],["Portuguese_SentimentalLady","Sentimental Lady"],["Portuguese_BossyLeader","Bossy Leader"],["Portuguese_Wiselady","Wise lady"],["Portuguese_Strong-WilledBoy","Strong-willed Boy"],["Portuguese_Deep-VoicedGentleman","Deep-voiced Gentleman"],["Portuguese_UpsetGirl","Upset Girl"],["Portuguese_PassionateWarrior","Passionate Warrior"],["Portuguese_AnimeCharacter","Anime Character"],["Portuguese_ConfidentWoman","Confident Woman"],["Portuguese_AngryMan","Angry Man"],["Portuguese_CaptivatingStoryteller","Captivating Storyteller"],["Portuguese_Godfather","Godfather"],["Portuguese_ReservedYoungMan","Reserved Young Man"],["Portuguese_SmartYoungGirl","Smart Young Girl"],["Portuguese_Kind-heartedGirl","Kind-hearted Girl"],["Portuguese_Pompouslady","Pompous lady"],["Portuguese_Grinch","Grinch"],["Portuguese_Debator","Debator"],["Portuguese_SweetGirl","Sweet Girl"],["Portuguese_AttractiveGirl","Attractive Girl"],["Portuguese_ThoughtfulMan","Thoughtful Man"],["Portuguese_PlayfulGirl","Playful Girl"],["Portuguese_GorgeousLady","Gorgeous Lady"],["Portuguese_LovelyLady","Lovely Lady"],["Portuguese_SereneWoman","Serene Woman"],["Portuguese_SadTeen","Sad Teen"],["Portuguese_MaturePartner","Mature Partner"],["Portuguese_Comedian","Comedian"],["Portuguese_NaughtySchoolgirl","Naughty Schoolgirl"],["Portuguese_Narrator","Narrator"],["Portuguese_ToughBoss","Tough Boss"],["Portuguese_Fussyhostess","Fussy hostess"],["Portuguese_Dramatist","Dramatist"],["Portuguese_Steadymentor","Steady Mentor"],["Portuguese_Jovialman","Jovial Man"],["Portuguese_CharmingQueen","Charming Queen"],["Portuguese_SantaClaus","Santa Claus"],["Portuguese_Rudolph","Rudolph"],["Portuguese_Arnold","Arnold"],["Portuguese_CharmingSanta","Charming Santa"],["Portuguese_CharmingLady","Charming Lady"],["Portuguese_Ghost","Ghost"],["Portuguese_HumorousElder","Humorous Elder"],["Portuguese_CalmLeader","Calm Leader"],["Portuguese_GentleTeacher","Gentle Teacher"],["Portuguese_EnergeticBoy","Energetic Boy"],["Portuguese_ReliableMan","Reliable Man"],["Portuguese_SereneElder","Serene Elder"],["Portuguese_GrimReaper","Grim Reaper"],["Portuguese_AssertiveQueen","Assertive Queen"],["Portuguese_WhimsicalGirl","Whimsical Girl"],["Portuguese_StressedLady","Stressed Lady"],["Portuguese_FriendlyNeighbor","Friendly Neighbor"],["Portuguese_CaringGirlfriend","Caring Girlfriend"],["Portuguese_PowerfulSoldier","Powerful Soldier"],["Portuguese_FascinatingBoy","Fascinating Boy"],["Portuguese_RomanticHusband","Romantic Husband"],["Portuguese_StrictBoss","Strict Boss"],["Portuguese_InspiringLady","Inspiring Lady"],["Portuguese_PlayfulSpirit","Playful Spirit"],["Portuguese_ElegantGirl","Elegant Girl"],["Portuguese_CompellingGirl","Compelling Girl"],["Portuguese_PowerfulVeteran","Powerful Veteran"],["Portuguese_SensibleManager","Sensible Manager"],["Portuguese_ThoughtfulLady","Thoughtful Lady"],["Portuguese_TheatricalActor","Theatrical Actor"],["Portuguese_FragileBoy","Fragile Boy"],["Portuguese_ChattyGirl","Chatty Girl"],["Portuguese_Conscientiousinstructor","Conscientious Instructor"],["Portuguese_RationalMan","Rational Man"],["Portuguese_WiseScholar","Wise Scholar"],["Portuguese_FrankLady","Frank Lady"],["Portuguese_DeterminedManager","Determined Manager"],["French_Male_Speech_New","Level-Headed Man"],["French_Female_News Anchor","Patient Female Presenter"],["French_CasualMan","Casual Man"],["French_MovieLeadFemale","Movie Lead Female"],["French_FemaleAnchor","Female Anchor"],["French_MaleNarrator","Male Narrator"],["Indonesian_SweetGirl","Sweet Girl"],["Indonesian_ReservedYoungMan","Reserved Young Man"],["Indonesian_CharmingGirl","Charming Girl"],["Indonesian_CalmWoman","Calm Woman"],["Indonesian_ConfidentWoman","Confident Woman"],["Indonesian_CaringMan","Caring Man"],["Indonesian_BossyLeader","Bossy Leader"],["Indonesian_DeterminedBoy","Determined Boy"],["Indonesian_GentleGirl","Gentle Girl"],["German_FriendlyMan","Friendly Man"],["German_SweetLady","Sweet Lady"],["German_PlayfulMan","Playful Man"],["Russian_HandsomeChildhoodFriend","Handsome Childhood Friend"],["Russian_BrightHeroine","Bright Queen"],["Russian_AmbitiousWoman","Ambitious Woman"],["Russian_ReliableMan","Reliable Man"],["Russian_CrazyQueen","Crazy Girl"],["Russian_PessimisticGirl","Pessimistic Girl"],["Russian_AttractiveGuy","Attractive Guy"],["Russian_Bad-temperedBoy","Bad-tempered Boy"],["Italian_BraveHeroine","Brave Heroine"],["Italian_Narrator","Narrator"],["Italian_WanderingSorcerer","Wandering Sorcerer"],["Italian_DiligentLeader","Diligent Leader"],["Arabic_CalmWoman","Calm Woman"],["Arabic_FriendlyGuy","Friendly Guy"],["Turkish_CalmWoman","Calm Woman"],["Turkish_Trustworthyman","Trustworthy man"],["Ukrainian_CalmWoman","Calm Woman"],["Ukrainian_WiseScholar","Wise Scholar"],["Dutch_kindhearted_girl","Kind-hearted girl"],["Dutch_bossy_leader","Bossy leader"],["Vietnamese_kindhearted_girl","Kind-hearted girl"],["Thai_male_1_sample8","Serene Man"],["Thai_male_2_sample2","Friendly Man"],["Thai_female_1_sample1","Confident Woman"],["Thai_female_2_sample2","Energetic Woman"],["Polish_male_1_sample4","Male Narrator"],["Polish_male_2_sample3","Male Anchor"],["Polish_female_1_sample1","Calm Woman"],["Polish_female_2_sample3","Casual Woman"],["Romanian_male_1_sample2","Reliable Man"],["Romanian_male_2_sample1","Energetic Youth"],["Romanian_female_1_sample4","Optimistic Youth"],["Romanian_female_2_sample1","Gentle Woman"],["greek_male_1a_v1","Thoughtful Mentor"],["Greek_female_1_sample1","Gentle Lady"],["Greek_female_2_sample3","Girl Next Door"],["czech_male_1_v1","Assured Presenter"],["czech_female_5_v7","Steadfast Narrator"],["czech_female_2_v2","Elegant Lady"],["finnish_male_3_v1","Upbeat Man"],["finnish_male_1_v2","Friendly Boy"],["finnish_female_4_v1","Assetive Woman"],["hindi_male_1_v2","Trustworthy Advisor"],["hindi_female_2_v1","Tranquil Woman"],["hindi_female_1_v2","News Anchor"]],"speech-2.8-turbo":[["male-qn-qingse","青涩青年音色"],["male-qn-jingying","精英青年音色"],["male-qn-badao","霸道青年音色"],["male-qn-daxuesheng","青年大学生音色"],["female-shaonv","少女音色"],["female-yujie","御姐音色"],["female-chengshu","成熟女性音色"],["female-tianmei","甜美女性音色"],["male-qn-qingse-jingpin","青涩青年音色-beta"],["male-qn-jingying-jingpin","精英青年音色-beta"],["male-qn-badao-jingpin","霸道青年音色-beta"],["male-qn-daxuesheng-jingpin","青年大学生音色-beta"],["female-shaonv-jingpin","少女音色-beta"],["female-yujie-jingpin","御姐音色-beta"],["female-chengshu-jingpin","成熟女性音色-beta"],["female-tianmei-jingpin","甜美女性音色-beta"],["clever_boy","聪明男童"],["cute_boy","可爱男童"],["lovely_girl","萌萌女童"],["cartoon_pig","卡通猪小琪"],["bingjiao_didi","病娇弟弟"],["junlang_nanyou","俊朗男友"],["chunzhen_xuedi","纯真学弟"],["lengdan_xiongzhang","冷淡学长"],["badao_shaoye","霸道少爷"],["tianxin_xiaoling","甜心小玲"],["qiaopi_mengmei","俏皮萌妹"],["wumei_yujie","妩媚御姐"],["diadia_xuemei","嗲嗲学妹"],["danya_xuejie","淡雅学姐"],["Chinese (Mandarin)_Reliable_Executive","沉稳高管"],["Chinese (Mandarin)_News_Anchor","新闻女声"],["Chinese (Mandarin)_Mature_Woman","傲娇御姐"],["Chinese (Mandarin)_Unrestrained_Young_Man","不羁青年"],["Arrogant_Miss","嚣张小姐"],["Robot_Armor","机械战甲"],["Chinese (Mandarin)_Kind-hearted_Antie","热心大婶"],["Chinese (Mandarin)_HK_Flight_Attendant","港普空姐"],["Chinese (Mandarin)_Humorous_Elder","搞笑大爷"],["Chinese (Mandarin)_Gentleman","温润男声"],["Chinese (Mandarin)_Warm_Bestie","温暖闺蜜"],["Chinese (Mandarin)_Male_Announcer","播报男声"],["Chinese (Mandarin)_Sweet_Lady","甜美女声"],["Chinese (Mandarin)_Southern_Young_Man","南方小哥"],["Chinese (Mandarin)_Wise_Women","阅历姐姐"],["Chinese (Mandarin)_Gentle_Youth","温润青年"],["Chinese (Mandarin)_Warm_Girl","温暖少女"],["Chinese (Mandarin)_Kind-hearted_Elder","花甲奶奶"],["Chinese (Mandarin)_Cute_Spirit","憨憨萌兽"],["Chinese (Mandarin)_Radio_Host","电台男主播"],["Chinese (Mandarin)_Lyrical_Voice","抒情男声"],["Chinese (Mandarin)_Straightforward_Boy","率真弟弟"],["Chinese (Mandarin)_Sincere_Adult","真诚青年"],["Chinese (Mandarin)_Gentle_Senior","温柔学姐"],["Chinese (Mandarin)_Stubborn_Friend","嘴硬竹马"],["Chinese (Mandarin)_Crisp_Girl","清脆少女"],["Chinese (Mandarin)_Pure-hearted_Boy","清澈邻家弟弟"],["Chinese (Mandarin)_Soft_Girl","柔和少女"],["Cantonese_ProfessionalHost（F)","专业女主持"],["Cantonese_GentleLady","温柔女声"],["Cantonese_ProfessionalHost（M)","专业男主持"],["Cantonese_PlayfulMan","活泼男声"],["Cantonese_CuteGirl","可爱女孩"],["Cantonese_KindWoman","善良女声"],["Santa_Claus","Santa Claus"],["Grinch","Grinch"],["Rudolph","Rudolph"],["Arnold","Arnold"],["Charming_Santa","Charming Santa"],["Charming_Lady","Charming Lady"],["Sweet_Girl","Sweet Girl"],["Cute_Elf","Cute Elf"],["Attractive_Girl","Attractive Girl"],["Serene_Woman","Serene Woman"],["English_Trustworthy_Man","Trustworthy Man"],["English_Graceful_Lady","Graceful Lady"],["English_Aussie_Bloke","Aussie Bloke"],["English_Whispering_girl","Whispering girl"],["English_Diligent_Man","Diligent Man"],["English_Gentle-voiced_man","Gentle-voiced man"],["Japanese_IntellectualSenior","Intellectual Senior"],["Japanese_DecisivePrincess","Decisive Princess"],["Japanese_LoyalKnight","Loyal Knight"],["Japanese_DominantMan","Dominant Man"],["Japanese_SeriousCommander","Serious Commander"],["Japanese_ColdQueen","Cold Queen"],["Japanese_DependableWoman","Dependable Woman"],["Japanese_GentleButler","Gentle Butler"],["Japanese_KindLady","Kind Lady"],["Japanese_CalmLady","Calm Lady"],["Japanese_OptimisticYouth","Optimistic Youth"],["Japanese_GenerousIzakayaOwner","Generous Izakaya Owner"],["Japanese_SportyStudent","Sporty Student"],["Japanese_InnocentBoy","Innocent Boy"],["Japanese_GracefulMaiden","Graceful Maiden"],["Korean_SweetGirl","Sweet Girl"],["Korean_CheerfulBoyfriend","Cheerful Boyfriend"],["Korean_EnchantingSister","Enchanting Sister"],["Korean_ShyGirl","Shy Girl"],["Korean_ReliableSister","Reliable Sister"],["Korean_StrictBoss","Strict Boss"],["Korean_SassyGirl","Sassy Girl"],["Korean_ChildhoodFriendGirl","Childhood Friend Girl"],["Korean_PlayboyCharmer","Playboy Charmer"],["Korean_ElegantPrincess","Elegant Princess"],["Korean_BraveFemaleWarrior","Brave Female Warrior"],["Korean_BraveYouth","Brave Youth"],["Korean_CalmLady","Calm Lady"],["Korean_EnthusiasticTeen","Enthusiastic Teen"],["Korean_SoothingLady","Soothing Lady"],["Korean_IntellectualSenior","Intellectual Senior"],["Korean_LonelyWarrior","Lonely Warrior"],["Korean_MatureLady","Mature Lady"],["Korean_InnocentBoy","Innocent Boy"],["Korean_CharmingSister","Charming Sister"],["Korean_AthleticStudent","Athletic Student"],["Korean_BraveAdventurer","Brave Adventurer"],["Korean_CalmGentleman","Calm Gentleman"],["Korean_WiseElf","Wise Elf"],["Korean_CheerfulCoolJunior","Cheerful Cool Junior"],["Korean_DecisiveQueen","Decisive Queen"],["Korean_ColdYoungMan","Cold Young Man"],["Korean_MysteriousGirl","Mysterious Girl"],["Korean_QuirkyGirl","Quirky Girl"],["Korean_ConsiderateSenior","Considerate Senior"],["Korean_CheerfulLittleSister","Cheerful Little Sister"],["Korean_DominantMan","Dominant Man"],["Korean_AirheadedGirl","Airheaded Girl"],["Korean_ReliableYouth","Reliable Youth"],["Korean_FriendlyBigSister","Friendly Big Sister"],["Korean_GentleBoss","Gentle Boss"],["Korean_ColdGirl","Cold Girl"],["Korean_HaughtyLady","Haughty Lady"],["Korean_CharmingElderSister","Charming Elder Sister"],["Korean_IntellectualMan","Intellectual Man"],["Korean_CaringWoman","Caring Woman"],["Korean_WiseTeacher","Wise Teacher"],["Korean_ConfidentBoss","Confident Boss"],["Korean_AthleticGirl","Athletic Girl"],["Korean_PossessiveMan","Possessive Man"],["Korean_GentleWoman","Gentle Woman"],["Korean_CockyGuy","Cocky Guy"],["Korean_ThoughtfulWoman","Thoughtful Woman"],["Korean_OptimisticYouth","Optimistic Youth"],["Spanish_SereneWoman","Serene Woman"],["Spanish_MaturePartner","Mature Partner"],["Spanish_CaptivatingStoryteller","Captivating Storyteller"],["Spanish_Narrator","Narrator"],["Spanish_WiseScholar","Wise Scholar"],["Spanish_Kind-heartedGirl","Kind-hearted Girl"],["Spanish_DeterminedManager","Determined Manager"],["Spanish_BossyLeader","Bossy Leader"],["Spanish_ReservedYoungMan","Reserved Young Man"],["Spanish_ConfidentWoman","Confident Woman"],["Spanish_ThoughtfulMan","Thoughtful Man"],["Spanish_Strong-WilledBoy","Strong-willed Boy"],["Spanish_SophisticatedLady","Sophisticated Lady"],["Spanish_RationalMan","Rational Man"],["Spanish_AnimeCharacter","Anime Character"],["Spanish_Deep-tonedMan","Deep-toned Man"],["Spanish_Fussyhostess","Fussy hostess"],["Spanish_SincereTeen","Sincere Teen"],["Spanish_FrankLady","Frank Lady"],["Spanish_Comedian","Comedian"],["Spanish_Debator","Debator"],["Spanish_ToughBoss","Tough Boss"],["Spanish_Wiselady","Wise Lady"],["Spanish_Steadymentor","Steady Mentor"],["Spanish_Jovialman","Jovial Man"],["Spanish_SantaClaus","Santa Claus"],["Spanish_Rudolph","Rudolph"],["Spanish_Intonategirl","Intonate Girl"],["Spanish_Arnold","Arnold"],["Spanish_Ghost","Ghost"],["Spanish_HumorousElder","Humorous Elder"],["Spanish_EnergeticBoy","Energetic Boy"],["Spanish_WhimsicalGirl","Whimsical Girl"],["Spanish_StrictBoss","Strict Boss"],["Spanish_ReliableMan","Reliable Man"],["Spanish_SereneElder","Serene Elder"],["Spanish_AngryMan","Angry Man"],["Spanish_AssertiveQueen","Assertive Queen"],["Spanish_CaringGirlfriend","Caring Girlfriend"],["Spanish_PowerfulSoldier","Powerful Soldier"],["Spanish_PassionateWarrior","Passionate Warrior"],["Spanish_ChattyGirl","Chatty Girl"],["Spanish_RomanticHusband","Romantic Husband"],["Spanish_CompellingGirl","Compelling Girl"],["Spanish_PowerfulVeteran","Powerful Veteran"],["Spanish_SensibleManager","Sensible Manager"],["Spanish_ThoughtfulLady","Thoughtful Lady"],["Portuguese_SentimentalLady","Sentimental Lady"],["Portuguese_BossyLeader","Bossy Leader"],["Portuguese_Wiselady","Wise lady"],["Portuguese_Strong-WilledBoy","Strong-willed Boy"],["Portuguese_Deep-VoicedGentleman","Deep-voiced Gentleman"],["Portuguese_UpsetGirl","Upset Girl"],["Portuguese_PassionateWarrior","Passionate Warrior"],["Portuguese_AnimeCharacter","Anime Character"],["Portuguese_ConfidentWoman","Confident Woman"],["Portuguese_AngryMan","Angry Man"],["Portuguese_CaptivatingStoryteller","Captivating Storyteller"],["Portuguese_Godfather","Godfather"],["Portuguese_ReservedYoungMan","Reserved Young Man"],["Portuguese_SmartYoungGirl","Smart Young Girl"],["Portuguese_Kind-heartedGirl","Kind-hearted Girl"],["Portuguese_Pompouslady","Pompous lady"],["Portuguese_Grinch","Grinch"],["Portuguese_Debator","Debator"],["Portuguese_SweetGirl","Sweet Girl"],["Portuguese_AttractiveGirl","Attractive Girl"],["Portuguese_ThoughtfulMan","Thoughtful Man"],["Portuguese_PlayfulGirl","Playful Girl"],["Portuguese_GorgeousLady","Gorgeous Lady"],["Portuguese_LovelyLady","Lovely Lady"],["Portuguese_SereneWoman","Serene Woman"],["Portuguese_SadTeen","Sad Teen"],["Portuguese_MaturePartner","Mature Partner"],["Portuguese_Comedian","Comedian"],["Portuguese_NaughtySchoolgirl","Naughty Schoolgirl"],["Portuguese_Narrator","Narrator"],["Portuguese_ToughBoss","Tough Boss"],["Portuguese_Fussyhostess","Fussy hostess"],["Portuguese_Dramatist","Dramatist"],["Portuguese_Steadymentor","Steady Mentor"],["Portuguese_Jovialman","Jovial Man"],["Portuguese_CharmingQueen","Charming Queen"],["Portuguese_SantaClaus","Santa Claus"],["Portuguese_Rudolph","Rudolph"],["Portuguese_Arnold","Arnold"],["Portuguese_CharmingSanta","Charming Santa"],["Portuguese_CharmingLady","Charming Lady"],["Portuguese_Ghost","Ghost"],["Portuguese_HumorousElder","Humorous Elder"],["Portuguese_CalmLeader","Calm Leader"],["Portuguese_GentleTeacher","Gentle Teacher"],["Portuguese_EnergeticBoy","Energetic Boy"],["Portuguese_ReliableMan","Reliable Man"],["Portuguese_SereneElder","Serene Elder"],["Portuguese_GrimReaper","Grim Reaper"],["Portuguese_AssertiveQueen","Assertive Queen"],["Portuguese_WhimsicalGirl","Whimsical Girl"],["Portuguese_StressedLady","Stressed Lady"],["Portuguese_FriendlyNeighbor","Friendly Neighbor"],["Portuguese_CaringGirlfriend","Caring Girlfriend"],["Portuguese_PowerfulSoldier","Powerful Soldier"],["Portuguese_FascinatingBoy","Fascinating Boy"],["Portuguese_RomanticHusband","Romantic Husband"],["Portuguese_StrictBoss","Strict Boss"],["Portuguese_InspiringLady","Inspiring Lady"],["Portuguese_PlayfulSpirit","Playful Spirit"],["Portuguese_ElegantGirl","Elegant Girl"],["Portuguese_CompellingGirl","Compelling Girl"],["Portuguese_PowerfulVeteran","Powerful Veteran"],["Portuguese_SensibleManager","Sensible Manager"],["Portuguese_ThoughtfulLady","Thoughtful Lady"],["Portuguese_TheatricalActor","Theatrical Actor"],["Portuguese_FragileBoy","Fragile Boy"],["Portuguese_ChattyGirl","Chatty Girl"],["Portuguese_Conscientiousinstructor","Conscientious Instructor"],["Portuguese_RationalMan","Rational Man"],["Portuguese_WiseScholar","Wise Scholar"],["Portuguese_FrankLady","Frank Lady"],["Portuguese_DeterminedManager","Determined Manager"],["French_Male_Speech_New","Level-Headed Man"],["French_Female_News Anchor","Patient Female Presenter"],["French_CasualMan","Casual Man"],["French_MovieLeadFemale","Movie Lead Female"],["French_FemaleAnchor","Female Anchor"],["French_MaleNarrator","Male Narrator"],["Indonesian_SweetGirl","Sweet Girl"],["Indonesian_ReservedYoungMan","Reserved Young Man"],["Indonesian_CharmingGirl","Charming Girl"],["Indonesian_CalmWoman","Calm Woman"],["Indonesian_ConfidentWoman","Confident Woman"],["Indonesian_CaringMan","Caring Man"],["Indonesian_BossyLeader","Bossy Leader"],["Indonesian_DeterminedBoy","Determined Boy"],["Indonesian_GentleGirl","Gentle Girl"],["German_FriendlyMan","Friendly Man"],["German_SweetLady","Sweet Lady"],["German_PlayfulMan","Playful Man"],["Russian_HandsomeChildhoodFriend","Handsome Childhood Friend"],["Russian_BrightHeroine","Bright Queen"],["Russian_AmbitiousWoman","Ambitious Woman"],["Russian_ReliableMan","Reliable Man"],["Russian_CrazyQueen","Crazy Girl"],["Russian_PessimisticGirl","Pessimistic Girl"],["Russian_AttractiveGuy","Attractive Guy"],["Russian_Bad-temperedBoy","Bad-tempered Boy"],["Italian_BraveHeroine","Brave Heroine"],["Italian_Narrator","Narrator"],["Italian_WanderingSorcerer","Wandering Sorcerer"],["Italian_DiligentLeader","Diligent Leader"],["Arabic_CalmWoman","Calm Woman"],["Arabic_FriendlyGuy","Friendly Guy"],["Turkish_CalmWoman","Calm Woman"],["Turkish_Trustworthyman","Trustworthy man"],["Ukrainian_CalmWoman","Calm Woman"],["Ukrainian_WiseScholar","Wise Scholar"],["Dutch_kindhearted_girl","Kind-hearted girl"],["Dutch_bossy_leader","Bossy leader"],["Vietnamese_kindhearted_girl","Kind-hearted girl"],["Thai_male_1_sample8","Serene Man"],["Thai_male_2_sample2","Friendly Man"],["Thai_female_1_sample1","Confident Woman"],["Thai_female_2_sample2","Energetic Woman"],["Polish_male_1_sample4","Male Narrator"],["Polish_male_2_sample3","Male Anchor"],["Polish_female_1_sample1","Calm Woman"],["Polish_female_2_sample3","Casual Woman"],["Romanian_male_1_sample2","Reliable Man"],["Romanian_male_2_sample1","Energetic Youth"],["Romanian_female_1_sample4","Optimistic Youth"],["Romanian_female_2_sample1","Gentle Woman"],["greek_male_1a_v1","Thoughtful Mentor"],["Greek_female_1_sample1","Gentle Lady"],["Greek_female_2_sample3","Girl Next Door"],["czech_male_1_v1","Assured Presenter"],["czech_female_5_v7","Steadfast Narrator"],["czech_female_2_v2","Elegant Lady"],["finnish_male_3_v1","Upbeat Man"],["finnish_male_1_v2","Friendly Boy"],["finnish_female_4_v1","Assetive Woman"],["hindi_male_1_v2","Trustworthy Advisor"],["hindi_female_2_v1","Tranquil Woman"],["hindi_female_1_v2","News Anchor"]],"speech-2.6-hd":[["male-qn-qingse","青涩青年音色"],["male-qn-jingying","精英青年音色"],["male-qn-badao","霸道青年音色"],["male-qn-daxuesheng","青年大学生音色"],["female-shaonv","少女音色"],["female-yujie","御姐音色"],["female-chengshu","成熟女性音色"],["female-tianmei","甜美女性音色"],["male-qn-qingse-jingpin","青涩青年音色-beta"],["male-qn-jingying-jingpin","精英青年音色-beta"],["male-qn-badao-jingpin","霸道青年音色-beta"],["male-qn-daxuesheng-jingpin","青年大学生音色-beta"],["female-shaonv-jingpin","少女音色-beta"],["female-yujie-jingpin","御姐音色-beta"],["female-chengshu-jingpin","成熟女性音色-beta"],["female-tianmei-jingpin","甜美女性音色-beta"],["clever_boy","聪明男童"],["cute_boy","可爱男童"],["lovely_girl","萌萌女童"],["cartoon_pig","卡通猪小琪"],["bingjiao_didi","病娇弟弟"],["junlang_nanyou","俊朗男友"],["chunzhen_xuedi","纯真学弟"],["lengdan_xiongzhang","冷淡学长"],["badao_shaoye","霸道少爷"],["tianxin_xiaoling","甜心小玲"],["qiaopi_mengmei","俏皮萌妹"],["wumei_yujie","妩媚御姐"],["diadia_xuemei","嗲嗲学妹"],["danya_xuejie","淡雅学姐"],["Chinese (Mandarin)_Reliable_Executive","沉稳高管"],["Chinese (Mandarin)_News_Anchor","新闻女声"],["Chinese (Mandarin)_Mature_Woman","傲娇御姐"],["Chinese (Mandarin)_Unrestrained_Young_Man","不羁青年"],["Arrogant_Miss","嚣张小姐"],["Robot_Armor","机械战甲"],["Chinese (Mandarin)_Kind-hearted_Antie","热心大婶"],["Chinese (Mandarin)_HK_Flight_Attendant","港普空姐"],["Chinese (Mandarin)_Humorous_Elder","搞笑大爷"],["Chinese (Mandarin)_Gentleman","温润男声"],["Chinese (Mandarin)_Warm_Bestie","温暖闺蜜"],["Chinese (Mandarin)_Male_Announcer","播报男声"],["Chinese (Mandarin)_Sweet_Lady","甜美女声"],["Chinese (Mandarin)_Southern_Young_Man","南方小哥"],["Chinese (Mandarin)_Wise_Women","阅历姐姐"],["Chinese (Mandarin)_Gentle_Youth","温润青年"],["Chinese (Mandarin)_Warm_Girl","温暖少女"],["Chinese (Mandarin)_Kind-hearted_Elder","花甲奶奶"],["Chinese (Mandarin)_Cute_Spirit","憨憨萌兽"],["Chinese (Mandarin)_Radio_Host","电台男主播"],["Chinese (Mandarin)_Lyrical_Voice","抒情男声"],["Chinese (Mandarin)_Straightforward_Boy","率真弟弟"],["Chinese (Mandarin)_Sincere_Adult","真诚青年"],["Chinese (Mandarin)_Gentle_Senior","温柔学姐"],["Chinese (Mandarin)_Stubborn_Friend","嘴硬竹马"],["Chinese (Mandarin)_Crisp_Girl","清脆少女"],["Chinese (Mandarin)_Pure-hearted_Boy","清澈邻家弟弟"],["Chinese (Mandarin)_Soft_Girl","柔和少女"],["Cantonese_ProfessionalHost（F)","专业女主持"],["Cantonese_GentleLady","温柔女声"],["Cantonese_ProfessionalHost（M)","专业男主持"],["Cantonese_PlayfulMan","活泼男声"],["Cantonese_CuteGirl","可爱女孩"],["Cantonese_KindWoman","善良女声"],["Santa_Claus","Santa Claus"],["Grinch","Grinch"],["Rudolph","Rudolph"],["Arnold","Arnold"],["Charming_Santa","Charming Santa"],["Charming_Lady","Charming Lady"],["Sweet_Girl","Sweet Girl"],["Cute_Elf","Cute Elf"],["Attractive_Girl","Attractive Girl"],["Serene_Woman","Serene Woman"],["English_Trustworthy_Man","Trustworthy Man"],["English_Graceful_Lady","Graceful Lady"],["English_Aussie_Bloke","Aussie Bloke"],["English_Whispering_girl","Whispering girl"],["English_Diligent_Man","Diligent Man"],["English_Gentle-voiced_man","Gentle-voiced man"],["Japanese_IntellectualSenior","Intellectual Senior"],["Japanese_DecisivePrincess","Decisive Princess"],["Japanese_LoyalKnight","Loyal Knight"],["Japanese_DominantMan","Dominant Man"],["Japanese_SeriousCommander","Serious Commander"],["Japanese_ColdQueen","Cold Queen"],["Japanese_DependableWoman","Dependable Woman"],["Japanese_GentleButler","Gentle Butler"],["Japanese_KindLady","Kind Lady"],["Japanese_CalmLady","Calm Lady"],["Japanese_OptimisticYouth","Optimistic Youth"],["Japanese_GenerousIzakayaOwner","Generous Izakaya Owner"],["Japanese_SportyStudent","Sporty Student"],["Japanese_InnocentBoy","Innocent Boy"],["Japanese_GracefulMaiden","Graceful Maiden"],["Korean_SweetGirl","Sweet Girl"],["Korean_CheerfulBoyfriend","Cheerful Boyfriend"],["Korean_EnchantingSister","Enchanting Sister"],["Korean_ShyGirl","Shy Girl"],["Korean_ReliableSister","Reliable Sister"],["Korean_StrictBoss","Strict Boss"],["Korean_SassyGirl","Sassy Girl"],["Korean_ChildhoodFriendGirl","Childhood Friend Girl"],["Korean_PlayboyCharmer","Playboy Charmer"],["Korean_ElegantPrincess","Elegant Princess"],["Korean_BraveFemaleWarrior","Brave Female Warrior"],["Korean_BraveYouth","Brave Youth"],["Korean_CalmLady","Calm Lady"],["Korean_EnthusiasticTeen","Enthusiastic Teen"],["Korean_SoothingLady","Soothing Lady"],["Korean_IntellectualSenior","Intellectual Senior"],["Korean_LonelyWarrior","Lonely Warrior"],["Korean_MatureLady","Mature Lady"],["Korean_InnocentBoy","Innocent Boy"],["Korean_CharmingSister","Charming Sister"],["Korean_AthleticStudent","Athletic Student"],["Korean_BraveAdventurer","Brave Adventurer"],["Korean_CalmGentleman","Calm Gentleman"],["Korean_WiseElf","Wise Elf"],["Korean_CheerfulCoolJunior","Cheerful Cool Junior"],["Korean_DecisiveQueen","Decisive Queen"],["Korean_ColdYoungMan","Cold Young Man"],["Korean_MysteriousGirl","Mysterious Girl"],["Korean_QuirkyGirl","Quirky Girl"],["Korean_ConsiderateSenior","Considerate Senior"],["Korean_CheerfulLittleSister","Cheerful Little Sister"],["Korean_DominantMan","Dominant Man"],["Korean_AirheadedGirl","Airheaded Girl"],["Korean_ReliableYouth","Reliable Youth"],["Korean_FriendlyBigSister","Friendly Big Sister"],["Korean_GentleBoss","Gentle Boss"],["Korean_ColdGirl","Cold Girl"],["Korean_HaughtyLady","Haughty Lady"],["Korean_CharmingElderSister","Charming Elder Sister"],["Korean_IntellectualMan","Intellectual Man"],["Korean_CaringWoman","Caring Woman"],["Korean_WiseTeacher","Wise Teacher"],["Korean_ConfidentBoss","Confident Boss"],["Korean_AthleticGirl","Athletic Girl"],["Korean_PossessiveMan","Possessive Man"],["Korean_GentleWoman","Gentle Woman"],["Korean_CockyGuy","Cocky Guy"],["Korean_ThoughtfulWoman","Thoughtful Woman"],["Korean_OptimisticYouth","Optimistic Youth"],["Spanish_SereneWoman","Serene Woman"],["Spanish_MaturePartner","Mature Partner"],["Spanish_CaptivatingStoryteller","Captivating Storyteller"],["Spanish_Narrator","Narrator"],["Spanish_WiseScholar","Wise Scholar"],["Spanish_Kind-heartedGirl","Kind-hearted Girl"],["Spanish_DeterminedManager","Determined Manager"],["Spanish_BossyLeader","Bossy Leader"],["Spanish_ReservedYoungMan","Reserved Young Man"],["Spanish_ConfidentWoman","Confident Woman"],["Spanish_ThoughtfulMan","Thoughtful Man"],["Spanish_Strong-WilledBoy","Strong-willed Boy"],["Spanish_SophisticatedLady","Sophisticated Lady"],["Spanish_RationalMan","Rational Man"],["Spanish_AnimeCharacter","Anime Character"],["Spanish_Deep-tonedMan","Deep-toned Man"],["Spanish_Fussyhostess","Fussy hostess"],["Spanish_SincereTeen","Sincere Teen"],["Spanish_FrankLady","Frank Lady"],["Spanish_Comedian","Comedian"],["Spanish_Debator","Debator"],["Spanish_ToughBoss","Tough Boss"],["Spanish_Wiselady","Wise Lady"],["Spanish_Steadymentor","Steady Mentor"],["Spanish_Jovialman","Jovial Man"],["Spanish_SantaClaus","Santa Claus"],["Spanish_Rudolph","Rudolph"],["Spanish_Intonategirl","Intonate Girl"],["Spanish_Arnold","Arnold"],["Spanish_Ghost","Ghost"],["Spanish_HumorousElder","Humorous Elder"],["Spanish_EnergeticBoy","Energetic Boy"],["Spanish_WhimsicalGirl","Whimsical Girl"],["Spanish_StrictBoss","Strict Boss"],["Spanish_ReliableMan","Reliable Man"],["Spanish_SereneElder","Serene Elder"],["Spanish_AngryMan","Angry Man"],["Spanish_AssertiveQueen","Assertive Queen"],["Spanish_CaringGirlfriend","Caring Girlfriend"],["Spanish_PowerfulSoldier","Powerful Soldier"],["Spanish_PassionateWarrior","Passionate Warrior"],["Spanish_ChattyGirl","Chatty Girl"],["Spanish_RomanticHusband","Romantic Husband"],["Spanish_CompellingGirl","Compelling Girl"],["Spanish_PowerfulVeteran","Powerful Veteran"],["Spanish_SensibleManager","Sensible Manager"],["Spanish_ThoughtfulLady","Thoughtful Lady"],["Portuguese_SentimentalLady","Sentimental Lady"],["Portuguese_BossyLeader","Bossy Leader"],["Portuguese_Wiselady","Wise lady"],["Portuguese_Strong-WilledBoy","Strong-willed Boy"],["Portuguese_Deep-VoicedGentleman","Deep-voiced Gentleman"],["Portuguese_UpsetGirl","Upset Girl"],["Portuguese_PassionateWarrior","Passionate Warrior"],["Portuguese_AnimeCharacter","Anime Character"],["Portuguese_ConfidentWoman","Confident Woman"],["Portuguese_AngryMan","Angry Man"],["Portuguese_CaptivatingStoryteller","Captivating Storyteller"],["Portuguese_Godfather","Godfather"],["Portuguese_ReservedYoungMan","Reserved Young Man"],["Portuguese_SmartYoungGirl","Smart Young Girl"],["Portuguese_Kind-heartedGirl","Kind-hearted Girl"],["Portuguese_Pompouslady","Pompous lady"],["Portuguese_Grinch","Grinch"],["Portuguese_Debator","Debator"],["Portuguese_SweetGirl","Sweet Girl"],["Portuguese_AttractiveGirl","Attractive Girl"],["Portuguese_ThoughtfulMan","Thoughtful Man"],["Portuguese_PlayfulGirl","Playful Girl"],["Portuguese_GorgeousLady","Gorgeous Lady"],["Portuguese_LovelyLady","Lovely Lady"],["Portuguese_SereneWoman","Serene Woman"],["Portuguese_SadTeen","Sad Teen"],["Portuguese_MaturePartner","Mature Partner"],["Portuguese_Comedian","Comedian"],["Portuguese_NaughtySchoolgirl","Naughty Schoolgirl"],["Portuguese_Narrator","Narrator"],["Portuguese_ToughBoss","Tough Boss"],["Portuguese_Fussyhostess","Fussy hostess"],["Portuguese_Dramatist","Dramatist"],["Portuguese_Steadymentor","Steady Mentor"],["Portuguese_Jovialman","Jovial Man"],["Portuguese_CharmingQueen","Charming Queen"],["Portuguese_SantaClaus","Santa Claus"],["Portuguese_Rudolph","Rudolph"],["Portuguese_Arnold","Arnold"],["Portuguese_CharmingSanta","Charming Santa"],["Portuguese_CharmingLady","Charming Lady"],["Portuguese_Ghost","Ghost"],["Portuguese_HumorousElder","Humorous Elder"],["Portuguese_CalmLeader","Calm Leader"],["Portuguese_GentleTeacher","Gentle Teacher"],["Portuguese_EnergeticBoy","Energetic Boy"],["Portuguese_ReliableMan","Reliable Man"],["Portuguese_SereneElder","Serene Elder"],["Portuguese_GrimReaper","Grim Reaper"],["Portuguese_AssertiveQueen","Assertive Queen"],["Portuguese_WhimsicalGirl","Whimsical Girl"],["Portuguese_StressedLady","Stressed Lady"],["Portuguese_FriendlyNeighbor","Friendly Neighbor"],["Portuguese_CaringGirlfriend","Caring Girlfriend"],["Portuguese_PowerfulSoldier","Powerful Soldier"],["Portuguese_FascinatingBoy","Fascinating Boy"],["Portuguese_RomanticHusband","Romantic Husband"],["Portuguese_StrictBoss","Strict Boss"],["Portuguese_InspiringLady","Inspiring Lady"],["Portuguese_PlayfulSpirit","Playful Spirit"],["Portuguese_ElegantGirl","Elegant Girl"],["Portuguese_CompellingGirl","Compelling Girl"],["Portuguese_PowerfulVeteran","Powerful Veteran"],["Portuguese_SensibleManager","Sensible Manager"],["Portuguese_ThoughtfulLady","Thoughtful Lady"],["Portuguese_TheatricalActor","Theatrical Actor"],["Portuguese_FragileBoy","Fragile Boy"],["Portuguese_ChattyGirl","Chatty Girl"],["Portuguese_Conscientiousinstructor","Conscientious Instructor"],["Portuguese_RationalMan","Rational Man"],["Portuguese_WiseScholar","Wise Scholar"],["Portuguese_FrankLady","Frank Lady"],["Portuguese_DeterminedManager","Determined Manager"],["French_Male_Speech_New","Level-Headed Man"],["French_Female_News Anchor","Patient Female Presenter"],["French_CasualMan","Casual Man"],["French_MovieLeadFemale","Movie Lead Female"],["French_FemaleAnchor","Female Anchor"],["French_MaleNarrator","Male Narrator"],["Indonesian_SweetGirl","Sweet Girl"],["Indonesian_ReservedYoungMan","Reserved Young Man"],["Indonesian_CharmingGirl","Charming Girl"],["Indonesian_CalmWoman","Calm Woman"],["Indonesian_ConfidentWoman","Confident Woman"],["Indonesian_CaringMan","Caring Man"],["Indonesian_BossyLeader","Bossy Leader"],["Indonesian_DeterminedBoy","Determined Boy"],["Indonesian_GentleGirl","Gentle Girl"],["German_FriendlyMan","Friendly Man"],["German_SweetLady","Sweet Lady"],["German_PlayfulMan","Playful Man"],["Russian_HandsomeChildhoodFriend","Handsome Childhood Friend"],["Russian_BrightHeroine","Bright Queen"],["Russian_AmbitiousWoman","Ambitious Woman"],["Russian_ReliableMan","Reliable Man"],["Russian_CrazyQueen","Crazy Girl"],["Russian_PessimisticGirl","Pessimistic Girl"],["Russian_AttractiveGuy","Attractive Guy"],["Russian_Bad-temperedBoy","Bad-tempered Boy"],["Italian_BraveHeroine","Brave Heroine"],["Italian_Narrator","Narrator"],["Italian_WanderingSorcerer","Wandering Sorcerer"],["Italian_DiligentLeader","Diligent Leader"],["Arabic_CalmWoman","Calm Woman"],["Arabic_FriendlyGuy","Friendly Guy"],["Turkish_CalmWoman","Calm Woman"],["Turkish_Trustworthyman","Trustworthy man"],["Ukrainian_CalmWoman","Calm Woman"],["Ukrainian_WiseScholar","Wise Scholar"],["Dutch_kindhearted_girl","Kind-hearted girl"],["Dutch_bossy_leader","Bossy leader"],["Vietnamese_kindhearted_girl","Kind-hearted girl"],["Thai_male_1_sample8","Serene Man"],["Thai_male_2_sample2","Friendly Man"],["Thai_female_1_sample1","Confident Woman"],["Thai_female_2_sample2","Energetic Woman"],["Polish_male_1_sample4","Male Narrator"],["Polish_male_2_sample3","Male Anchor"],["Polish_female_1_sample1","Calm Woman"],["Polish_female_2_sample3","Casual Woman"],["Romanian_male_1_sample2","Reliable Man"],["Romanian_male_2_sample1","Energetic Youth"],["Romanian_female_1_sample4","Optimistic Youth"],["Romanian_female_2_sample1","Gentle Woman"],["greek_male_1a_v1","Thoughtful Mentor"],["Greek_female_1_sample1","Gentle Lady"],["Greek_female_2_sample3","Girl Next Door"],["czech_male_1_v1","Assured Presenter"],["czech_female_5_v7","Steadfast Narrator"],["czech_female_2_v2","Elegant Lady"],["finnish_male_3_v1","Upbeat Man"],["finnish_male_1_v2","Friendly Boy"],["finnish_female_4_v1","Assetive Woman"],["hindi_male_1_v2","Trustworthy Advisor"],["hindi_female_2_v1","Tranquil Woman"],["hindi_female_1_v2","News Anchor"]],"speech-2.6-turbo":[["male-qn-qingse","青涩青年音色"],["male-qn-jingying","精英青年音色"],["male-qn-badao","霸道青年音色"],["male-qn-daxuesheng","青年大学生音色"],["female-shaonv","少女音色"],["female-yujie","御姐音色"],["female-chengshu","成熟女性音色"],["female-tianmei","甜美女性音色"],["male-qn-qingse-jingpin","青涩青年音色-beta"],["male-qn-jingying-jingpin","精英青年音色-beta"],["male-qn-badao-jingpin","霸道青年音色-beta"],["male-qn-daxuesheng-jingpin","青年大学生音色-beta"],["female-shaonv-jingpin","少女音色-beta"],["female-yujie-jingpin","御姐音色-beta"],["female-chengshu-jingpin","成熟女性音色-beta"],["female-tianmei-jingpin","甜美女性音色-beta"],["clever_boy","聪明男童"],["cute_boy","可爱男童"],["lovely_girl","萌萌女童"],["cartoon_pig","卡通猪小琪"],["bingjiao_didi","病娇弟弟"],["junlang_nanyou","俊朗男友"],["chunzhen_xuedi","纯真学弟"],["lengdan_xiongzhang","冷淡学长"],["badao_shaoye","霸道少爷"],["tianxin_xiaoling","甜心小玲"],["qiaopi_mengmei","俏皮萌妹"],["wumei_yujie","妩媚御姐"],["diadia_xuemei","嗲嗲学妹"],["danya_xuejie","淡雅学姐"],["Chinese (Mandarin)_Reliable_Executive","沉稳高管"],["Chinese (Mandarin)_News_Anchor","新闻女声"],["Chinese (Mandarin)_Mature_Woman","傲娇御姐"],["Chinese (Mandarin)_Unrestrained_Young_Man","不羁青年"],["Arrogant_Miss","嚣张小姐"],["Robot_Armor","机械战甲"],["Chinese (Mandarin)_Kind-hearted_Antie","热心大婶"],["Chinese (Mandarin)_HK_Flight_Attendant","港普空姐"],["Chinese (Mandarin)_Humorous_Elder","搞笑大爷"],["Chinese (Mandarin)_Gentleman","温润男声"],["Chinese (Mandarin)_Warm_Bestie","温暖闺蜜"],["Chinese (Mandarin)_Male_Announcer","播报男声"],["Chinese (Mandarin)_Sweet_Lady","甜美女声"],["Chinese (Mandarin)_Southern_Young_Man","南方小哥"],["Chinese (Mandarin)_Wise_Women","阅历姐姐"],["Chinese (Mandarin)_Gentle_Youth","温润青年"],["Chinese (Mandarin)_Warm_Girl","温暖少女"],["Chinese (Mandarin)_Kind-hearted_Elder","花甲奶奶"],["Chinese (Mandarin)_Cute_Spirit","憨憨萌兽"],["Chinese (Mandarin)_Radio_Host","电台男主播"],["Chinese (Mandarin)_Lyrical_Voice","抒情男声"],["Chinese (Mandarin)_Straightforward_Boy","率真弟弟"],["Chinese (Mandarin)_Sincere_Adult","真诚青年"],["Chinese (Mandarin)_Gentle_Senior","温柔学姐"],["Chinese (Mandarin)_Stubborn_Friend","嘴硬竹马"],["Chinese (Mandarin)_Crisp_Girl","清脆少女"],["Chinese (Mandarin)_Pure-hearted_Boy","清澈邻家弟弟"],["Chinese (Mandarin)_Soft_Girl","柔和少女"],["Cantonese_ProfessionalHost（F)","专业女主持"],["Cantonese_GentleLady","温柔女声"],["Cantonese_ProfessionalHost（M)","专业男主持"],["Cantonese_PlayfulMan","活泼男声"],["Cantonese_CuteGirl","可爱女孩"],["Cantonese_KindWoman","善良女声"],["Santa_Claus","Santa Claus"],["Grinch","Grinch"],["Rudolph","Rudolph"],["Arnold","Arnold"],["Charming_Santa","Charming Santa"],["Charming_Lady","Charming Lady"],["Sweet_Girl","Sweet Girl"],["Cute_Elf","Cute Elf"],["Attractive_Girl","Attractive Girl"],["Serene_Woman","Serene Woman"],["English_Trustworthy_Man","Trustworthy Man"],["English_Graceful_Lady","Graceful Lady"],["English_Aussie_Bloke","Aussie Bloke"],["English_Whispering_girl","Whispering girl"],["English_Diligent_Man","Diligent Man"],["English_Gentle-voiced_man","Gentle-voiced man"],["Japanese_IntellectualSenior","Intellectual Senior"],["Japanese_DecisivePrincess","Decisive Princess"],["Japanese_LoyalKnight","Loyal Knight"],["Japanese_DominantMan","Dominant Man"],["Japanese_SeriousCommander","Serious Commander"],["Japanese_ColdQueen","Cold Queen"],["Japanese_DependableWoman","Dependable Woman"],["Japanese_GentleButler","Gentle Butler"],["Japanese_KindLady","Kind Lady"],["Japanese_CalmLady","Calm Lady"],["Japanese_OptimisticYouth","Optimistic Youth"],["Japanese_GenerousIzakayaOwner","Generous Izakaya Owner"],["Japanese_SportyStudent","Sporty Student"],["Japanese_InnocentBoy","Innocent Boy"],["Japanese_GracefulMaiden","Graceful Maiden"],["Korean_SweetGirl","Sweet Girl"],["Korean_CheerfulBoyfriend","Cheerful Boyfriend"],["Korean_EnchantingSister","Enchanting Sister"],["Korean_ShyGirl","Shy Girl"],["Korean_ReliableSister","Reliable Sister"],["Korean_StrictBoss","Strict Boss"],["Korean_SassyGirl","Sassy Girl"],["Korean_ChildhoodFriendGirl","Childhood Friend Girl"],["Korean_PlayboyCharmer","Playboy Charmer"],["Korean_ElegantPrincess","Elegant Princess"],["Korean_BraveFemaleWarrior","Brave Female Warrior"],["Korean_BraveYouth","Brave Youth"],["Korean_CalmLady","Calm Lady"],["Korean_EnthusiasticTeen","Enthusiastic Teen"],["Korean_SoothingLady","Soothing Lady"],["Korean_IntellectualSenior","Intellectual Senior"],["Korean_LonelyWarrior","Lonely Warrior"],["Korean_MatureLady","Mature Lady"],["Korean_InnocentBoy","Innocent Boy"],["Korean_CharmingSister","Charming Sister"],["Korean_AthleticStudent","Athletic Student"],["Korean_BraveAdventurer","Brave Adventurer"],["Korean_CalmGentleman","Calm Gentleman"],["Korean_WiseElf","Wise Elf"],["Korean_CheerfulCoolJunior","Cheerful Cool Junior"],["Korean_DecisiveQueen","Decisive Queen"],["Korean_ColdYoungMan","Cold Young Man"],["Korean_MysteriousGirl","Mysterious Girl"],["Korean_QuirkyGirl","Quirky Girl"],["Korean_ConsiderateSenior","Considerate Senior"],["Korean_CheerfulLittleSister","Cheerful Little Sister"],["Korean_DominantMan","Dominant Man"],["Korean_AirheadedGirl","Airheaded Girl"],["Korean_ReliableYouth","Reliable Youth"],["Korean_FriendlyBigSister","Friendly Big Sister"],["Korean_GentleBoss","Gentle Boss"],["Korean_ColdGirl","Cold Girl"],["Korean_HaughtyLady","Haughty Lady"],["Korean_CharmingElderSister","Charming Elder Sister"],["Korean_IntellectualMan","Intellectual Man"],["Korean_CaringWoman","Caring Woman"],["Korean_WiseTeacher","Wise Teacher"],["Korean_ConfidentBoss","Confident Boss"],["Korean_AthleticGirl","Athletic Girl"],["Korean_PossessiveMan","Possessive Man"],["Korean_GentleWoman","Gentle Woman"],["Korean_CockyGuy","Cocky Guy"],["Korean_ThoughtfulWoman","Thoughtful Woman"],["Korean_OptimisticYouth","Optimistic Youth"],["Spanish_SereneWoman","Serene Woman"],["Spanish_MaturePartner","Mature Partner"],["Spanish_CaptivatingStoryteller","Captivating Storyteller"],["Spanish_Narrator","Narrator"],["Spanish_WiseScholar","Wise Scholar"],["Spanish_Kind-heartedGirl","Kind-hearted Girl"],["Spanish_DeterminedManager","Determined Manager"],["Spanish_BossyLeader","Bossy Leader"],["Spanish_ReservedYoungMan","Reserved Young Man"],["Spanish_ConfidentWoman","Confident Woman"],["Spanish_ThoughtfulMan","Thoughtful Man"],["Spanish_Strong-WilledBoy","Strong-willed Boy"],["Spanish_SophisticatedLady","Sophisticated Lady"],["Spanish_RationalMan","Rational Man"],["Spanish_AnimeCharacter","Anime Character"],["Spanish_Deep-tonedMan","Deep-toned Man"],["Spanish_Fussyhostess","Fussy hostess"],["Spanish_SincereTeen","Sincere Teen"],["Spanish_FrankLady","Frank Lady"],["Spanish_Comedian","Comedian"],["Spanish_Debator","Debator"],["Spanish_ToughBoss","Tough Boss"],["Spanish_Wiselady","Wise Lady"],["Spanish_Steadymentor","Steady Mentor"],["Spanish_Jovialman","Jovial Man"],["Spanish_SantaClaus","Santa Claus"],["Spanish_Rudolph","Rudolph"],["Spanish_Intonategirl","Intonate Girl"],["Spanish_Arnold","Arnold"],["Spanish_Ghost","Ghost"],["Spanish_HumorousElder","Humorous Elder"],["Spanish_EnergeticBoy","Energetic Boy"],["Spanish_WhimsicalGirl","Whimsical Girl"],["Spanish_StrictBoss","Strict Boss"],["Spanish_ReliableMan","Reliable Man"],["Spanish_SereneElder","Serene Elder"],["Spanish_AngryMan","Angry Man"],["Spanish_AssertiveQueen","Assertive Queen"],["Spanish_CaringGirlfriend","Caring Girlfriend"],["Spanish_PowerfulSoldier","Powerful Soldier"],["Spanish_PassionateWarrior","Passionate Warrior"],["Spanish_ChattyGirl","Chatty Girl"],["Spanish_RomanticHusband","Romantic Husband"],["Spanish_CompellingGirl","Compelling Girl"],["Spanish_PowerfulVeteran","Powerful Veteran"],["Spanish_SensibleManager","Sensible Manager"],["Spanish_ThoughtfulLady","Thoughtful Lady"],["Portuguese_SentimentalLady","Sentimental Lady"],["Portuguese_BossyLeader","Bossy Leader"],["Portuguese_Wiselady","Wise lady"],["Portuguese_Strong-WilledBoy","Strong-willed Boy"],["Portuguese_Deep-VoicedGentleman","Deep-voiced Gentleman"],["Portuguese_UpsetGirl","Upset Girl"],["Portuguese_PassionateWarrior","Passionate Warrior"],["Portuguese_AnimeCharacter","Anime Character"],["Portuguese_ConfidentWoman","Confident Woman"],["Portuguese_AngryMan","Angry Man"],["Portuguese_CaptivatingStoryteller","Captivating Storyteller"],["Portuguese_Godfather","Godfather"],["Portuguese_ReservedYoungMan","Reserved Young Man"],["Portuguese_SmartYoungGirl","Smart Young Girl"],["Portuguese_Kind-heartedGirl","Kind-hearted Girl"],["Portuguese_Pompouslady","Pompous lady"],["Portuguese_Grinch","Grinch"],["Portuguese_Debator","Debator"],["Portuguese_SweetGirl","Sweet Girl"],["Portuguese_AttractiveGirl","Attractive Girl"],["Portuguese_ThoughtfulMan","Thoughtful Man"],["Portuguese_PlayfulGirl","Playful Girl"],["Portuguese_GorgeousLady","Gorgeous Lady"],["Portuguese_LovelyLady","Lovely Lady"],["Portuguese_SereneWoman","Serene Woman"],["Portuguese_SadTeen","Sad Teen"],["Portuguese_MaturePartner","Mature Partner"],["Portuguese_Comedian","Comedian"],["Portuguese_NaughtySchoolgirl","Naughty Schoolgirl"],["Portuguese_Narrator","Narrator"],["Portuguese_ToughBoss","Tough Boss"],["Portuguese_Fussyhostess","Fussy hostess"],["Portuguese_Dramatist","Dramatist"],["Portuguese_Steadymentor","Steady Mentor"],["Portuguese_Jovialman","Jovial Man"],["Portuguese_CharmingQueen","Charming Queen"],["Portuguese_SantaClaus","Santa Claus"],["Portuguese_Rudolph","Rudolph"],["Portuguese_Arnold","Arnold"],["Portuguese_CharmingSanta","Charming Santa"],["Portuguese_CharmingLady","Charming Lady"],["Portuguese_Ghost","Ghost"],["Portuguese_HumorousElder","Humorous Elder"],["Portuguese_CalmLeader","Calm Leader"],["Portuguese_GentleTeacher","Gentle Teacher"],["Portuguese_EnergeticBoy","Energetic Boy"],["Portuguese_ReliableMan","Reliable Man"],["Portuguese_SereneElder","Serene Elder"],["Portuguese_GrimReaper","Grim Reaper"],["Portuguese_AssertiveQueen","Assertive Queen"],["Portuguese_WhimsicalGirl","Whimsical Girl"],["Portuguese_StressedLady","Stressed Lady"],["Portuguese_FriendlyNeighbor","Friendly Neighbor"],["Portuguese_CaringGirlfriend","Caring Girlfriend"],["Portuguese_PowerfulSoldier","Powerful Soldier"],["Portuguese_FascinatingBoy","Fascinating Boy"],["Portuguese_RomanticHusband","Romantic Husband"],["Portuguese_StrictBoss","Strict Boss"],["Portuguese_InspiringLady","Inspiring Lady"],["Portuguese_PlayfulSpirit","Playful Spirit"],["Portuguese_ElegantGirl","Elegant Girl"],["Portuguese_CompellingGirl","Compelling Girl"],["Portuguese_PowerfulVeteran","Powerful Veteran"],["Portuguese_SensibleManager","Sensible Manager"],["Portuguese_ThoughtfulLady","Thoughtful Lady"],["Portuguese_TheatricalActor","Theatrical Actor"],["Portuguese_FragileBoy","Fragile Boy"],["Portuguese_ChattyGirl","Chatty Girl"],["Portuguese_Conscientiousinstructor","Conscientious Instructor"],["Portuguese_RationalMan","Rational Man"],["Portuguese_WiseScholar","Wise Scholar"],["Portuguese_FrankLady","Frank Lady"],["Portuguese_DeterminedManager","Determined Manager"],["French_Male_Speech_New","Level-Headed Man"],["French_Female_News Anchor","Patient Female Presenter"],["French_CasualMan","Casual Man"],["French_MovieLeadFemale","Movie Lead Female"],["French_FemaleAnchor","Female Anchor"],["French_MaleNarrator","Male Narrator"],["Indonesian_SweetGirl","Sweet Girl"],["Indonesian_ReservedYoungMan","Reserved Young Man"],["Indonesian_CharmingGirl","Charming Girl"],["Indonesian_CalmWoman","Calm Woman"],["Indonesian_ConfidentWoman","Confident Woman"],["Indonesian_CaringMan","Caring Man"],["Indonesian_BossyLeader","Bossy Leader"],["Indonesian_DeterminedBoy","Determined Boy"],["Indonesian_GentleGirl","Gentle Girl"],["German_FriendlyMan","Friendly Man"],["German_SweetLady","Sweet Lady"],["German_PlayfulMan","Playful Man"],["Russian_HandsomeChildhoodFriend","Handsome Childhood Friend"],["Russian_BrightHeroine","Bright Queen"],["Russian_AmbitiousWoman","Ambitious Woman"],["Russian_ReliableMan","Reliable Man"],["Russian_CrazyQueen","Crazy Girl"],["Russian_PessimisticGirl","Pessimistic Girl"],["Russian_AttractiveGuy","Attractive Guy"],["Russian_Bad-temperedBoy","Bad-tempered Boy"],["Italian_BraveHeroine","Brave Heroine"],["Italian_Narrator","Narrator"],["Italian_WanderingSorcerer","Wandering Sorcerer"],["Italian_DiligentLeader","Diligent Leader"],["Arabic_CalmWoman","Calm Woman"],["Arabic_FriendlyGuy","Friendly Guy"],["Turkish_CalmWoman","Calm Woman"],["Turkish_Trustworthyman","Trustworthy man"],["Ukrainian_CalmWoman","Calm Woman"],["Ukrainian_WiseScholar","Wise Scholar"],["Dutch_kindhearted_girl","Kind-hearted girl"],["Dutch_bossy_leader","Bossy leader"],["Vietnamese_kindhearted_girl","Kind-hearted girl"],["Thai_male_1_sample8","Serene Man"],["Thai_male_2_sample2","Friendly Man"],["Thai_female_1_sample1","Confident Woman"],["Thai_female_2_sample2","Energetic Woman"],["Polish_male_1_sample4","Male Narrator"],["Polish_male_2_sample3","Male Anchor"],["Polish_female_1_sample1","Calm Woman"],["Polish_female_2_sample3","Casual Woman"],["Romanian_male_1_sample2","Reliable Man"],["Romanian_male_2_sample1","Energetic Youth"],["Romanian_female_1_sample4","Optimistic Youth"],["Romanian_female_2_sample1","Gentle Woman"],["greek_male_1a_v1","Thoughtful Mentor"],["Greek_female_1_sample1","Gentle Lady"],["Greek_female_2_sample3","Girl Next Door"],["czech_male_1_v1","Assured Presenter"],["czech_female_5_v7","Steadfast Narrator"],["czech_female_2_v2","Elegant Lady"],["finnish_male_3_v1","Upbeat Man"],["finnish_male_1_v2","Friendly Boy"],["finnish_female_4_v1","Assetive Woman"],["hindi_male_1_v2","Trustworthy Advisor"],["hindi_female_2_v1","Tranquil Woman"],["hindi_female_1_v2","News Anchor"]],"speech-02-hd":[["male-qn-qingse","青涩青年音色"],["male-qn-jingying","精英青年音色"],["male-qn-badao","霸道青年音色"],["male-qn-daxuesheng","青年大学生音色"],["female-shaonv","少女音色"],["female-yujie","御姐音色"],["female-chengshu","成熟女性音色"],["female-tianmei","甜美女性音色"],["male-qn-qingse-jingpin","青涩青年音色-beta"],["male-qn-jingying-jingpin","精英青年音色-beta"],["male-qn-badao-jingpin","霸道青年音色-beta"],["male-qn-daxuesheng-jingpin","青年大学生音色-beta"],["female-shaonv-jingpin","少女音色-beta"],["female-yujie-jingpin","御姐音色-beta"],["female-chengshu-jingpin","成熟女性音色-beta"],["female-tianmei-jingpin","甜美女性音色-beta"],["clever_boy","聪明男童"],["cute_boy","可爱男童"],["lovely_girl","萌萌女童"],["cartoon_pig","卡通猪小琪"],["bingjiao_didi","病娇弟弟"],["junlang_nanyou","俊朗男友"],["chunzhen_xuedi","纯真学弟"],["lengdan_xiongzhang","冷淡学长"],["badao_shaoye","霸道少爷"],["tianxin_xiaoling","甜心小玲"],["qiaopi_mengmei","俏皮萌妹"],["wumei_yujie","妩媚御姐"],["diadia_xuemei","嗲嗲学妹"],["danya_xuejie","淡雅学姐"],["Chinese (Mandarin)_Reliable_Executive","沉稳高管"],["Chinese (Mandarin)_News_Anchor","新闻女声"],["Chinese (Mandarin)_Mature_Woman","傲娇御姐"],["Chinese (Mandarin)_Unrestrained_Young_Man","不羁青年"],["Arrogant_Miss","嚣张小姐"],["Robot_Armor","机械战甲"],["Chinese (Mandarin)_Kind-hearted_Antie","热心大婶"],["Chinese (Mandarin)_HK_Flight_Attendant","港普空姐"],["Chinese (Mandarin)_Humorous_Elder","搞笑大爷"],["Chinese (Mandarin)_Gentleman","温润男声"],["Chinese (Mandarin)_Warm_Bestie","温暖闺蜜"],["Chinese (Mandarin)_Male_Announcer","播报男声"],["Chinese (Mandarin)_Sweet_Lady","甜美女声"],["Chinese (Mandarin)_Southern_Young_Man","南方小哥"],["Chinese (Mandarin)_Wise_Women","阅历姐姐"],["Chinese (Mandarin)_Gentle_Youth","温润青年"],["Chinese (Mandarin)_Warm_Girl","温暖少女"],["Chinese (Mandarin)_Kind-hearted_Elder","花甲奶奶"],["Chinese (Mandarin)_Cute_Spirit","憨憨萌兽"],["Chinese (Mandarin)_Radio_Host","电台男主播"],["Chinese (Mandarin)_Lyrical_Voice","抒情男声"],["Chinese (Mandarin)_Straightforward_Boy","率真弟弟"],["Chinese (Mandarin)_Sincere_Adult","真诚青年"],["Chinese (Mandarin)_Gentle_Senior","温柔学姐"],["Chinese (Mandarin)_Stubborn_Friend","嘴硬竹马"],["Chinese (Mandarin)_Crisp_Girl","清脆少女"],["Chinese (Mandarin)_Pure-hearted_Boy","清澈邻家弟弟"],["Chinese (Mandarin)_Soft_Girl","柔和少女"],["Cantonese_ProfessionalHost（F)","专业女主持"],["Cantonese_GentleLady","温柔女声"],["Cantonese_ProfessionalHost（M)","专业男主持"],["Cantonese_PlayfulMan","活泼男声"],["Cantonese_CuteGirl","可爱女孩"],["Cantonese_KindWoman","善良女声"],["Santa_Claus","Santa Claus"],["Grinch","Grinch"],["Rudolph","Rudolph"],["Arnold","Arnold"],["Charming_Santa","Charming Santa"],["Charming_Lady","Charming Lady"],["Sweet_Girl","Sweet Girl"],["Cute_Elf","Cute Elf"],["Attractive_Girl","Attractive Girl"],["Serene_Woman","Serene Woman"],["English_Trustworthy_Man","Trustworthy Man"],["English_Graceful_Lady","Graceful Lady"],["English_Aussie_Bloke","Aussie Bloke"],["English_Whispering_girl","Whispering girl"],["English_Diligent_Man","Diligent Man"],["English_Gentle-voiced_man","Gentle-voiced man"],["Japanese_IntellectualSenior","Intellectual Senior"],["Japanese_DecisivePrincess","Decisive Princess"],["Japanese_LoyalKnight","Loyal Knight"],["Japanese_DominantMan","Dominant Man"],["Japanese_SeriousCommander","Serious Commander"],["Japanese_ColdQueen","Cold Queen"],["Japanese_DependableWoman","Dependable Woman"],["Japanese_GentleButler","Gentle Butler"],["Japanese_KindLady","Kind Lady"],["Japanese_CalmLady","Calm Lady"],["Japanese_OptimisticYouth","Optimistic Youth"],["Japanese_GenerousIzakayaOwner","Generous Izakaya Owner"],["Japanese_SportyStudent","Sporty Student"],["Japanese_InnocentBoy","Innocent Boy"],["Japanese_GracefulMaiden","Graceful Maiden"],["Korean_SweetGirl","Sweet Girl"],["Korean_CheerfulBoyfriend","Cheerful Boyfriend"],["Korean_EnchantingSister","Enchanting Sister"],["Korean_ShyGirl","Shy Girl"],["Korean_ReliableSister","Reliable Sister"],["Korean_StrictBoss","Strict Boss"],["Korean_SassyGirl","Sassy Girl"],["Korean_ChildhoodFriendGirl","Childhood Friend Girl"],["Korean_PlayboyCharmer","Playboy Charmer"],["Korean_ElegantPrincess","Elegant Princess"],["Korean_BraveFemaleWarrior","Brave Female Warrior"],["Korean_BraveYouth","Brave Youth"],["Korean_CalmLady","Calm Lady"],["Korean_EnthusiasticTeen","Enthusiastic Teen"],["Korean_SoothingLady","Soothing Lady"],["Korean_IntellectualSenior","Intellectual Senior"],["Korean_LonelyWarrior","Lonely Warrior"],["Korean_MatureLady","Mature Lady"],["Korean_InnocentBoy","Innocent Boy"],["Korean_CharmingSister","Charming Sister"],["Korean_AthleticStudent","Athletic Student"],["Korean_BraveAdventurer","Brave Adventurer"],["Korean_CalmGentleman","Calm Gentleman"],["Korean_WiseElf","Wise Elf"],["Korean_CheerfulCoolJunior","Cheerful Cool Junior"],["Korean_DecisiveQueen","Decisive Queen"],["Korean_ColdYoungMan","Cold Young Man"],["Korean_MysteriousGirl","Mysterious Girl"],["Korean_QuirkyGirl","Quirky Girl"],["Korean_ConsiderateSenior","Considerate Senior"],["Korean_CheerfulLittleSister","Cheerful Little Sister"],["Korean_DominantMan","Dominant Man"],["Korean_AirheadedGirl","Airheaded Girl"],["Korean_ReliableYouth","Reliable Youth"],["Korean_FriendlyBigSister","Friendly Big Sister"],["Korean_GentleBoss","Gentle Boss"],["Korean_ColdGirl","Cold Girl"],["Korean_HaughtyLady","Haughty Lady"],["Korean_CharmingElderSister","Charming Elder Sister"],["Korean_IntellectualMan","Intellectual Man"],["Korean_CaringWoman","Caring Woman"],["Korean_WiseTeacher","Wise Teacher"],["Korean_ConfidentBoss","Confident Boss"],["Korean_AthleticGirl","Athletic Girl"],["Korean_PossessiveMan","Possessive Man"],["Korean_GentleWoman","Gentle Woman"],["Korean_CockyGuy","Cocky Guy"],["Korean_ThoughtfulWoman","Thoughtful Woman"],["Korean_OptimisticYouth","Optimistic Youth"],["Spanish_SereneWoman","Serene Woman"],["Spanish_MaturePartner","Mature Partner"],["Spanish_CaptivatingStoryteller","Captivating Storyteller"],["Spanish_Narrator","Narrator"],["Spanish_WiseScholar","Wise Scholar"],["Spanish_Kind-heartedGirl","Kind-hearted Girl"],["Spanish_DeterminedManager","Determined Manager"],["Spanish_BossyLeader","Bossy Leader"],["Spanish_ReservedYoungMan","Reserved Young Man"],["Spanish_ConfidentWoman","Confident Woman"],["Spanish_ThoughtfulMan","Thoughtful Man"],["Spanish_Strong-WilledBoy","Strong-willed Boy"],["Spanish_SophisticatedLady","Sophisticated Lady"],["Spanish_RationalMan","Rational Man"],["Spanish_AnimeCharacter","Anime Character"],["Spanish_Deep-tonedMan","Deep-toned Man"],["Spanish_Fussyhostess","Fussy hostess"],["Spanish_SincereTeen","Sincere Teen"],["Spanish_FrankLady","Frank Lady"],["Spanish_Comedian","Comedian"],["Spanish_Debator","Debator"],["Spanish_ToughBoss","Tough Boss"],["Spanish_Wiselady","Wise Lady"],["Spanish_Steadymentor","Steady Mentor"],["Spanish_Jovialman","Jovial Man"],["Spanish_SantaClaus","Santa Claus"],["Spanish_Rudolph","Rudolph"],["Spanish_Intonategirl","Intonate Girl"],["Spanish_Arnold","Arnold"],["Spanish_Ghost","Ghost"],["Spanish_HumorousElder","Humorous Elder"],["Spanish_EnergeticBoy","Energetic Boy"],["Spanish_WhimsicalGirl","Whimsical Girl"],["Spanish_StrictBoss","Strict Boss"],["Spanish_ReliableMan","Reliable Man"],["Spanish_SereneElder","Serene Elder"],["Spanish_AngryMan","Angry Man"],["Spanish_AssertiveQueen","Assertive Queen"],["Spanish_CaringGirlfriend","Caring Girlfriend"],["Spanish_PowerfulSoldier","Powerful Soldier"],["Spanish_PassionateWarrior","Passionate Warrior"],["Spanish_ChattyGirl","Chatty Girl"],["Spanish_RomanticHusband","Romantic Husband"],["Spanish_CompellingGirl","Compelling Girl"],["Spanish_PowerfulVeteran","Powerful Veteran"],["Spanish_SensibleManager","Sensible Manager"],["Spanish_ThoughtfulLady","Thoughtful Lady"],["Portuguese_SentimentalLady","Sentimental Lady"],["Portuguese_BossyLeader","Bossy Leader"],["Portuguese_Wiselady","Wise lady"],["Portuguese_Strong-WilledBoy","Strong-willed Boy"],["Portuguese_Deep-VoicedGentleman","Deep-voiced Gentleman"],["Portuguese_UpsetGirl","Upset Girl"],["Portuguese_PassionateWarrior","Passionate Warrior"],["Portuguese_AnimeCharacter","Anime Character"],["Portuguese_ConfidentWoman","Confident Woman"],["Portuguese_AngryMan","Angry Man"],["Portuguese_CaptivatingStoryteller","Captivating Storyteller"],["Portuguese_Godfather","Godfather"],["Portuguese_ReservedYoungMan","Reserved Young Man"],["Portuguese_SmartYoungGirl","Smart Young Girl"],["Portuguese_Kind-heartedGirl","Kind-hearted Girl"],["Portuguese_Pompouslady","Pompous lady"],["Portuguese_Grinch","Grinch"],["Portuguese_Debator","Debator"],["Portuguese_SweetGirl","Sweet Girl"],["Portuguese_AttractiveGirl","Attractive Girl"],["Portuguese_ThoughtfulMan","Thoughtful Man"],["Portuguese_PlayfulGirl","Playful Girl"],["Portuguese_GorgeousLady","Gorgeous Lady"],["Portuguese_LovelyLady","Lovely Lady"],["Portuguese_SereneWoman","Serene Woman"],["Portuguese_SadTeen","Sad Teen"],["Portuguese_MaturePartner","Mature Partner"],["Portuguese_Comedian","Comedian"],["Portuguese_NaughtySchoolgirl","Naughty Schoolgirl"],["Portuguese_Narrator","Narrator"],["Portuguese_ToughBoss","Tough Boss"],["Portuguese_Fussyhostess","Fussy hostess"],["Portuguese_Dramatist","Dramatist"],["Portuguese_Steadymentor","Steady Mentor"],["Portuguese_Jovialman","Jovial Man"],["Portuguese_CharmingQueen","Charming Queen"],["Portuguese_SantaClaus","Santa Claus"],["Portuguese_Rudolph","Rudolph"],["Portuguese_Arnold","Arnold"],["Portuguese_CharmingSanta","Charming Santa"],["Portuguese_CharmingLady","Charming Lady"],["Portuguese_Ghost","Ghost"],["Portuguese_HumorousElder","Humorous Elder"],["Portuguese_CalmLeader","Calm Leader"],["Portuguese_GentleTeacher","Gentle Teacher"],["Portuguese_EnergeticBoy","Energetic Boy"],["Portuguese_ReliableMan","Reliable Man"],["Portuguese_SereneElder","Serene Elder"],["Portuguese_GrimReaper","Grim Reaper"],["Portuguese_AssertiveQueen","Assertive Queen"],["Portuguese_WhimsicalGirl","Whimsical Girl"],["Portuguese_StressedLady","Stressed Lady"],["Portuguese_FriendlyNeighbor","Friendly Neighbor"],["Portuguese_CaringGirlfriend","Caring Girlfriend"],["Portuguese_PowerfulSoldier","Powerful Soldier"],["Portuguese_FascinatingBoy","Fascinating Boy"],["Portuguese_RomanticHusband","Romantic Husband"],["Portuguese_StrictBoss","Strict Boss"],["Portuguese_InspiringLady","Inspiring Lady"],["Portuguese_PlayfulSpirit","Playful Spirit"],["Portuguese_ElegantGirl","Elegant Girl"],["Portuguese_CompellingGirl","Compelling Girl"],["Portuguese_PowerfulVeteran","Powerful Veteran"],["Portuguese_SensibleManager","Sensible Manager"],["Portuguese_ThoughtfulLady","Thoughtful Lady"],["Portuguese_TheatricalActor","Theatrical Actor"],["Portuguese_FragileBoy","Fragile Boy"],["Portuguese_ChattyGirl","Chatty Girl"],["Portuguese_Conscientiousinstructor","Conscientious Instructor"],["Portuguese_RationalMan","Rational Man"],["Portuguese_WiseScholar","Wise Scholar"],["Portuguese_FrankLady","Frank Lady"],["Portuguese_DeterminedManager","Determined Manager"],["French_Male_Speech_New","Level-Headed Man"],["French_Female_News Anchor","Patient Female Presenter"],["French_CasualMan","Casual Man"],["French_MovieLeadFemale","Movie Lead Female"],["French_FemaleAnchor","Female Anchor"],["French_MaleNarrator","Male Narrator"],["Indonesian_SweetGirl","Sweet Girl"],["Indonesian_ReservedYoungMan","Reserved Young Man"],["Indonesian_CharmingGirl","Charming Girl"],["Indonesian_CalmWoman","Calm Woman"],["Indonesian_ConfidentWoman","Confident Woman"],["Indonesian_CaringMan","Caring Man"],["Indonesian_BossyLeader","Bossy Leader"],["Indonesian_DeterminedBoy","Determined Boy"],["Indonesian_GentleGirl","Gentle Girl"],["German_FriendlyMan","Friendly Man"],["German_SweetLady","Sweet Lady"],["German_PlayfulMan","Playful Man"],["Russian_HandsomeChildhoodFriend","Handsome Childhood Friend"],["Russian_BrightHeroine","Bright Queen"],["Russian_AmbitiousWoman","Ambitious Woman"],["Russian_ReliableMan","Reliable Man"],["Russian_CrazyQueen","Crazy Girl"],["Russian_PessimisticGirl","Pessimistic Girl"],["Russian_AttractiveGuy","Attractive Guy"],["Russian_Bad-temperedBoy","Bad-tempered Boy"],["Italian_BraveHeroine","Brave Heroine"],["Italian_Narrator","Narrator"],["Italian_WanderingSorcerer","Wandering Sorcerer"],["Italian_DiligentLeader","Diligent Leader"],["Arabic_CalmWoman","Calm Woman"],["Arabic_FriendlyGuy","Friendly Guy"],["Turkish_CalmWoman","Calm Woman"],["Turkish_Trustworthyman","Trustworthy man"],["Ukrainian_CalmWoman","Calm Woman"],["Ukrainian_WiseScholar","Wise Scholar"],["Dutch_kindhearted_girl","Kind-hearted girl"],["Dutch_bossy_leader","Bossy leader"],["Vietnamese_kindhearted_girl","Kind-hearted girl"],["Thai_male_1_sample8","Serene Man"],["Thai_male_2_sample2","Friendly Man"],["Thai_female_1_sample1","Confident Woman"],["Thai_female_2_sample2","Energetic Woman"],["Polish_male_1_sample4","Male Narrator"],["Polish_male_2_sample3","Male Anchor"],["Polish_female_1_sample1","Calm Woman"],["Polish_female_2_sample3","Casual Woman"],["Romanian_male_1_sample2","Reliable Man"],["Romanian_male_2_sample1","Energetic Youth"],["Romanian_female_1_sample4","Optimistic Youth"],["Romanian_female_2_sample1","Gentle Woman"],["greek_male_1a_v1","Thoughtful Mentor"],["Greek_female_1_sample1","Gentle Lady"],["Greek_female_2_sample3","Girl Next Door"],["czech_male_1_v1","Assured Presenter"],["czech_female_5_v7","Steadfast Narrator"],["czech_female_2_v2","Elegant Lady"],["finnish_male_3_v1","Upbeat Man"],["finnish_male_1_v2","Friendly Boy"],["finnish_female_4_v1","Assetive Woman"],["hindi_male_1_v2","Trustworthy Advisor"],["hindi_female_2_v1","Tranquil Woman"],["hindi_female_1_v2","News Anchor"]],"speech-02-turbo":[["male-qn-qingse","青涩青年音色"],["male-qn-jingying","精英青年音色"],["male-qn-badao","霸道青年音色"],["male-qn-daxuesheng","青年大学生音色"],["female-shaonv","少女音色"],["female-yujie","御姐音色"],["female-chengshu","成熟女性音色"],["female-tianmei","甜美女性音色"],["male-qn-qingse-jingpin","青涩青年音色-beta"],["male-qn-jingying-jingpin","精英青年音色-beta"],["male-qn-badao-jingpin","霸道青年音色-beta"],["male-qn-daxuesheng-jingpin","青年大学生音色-beta"],["female-shaonv-jingpin","少女音色-beta"],["female-yujie-jingpin","御姐音色-beta"],["female-chengshu-jingpin","成熟女性音色-beta"],["female-tianmei-jingpin","甜美女性音色-beta"],["clever_boy","聪明男童"],["cute_boy","可爱男童"],["lovely_girl","萌萌女童"],["cartoon_pig","卡通猪小琪"],["bingjiao_didi","病娇弟弟"],["junlang_nanyou","俊朗男友"],["chunzhen_xuedi","纯真学弟"],["lengdan_xiongzhang","冷淡学长"],["badao_shaoye","霸道少爷"],["tianxin_xiaoling","甜心小玲"],["qiaopi_mengmei","俏皮萌妹"],["wumei_yujie","妩媚御姐"],["diadia_xuemei","嗲嗲学妹"],["danya_xuejie","淡雅学姐"],["Chinese (Mandarin)_Reliable_Executive","沉稳高管"],["Chinese (Mandarin)_News_Anchor","新闻女声"],["Chinese (Mandarin)_Mature_Woman","傲娇御姐"],["Chinese (Mandarin)_Unrestrained_Young_Man","不羁青年"],["Arrogant_Miss","嚣张小姐"],["Robot_Armor","机械战甲"],["Chinese (Mandarin)_Kind-hearted_Antie","热心大婶"],["Chinese (Mandarin)_HK_Flight_Attendant","港普空姐"],["Chinese (Mandarin)_Humorous_Elder","搞笑大爷"],["Chinese (Mandarin)_Gentleman","温润男声"],["Chinese (Mandarin)_Warm_Bestie","温暖闺蜜"],["Chinese (Mandarin)_Male_Announcer","播报男声"],["Chinese (Mandarin)_Sweet_Lady","甜美女声"],["Chinese (Mandarin)_Southern_Young_Man","南方小哥"],["Chinese (Mandarin)_Wise_Women","阅历姐姐"],["Chinese (Mandarin)_Gentle_Youth","温润青年"],["Chinese (Mandarin)_Warm_Girl","温暖少女"],["Chinese (Mandarin)_Kind-hearted_Elder","花甲奶奶"],["Chinese (Mandarin)_Cute_Spirit","憨憨萌兽"],["Chinese (Mandarin)_Radio_Host","电台男主播"],["Chinese (Mandarin)_Lyrical_Voice","抒情男声"],["Chinese (Mandarin)_Straightforward_Boy","率真弟弟"],["Chinese (Mandarin)_Sincere_Adult","真诚青年"],["Chinese (Mandarin)_Gentle_Senior","温柔学姐"],["Chinese (Mandarin)_Stubborn_Friend","嘴硬竹马"],["Chinese (Mandarin)_Crisp_Girl","清脆少女"],["Chinese (Mandarin)_Pure-hearted_Boy","清澈邻家弟弟"],["Chinese (Mandarin)_Soft_Girl","柔和少女"],["Cantonese_ProfessionalHost（F)","专业女主持"],["Cantonese_GentleLady","温柔女声"],["Cantonese_ProfessionalHost（M)","专业男主持"],["Cantonese_PlayfulMan","活泼男声"],["Cantonese_CuteGirl","可爱女孩"],["Cantonese_KindWoman","善良女声"],["Santa_Claus","Santa Claus"],["Grinch","Grinch"],["Rudolph","Rudolph"],["Arnold","Arnold"],["Charming_Santa","Charming Santa"],["Charming_Lady","Charming Lady"],["Sweet_Girl","Sweet Girl"],["Cute_Elf","Cute Elf"],["Attractive_Girl","Attractive Girl"],["Serene_Woman","Serene Woman"],["English_Trustworthy_Man","Trustworthy Man"],["English_Graceful_Lady","Graceful Lady"],["English_Aussie_Bloke","Aussie Bloke"],["English_Whispering_girl","Whispering girl"],["English_Diligent_Man","Diligent Man"],["English_Gentle-voiced_man","Gentle-voiced man"],["Japanese_IntellectualSenior","Intellectual Senior"],["Japanese_DecisivePrincess","Decisive Princess"],["Japanese_LoyalKnight","Loyal Knight"],["Japanese_DominantMan","Dominant Man"],["Japanese_SeriousCommander","Serious Commander"],["Japanese_ColdQueen","Cold Queen"],["Japanese_DependableWoman","Dependable Woman"],["Japanese_GentleButler","Gentle Butler"],["Japanese_KindLady","Kind Lady"],["Japanese_CalmLady","Calm Lady"],["Japanese_OptimisticYouth","Optimistic Youth"],["Japanese_GenerousIzakayaOwner","Generous Izakaya Owner"],["Japanese_SportyStudent","Sporty Student"],["Japanese_InnocentBoy","Innocent Boy"],["Japanese_GracefulMaiden","Graceful Maiden"],["Korean_SweetGirl","Sweet Girl"],["Korean_CheerfulBoyfriend","Cheerful Boyfriend"],["Korean_EnchantingSister","Enchanting Sister"],["Korean_ShyGirl","Shy Girl"],["Korean_ReliableSister","Reliable Sister"],["Korean_StrictBoss","Strict Boss"],["Korean_SassyGirl","Sassy Girl"],["Korean_ChildhoodFriendGirl","Childhood Friend Girl"],["Korean_PlayboyCharmer","Playboy Charmer"],["Korean_ElegantPrincess","Elegant Princess"],["Korean_BraveFemaleWarrior","Brave Female Warrior"],["Korean_BraveYouth","Brave Youth"],["Korean_CalmLady","Calm Lady"],["Korean_EnthusiasticTeen","Enthusiastic Teen"],["Korean_SoothingLady","Soothing Lady"],["Korean_IntellectualSenior","Intellectual Senior"],["Korean_LonelyWarrior","Lonely Warrior"],["Korean_MatureLady","Mature Lady"],["Korean_InnocentBoy","Innocent Boy"],["Korean_CharmingSister","Charming Sister"],["Korean_AthleticStudent","Athletic Student"],["Korean_BraveAdventurer","Brave Adventurer"],["Korean_CalmGentleman","Calm Gentleman"],["Korean_WiseElf","Wise Elf"],["Korean_CheerfulCoolJunior","Cheerful Cool Junior"],["Korean_DecisiveQueen","Decisive Queen"],["Korean_ColdYoungMan","Cold Young Man"],["Korean_MysteriousGirl","Mysterious Girl"],["Korean_QuirkyGirl","Quirky Girl"],["Korean_ConsiderateSenior","Considerate Senior"],["Korean_CheerfulLittleSister","Cheerful Little Sister"],["Korean_DominantMan","Dominant Man"],["Korean_AirheadedGirl","Airheaded Girl"],["Korean_ReliableYouth","Reliable Youth"],["Korean_FriendlyBigSister","Friendly Big Sister"],["Korean_GentleBoss","Gentle Boss"],["Korean_ColdGirl","Cold Girl"],["Korean_HaughtyLady","Haughty Lady"],["Korean_CharmingElderSister","Charming Elder Sister"],["Korean_IntellectualMan","Intellectual Man"],["Korean_CaringWoman","Caring Woman"],["Korean_WiseTeacher","Wise Teacher"],["Korean_ConfidentBoss","Confident Boss"],["Korean_AthleticGirl","Athletic Girl"],["Korean_PossessiveMan","Possessive Man"],["Korean_GentleWoman","Gentle Woman"],["Korean_CockyGuy","Cocky Guy"],["Korean_ThoughtfulWoman","Thoughtful Woman"],["Korean_OptimisticYouth","Optimistic Youth"],["Spanish_SereneWoman","Serene Woman"],["Spanish_MaturePartner","Mature Partner"],["Spanish_CaptivatingStoryteller","Captivating Storyteller"],["Spanish_Narrator","Narrator"],["Spanish_WiseScholar","Wise Scholar"],["Spanish_Kind-heartedGirl","Kind-hearted Girl"],["Spanish_DeterminedManager","Determined Manager"],["Spanish_BossyLeader","Bossy Leader"],["Spanish_ReservedYoungMan","Reserved Young Man"],["Spanish_ConfidentWoman","Confident Woman"],["Spanish_ThoughtfulMan","Thoughtful Man"],["Spanish_Strong-WilledBoy","Strong-willed Boy"],["Spanish_SophisticatedLady","Sophisticated Lady"],["Spanish_RationalMan","Rational Man"],["Spanish_AnimeCharacter","Anime Character"],["Spanish_Deep-tonedMan","Deep-toned Man"],["Spanish_Fussyhostess","Fussy hostess"],["Spanish_SincereTeen","Sincere Teen"],["Spanish_FrankLady","Frank Lady"],["Spanish_Comedian","Comedian"],["Spanish_Debator","Debator"],["Spanish_ToughBoss","Tough Boss"],["Spanish_Wiselady","Wise Lady"],["Spanish_Steadymentor","Steady Mentor"],["Spanish_Jovialman","Jovial Man"],["Spanish_SantaClaus","Santa Claus"],["Spanish_Rudolph","Rudolph"],["Spanish_Intonategirl","Intonate Girl"],["Spanish_Arnold","Arnold"],["Spanish_Ghost","Ghost"],["Spanish_HumorousElder","Humorous Elder"],["Spanish_EnergeticBoy","Energetic Boy"],["Spanish_WhimsicalGirl","Whimsical Girl"],["Spanish_StrictBoss","Strict Boss"],["Spanish_ReliableMan","Reliable Man"],["Spanish_SereneElder","Serene Elder"],["Spanish_AngryMan","Angry Man"],["Spanish_AssertiveQueen","Assertive Queen"],["Spanish_CaringGirlfriend","Caring Girlfriend"],["Spanish_PowerfulSoldier","Powerful Soldier"],["Spanish_PassionateWarrior","Passionate Warrior"],["Spanish_ChattyGirl","Chatty Girl"],["Spanish_RomanticHusband","Romantic Husband"],["Spanish_CompellingGirl","Compelling Girl"],["Spanish_PowerfulVeteran","Powerful Veteran"],["Spanish_SensibleManager","Sensible Manager"],["Spanish_ThoughtfulLady","Thoughtful Lady"],["Portuguese_SentimentalLady","Sentimental Lady"],["Portuguese_BossyLeader","Bossy Leader"],["Portuguese_Wiselady","Wise lady"],["Portuguese_Strong-WilledBoy","Strong-willed Boy"],["Portuguese_Deep-VoicedGentleman","Deep-voiced Gentleman"],["Portuguese_UpsetGirl","Upset Girl"],["Portuguese_PassionateWarrior","Passionate Warrior"],["Portuguese_AnimeCharacter","Anime Character"],["Portuguese_ConfidentWoman","Confident Woman"],["Portuguese_AngryMan","Angry Man"],["Portuguese_CaptivatingStoryteller","Captivating Storyteller"],["Portuguese_Godfather","Godfather"],["Portuguese_ReservedYoungMan","Reserved Young Man"],["Portuguese_SmartYoungGirl","Smart Young Girl"],["Portuguese_Kind-heartedGirl","Kind-hearted Girl"],["Portuguese_Pompouslady","Pompous lady"],["Portuguese_Grinch","Grinch"],["Portuguese_Debator","Debator"],["Portuguese_SweetGirl","Sweet Girl"],["Portuguese_AttractiveGirl","Attractive Girl"],["Portuguese_ThoughtfulMan","Thoughtful Man"],["Portuguese_PlayfulGirl","Playful Girl"],["Portuguese_GorgeousLady","Gorgeous Lady"],["Portuguese_LovelyLady","Lovely Lady"],["Portuguese_SereneWoman","Serene Woman"],["Portuguese_SadTeen","Sad Teen"],["Portuguese_MaturePartner","Mature Partner"],["Portuguese_Comedian","Comedian"],["Portuguese_NaughtySchoolgirl","Naughty Schoolgirl"],["Portuguese_Narrator","Narrator"],["Portuguese_ToughBoss","Tough Boss"],["Portuguese_Fussyhostess","Fussy hostess"],["Portuguese_Dramatist","Dramatist"],["Portuguese_Steadymentor","Steady Mentor"],["Portuguese_Jovialman","Jovial Man"],["Portuguese_CharmingQueen","Charming Queen"],["Portuguese_SantaClaus","Santa Claus"],["Portuguese_Rudolph","Rudolph"],["Portuguese_Arnold","Arnold"],["Portuguese_CharmingSanta","Charming Santa"],["Portuguese_CharmingLady","Charming Lady"],["Portuguese_Ghost","Ghost"],["Portuguese_HumorousElder","Humorous Elder"],["Portuguese_CalmLeader","Calm Leader"],["Portuguese_GentleTeacher","Gentle Teacher"],["Portuguese_EnergeticBoy","Energetic Boy"],["Portuguese_ReliableMan","Reliable Man"],["Portuguese_SereneElder","Serene Elder"],["Portuguese_GrimReaper","Grim Reaper"],["Portuguese_AssertiveQueen","Assertive Queen"],["Portuguese_WhimsicalGirl","Whimsical Girl"],["Portuguese_StressedLady","Stressed Lady"],["Portuguese_FriendlyNeighbor","Friendly Neighbor"],["Portuguese_CaringGirlfriend","Caring Girlfriend"],["Portuguese_PowerfulSoldier","Powerful Soldier"],["Portuguese_FascinatingBoy","Fascinating Boy"],["Portuguese_RomanticHusband","Romantic Husband"],["Portuguese_StrictBoss","Strict Boss"],["Portuguese_InspiringLady","Inspiring Lady"],["Portuguese_PlayfulSpirit","Playful Spirit"],["Portuguese_ElegantGirl","Elegant Girl"],["Portuguese_CompellingGirl","Compelling Girl"],["Portuguese_PowerfulVeteran","Powerful Veteran"],["Portuguese_SensibleManager","Sensible Manager"],["Portuguese_ThoughtfulLady","Thoughtful Lady"],["Portuguese_TheatricalActor","Theatrical Actor"],["Portuguese_FragileBoy","Fragile Boy"],["Portuguese_ChattyGirl","Chatty Girl"],["Portuguese_Conscientiousinstructor","Conscientious Instructor"],["Portuguese_RationalMan","Rational Man"],["Portuguese_WiseScholar","Wise Scholar"],["Portuguese_FrankLady","Frank Lady"],["Portuguese_DeterminedManager","Determined Manager"],["French_Male_Speech_New","Level-Headed Man"],["French_Female_News Anchor","Patient Female Presenter"],["French_CasualMan","Casual Man"],["French_MovieLeadFemale","Movie Lead Female"],["French_FemaleAnchor","Female Anchor"],["French_MaleNarrator","Male Narrator"],["Indonesian_SweetGirl","Sweet Girl"],["Indonesian_ReservedYoungMan","Reserved Young Man"],["Indonesian_CharmingGirl","Charming Girl"],["Indonesian_CalmWoman","Calm Woman"],["Indonesian_ConfidentWoman","Confident Woman"],["Indonesian_CaringMan","Caring Man"],["Indonesian_BossyLeader","Bossy Leader"],["Indonesian_DeterminedBoy","Determined Boy"],["Indonesian_GentleGirl","Gentle Girl"],["German_FriendlyMan","Friendly Man"],["German_SweetLady","Sweet Lady"],["German_PlayfulMan","Playful Man"],["Russian_HandsomeChildhoodFriend","Handsome Childhood Friend"],["Russian_BrightHeroine","Bright Queen"],["Russian_AmbitiousWoman","Ambitious Woman"],["Russian_ReliableMan","Reliable Man"],["Russian_CrazyQueen","Crazy Girl"],["Russian_PessimisticGirl","Pessimistic Girl"],["Russian_AttractiveGuy","Attractive Guy"],["Russian_Bad-temperedBoy","Bad-tempered Boy"],["Italian_BraveHeroine","Brave Heroine"],["Italian_Narrator","Narrator"],["Italian_WanderingSorcerer","Wandering Sorcerer"],["Italian_DiligentLeader","Diligent Leader"],["Arabic_CalmWoman","Calm Woman"],["Arabic_FriendlyGuy","Friendly Guy"],["Turkish_CalmWoman","Calm Woman"],["Turkish_Trustworthyman","Trustworthy man"],["Ukrainian_CalmWoman","Calm Woman"],["Ukrainian_WiseScholar","Wise Scholar"],["Dutch_kindhearted_girl","Kind-hearted girl"],["Dutch_bossy_leader","Bossy leader"],["Vietnamese_kindhearted_girl","Kind-hearted girl"],["Thai_male_1_sample8","Serene Man"],["Thai_male_2_sample2","Friendly Man"],["Thai_female_1_sample1","Confident Woman"],["Thai_female_2_sample2","Energetic Woman"],["Polish_male_1_sample4","Male Narrator"],["Polish_male_2_sample3","Male Anchor"],["Polish_female_1_sample1","Calm Woman"],["Polish_female_2_sample3","Casual Woman"],["Romanian_male_1_sample2","Reliable Man"],["Romanian_male_2_sample1","Energetic Youth"],["Romanian_female_1_sample4","Optimistic Youth"],["Romanian_female_2_sample1","Gentle Woman"],["greek_male_1a_v1","Thoughtful Mentor"],["Greek_female_1_sample1","Gentle Lady"],["Greek_female_2_sample3","Girl Next Door"],["czech_male_1_v1","Assured Presenter"],["czech_female_5_v7","Steadfast Narrator"],["czech_female_2_v2","Elegant Lady"],["finnish_male_3_v1","Upbeat Man"],["finnish_male_1_v2","Friendly Boy"],["finnish_female_4_v1","Assetive Woman"],["hindi_male_1_v2","Trustworthy Advisor"],["hindi_female_2_v1","Tranquil Woman"],["hindi_female_1_v2","News Anchor"]],"speech-01-hd":[["male-qn-qingse","青涩青年音色"],["male-qn-jingying","精英青年音色"],["male-qn-badao","霸道青年音色"],["male-qn-daxuesheng","青年大学生音色"],["female-shaonv","少女音色"],["female-yujie","御姐音色"],["female-chengshu","成熟女性音色"],["female-tianmei","甜美女性音色"],["male-qn-qingse-jingpin","青涩青年音色-beta"],["male-qn-jingying-jingpin","精英青年音色-beta"],["male-qn-badao-jingpin","霸道青年音色-beta"],["male-qn-daxuesheng-jingpin","青年大学生音色-beta"],["female-shaonv-jingpin","少女音色-beta"],["female-yujie-jingpin","御姐音色-beta"],["female-chengshu-jingpin","成熟女性音色-beta"],["female-tianmei-jingpin","甜美女性音色-beta"],["clever_boy","聪明男童"],["cute_boy","可爱男童"],["lovely_girl","萌萌女童"],["cartoon_pig","卡通猪小琪"],["bingjiao_didi","病娇弟弟"],["junlang_nanyou","俊朗男友"],["chunzhen_xuedi","纯真学弟"],["lengdan_xiongzhang","冷淡学长"],["badao_shaoye","霸道少爷"],["tianxin_xiaoling","甜心小玲"],["qiaopi_mengmei","俏皮萌妹"],["wumei_yujie","妩媚御姐"],["diadia_xuemei","嗲嗲学妹"],["danya_xuejie","淡雅学姐"],["Chinese (Mandarin)_Reliable_Executive","沉稳高管"],["Chinese (Mandarin)_News_Anchor","新闻女声"],["Chinese (Mandarin)_Mature_Woman","傲娇御姐"],["Chinese (Mandarin)_Unrestrained_Young_Man","不羁青年"],["Arrogant_Miss","嚣张小姐"],["Robot_Armor","机械战甲"],["Chinese (Mandarin)_Kind-hearted_Antie","热心大婶"],["Chinese (Mandarin)_HK_Flight_Attendant","港普空姐"],["Chinese (Mandarin)_Humorous_Elder","搞笑大爷"],["Chinese (Mandarin)_Gentleman","温润男声"],["Chinese (Mandarin)_Warm_Bestie","温暖闺蜜"],["Chinese (Mandarin)_Male_Announcer","播报男声"],["Chinese (Mandarin)_Sweet_Lady","甜美女声"],["Chinese (Mandarin)_Southern_Young_Man","南方小哥"],["Chinese (Mandarin)_Wise_Women","阅历姐姐"],["Chinese (Mandarin)_Gentle_Youth","温润青年"],["Chinese (Mandarin)_Warm_Girl","温暖少女"],["Chinese (Mandarin)_Kind-hearted_Elder","花甲奶奶"],["Chinese (Mandarin)_Cute_Spirit","憨憨萌兽"],["Chinese (Mandarin)_Radio_Host","电台男主播"],["Chinese (Mandarin)_Lyrical_Voice","抒情男声"],["Chinese (Mandarin)_Straightforward_Boy","率真弟弟"],["Chinese (Mandarin)_Sincere_Adult","真诚青年"],["Chinese (Mandarin)_Gentle_Senior","温柔学姐"],["Chinese (Mandarin)_Stubborn_Friend","嘴硬竹马"],["Chinese (Mandarin)_Crisp_Girl","清脆少女"],["Chinese (Mandarin)_Pure-hearted_Boy","清澈邻家弟弟"],["Chinese (Mandarin)_Soft_Girl","柔和少女"],["Cantonese_ProfessionalHost（F)","专业女主持"],["Cantonese_GentleLady","温柔女声"],["Cantonese_ProfessionalHost（M)","专业男主持"],["Cantonese_PlayfulMan","活泼男声"],["Cantonese_CuteGirl","可爱女孩"],["Cantonese_KindWoman","善良女声"],["Santa_Claus","Santa Claus"],["Grinch","Grinch"],["Rudolph","Rudolph"],["Arnold","Arnold"],["Charming_Santa","Charming Santa"],["Charming_Lady","Charming Lady"],["Sweet_Girl","Sweet Girl"],["Cute_Elf","Cute Elf"],["Attractive_Girl","Attractive Girl"],["Serene_Woman","Serene Woman"],["English_Trustworthy_Man","Trustworthy Man"],["English_Graceful_Lady","Graceful Lady"],["English_Aussie_Bloke","Aussie Bloke"],["English_Whispering_girl","Whispering girl"],["English_Diligent_Man","Diligent Man"],["English_Gentle-voiced_man","Gentle-voiced man"],["Japanese_IntellectualSenior","Intellectual Senior"],["Japanese_DecisivePrincess","Decisive Princess"],["Japanese_LoyalKnight","Loyal Knight"],["Japanese_DominantMan","Dominant Man"],["Japanese_SeriousCommander","Serious Commander"],["Japanese_ColdQueen","Cold Queen"],["Japanese_DependableWoman","Dependable Woman"],["Japanese_GentleButler","Gentle Butler"],["Japanese_KindLady","Kind Lady"],["Japanese_CalmLady","Calm Lady"],["Japanese_OptimisticYouth","Optimistic Youth"],["Japanese_GenerousIzakayaOwner","Generous Izakaya Owner"],["Japanese_SportyStudent","Sporty Student"],["Japanese_InnocentBoy","Innocent Boy"],["Japanese_GracefulMaiden","Graceful Maiden"],["Korean_SweetGirl","Sweet Girl"],["Korean_CheerfulBoyfriend","Cheerful Boyfriend"],["Korean_EnchantingSister","Enchanting Sister"],["Korean_ShyGirl","Shy Girl"],["Korean_ReliableSister","Reliable Sister"],["Korean_StrictBoss","Strict Boss"],["Korean_SassyGirl","Sassy Girl"],["Korean_ChildhoodFriendGirl","Childhood Friend Girl"],["Korean_PlayboyCharmer","Playboy Charmer"],["Korean_ElegantPrincess","Elegant Princess"],["Korean_BraveFemaleWarrior","Brave Female Warrior"],["Korean_BraveYouth","Brave Youth"],["Korean_CalmLady","Calm Lady"],["Korean_EnthusiasticTeen","Enthusiastic Teen"],["Korean_SoothingLady","Soothing Lady"],["Korean_IntellectualSenior","Intellectual Senior"],["Korean_LonelyWarrior","Lonely Warrior"],["Korean_MatureLady","Mature Lady"],["Korean_InnocentBoy","Innocent Boy"],["Korean_CharmingSister","Charming Sister"],["Korean_AthleticStudent","Athletic Student"],["Korean_BraveAdventurer","Brave Adventurer"],["Korean_CalmGentleman","Calm Gentleman"],["Korean_WiseElf","Wise Elf"],["Korean_CheerfulCoolJunior","Cheerful Cool Junior"],["Korean_DecisiveQueen","Decisive Queen"],["Korean_ColdYoungMan","Cold Young Man"],["Korean_MysteriousGirl","Mysterious Girl"],["Korean_QuirkyGirl","Quirky Girl"],["Korean_ConsiderateSenior","Considerate Senior"],["Korean_CheerfulLittleSister","Cheerful Little Sister"],["Korean_DominantMan","Dominant Man"],["Korean_AirheadedGirl","Airheaded Girl"],["Korean_ReliableYouth","Reliable Youth"],["Korean_FriendlyBigSister","Friendly Big Sister"],["Korean_GentleBoss","Gentle Boss"],["Korean_ColdGirl","Cold Girl"],["Korean_HaughtyLady","Haughty Lady"],["Korean_CharmingElderSister","Charming Elder Sister"],["Korean_IntellectualMan","Intellectual Man"],["Korean_CaringWoman","Caring Woman"],["Korean_WiseTeacher","Wise Teacher"],["Korean_ConfidentBoss","Confident Boss"],["Korean_AthleticGirl","Athletic Girl"],["Korean_PossessiveMan","Possessive Man"],["Korean_GentleWoman","Gentle Woman"],["Korean_CockyGuy","Cocky Guy"],["Korean_ThoughtfulWoman","Thoughtful Woman"],["Korean_OptimisticYouth","Optimistic Youth"],["Spanish_SereneWoman","Serene Woman"],["Spanish_MaturePartner","Mature Partner"],["Spanish_CaptivatingStoryteller","Captivating Storyteller"],["Spanish_Narrator","Narrator"],["Spanish_WiseScholar","Wise Scholar"],["Spanish_Kind-heartedGirl","Kind-hearted Girl"],["Spanish_DeterminedManager","Determined Manager"],["Spanish_BossyLeader","Bossy Leader"],["Spanish_ReservedYoungMan","Reserved Young Man"],["Spanish_ConfidentWoman","Confident Woman"],["Spanish_ThoughtfulMan","Thoughtful Man"],["Spanish_Strong-WilledBoy","Strong-willed Boy"],["Spanish_SophisticatedLady","Sophisticated Lady"],["Spanish_RationalMan","Rational Man"],["Spanish_AnimeCharacter","Anime Character"],["Spanish_Deep-tonedMan","Deep-toned Man"],["Spanish_Fussyhostess","Fussy hostess"],["Spanish_SincereTeen","Sincere Teen"],["Spanish_FrankLady","Frank Lady"],["Spanish_Comedian","Comedian"],["Spanish_Debator","Debator"],["Spanish_ToughBoss","Tough Boss"],["Spanish_Wiselady","Wise Lady"],["Spanish_Steadymentor","Steady Mentor"],["Spanish_Jovialman","Jovial Man"],["Spanish_SantaClaus","Santa Claus"],["Spanish_Rudolph","Rudolph"],["Spanish_Intonategirl","Intonate Girl"],["Spanish_Arnold","Arnold"],["Spanish_Ghost","Ghost"],["Spanish_HumorousElder","Humorous Elder"],["Spanish_EnergeticBoy","Energetic Boy"],["Spanish_WhimsicalGirl","Whimsical Girl"],["Spanish_StrictBoss","Strict Boss"],["Spanish_ReliableMan","Reliable Man"],["Spanish_SereneElder","Serene Elder"],["Spanish_AngryMan","Angry Man"],["Spanish_AssertiveQueen","Assertive Queen"],["Spanish_CaringGirlfriend","Caring Girlfriend"],["Spanish_PowerfulSoldier","Powerful Soldier"],["Spanish_PassionateWarrior","Passionate Warrior"],["Spanish_ChattyGirl","Chatty Girl"],["Spanish_RomanticHusband","Romantic Husband"],["Spanish_CompellingGirl","Compelling Girl"],["Spanish_PowerfulVeteran","Powerful Veteran"],["Spanish_SensibleManager","Sensible Manager"],["Spanish_ThoughtfulLady","Thoughtful Lady"],["Portuguese_SentimentalLady","Sentimental Lady"],["Portuguese_BossyLeader","Bossy Leader"],["Portuguese_Wiselady","Wise lady"],["Portuguese_Strong-WilledBoy","Strong-willed Boy"],["Portuguese_Deep-VoicedGentleman","Deep-voiced Gentleman"],["Portuguese_UpsetGirl","Upset Girl"],["Portuguese_PassionateWarrior","Passionate Warrior"],["Portuguese_AnimeCharacter","Anime Character"],["Portuguese_ConfidentWoman","Confident Woman"],["Portuguese_AngryMan","Angry Man"],["Portuguese_CaptivatingStoryteller","Captivating Storyteller"],["Portuguese_Godfather","Godfather"],["Portuguese_ReservedYoungMan","Reserved Young Man"],["Portuguese_SmartYoungGirl","Smart Young Girl"],["Portuguese_Kind-heartedGirl","Kind-hearted Girl"],["Portuguese_Pompouslady","Pompous lady"],["Portuguese_Grinch","Grinch"],["Portuguese_Debator","Debator"],["Portuguese_SweetGirl","Sweet Girl"],["Portuguese_AttractiveGirl","Attractive Girl"],["Portuguese_ThoughtfulMan","Thoughtful Man"],["Portuguese_PlayfulGirl","Playful Girl"],["Portuguese_GorgeousLady","Gorgeous Lady"],["Portuguese_LovelyLady","Lovely Lady"],["Portuguese_SereneWoman","Serene Woman"],["Portuguese_SadTeen","Sad Teen"],["Portuguese_MaturePartner","Mature Partner"],["Portuguese_Comedian","Comedian"],["Portuguese_NaughtySchoolgirl","Naughty Schoolgirl"],["Portuguese_Narrator","Narrator"],["Portuguese_ToughBoss","Tough Boss"],["Portuguese_Fussyhostess","Fussy hostess"],["Portuguese_Dramatist","Dramatist"],["Portuguese_Steadymentor","Steady Mentor"],["Portuguese_Jovialman","Jovial Man"],["Portuguese_CharmingQueen","Charming Queen"],["Portuguese_SantaClaus","Santa Claus"],["Portuguese_Rudolph","Rudolph"],["Portuguese_Arnold","Arnold"],["Portuguese_CharmingSanta","Charming Santa"],["Portuguese_CharmingLady","Charming Lady"],["Portuguese_Ghost","Ghost"],["Portuguese_HumorousElder","Humorous Elder"],["Portuguese_CalmLeader","Calm Leader"],["Portuguese_GentleTeacher","Gentle Teacher"],["Portuguese_EnergeticBoy","Energetic Boy"],["Portuguese_ReliableMan","Reliable Man"],["Portuguese_SereneElder","Serene Elder"],["Portuguese_GrimReaper","Grim Reaper"],["Portuguese_AssertiveQueen","Assertive Queen"],["Portuguese_WhimsicalGirl","Whimsical Girl"],["Portuguese_StressedLady","Stressed Lady"],["Portuguese_FriendlyNeighbor","Friendly Neighbor"],["Portuguese_CaringGirlfriend","Caring Girlfriend"],["Portuguese_PowerfulSoldier","Powerful Soldier"],["Portuguese_FascinatingBoy","Fascinating Boy"],["Portuguese_RomanticHusband","Romantic Husband"],["Portuguese_StrictBoss","Strict Boss"],["Portuguese_InspiringLady","Inspiring Lady"],["Portuguese_PlayfulSpirit","Playful Spirit"],["Portuguese_ElegantGirl","Elegant Girl"],["Portuguese_CompellingGirl","Compelling Girl"],["Portuguese_PowerfulVeteran","Powerful Veteran"],["Portuguese_SensibleManager","Sensible Manager"],["Portuguese_ThoughtfulLady","Thoughtful Lady"],["Portuguese_TheatricalActor","Theatrical Actor"],["Portuguese_FragileBoy","Fragile Boy"],["Portuguese_ChattyGirl","Chatty Girl"],["Portuguese_Conscientiousinstructor","Conscientious Instructor"],["Portuguese_RationalMan","Rational Man"],["Portuguese_WiseScholar","Wise Scholar"],["Portuguese_FrankLady","Frank Lady"],["Portuguese_DeterminedManager","Determined Manager"],["French_Male_Speech_New","Level-Headed Man"],["French_Female_News Anchor","Patient Female Presenter"],["French_CasualMan","Casual Man"],["French_MovieLeadFemale","Movie Lead Female"],["French_FemaleAnchor","Female Anchor"],["French_MaleNarrator","Male Narrator"],["Indonesian_SweetGirl","Sweet Girl"],["Indonesian_ReservedYoungMan","Reserved Young Man"],["Indonesian_CharmingGirl","Charming Girl"],["Indonesian_CalmWoman","Calm Woman"],["Indonesian_ConfidentWoman","Confident Woman"],["Indonesian_CaringMan","Caring Man"],["Indonesian_BossyLeader","Bossy Leader"],["Indonesian_DeterminedBoy","Determined Boy"],["Indonesian_GentleGirl","Gentle Girl"],["German_FriendlyMan","Friendly Man"],["German_SweetLady","Sweet Lady"],["German_PlayfulMan","Playful Man"],["Russian_HandsomeChildhoodFriend","Handsome Childhood Friend"],["Russian_BrightHeroine","Bright Queen"],["Russian_AmbitiousWoman","Ambitious Woman"],["Russian_ReliableMan","Reliable Man"],["Russian_CrazyQueen","Crazy Girl"],["Russian_PessimisticGirl","Pessimistic Girl"],["Russian_AttractiveGuy","Attractive Guy"],["Russian_Bad-temperedBoy","Bad-tempered Boy"],["Italian_BraveHeroine","Brave Heroine"],["Italian_Narrator","Narrator"],["Italian_WanderingSorcerer","Wandering Sorcerer"],["Italian_DiligentLeader","Diligent Leader"],["Arabic_CalmWoman","Calm Woman"],["Arabic_FriendlyGuy","Friendly Guy"],["Turkish_CalmWoman","Calm Woman"],["Turkish_Trustworthyman","Trustworthy man"],["Ukrainian_CalmWoman","Calm Woman"],["Ukrainian_WiseScholar","Wise Scholar"],["Dutch_kindhearted_girl","Kind-hearted girl"],["Dutch_bossy_leader","Bossy leader"],["Vietnamese_kindhearted_girl","Kind-hearted girl"],["Thai_male_1_sample8","Serene Man"],["Thai_male_2_sample2","Friendly Man"],["Thai_female_1_sample1","Confident Woman"],["Thai_female_2_sample2","Energetic Woman"],["Polish_male_1_sample4","Male Narrator"],["Polish_male_2_sample3","Male Anchor"],["Polish_female_1_sample1","Calm Woman"],["Polish_female_2_sample3","Casual Woman"],["Romanian_male_1_sample2","Reliable Man"],["Romanian_male_2_sample1","Energetic Youth"],["Romanian_female_1_sample4","Optimistic Youth"],["Romanian_female_2_sample1","Gentle Woman"],["greek_male_1a_v1","Thoughtful Mentor"],["Greek_female_1_sample1","Gentle Lady"],["Greek_female_2_sample3","Girl Next Door"],["czech_male_1_v1","Assured Presenter"],["czech_female_5_v7","Steadfast Narrator"],["czech_female_2_v2","Elegant Lady"],["finnish_male_3_v1","Upbeat Man"],["finnish_male_1_v2","Friendly Boy"],["finnish_female_4_v1","Assetive Woman"],["hindi_male_1_v2","Trustworthy Advisor"],["hindi_female_2_v1","Tranquil Woman"],["hindi_female_1_v2","News Anchor"]],"speech-01-turbo":[["male-qn-qingse","青涩青年音色"],["male-qn-jingying","精英青年音色"],["male-qn-badao","霸道青年音色"],["male-qn-daxuesheng","青年大学生音色"],["female-shaonv","少女音色"],["female-yujie","御姐音色"],["female-chengshu","成熟女性音色"],["female-tianmei","甜美女性音色"],["male-qn-qingse-jingpin","青涩青年音色-beta"],["male-qn-jingying-jingpin","精英青年音色-beta"],["male-qn-badao-jingpin","霸道青年音色-beta"],["male-qn-daxuesheng-jingpin","青年大学生音色-beta"],["female-shaonv-jingpin","少女音色-beta"],["female-yujie-jingpin","御姐音色-beta"],["female-chengshu-jingpin","成熟女性音色-beta"],["female-tianmei-jingpin","甜美女性音色-beta"],["clever_boy","聪明男童"],["cute_boy","可爱男童"],["lovely_girl","萌萌女童"],["cartoon_pig","卡通猪小琪"],["bingjiao_didi","病娇弟弟"],["junlang_nanyou","俊朗男友"],["chunzhen_xuedi","纯真学弟"],["lengdan_xiongzhang","冷淡学长"],["badao_shaoye","霸道少爷"],["tianxin_xiaoling","甜心小玲"],["qiaopi_mengmei","俏皮萌妹"],["wumei_yujie","妩媚御姐"],["diadia_xuemei","嗲嗲学妹"],["danya_xuejie","淡雅学姐"],["Chinese (Mandarin)_Reliable_Executive","沉稳高管"],["Chinese (Mandarin)_News_Anchor","新闻女声"],["Chinese (Mandarin)_Mature_Woman","傲娇御姐"],["Chinese (Mandarin)_Unrestrained_Young_Man","不羁青年"],["Arrogant_Miss","嚣张小姐"],["Robot_Armor","机械战甲"],["Chinese (Mandarin)_Kind-hearted_Antie","热心大婶"],["Chinese (Mandarin)_HK_Flight_Attendant","港普空姐"],["Chinese (Mandarin)_Humorous_Elder","搞笑大爷"],["Chinese (Mandarin)_Gentleman","温润男声"],["Chinese (Mandarin)_Warm_Bestie","温暖闺蜜"],["Chinese (Mandarin)_Male_Announcer","播报男声"],["Chinese (Mandarin)_Sweet_Lady","甜美女声"],["Chinese (Mandarin)_Southern_Young_Man","南方小哥"],["Chinese (Mandarin)_Wise_Women","阅历姐姐"],["Chinese (Mandarin)_Gentle_Youth","温润青年"],["Chinese (Mandarin)_Warm_Girl","温暖少女"],["Chinese (Mandarin)_Kind-hearted_Elder","花甲奶奶"],["Chinese (Mandarin)_Cute_Spirit","憨憨萌兽"],["Chinese (Mandarin)_Radio_Host","电台男主播"],["Chinese (Mandarin)_Lyrical_Voice","抒情男声"],["Chinese (Mandarin)_Straightforward_Boy","率真弟弟"],["Chinese (Mandarin)_Sincere_Adult","真诚青年"],["Chinese (Mandarin)_Gentle_Senior","温柔学姐"],["Chinese (Mandarin)_Stubborn_Friend","嘴硬竹马"],["Chinese (Mandarin)_Crisp_Girl","清脆少女"],["Chinese (Mandarin)_Pure-hearted_Boy","清澈邻家弟弟"],["Chinese (Mandarin)_Soft_Girl","柔和少女"],["Cantonese_ProfessionalHost（F)","专业女主持"],["Cantonese_GentleLady","温柔女声"],["Cantonese_ProfessionalHost（M)","专业男主持"],["Cantonese_PlayfulMan","活泼男声"],["Cantonese_CuteGirl","可爱女孩"],["Cantonese_KindWoman","善良女声"],["Santa_Claus","Santa Claus"],["Grinch","Grinch"],["Rudolph","Rudolph"],["Arnold","Arnold"],["Charming_Santa","Charming Santa"],["Charming_Lady","Charming Lady"],["Sweet_Girl","Sweet Girl"],["Cute_Elf","Cute Elf"],["Attractive_Girl","Attractive Girl"],["Serene_Woman","Serene Woman"],["English_Trustworthy_Man","Trustworthy Man"],["English_Graceful_Lady","Graceful Lady"],["English_Aussie_Bloke","Aussie Bloke"],["English_Whispering_girl","Whispering girl"],["English_Diligent_Man","Diligent Man"],["English_Gentle-voiced_man","Gentle-voiced man"],["Japanese_IntellectualSenior","Intellectual Senior"],["Japanese_DecisivePrincess","Decisive Princess"],["Japanese_LoyalKnight","Loyal Knight"],["Japanese_DominantMan","Dominant Man"],["Japanese_SeriousCommander","Serious Commander"],["Japanese_ColdQueen","Cold Queen"],["Japanese_DependableWoman","Dependable Woman"],["Japanese_GentleButler","Gentle Butler"],["Japanese_KindLady","Kind Lady"],["Japanese_CalmLady","Calm Lady"],["Japanese_OptimisticYouth","Optimistic Youth"],["Japanese_GenerousIzakayaOwner","Generous Izakaya Owner"],["Japanese_SportyStudent","Sporty Student"],["Japanese_InnocentBoy","Innocent Boy"],["Japanese_GracefulMaiden","Graceful Maiden"],["Korean_SweetGirl","Sweet Girl"],["Korean_CheerfulBoyfriend","Cheerful Boyfriend"],["Korean_EnchantingSister","Enchanting Sister"],["Korean_ShyGirl","Shy Girl"],["Korean_ReliableSister","Reliable Sister"],["Korean_StrictBoss","Strict Boss"],["Korean_SassyGirl","Sassy Girl"],["Korean_ChildhoodFriendGirl","Childhood Friend Girl"],["Korean_PlayboyCharmer","Playboy Charmer"],["Korean_ElegantPrincess","Elegant Princess"],["Korean_BraveFemaleWarrior","Brave Female Warrior"],["Korean_BraveYouth","Brave Youth"],["Korean_CalmLady","Calm Lady"],["Korean_EnthusiasticTeen","Enthusiastic Teen"],["Korean_SoothingLady","Soothing Lady"],["Korean_IntellectualSenior","Intellectual Senior"],["Korean_LonelyWarrior","Lonely Warrior"],["Korean_MatureLady","Mature Lady"],["Korean_InnocentBoy","Innocent Boy"],["Korean_CharmingSister","Charming Sister"],["Korean_AthleticStudent","Athletic Student"],["Korean_BraveAdventurer","Brave Adventurer"],["Korean_CalmGentleman","Calm Gentleman"],["Korean_WiseElf","Wise Elf"],["Korean_CheerfulCoolJunior","Cheerful Cool Junior"],["Korean_DecisiveQueen","Decisive Queen"],["Korean_ColdYoungMan","Cold Young Man"],["Korean_MysteriousGirl","Mysterious Girl"],["Korean_QuirkyGirl","Quirky Girl"],["Korean_ConsiderateSenior","Considerate Senior"],["Korean_CheerfulLittleSister","Cheerful Little Sister"],["Korean_DominantMan","Dominant Man"],["Korean_AirheadedGirl","Airheaded Girl"],["Korean_ReliableYouth","Reliable Youth"],["Korean_FriendlyBigSister","Friendly Big Sister"],["Korean_GentleBoss","Gentle Boss"],["Korean_ColdGirl","Cold Girl"],["Korean_HaughtyLady","Haughty Lady"],["Korean_CharmingElderSister","Charming Elder Sister"],["Korean_IntellectualMan","Intellectual Man"],["Korean_CaringWoman","Caring Woman"],["Korean_WiseTeacher","Wise Teacher"],["Korean_ConfidentBoss","Confident Boss"],["Korean_AthleticGirl","Athletic Girl"],["Korean_PossessiveMan","Possessive Man"],["Korean_GentleWoman","Gentle Woman"],["Korean_CockyGuy","Cocky Guy"],["Korean_ThoughtfulWoman","Thoughtful Woman"],["Korean_OptimisticYouth","Optimistic Youth"],["Spanish_SereneWoman","Serene Woman"],["Spanish_MaturePartner","Mature Partner"],["Spanish_CaptivatingStoryteller","Captivating Storyteller"],["Spanish_Narrator","Narrator"],["Spanish_WiseScholar","Wise Scholar"],["Spanish_Kind-heartedGirl","Kind-hearted Girl"],["Spanish_DeterminedManager","Determined Manager"],["Spanish_BossyLeader","Bossy Leader"],["Spanish_ReservedYoungMan","Reserved Young Man"],["Spanish_ConfidentWoman","Confident Woman"],["Spanish_ThoughtfulMan","Thoughtful Man"],["Spanish_Strong-WilledBoy","Strong-willed Boy"],["Spanish_SophisticatedLady","Sophisticated Lady"],["Spanish_RationalMan","Rational Man"],["Spanish_AnimeCharacter","Anime Character"],["Spanish_Deep-tonedMan","Deep-toned Man"],["Spanish_Fussyhostess","Fussy hostess"],["Spanish_SincereTeen","Sincere Teen"],["Spanish_FrankLady","Frank Lady"],["Spanish_Comedian","Comedian"],["Spanish_Debator","Debator"],["Spanish_ToughBoss","Tough Boss"],["Spanish_Wiselady","Wise Lady"],["Spanish_Steadymentor","Steady Mentor"],["Spanish_Jovialman","Jovial Man"],["Spanish_SantaClaus","Santa Claus"],["Spanish_Rudolph","Rudolph"],["Spanish_Intonategirl","Intonate Girl"],["Spanish_Arnold","Arnold"],["Spanish_Ghost","Ghost"],["Spanish_HumorousElder","Humorous Elder"],["Spanish_EnergeticBoy","Energetic Boy"],["Spanish_WhimsicalGirl","Whimsical Girl"],["Spanish_StrictBoss","Strict Boss"],["Spanish_ReliableMan","Reliable Man"],["Spanish_SereneElder","Serene Elder"],["Spanish_AngryMan","Angry Man"],["Spanish_AssertiveQueen","Assertive Queen"],["Spanish_CaringGirlfriend","Caring Girlfriend"],["Spanish_PowerfulSoldier","Powerful Soldier"],["Spanish_PassionateWarrior","Passionate Warrior"],["Spanish_ChattyGirl","Chatty Girl"],["Spanish_RomanticHusband","Romantic Husband"],["Spanish_CompellingGirl","Compelling Girl"],["Spanish_PowerfulVeteran","Powerful Veteran"],["Spanish_SensibleManager","Sensible Manager"],["Spanish_ThoughtfulLady","Thoughtful Lady"],["Portuguese_SentimentalLady","Sentimental Lady"],["Portuguese_BossyLeader","Bossy Leader"],["Portuguese_Wiselady","Wise lady"],["Portuguese_Strong-WilledBoy","Strong-willed Boy"],["Portuguese_Deep-VoicedGentleman","Deep-voiced Gentleman"],["Portuguese_UpsetGirl","Upset Girl"],["Portuguese_PassionateWarrior","Passionate Warrior"],["Portuguese_AnimeCharacter","Anime Character"],["Portuguese_ConfidentWoman","Confident Woman"],["Portuguese_AngryMan","Angry Man"],["Portuguese_CaptivatingStoryteller","Captivating Storyteller"],["Portuguese_Godfather","Godfather"],["Portuguese_ReservedYoungMan","Reserved Young Man"],["Portuguese_SmartYoungGirl","Smart Young Girl"],["Portuguese_Kind-heartedGirl","Kind-hearted Girl"],["Portuguese_Pompouslady","Pompous lady"],["Portuguese_Grinch","Grinch"],["Portuguese_Debator","Debator"],["Portuguese_SweetGirl","Sweet Girl"],["Portuguese_AttractiveGirl","Attractive Girl"],["Portuguese_ThoughtfulMan","Thoughtful Man"],["Portuguese_PlayfulGirl","Playful Girl"],["Portuguese_GorgeousLady","Gorgeous Lady"],["Portuguese_LovelyLady","Lovely Lady"],["Portuguese_SereneWoman","Serene Woman"],["Portuguese_SadTeen","Sad Teen"],["Portuguese_MaturePartner","Mature Partner"],["Portuguese_Comedian","Comedian"],["Portuguese_NaughtySchoolgirl","Naughty Schoolgirl"],["Portuguese_Narrator","Narrator"],["Portuguese_ToughBoss","Tough Boss"],["Portuguese_Fussyhostess","Fussy hostess"],["Portuguese_Dramatist","Dramatist"],["Portuguese_Steadymentor","Steady Mentor"],["Portuguese_Jovialman","Jovial Man"],["Portuguese_CharmingQueen","Charming Queen"],["Portuguese_SantaClaus","Santa Claus"],["Portuguese_Rudolph","Rudolph"],["Portuguese_Arnold","Arnold"],["Portuguese_CharmingSanta","Charming Santa"],["Portuguese_CharmingLady","Charming Lady"],["Portuguese_Ghost","Ghost"],["Portuguese_HumorousElder","Humorous Elder"],["Portuguese_CalmLeader","Calm Leader"],["Portuguese_GentleTeacher","Gentle Teacher"],["Portuguese_EnergeticBoy","Energetic Boy"],["Portuguese_ReliableMan","Reliable Man"],["Portuguese_SereneElder","Serene Elder"],["Portuguese_GrimReaper","Grim Reaper"],["Portuguese_AssertiveQueen","Assertive Queen"],["Portuguese_WhimsicalGirl","Whimsical Girl"],["Portuguese_StressedLady","Stressed Lady"],["Portuguese_FriendlyNeighbor","Friendly Neighbor"],["Portuguese_CaringGirlfriend","Caring Girlfriend"],["Portuguese_PowerfulSoldier","Powerful Soldier"],["Portuguese_FascinatingBoy","Fascinating Boy"],["Portuguese_RomanticHusband","Romantic Husband"],["Portuguese_StrictBoss","Strict Boss"],["Portuguese_InspiringLady","Inspiring Lady"],["Portuguese_PlayfulSpirit","Playful Spirit"],["Portuguese_ElegantGirl","Elegant Girl"],["Portuguese_CompellingGirl","Compelling Girl"],["Portuguese_PowerfulVeteran","Powerful Veteran"],["Portuguese_SensibleManager","Sensible Manager"],["Portuguese_ThoughtfulLady","Thoughtful Lady"],["Portuguese_TheatricalActor","Theatrical Actor"],["Portuguese_FragileBoy","Fragile Boy"],["Portuguese_ChattyGirl","Chatty Girl"],["Portuguese_Conscientiousinstructor","Conscientious Instructor"],["Portuguese_RationalMan","Rational Man"],["Portuguese_WiseScholar","Wise Scholar"],["Portuguese_FrankLady","Frank Lady"],["Portuguese_DeterminedManager","Determined Manager"],["French_Male_Speech_New","Level-Headed Man"],["French_Female_News Anchor","Patient Female Presenter"],["French_CasualMan","Casual Man"],["French_MovieLeadFemale","Movie Lead Female"],["French_FemaleAnchor","Female Anchor"],["French_MaleNarrator","Male Narrator"],["Indonesian_SweetGirl","Sweet Girl"],["Indonesian_ReservedYoungMan","Reserved Young Man"],["Indonesian_CharmingGirl","Charming Girl"],["Indonesian_CalmWoman","Calm Woman"],["Indonesian_ConfidentWoman","Confident Woman"],["Indonesian_CaringMan","Caring Man"],["Indonesian_BossyLeader","Bossy Leader"],["Indonesian_DeterminedBoy","Determined Boy"],["Indonesian_GentleGirl","Gentle Girl"],["German_FriendlyMan","Friendly Man"],["German_SweetLady","Sweet Lady"],["German_PlayfulMan","Playful Man"],["Russian_HandsomeChildhoodFriend","Handsome Childhood Friend"],["Russian_BrightHeroine","Bright Queen"],["Russian_AmbitiousWoman","Ambitious Woman"],["Russian_ReliableMan","Reliable Man"],["Russian_CrazyQueen","Crazy Girl"],["Russian_PessimisticGirl","Pessimistic Girl"],["Russian_AttractiveGuy","Attractive Guy"],["Russian_Bad-temperedBoy","Bad-tempered Boy"],["Italian_BraveHeroine","Brave Heroine"],["Italian_Narrator","Narrator"],["Italian_WanderingSorcerer","Wandering Sorcerer"],["Italian_DiligentLeader","Diligent Leader"],["Arabic_CalmWoman","Calm Woman"],["Arabic_FriendlyGuy","Friendly Guy"],["Turkish_CalmWoman","Calm Woman"],["Turkish_Trustworthyman","Trustworthy man"],["Ukrainian_CalmWoman","Calm Woman"],["Ukrainian_WiseScholar","Wise Scholar"],["Dutch_kindhearted_girl","Kind-hearted girl"],["Dutch_bossy_leader","Bossy leader"],["Vietnamese_kindhearted_girl","Kind-hearted girl"],["Thai_male_1_sample8","Serene Man"],["Thai_male_2_sample2","Friendly Man"],["Thai_female_1_sample1","Confident Woman"],["Thai_female_2_sample2","Energetic Woman"],["Polish_male_1_sample4","Male Narrator"],["Polish_male_2_sample3","Male Anchor"],["Polish_female_1_sample1","Calm Woman"],["Polish_female_2_sample3","Casual Woman"],["Romanian_male_1_sample2","Reliable Man"],["Romanian_male_2_sample1","Energetic Youth"],["Romanian_female_1_sample4","Optimistic Youth"],["Romanian_female_2_sample1","Gentle Woman"],["greek_male_1a_v1","Thoughtful Mentor"],["Greek_female_1_sample1","Gentle Lady"],["Greek_female_2_sample3","Girl Next Door"],["czech_male_1_v1","Assured Presenter"],["czech_female_5_v7","Steadfast Narrator"],["czech_female_2_v2","Elegant Lady"],["finnish_male_3_v1","Upbeat Man"],["finnish_male_1_v2","Friendly Boy"],["finnish_female_4_v1","Assetive Woman"],["hindi_male_1_v2","Trustworthy Advisor"],["hindi_female_2_v1","Tranquil Woman"],["hindi_female_1_v2","News Anchor"]]}},"bailian_minimax":{"models":[["MiniMax/speech-02-hd","MiniMax/speech-02-hd"],["MiniMax/speech-02-turbo","MiniMax/speech-02-turbo"],["MiniMax/speech-2.8-hd","MiniMax/speech-2.8-hd"],["MiniMax/speech-2.8-turbo","MiniMax/speech-2.8-turbo"]],"voices":{"MiniMax/speech-02-hd":[["male-qn-qingse","青涩青年音色"],["male-qn-jingying","精英青年音色"],["male-qn-badao","霸道青年音色"],["male-qn-daxuesheng","青年大学生音色"],["female-shaonv","少女音色"],["female-yujie","御姐音色"],["female-chengshu","成熟女性音色"],["female-tianmei","甜美女性音色"],["male-qn-qingse-jingpin","青涩青年音色-beta"],["male-qn-jingying-jingpin","精英青年音色-beta"],["male-qn-badao-jingpin","霸道青年音色-beta"],["male-qn-daxuesheng-jingpin","青年大学生音色-beta"],["female-shaonv-jingpin","少女音色-beta"],["female-yujie-jingpin","御姐音色-beta"],["female-chengshu-jingpin","成熟女性音色-beta"],["female-tianmei-jingpin","甜美女性音色-beta"],["clever_boy","聪明男童"],["cute_boy","可爱男童"],["lovely_girl","萌萌女童"],["cartoon_pig","卡通猪小琪"],["bingjiao_didi","病娇弟弟"],["junlang_nanyou","俊朗男友"],["chunzhen_xuedi","纯真学弟"],["lengdan_xiongzhang","冷淡学长"],["badao_shaoye","霸道少爷"],["tianxin_xiaoling","甜心小玲"],["qiaopi_mengmei","俏皮萌妹"],["wumei_yujie","妩媚御姐"],["diadia_xuemei","嗲嗲学妹"],["danya_xuejie","淡雅学姐"],["Chinese (Mandarin)_Reliable_Executive","沉稳高管"],["Chinese (Mandarin)_News_Anchor","新闻女声"],["Chinese (Mandarin)_Mature_Woman","傲娇御姐"],["Chinese (Mandarin)_Unrestrained_Young_Man","不羁青年"],["Arrogant_Miss","嚣张小姐"],["Robot_Armor","机械战甲"],["Chinese (Mandarin)_Kind-hearted_Antie","热心大婶"],["Chinese (Mandarin)_HK_Flight_Attendant","港普空姐"],["Chinese (Mandarin)_Humorous_Elder","搞笑大爷"],["Chinese (Mandarin)_Gentleman","温润男声"],["Chinese (Mandarin)_Warm_Bestie","温暖闺蜜"],["Chinese (Mandarin)_Male_Announcer","播报男声"],["Chinese (Mandarin)_Sweet_Lady","甜美女声"],["Chinese (Mandarin)_Southern_Young_Man","南方小哥"],["Chinese (Mandarin)_Wise_Women","阅历姐姐"],["Chinese (Mandarin)_Gentle_Youth","温润青年"],["Chinese (Mandarin)_Warm_Girl","温暖少女"],["Chinese (Mandarin)_Kind-hearted_Elder","花甲奶奶"],["Chinese (Mandarin)_Cute_Spirit","憨憨萌兽"],["Chinese (Mandarin)_Radio_Host","电台男主播"],["Chinese (Mandarin)_Lyrical_Voice","抒情男声"],["Chinese (Mandarin)_Straightforward_Boy","率真弟弟"],["Chinese (Mandarin)_Sincere_Adult","真诚青年"],["Chinese (Mandarin)_Gentle_Senior","温柔学姐"],["Chinese (Mandarin)_Stubborn_Friend","嘴硬竹马"],["Chinese (Mandarin)_Crisp_Girl","清脆少女"],["Chinese (Mandarin)_Pure-hearted_Boy","清澈邻家弟弟"],["Chinese (Mandarin)_Soft_Girl","柔和少女"],["Cantonese_ProfessionalHost（F)","专业女主持"],["Cantonese_GentleLady","温柔女声"],["Cantonese_ProfessionalHost（M)","专业男主持"],["Cantonese_PlayfulMan","活泼男声"],["Cantonese_CuteGirl","可爱女孩"],["Cantonese_KindWoman","善良女声"],["Santa_Claus","Santa Claus"],["Grinch","Grinch"],["Rudolph","Rudolph"],["Arnold","Arnold"],["Charming_Santa","Charming Santa"],["Charming_Lady","Charming Lady"],["Sweet_Girl","Sweet Girl"],["Cute_Elf","Cute Elf"],["Attractive_Girl","Attractive Girl"],["Serene_Woman","Serene Woman"],["English_Trustworthy_Man","Trustworthy Man"],["English_Graceful_Lady","Graceful Lady"],["English_Aussie_Bloke","Aussie Bloke"],["English_Whispering_girl","Whispering girl"],["English_Diligent_Man","Diligent Man"],["English_Gentle-voiced_man","Gentle-voiced man"],["Japanese_IntellectualSenior","Intellectual Senior"],["Japanese_DecisivePrincess","Decisive Princess"],["Japanese_LoyalKnight","Loyal Knight"],["Japanese_DominantMan","Dominant Man"],["Japanese_SeriousCommander","Serious Commander"],["Japanese_ColdQueen","Cold Queen"],["Japanese_DependableWoman","Dependable Woman"],["Japanese_GentleButler","Gentle Butler"],["Japanese_KindLady","Kind Lady"],["Japanese_CalmLady","Calm Lady"],["Japanese_OptimisticYouth","Optimistic Youth"],["Japanese_GenerousIzakayaOwner","Generous Izakaya Owner"],["Japanese_SportyStudent","Sporty Student"],["Japanese_InnocentBoy","Innocent Boy"],["Japanese_GracefulMaiden","Graceful Maiden"],["Korean_SweetGirl","Sweet Girl"],["Korean_CheerfulBoyfriend","Cheerful Boyfriend"],["Korean_EnchantingSister","Enchanting Sister"],["Korean_ShyGirl","Shy Girl"],["Korean_ReliableSister","Reliable Sister"],["Korean_StrictBoss","Strict Boss"],["Korean_SassyGirl","Sassy Girl"],["Korean_ChildhoodFriendGirl","Childhood Friend Girl"],["Korean_PlayboyCharmer","Playboy Charmer"],["Korean_ElegantPrincess","Elegant Princess"],["Korean_BraveFemaleWarrior","Brave Female Warrior"],["Korean_BraveYouth","Brave Youth"],["Korean_CalmLady","Calm Lady"],["Korean_EnthusiasticTeen","Enthusiastic Teen"],["Korean_SoothingLady","Soothing Lady"],["Korean_IntellectualSenior","Intellectual Senior"],["Korean_LonelyWarrior","Lonely Warrior"],["Korean_MatureLady","Mature Lady"],["Korean_InnocentBoy","Innocent Boy"],["Korean_CharmingSister","Charming Sister"],["Korean_AthleticStudent","Athletic Student"],["Korean_BraveAdventurer","Brave Adventurer"],["Korean_CalmGentleman","Calm Gentleman"],["Korean_WiseElf","Wise Elf"],["Korean_CheerfulCoolJunior","Cheerful Cool Junior"],["Korean_DecisiveQueen","Decisive Queen"],["Korean_ColdYoungMan","Cold Young Man"],["Korean_MysteriousGirl","Mysterious Girl"],["Korean_QuirkyGirl","Quirky Girl"],["Korean_ConsiderateSenior","Considerate Senior"],["Korean_CheerfulLittleSister","Cheerful Little Sister"],["Korean_DominantMan","Dominant Man"],["Korean_AirheadedGirl","Airheaded Girl"],["Korean_ReliableYouth","Reliable Youth"],["Korean_FriendlyBigSister","Friendly Big Sister"],["Korean_GentleBoss","Gentle Boss"],["Korean_ColdGirl","Cold Girl"],["Korean_HaughtyLady","Haughty Lady"],["Korean_CharmingElderSister","Charming Elder Sister"],["Korean_IntellectualMan","Intellectual Man"],["Korean_CaringWoman","Caring Woman"],["Korean_WiseTeacher","Wise Teacher"],["Korean_ConfidentBoss","Confident Boss"],["Korean_AthleticGirl","Athletic Girl"],["Korean_PossessiveMan","Possessive Man"],["Korean_GentleWoman","Gentle Woman"],["Korean_CockyGuy","Cocky Guy"],["Korean_ThoughtfulWoman","Thoughtful Woman"],["Korean_OptimisticYouth","Optimistic Youth"],["Spanish_SereneWoman","Serene Woman"],["Spanish_MaturePartner","Mature Partner"],["Spanish_CaptivatingStoryteller","Captivating Storyteller"],["Spanish_Narrator","Narrator"],["Spanish_WiseScholar","Wise Scholar"],["Spanish_Kind-heartedGirl","Kind-hearted Girl"],["Spanish_DeterminedManager","Determined Manager"],["Spanish_BossyLeader","Bossy Leader"],["Spanish_ReservedYoungMan","Reserved Young Man"],["Spanish_ConfidentWoman","Confident Woman"],["Spanish_ThoughtfulMan","Thoughtful Man"],["Spanish_Strong-WilledBoy","Strong-willed Boy"],["Spanish_SophisticatedLady","Sophisticated Lady"],["Spanish_RationalMan","Rational Man"],["Spanish_AnimeCharacter","Anime Character"],["Spanish_Deep-tonedMan","Deep-toned Man"],["Spanish_Fussyhostess","Fussy hostess"],["Spanish_SincereTeen","Sincere Teen"],["Spanish_FrankLady","Frank Lady"],["Spanish_Comedian","Comedian"],["Spanish_Debator","Debator"],["Spanish_ToughBoss","Tough Boss"],["Spanish_Wiselady","Wise Lady"],["Spanish_Steadymentor","Steady Mentor"],["Spanish_Jovialman","Jovial Man"],["Spanish_SantaClaus","Santa Claus"],["Spanish_Rudolph","Rudolph"],["Spanish_Intonategirl","Intonate Girl"],["Spanish_Arnold","Arnold"],["Spanish_Ghost","Ghost"],["Spanish_HumorousElder","Humorous Elder"],["Spanish_EnergeticBoy","Energetic Boy"],["Spanish_WhimsicalGirl","Whimsical Girl"],["Spanish_StrictBoss","Strict Boss"],["Spanish_ReliableMan","Reliable Man"],["Spanish_SereneElder","Serene Elder"],["Spanish_AngryMan","Angry Man"],["Spanish_AssertiveQueen","Assertive Queen"],["Spanish_CaringGirlfriend","Caring Girlfriend"],["Spanish_PowerfulSoldier","Powerful Soldier"],["Spanish_PassionateWarrior","Passionate Warrior"],["Spanish_ChattyGirl","Chatty Girl"],["Spanish_RomanticHusband","Romantic Husband"],["Spanish_CompellingGirl","Compelling Girl"],["Spanish_PowerfulVeteran","Powerful Veteran"],["Spanish_SensibleManager","Sensible Manager"],["Spanish_ThoughtfulLady","Thoughtful Lady"],["Portuguese_SentimentalLady","Sentimental Lady"],["Portuguese_BossyLeader","Bossy Leader"],["Portuguese_Wiselady","Wise lady"],["Portuguese_Strong-WilledBoy","Strong-willed Boy"],["Portuguese_Deep-VoicedGentleman","Deep-voiced Gentleman"],["Portuguese_UpsetGirl","Upset Girl"],["Portuguese_PassionateWarrior","Passionate Warrior"],["Portuguese_AnimeCharacter","Anime Character"],["Portuguese_ConfidentWoman","Confident Woman"],["Portuguese_AngryMan","Angry Man"],["Portuguese_CaptivatingStoryteller","Captivating Storyteller"],["Portuguese_Godfather","Godfather"],["Portuguese_ReservedYoungMan","Reserved Young Man"],["Portuguese_SmartYoungGirl","Smart Young Girl"],["Portuguese_Kind-heartedGirl","Kind-hearted Girl"],["Portuguese_Pompouslady","Pompous lady"],["Portuguese_Grinch","Grinch"],["Portuguese_Debator","Debator"],["Portuguese_SweetGirl","Sweet Girl"],["Portuguese_AttractiveGirl","Attractive Girl"],["Portuguese_ThoughtfulMan","Thoughtful Man"],["Portuguese_PlayfulGirl","Playful Girl"],["Portuguese_GorgeousLady","Gorgeous Lady"],["Portuguese_LovelyLady","Lovely Lady"],["Portuguese_SereneWoman","Serene Woman"],["Portuguese_SadTeen","Sad Teen"],["Portuguese_MaturePartner","Mature Partner"],["Portuguese_Comedian","Comedian"],["Portuguese_NaughtySchoolgirl","Naughty Schoolgirl"],["Portuguese_Narrator","Narrator"],["Portuguese_ToughBoss","Tough Boss"],["Portuguese_Fussyhostess","Fussy hostess"],["Portuguese_Dramatist","Dramatist"],["Portuguese_Steadymentor","Steady Mentor"],["Portuguese_Jovialman","Jovial Man"],["Portuguese_CharmingQueen","Charming Queen"],["Portuguese_SantaClaus","Santa Claus"],["Portuguese_Rudolph","Rudolph"],["Portuguese_Arnold","Arnold"],["Portuguese_CharmingSanta","Charming Santa"],["Portuguese_CharmingLady","Charming Lady"],["Portuguese_Ghost","Ghost"],["Portuguese_HumorousElder","Humorous Elder"],["Portuguese_CalmLeader","Calm Leader"],["Portuguese_GentleTeacher","Gentle Teacher"],["Portuguese_EnergeticBoy","Energetic Boy"],["Portuguese_ReliableMan","Reliable Man"],["Portuguese_SereneElder","Serene Elder"],["Portuguese_GrimReaper","Grim Reaper"],["Portuguese_AssertiveQueen","Assertive Queen"],["Portuguese_WhimsicalGirl","Whimsical Girl"],["Portuguese_StressedLady","Stressed Lady"],["Portuguese_FriendlyNeighbor","Friendly Neighbor"],["Portuguese_CaringGirlfriend","Caring Girlfriend"],["Portuguese_PowerfulSoldier","Powerful Soldier"],["Portuguese_FascinatingBoy","Fascinating Boy"],["Portuguese_RomanticHusband","Romantic Husband"],["Portuguese_StrictBoss","Strict Boss"],["Portuguese_InspiringLady","Inspiring Lady"],["Portuguese_PlayfulSpirit","Playful Spirit"],["Portuguese_ElegantGirl","Elegant Girl"],["Portuguese_CompellingGirl","Compelling Girl"],["Portuguese_PowerfulVeteran","Powerful Veteran"],["Portuguese_SensibleManager","Sensible Manager"],["Portuguese_ThoughtfulLady","Thoughtful Lady"],["Portuguese_TheatricalActor","Theatrical Actor"],["Portuguese_FragileBoy","Fragile Boy"],["Portuguese_ChattyGirl","Chatty Girl"],["Portuguese_Conscientiousinstructor","Conscientious Instructor"],["Portuguese_RationalMan","Rational Man"],["Portuguese_WiseScholar","Wise Scholar"],["Portuguese_FrankLady","Frank Lady"],["Portuguese_DeterminedManager","Determined Manager"],["French_Male_Speech_New","Level-Headed Man"],["French_Female_News Anchor","Patient Female Presenter"],["French_CasualMan","Casual Man"],["French_MovieLeadFemale","Movie Lead Female"],["French_FemaleAnchor","Female Anchor"],["French_MaleNarrator","Male Narrator"],["Indonesian_SweetGirl","Sweet Girl"],["Indonesian_ReservedYoungMan","Reserved Young Man"],["Indonesian_CharmingGirl","Charming Girl"],["Indonesian_CalmWoman","Calm Woman"],["Indonesian_ConfidentWoman","Confident Woman"],["Indonesian_CaringMan","Caring Man"],["Indonesian_BossyLeader","Bossy Leader"],["Indonesian_DeterminedBoy","Determined Boy"],["Indonesian_GentleGirl","Gentle Girl"],["German_FriendlyMan","Friendly Man"],["German_SweetLady","Sweet Lady"],["German_PlayfulMan","Playful Man"],["Russian_HandsomeChildhoodFriend","Handsome Childhood Friend"],["Russian_BrightHeroine","Bright Queen"],["Russian_AmbitiousWoman","Ambitious Woman"],["Russian_ReliableMan","Reliable Man"],["Russian_CrazyQueen","Crazy Girl"],["Russian_PessimisticGirl","Pessimistic Girl"],["Russian_AttractiveGuy","Attractive Guy"],["Russian_Bad-temperedBoy","Bad-tempered Boy"],["Italian_BraveHeroine","Brave Heroine"],["Italian_Narrator","Narrator"],["Italian_WanderingSorcerer","Wandering Sorcerer"],["Italian_DiligentLeader","Diligent Leader"],["Arabic_CalmWoman","Calm Woman"],["Arabic_FriendlyGuy","Friendly Guy"],["Turkish_CalmWoman","Calm Woman"],["Turkish_Trustworthyman","Trustworthy man"],["Ukrainian_CalmWoman","Calm Woman"],["Ukrainian_WiseScholar","Wise Scholar"],["Dutch_kindhearted_girl","Kind-hearted girl"],["Dutch_bossy_leader","Bossy leader"],["Vietnamese_kindhearted_girl","Kind-hearted girl"],["Thai_male_1_sample8","Serene Man"],["Thai_male_2_sample2","Friendly Man"],["Thai_female_1_sample1","Confident Woman"],["Thai_female_2_sample2","Energetic Woman"],["Polish_male_1_sample4","Male Narrator"],["Polish_male_2_sample3","Male Anchor"],["Polish_female_1_sample1","Calm Woman"],["Polish_female_2_sample3","Casual Woman"],["Romanian_male_1_sample2","Reliable Man"],["Romanian_male_2_sample1","Energetic Youth"],["Romanian_female_1_sample4","Optimistic Youth"],["Romanian_female_2_sample1","Gentle Woman"],["greek_male_1a_v1","Thoughtful Mentor"],["Greek_female_1_sample1","Gentle Lady"],["Greek_female_2_sample3","Girl Next Door"],["czech_male_1_v1","Assured Presenter"],["czech_female_5_v7","Steadfast Narrator"],["czech_female_2_v2","Elegant Lady"],["finnish_male_3_v1","Upbeat Man"],["finnish_male_1_v2","Friendly Boy"],["finnish_female_4_v1","Assetive Woman"],["hindi_male_1_v2","Trustworthy Advisor"],["hindi_female_2_v1","Tranquil Woman"],["hindi_female_1_v2","News Anchor"]],"MiniMax/speech-02-turbo":[["male-qn-qingse","青涩青年音色"],["male-qn-jingying","精英青年音色"],["male-qn-badao","霸道青年音色"],["male-qn-daxuesheng","青年大学生音色"],["female-shaonv","少女音色"],["female-yujie","御姐音色"],["female-chengshu","成熟女性音色"],["female-tianmei","甜美女性音色"],["male-qn-qingse-jingpin","青涩青年音色-beta"],["male-qn-jingying-jingpin","精英青年音色-beta"],["male-qn-badao-jingpin","霸道青年音色-beta"],["male-qn-daxuesheng-jingpin","青年大学生音色-beta"],["female-shaonv-jingpin","少女音色-beta"],["female-yujie-jingpin","御姐音色-beta"],["female-chengshu-jingpin","成熟女性音色-beta"],["female-tianmei-jingpin","甜美女性音色-beta"],["clever_boy","聪明男童"],["cute_boy","可爱男童"],["lovely_girl","萌萌女童"],["cartoon_pig","卡通猪小琪"],["bingjiao_didi","病娇弟弟"],["junlang_nanyou","俊朗男友"],["chunzhen_xuedi","纯真学弟"],["lengdan_xiongzhang","冷淡学长"],["badao_shaoye","霸道少爷"],["tianxin_xiaoling","甜心小玲"],["qiaopi_mengmei","俏皮萌妹"],["wumei_yujie","妩媚御姐"],["diadia_xuemei","嗲嗲学妹"],["danya_xuejie","淡雅学姐"],["Chinese (Mandarin)_Reliable_Executive","沉稳高管"],["Chinese (Mandarin)_News_Anchor","新闻女声"],["Chinese (Mandarin)_Mature_Woman","傲娇御姐"],["Chinese (Mandarin)_Unrestrained_Young_Man","不羁青年"],["Arrogant_Miss","嚣张小姐"],["Robot_Armor","机械战甲"],["Chinese (Mandarin)_Kind-hearted_Antie","热心大婶"],["Chinese (Mandarin)_HK_Flight_Attendant","港普空姐"],["Chinese (Mandarin)_Humorous_Elder","搞笑大爷"],["Chinese (Mandarin)_Gentleman","温润男声"],["Chinese (Mandarin)_Warm_Bestie","温暖闺蜜"],["Chinese (Mandarin)_Male_Announcer","播报男声"],["Chinese (Mandarin)_Sweet_Lady","甜美女声"],["Chinese (Mandarin)_Southern_Young_Man","南方小哥"],["Chinese (Mandarin)_Wise_Women","阅历姐姐"],["Chinese (Mandarin)_Gentle_Youth","温润青年"],["Chinese (Mandarin)_Warm_Girl","温暖少女"],["Chinese (Mandarin)_Kind-hearted_Elder","花甲奶奶"],["Chinese (Mandarin)_Cute_Spirit","憨憨萌兽"],["Chinese (Mandarin)_Radio_Host","电台男主播"],["Chinese (Mandarin)_Lyrical_Voice","抒情男声"],["Chinese (Mandarin)_Straightforward_Boy","率真弟弟"],["Chinese (Mandarin)_Sincere_Adult","真诚青年"],["Chinese (Mandarin)_Gentle_Senior","温柔学姐"],["Chinese (Mandarin)_Stubborn_Friend","嘴硬竹马"],["Chinese (Mandarin)_Crisp_Girl","清脆少女"],["Chinese (Mandarin)_Pure-hearted_Boy","清澈邻家弟弟"],["Chinese (Mandarin)_Soft_Girl","柔和少女"],["Cantonese_ProfessionalHost（F)","专业女主持"],["Cantonese_GentleLady","温柔女声"],["Cantonese_ProfessionalHost（M)","专业男主持"],["Cantonese_PlayfulMan","活泼男声"],["Cantonese_CuteGirl","可爱女孩"],["Cantonese_KindWoman","善良女声"],["Santa_Claus","Santa Claus"],["Grinch","Grinch"],["Rudolph","Rudolph"],["Arnold","Arnold"],["Charming_Santa","Charming Santa"],["Charming_Lady","Charming Lady"],["Sweet_Girl","Sweet Girl"],["Cute_Elf","Cute Elf"],["Attractive_Girl","Attractive Girl"],["Serene_Woman","Serene Woman"],["English_Trustworthy_Man","Trustworthy Man"],["English_Graceful_Lady","Graceful Lady"],["English_Aussie_Bloke","Aussie Bloke"],["English_Whispering_girl","Whispering girl"],["English_Diligent_Man","Diligent Man"],["English_Gentle-voiced_man","Gentle-voiced man"],["Japanese_IntellectualSenior","Intellectual Senior"],["Japanese_DecisivePrincess","Decisive Princess"],["Japanese_LoyalKnight","Loyal Knight"],["Japanese_DominantMan","Dominant Man"],["Japanese_SeriousCommander","Serious Commander"],["Japanese_ColdQueen","Cold Queen"],["Japanese_DependableWoman","Dependable Woman"],["Japanese_GentleButler","Gentle Butler"],["Japanese_KindLady","Kind Lady"],["Japanese_CalmLady","Calm Lady"],["Japanese_OptimisticYouth","Optimistic Youth"],["Japanese_GenerousIzakayaOwner","Generous Izakaya Owner"],["Japanese_SportyStudent","Sporty Student"],["Japanese_InnocentBoy","Innocent Boy"],["Japanese_GracefulMaiden","Graceful Maiden"],["Korean_SweetGirl","Sweet Girl"],["Korean_CheerfulBoyfriend","Cheerful Boyfriend"],["Korean_EnchantingSister","Enchanting Sister"],["Korean_ShyGirl","Shy Girl"],["Korean_ReliableSister","Reliable Sister"],["Korean_StrictBoss","Strict Boss"],["Korean_SassyGirl","Sassy Girl"],["Korean_ChildhoodFriendGirl","Childhood Friend Girl"],["Korean_PlayboyCharmer","Playboy Charmer"],["Korean_ElegantPrincess","Elegant Princess"],["Korean_BraveFemaleWarrior","Brave Female Warrior"],["Korean_BraveYouth","Brave Youth"],["Korean_CalmLady","Calm Lady"],["Korean_EnthusiasticTeen","Enthusiastic Teen"],["Korean_SoothingLady","Soothing Lady"],["Korean_IntellectualSenior","Intellectual Senior"],["Korean_LonelyWarrior","Lonely Warrior"],["Korean_MatureLady","Mature Lady"],["Korean_InnocentBoy","Innocent Boy"],["Korean_CharmingSister","Charming Sister"],["Korean_AthleticStudent","Athletic Student"],["Korean_BraveAdventurer","Brave Adventurer"],["Korean_CalmGentleman","Calm Gentleman"],["Korean_WiseElf","Wise Elf"],["Korean_CheerfulCoolJunior","Cheerful Cool Junior"],["Korean_DecisiveQueen","Decisive Queen"],["Korean_ColdYoungMan","Cold Young Man"],["Korean_MysteriousGirl","Mysterious Girl"],["Korean_QuirkyGirl","Quirky Girl"],["Korean_ConsiderateSenior","Considerate Senior"],["Korean_CheerfulLittleSister","Cheerful Little Sister"],["Korean_DominantMan","Dominant Man"],["Korean_AirheadedGirl","Airheaded Girl"],["Korean_ReliableYouth","Reliable Youth"],["Korean_FriendlyBigSister","Friendly Big Sister"],["Korean_GentleBoss","Gentle Boss"],["Korean_ColdGirl","Cold Girl"],["Korean_HaughtyLady","Haughty Lady"],["Korean_CharmingElderSister","Charming Elder Sister"],["Korean_IntellectualMan","Intellectual Man"],["Korean_CaringWoman","Caring Woman"],["Korean_WiseTeacher","Wise Teacher"],["Korean_ConfidentBoss","Confident Boss"],["Korean_AthleticGirl","Athletic Girl"],["Korean_PossessiveMan","Possessive Man"],["Korean_GentleWoman","Gentle Woman"],["Korean_CockyGuy","Cocky Guy"],["Korean_ThoughtfulWoman","Thoughtful Woman"],["Korean_OptimisticYouth","Optimistic Youth"],["Spanish_SereneWoman","Serene Woman"],["Spanish_MaturePartner","Mature Partner"],["Spanish_CaptivatingStoryteller","Captivating Storyteller"],["Spanish_Narrator","Narrator"],["Spanish_WiseScholar","Wise Scholar"],["Spanish_Kind-heartedGirl","Kind-hearted Girl"],["Spanish_DeterminedManager","Determined Manager"],["Spanish_BossyLeader","Bossy Leader"],["Spanish_ReservedYoungMan","Reserved Young Man"],["Spanish_ConfidentWoman","Confident Woman"],["Spanish_ThoughtfulMan","Thoughtful Man"],["Spanish_Strong-WilledBoy","Strong-willed Boy"],["Spanish_SophisticatedLady","Sophisticated Lady"],["Spanish_RationalMan","Rational Man"],["Spanish_AnimeCharacter","Anime Character"],["Spanish_Deep-tonedMan","Deep-toned Man"],["Spanish_Fussyhostess","Fussy hostess"],["Spanish_SincereTeen","Sincere Teen"],["Spanish_FrankLady","Frank Lady"],["Spanish_Comedian","Comedian"],["Spanish_Debator","Debator"],["Spanish_ToughBoss","Tough Boss"],["Spanish_Wiselady","Wise Lady"],["Spanish_Steadymentor","Steady Mentor"],["Spanish_Jovialman","Jovial Man"],["Spanish_SantaClaus","Santa Claus"],["Spanish_Rudolph","Rudolph"],["Spanish_Intonategirl","Intonate Girl"],["Spanish_Arnold","Arnold"],["Spanish_Ghost","Ghost"],["Spanish_HumorousElder","Humorous Elder"],["Spanish_EnergeticBoy","Energetic Boy"],["Spanish_WhimsicalGirl","Whimsical Girl"],["Spanish_StrictBoss","Strict Boss"],["Spanish_ReliableMan","Reliable Man"],["Spanish_SereneElder","Serene Elder"],["Spanish_AngryMan","Angry Man"],["Spanish_AssertiveQueen","Assertive Queen"],["Spanish_CaringGirlfriend","Caring Girlfriend"],["Spanish_PowerfulSoldier","Powerful Soldier"],["Spanish_PassionateWarrior","Passionate Warrior"],["Spanish_ChattyGirl","Chatty Girl"],["Spanish_RomanticHusband","Romantic Husband"],["Spanish_CompellingGirl","Compelling Girl"],["Spanish_PowerfulVeteran","Powerful Veteran"],["Spanish_SensibleManager","Sensible Manager"],["Spanish_ThoughtfulLady","Thoughtful Lady"],["Portuguese_SentimentalLady","Sentimental Lady"],["Portuguese_BossyLeader","Bossy Leader"],["Portuguese_Wiselady","Wise lady"],["Portuguese_Strong-WilledBoy","Strong-willed Boy"],["Portuguese_Deep-VoicedGentleman","Deep-voiced Gentleman"],["Portuguese_UpsetGirl","Upset Girl"],["Portuguese_PassionateWarrior","Passionate Warrior"],["Portuguese_AnimeCharacter","Anime Character"],["Portuguese_ConfidentWoman","Confident Woman"],["Portuguese_AngryMan","Angry Man"],["Portuguese_CaptivatingStoryteller","Captivating Storyteller"],["Portuguese_Godfather","Godfather"],["Portuguese_ReservedYoungMan","Reserved Young Man"],["Portuguese_SmartYoungGirl","Smart Young Girl"],["Portuguese_Kind-heartedGirl","Kind-hearted Girl"],["Portuguese_Pompouslady","Pompous lady"],["Portuguese_Grinch","Grinch"],["Portuguese_Debator","Debator"],["Portuguese_SweetGirl","Sweet Girl"],["Portuguese_AttractiveGirl","Attractive Girl"],["Portuguese_ThoughtfulMan","Thoughtful Man"],["Portuguese_PlayfulGirl","Playful Girl"],["Portuguese_GorgeousLady","Gorgeous Lady"],["Portuguese_LovelyLady","Lovely Lady"],["Portuguese_SereneWoman","Serene Woman"],["Portuguese_SadTeen","Sad Teen"],["Portuguese_MaturePartner","Mature Partner"],["Portuguese_Comedian","Comedian"],["Portuguese_NaughtySchoolgirl","Naughty Schoolgirl"],["Portuguese_Narrator","Narrator"],["Portuguese_ToughBoss","Tough Boss"],["Portuguese_Fussyhostess","Fussy hostess"],["Portuguese_Dramatist","Dramatist"],["Portuguese_Steadymentor","Steady Mentor"],["Portuguese_Jovialman","Jovial Man"],["Portuguese_CharmingQueen","Charming Queen"],["Portuguese_SantaClaus","Santa Claus"],["Portuguese_Rudolph","Rudolph"],["Portuguese_Arnold","Arnold"],["Portuguese_CharmingSanta","Charming Santa"],["Portuguese_CharmingLady","Charming Lady"],["Portuguese_Ghost","Ghost"],["Portuguese_HumorousElder","Humorous Elder"],["Portuguese_CalmLeader","Calm Leader"],["Portuguese_GentleTeacher","Gentle Teacher"],["Portuguese_EnergeticBoy","Energetic Boy"],["Portuguese_ReliableMan","Reliable Man"],["Portuguese_SereneElder","Serene Elder"],["Portuguese_GrimReaper","Grim Reaper"],["Portuguese_AssertiveQueen","Assertive Queen"],["Portuguese_WhimsicalGirl","Whimsical Girl"],["Portuguese_StressedLady","Stressed Lady"],["Portuguese_FriendlyNeighbor","Friendly Neighbor"],["Portuguese_CaringGirlfriend","Caring Girlfriend"],["Portuguese_PowerfulSoldier","Powerful Soldier"],["Portuguese_FascinatingBoy","Fascinating Boy"],["Portuguese_RomanticHusband","Romantic Husband"],["Portuguese_StrictBoss","Strict Boss"],["Portuguese_InspiringLady","Inspiring Lady"],["Portuguese_PlayfulSpirit","Playful Spirit"],["Portuguese_ElegantGirl","Elegant Girl"],["Portuguese_CompellingGirl","Compelling Girl"],["Portuguese_PowerfulVeteran","Powerful Veteran"],["Portuguese_SensibleManager","Sensible Manager"],["Portuguese_ThoughtfulLady","Thoughtful Lady"],["Portuguese_TheatricalActor","Theatrical Actor"],["Portuguese_FragileBoy","Fragile Boy"],["Portuguese_ChattyGirl","Chatty Girl"],["Portuguese_Conscientiousinstructor","Conscientious Instructor"],["Portuguese_RationalMan","Rational Man"],["Portuguese_WiseScholar","Wise Scholar"],["Portuguese_FrankLady","Frank Lady"],["Portuguese_DeterminedManager","Determined Manager"],["French_Male_Speech_New","Level-Headed Man"],["French_Female_News Anchor","Patient Female Presenter"],["French_CasualMan","Casual Man"],["French_MovieLeadFemale","Movie Lead Female"],["French_FemaleAnchor","Female Anchor"],["French_MaleNarrator","Male Narrator"],["Indonesian_SweetGirl","Sweet Girl"],["Indonesian_ReservedYoungMan","Reserved Young Man"],["Indonesian_CharmingGirl","Charming Girl"],["Indonesian_CalmWoman","Calm Woman"],["Indonesian_ConfidentWoman","Confident Woman"],["Indonesian_CaringMan","Caring Man"],["Indonesian_BossyLeader","Bossy Leader"],["Indonesian_DeterminedBoy","Determined Boy"],["Indonesian_GentleGirl","Gentle Girl"],["German_FriendlyMan","Friendly Man"],["German_SweetLady","Sweet Lady"],["German_PlayfulMan","Playful Man"],["Russian_HandsomeChildhoodFriend","Handsome Childhood Friend"],["Russian_BrightHeroine","Bright Queen"],["Russian_AmbitiousWoman","Ambitious Woman"],["Russian_ReliableMan","Reliable Man"],["Russian_CrazyQueen","Crazy Girl"],["Russian_PessimisticGirl","Pessimistic Girl"],["Russian_AttractiveGuy","Attractive Guy"],["Russian_Bad-temperedBoy","Bad-tempered Boy"],["Italian_BraveHeroine","Brave Heroine"],["Italian_Narrator","Narrator"],["Italian_WanderingSorcerer","Wandering Sorcerer"],["Italian_DiligentLeader","Diligent Leader"],["Arabic_CalmWoman","Calm Woman"],["Arabic_FriendlyGuy","Friendly Guy"],["Turkish_CalmWoman","Calm Woman"],["Turkish_Trustworthyman","Trustworthy man"],["Ukrainian_CalmWoman","Calm Woman"],["Ukrainian_WiseScholar","Wise Scholar"],["Dutch_kindhearted_girl","Kind-hearted girl"],["Dutch_bossy_leader","Bossy leader"],["Vietnamese_kindhearted_girl","Kind-hearted girl"],["Thai_male_1_sample8","Serene Man"],["Thai_male_2_sample2","Friendly Man"],["Thai_female_1_sample1","Confident Woman"],["Thai_female_2_sample2","Energetic Woman"],["Polish_male_1_sample4","Male Narrator"],["Polish_male_2_sample3","Male Anchor"],["Polish_female_1_sample1","Calm Woman"],["Polish_female_2_sample3","Casual Woman"],["Romanian_male_1_sample2","Reliable Man"],["Romanian_male_2_sample1","Energetic Youth"],["Romanian_female_1_sample4","Optimistic Youth"],["Romanian_female_2_sample1","Gentle Woman"],["greek_male_1a_v1","Thoughtful Mentor"],["Greek_female_1_sample1","Gentle Lady"],["Greek_female_2_sample3","Girl Next Door"],["czech_male_1_v1","Assured Presenter"],["czech_female_5_v7","Steadfast Narrator"],["czech_female_2_v2","Elegant Lady"],["finnish_male_3_v1","Upbeat Man"],["finnish_male_1_v2","Friendly Boy"],["finnish_female_4_v1","Assetive Woman"],["hindi_male_1_v2","Trustworthy Advisor"],["hindi_female_2_v1","Tranquil Woman"],["hindi_female_1_v2","News Anchor"]],"MiniMax/speech-2.8-hd":[["male-qn-qingse","青涩青年音色"],["male-qn-jingying","精英青年音色"],["male-qn-badao","霸道青年音色"],["male-qn-daxuesheng","青年大学生音色"],["female-shaonv","少女音色"],["female-yujie","御姐音色"],["female-chengshu","成熟女性音色"],["female-tianmei","甜美女性音色"],["male-qn-qingse-jingpin","青涩青年音色-beta"],["male-qn-jingying-jingpin","精英青年音色-beta"],["male-qn-badao-jingpin","霸道青年音色-beta"],["male-qn-daxuesheng-jingpin","青年大学生音色-beta"],["female-shaonv-jingpin","少女音色-beta"],["female-yujie-jingpin","御姐音色-beta"],["female-chengshu-jingpin","成熟女性音色-beta"],["female-tianmei-jingpin","甜美女性音色-beta"],["clever_boy","聪明男童"],["cute_boy","可爱男童"],["lovely_girl","萌萌女童"],["cartoon_pig","卡通猪小琪"],["bingjiao_didi","病娇弟弟"],["junlang_nanyou","俊朗男友"],["chunzhen_xuedi","纯真学弟"],["lengdan_xiongzhang","冷淡学长"],["badao_shaoye","霸道少爷"],["tianxin_xiaoling","甜心小玲"],["qiaopi_mengmei","俏皮萌妹"],["wumei_yujie","妩媚御姐"],["diadia_xuemei","嗲嗲学妹"],["danya_xuejie","淡雅学姐"],["Chinese (Mandarin)_Reliable_Executive","沉稳高管"],["Chinese (Mandarin)_News_Anchor","新闻女声"],["Chinese (Mandarin)_Mature_Woman","傲娇御姐"],["Chinese (Mandarin)_Unrestrained_Young_Man","不羁青年"],["Arrogant_Miss","嚣张小姐"],["Robot_Armor","机械战甲"],["Chinese (Mandarin)_Kind-hearted_Antie","热心大婶"],["Chinese (Mandarin)_HK_Flight_Attendant","港普空姐"],["Chinese (Mandarin)_Humorous_Elder","搞笑大爷"],["Chinese (Mandarin)_Gentleman","温润男声"],["Chinese (Mandarin)_Warm_Bestie","温暖闺蜜"],["Chinese (Mandarin)_Male_Announcer","播报男声"],["Chinese (Mandarin)_Sweet_Lady","甜美女声"],["Chinese (Mandarin)_Southern_Young_Man","南方小哥"],["Chinese (Mandarin)_Wise_Women","阅历姐姐"],["Chinese (Mandarin)_Gentle_Youth","温润青年"],["Chinese (Mandarin)_Warm_Girl","温暖少女"],["Chinese (Mandarin)_Kind-hearted_Elder","花甲奶奶"],["Chinese (Mandarin)_Cute_Spirit","憨憨萌兽"],["Chinese (Mandarin)_Radio_Host","电台男主播"],["Chinese (Mandarin)_Lyrical_Voice","抒情男声"],["Chinese (Mandarin)_Straightforward_Boy","率真弟弟"],["Chinese (Mandarin)_Sincere_Adult","真诚青年"],["Chinese (Mandarin)_Gentle_Senior","温柔学姐"],["Chinese (Mandarin)_Stubborn_Friend","嘴硬竹马"],["Chinese (Mandarin)_Crisp_Girl","清脆少女"],["Chinese (Mandarin)_Pure-hearted_Boy","清澈邻家弟弟"],["Chinese (Mandarin)_Soft_Girl","柔和少女"],["Cantonese_ProfessionalHost（F)","专业女主持"],["Cantonese_GentleLady","温柔女声"],["Cantonese_ProfessionalHost（M)","专业男主持"],["Cantonese_PlayfulMan","活泼男声"],["Cantonese_CuteGirl","可爱女孩"],["Cantonese_KindWoman","善良女声"],["Santa_Claus","Santa Claus"],["Grinch","Grinch"],["Rudolph","Rudolph"],["Arnold","Arnold"],["Charming_Santa","Charming Santa"],["Charming_Lady","Charming Lady"],["Sweet_Girl","Sweet Girl"],["Cute_Elf","Cute Elf"],["Attractive_Girl","Attractive Girl"],["Serene_Woman","Serene Woman"],["English_Trustworthy_Man","Trustworthy Man"],["English_Graceful_Lady","Graceful Lady"],["English_Aussie_Bloke","Aussie Bloke"],["English_Whispering_girl","Whispering girl"],["English_Diligent_Man","Diligent Man"],["English_Gentle-voiced_man","Gentle-voiced man"],["Japanese_IntellectualSenior","Intellectual Senior"],["Japanese_DecisivePrincess","Decisive Princess"],["Japanese_LoyalKnight","Loyal Knight"],["Japanese_DominantMan","Dominant Man"],["Japanese_SeriousCommander","Serious Commander"],["Japanese_ColdQueen","Cold Queen"],["Japanese_DependableWoman","Dependable Woman"],["Japanese_GentleButler","Gentle Butler"],["Japanese_KindLady","Kind Lady"],["Japanese_CalmLady","Calm Lady"],["Japanese_OptimisticYouth","Optimistic Youth"],["Japanese_GenerousIzakayaOwner","Generous Izakaya Owner"],["Japanese_SportyStudent","Sporty Student"],["Japanese_InnocentBoy","Innocent Boy"],["Japanese_GracefulMaiden","Graceful Maiden"],["Korean_SweetGirl","Sweet Girl"],["Korean_CheerfulBoyfriend","Cheerful Boyfriend"],["Korean_EnchantingSister","Enchanting Sister"],["Korean_ShyGirl","Shy Girl"],["Korean_ReliableSister","Reliable Sister"],["Korean_StrictBoss","Strict Boss"],["Korean_SassyGirl","Sassy Girl"],["Korean_ChildhoodFriendGirl","Childhood Friend Girl"],["Korean_PlayboyCharmer","Playboy Charmer"],["Korean_ElegantPrincess","Elegant Princess"],["Korean_BraveFemaleWarrior","Brave Female Warrior"],["Korean_BraveYouth","Brave Youth"],["Korean_CalmLady","Calm Lady"],["Korean_EnthusiasticTeen","Enthusiastic Teen"],["Korean_SoothingLady","Soothing Lady"],["Korean_IntellectualSenior","Intellectual Senior"],["Korean_LonelyWarrior","Lonely Warrior"],["Korean_MatureLady","Mature Lady"],["Korean_InnocentBoy","Innocent Boy"],["Korean_CharmingSister","Charming Sister"],["Korean_AthleticStudent","Athletic Student"],["Korean_BraveAdventurer","Brave Adventurer"],["Korean_CalmGentleman","Calm Gentleman"],["Korean_WiseElf","Wise Elf"],["Korean_CheerfulCoolJunior","Cheerful Cool Junior"],["Korean_DecisiveQueen","Decisive Queen"],["Korean_ColdYoungMan","Cold Young Man"],["Korean_MysteriousGirl","Mysterious Girl"],["Korean_QuirkyGirl","Quirky Girl"],["Korean_ConsiderateSenior","Considerate Senior"],["Korean_CheerfulLittleSister","Cheerful Little Sister"],["Korean_DominantMan","Dominant Man"],["Korean_AirheadedGirl","Airheaded Girl"],["Korean_ReliableYouth","Reliable Youth"],["Korean_FriendlyBigSister","Friendly Big Sister"],["Korean_GentleBoss","Gentle Boss"],["Korean_ColdGirl","Cold Girl"],["Korean_HaughtyLady","Haughty Lady"],["Korean_CharmingElderSister","Charming Elder Sister"],["Korean_IntellectualMan","Intellectual Man"],["Korean_CaringWoman","Caring Woman"],["Korean_WiseTeacher","Wise Teacher"],["Korean_ConfidentBoss","Confident Boss"],["Korean_AthleticGirl","Athletic Girl"],["Korean_PossessiveMan","Possessive Man"],["Korean_GentleWoman","Gentle Woman"],["Korean_CockyGuy","Cocky Guy"],["Korean_ThoughtfulWoman","Thoughtful Woman"],["Korean_OptimisticYouth","Optimistic Youth"],["Spanish_SereneWoman","Serene Woman"],["Spanish_MaturePartner","Mature Partner"],["Spanish_CaptivatingStoryteller","Captivating Storyteller"],["Spanish_Narrator","Narrator"],["Spanish_WiseScholar","Wise Scholar"],["Spanish_Kind-heartedGirl","Kind-hearted Girl"],["Spanish_DeterminedManager","Determined Manager"],["Spanish_BossyLeader","Bossy Leader"],["Spanish_ReservedYoungMan","Reserved Young Man"],["Spanish_ConfidentWoman","Confident Woman"],["Spanish_ThoughtfulMan","Thoughtful Man"],["Spanish_Strong-WilledBoy","Strong-willed Boy"],["Spanish_SophisticatedLady","Sophisticated Lady"],["Spanish_RationalMan","Rational Man"],["Spanish_AnimeCharacter","Anime Character"],["Spanish_Deep-tonedMan","Deep-toned Man"],["Spanish_Fussyhostess","Fussy hostess"],["Spanish_SincereTeen","Sincere Teen"],["Spanish_FrankLady","Frank Lady"],["Spanish_Comedian","Comedian"],["Spanish_Debator","Debator"],["Spanish_ToughBoss","Tough Boss"],["Spanish_Wiselady","Wise Lady"],["Spanish_Steadymentor","Steady Mentor"],["Spanish_Jovialman","Jovial Man"],["Spanish_SantaClaus","Santa Claus"],["Spanish_Rudolph","Rudolph"],["Spanish_Intonategirl","Intonate Girl"],["Spanish_Arnold","Arnold"],["Spanish_Ghost","Ghost"],["Spanish_HumorousElder","Humorous Elder"],["Spanish_EnergeticBoy","Energetic Boy"],["Spanish_WhimsicalGirl","Whimsical Girl"],["Spanish_StrictBoss","Strict Boss"],["Spanish_ReliableMan","Reliable Man"],["Spanish_SereneElder","Serene Elder"],["Spanish_AngryMan","Angry Man"],["Spanish_AssertiveQueen","Assertive Queen"],["Spanish_CaringGirlfriend","Caring Girlfriend"],["Spanish_PowerfulSoldier","Powerful Soldier"],["Spanish_PassionateWarrior","Passionate Warrior"],["Spanish_ChattyGirl","Chatty Girl"],["Spanish_RomanticHusband","Romantic Husband"],["Spanish_CompellingGirl","Compelling Girl"],["Spanish_PowerfulVeteran","Powerful Veteran"],["Spanish_SensibleManager","Sensible Manager"],["Spanish_ThoughtfulLady","Thoughtful Lady"],["Portuguese_SentimentalLady","Sentimental Lady"],["Portuguese_BossyLeader","Bossy Leader"],["Portuguese_Wiselady","Wise lady"],["Portuguese_Strong-WilledBoy","Strong-willed Boy"],["Portuguese_Deep-VoicedGentleman","Deep-voiced Gentleman"],["Portuguese_UpsetGirl","Upset Girl"],["Portuguese_PassionateWarrior","Passionate Warrior"],["Portuguese_AnimeCharacter","Anime Character"],["Portuguese_ConfidentWoman","Confident Woman"],["Portuguese_AngryMan","Angry Man"],["Portuguese_CaptivatingStoryteller","Captivating Storyteller"],["Portuguese_Godfather","Godfather"],["Portuguese_ReservedYoungMan","Reserved Young Man"],["Portuguese_SmartYoungGirl","Smart Young Girl"],["Portuguese_Kind-heartedGirl","Kind-hearted Girl"],["Portuguese_Pompouslady","Pompous lady"],["Portuguese_Grinch","Grinch"],["Portuguese_Debator","Debator"],["Portuguese_SweetGirl","Sweet Girl"],["Portuguese_AttractiveGirl","Attractive Girl"],["Portuguese_ThoughtfulMan","Thoughtful Man"],["Portuguese_PlayfulGirl","Playful Girl"],["Portuguese_GorgeousLady","Gorgeous Lady"],["Portuguese_LovelyLady","Lovely Lady"],["Portuguese_SereneWoman","Serene Woman"],["Portuguese_SadTeen","Sad Teen"],["Portuguese_MaturePartner","Mature Partner"],["Portuguese_Comedian","Comedian"],["Portuguese_NaughtySchoolgirl","Naughty Schoolgirl"],["Portuguese_Narrator","Narrator"],["Portuguese_ToughBoss","Tough Boss"],["Portuguese_Fussyhostess","Fussy hostess"],["Portuguese_Dramatist","Dramatist"],["Portuguese_Steadymentor","Steady Mentor"],["Portuguese_Jovialman","Jovial Man"],["Portuguese_CharmingQueen","Charming Queen"],["Portuguese_SantaClaus","Santa Claus"],["Portuguese_Rudolph","Rudolph"],["Portuguese_Arnold","Arnold"],["Portuguese_CharmingSanta","Charming Santa"],["Portuguese_CharmingLady","Charming Lady"],["Portuguese_Ghost","Ghost"],["Portuguese_HumorousElder","Humorous Elder"],["Portuguese_CalmLeader","Calm Leader"],["Portuguese_GentleTeacher","Gentle Teacher"],["Portuguese_EnergeticBoy","Energetic Boy"],["Portuguese_ReliableMan","Reliable Man"],["Portuguese_SereneElder","Serene Elder"],["Portuguese_GrimReaper","Grim Reaper"],["Portuguese_AssertiveQueen","Assertive Queen"],["Portuguese_WhimsicalGirl","Whimsical Girl"],["Portuguese_StressedLady","Stressed Lady"],["Portuguese_FriendlyNeighbor","Friendly Neighbor"],["Portuguese_CaringGirlfriend","Caring Girlfriend"],["Portuguese_PowerfulSoldier","Powerful Soldier"],["Portuguese_FascinatingBoy","Fascinating Boy"],["Portuguese_RomanticHusband","Romantic Husband"],["Portuguese_StrictBoss","Strict Boss"],["Portuguese_InspiringLady","Inspiring Lady"],["Portuguese_PlayfulSpirit","Playful Spirit"],["Portuguese_ElegantGirl","Elegant Girl"],["Portuguese_CompellingGirl","Compelling Girl"],["Portuguese_PowerfulVeteran","Powerful Veteran"],["Portuguese_SensibleManager","Sensible Manager"],["Portuguese_ThoughtfulLady","Thoughtful Lady"],["Portuguese_TheatricalActor","Theatrical Actor"],["Portuguese_FragileBoy","Fragile Boy"],["Portuguese_ChattyGirl","Chatty Girl"],["Portuguese_Conscientiousinstructor","Conscientious Instructor"],["Portuguese_RationalMan","Rational Man"],["Portuguese_WiseScholar","Wise Scholar"],["Portuguese_FrankLady","Frank Lady"],["Portuguese_DeterminedManager","Determined Manager"],["French_Male_Speech_New","Level-Headed Man"],["French_Female_News Anchor","Patient Female Presenter"],["French_CasualMan","Casual Man"],["French_MovieLeadFemale","Movie Lead Female"],["French_FemaleAnchor","Female Anchor"],["French_MaleNarrator","Male Narrator"],["Indonesian_SweetGirl","Sweet Girl"],["Indonesian_ReservedYoungMan","Reserved Young Man"],["Indonesian_CharmingGirl","Charming Girl"],["Indonesian_CalmWoman","Calm Woman"],["Indonesian_ConfidentWoman","Confident Woman"],["Indonesian_CaringMan","Caring Man"],["Indonesian_BossyLeader","Bossy Leader"],["Indonesian_DeterminedBoy","Determined Boy"],["Indonesian_GentleGirl","Gentle Girl"],["German_FriendlyMan","Friendly Man"],["German_SweetLady","Sweet Lady"],["German_PlayfulMan","Playful Man"],["Russian_HandsomeChildhoodFriend","Handsome Childhood Friend"],["Russian_BrightHeroine","Bright Queen"],["Russian_AmbitiousWoman","Ambitious Woman"],["Russian_ReliableMan","Reliable Man"],["Russian_CrazyQueen","Crazy Girl"],["Russian_PessimisticGirl","Pessimistic Girl"],["Russian_AttractiveGuy","Attractive Guy"],["Russian_Bad-temperedBoy","Bad-tempered Boy"],["Italian_BraveHeroine","Brave Heroine"],["Italian_Narrator","Narrator"],["Italian_WanderingSorcerer","Wandering Sorcerer"],["Italian_DiligentLeader","Diligent Leader"],["Arabic_CalmWoman","Calm Woman"],["Arabic_FriendlyGuy","Friendly Guy"],["Turkish_CalmWoman","Calm Woman"],["Turkish_Trustworthyman","Trustworthy man"],["Ukrainian_CalmWoman","Calm Woman"],["Ukrainian_WiseScholar","Wise Scholar"],["Dutch_kindhearted_girl","Kind-hearted girl"],["Dutch_bossy_leader","Bossy leader"],["Vietnamese_kindhearted_girl","Kind-hearted girl"],["Thai_male_1_sample8","Serene Man"],["Thai_male_2_sample2","Friendly Man"],["Thai_female_1_sample1","Confident Woman"],["Thai_female_2_sample2","Energetic Woman"],["Polish_male_1_sample4","Male Narrator"],["Polish_male_2_sample3","Male Anchor"],["Polish_female_1_sample1","Calm Woman"],["Polish_female_2_sample3","Casual Woman"],["Romanian_male_1_sample2","Reliable Man"],["Romanian_male_2_sample1","Energetic Youth"],["Romanian_female_1_sample4","Optimistic Youth"],["Romanian_female_2_sample1","Gentle Woman"],["greek_male_1a_v1","Thoughtful Mentor"],["Greek_female_1_sample1","Gentle Lady"],["Greek_female_2_sample3","Girl Next Door"],["czech_male_1_v1","Assured Presenter"],["czech_female_5_v7","Steadfast Narrator"],["czech_female_2_v2","Elegant Lady"],["finnish_male_3_v1","Upbeat Man"],["finnish_male_1_v2","Friendly Boy"],["finnish_female_4_v1","Assetive Woman"],["hindi_male_1_v2","Trustworthy Advisor"],["hindi_female_2_v1","Tranquil Woman"],["hindi_female_1_v2","News Anchor"]],"MiniMax/speech-2.8-turbo":[["male-qn-qingse","青涩青年音色"],["male-qn-jingying","精英青年音色"],["male-qn-badao","霸道青年音色"],["male-qn-daxuesheng","青年大学生音色"],["female-shaonv","少女音色"],["female-yujie","御姐音色"],["female-chengshu","成熟女性音色"],["female-tianmei","甜美女性音色"],["male-qn-qingse-jingpin","青涩青年音色-beta"],["male-qn-jingying-jingpin","精英青年音色-beta"],["male-qn-badao-jingpin","霸道青年音色-beta"],["male-qn-daxuesheng-jingpin","青年大学生音色-beta"],["female-shaonv-jingpin","少女音色-beta"],["female-yujie-jingpin","御姐音色-beta"],["female-chengshu-jingpin","成熟女性音色-beta"],["female-tianmei-jingpin","甜美女性音色-beta"],["clever_boy","聪明男童"],["cute_boy","可爱男童"],["lovely_girl","萌萌女童"],["cartoon_pig","卡通猪小琪"],["bingjiao_didi","病娇弟弟"],["junlang_nanyou","俊朗男友"],["chunzhen_xuedi","纯真学弟"],["lengdan_xiongzhang","冷淡学长"],["badao_shaoye","霸道少爷"],["tianxin_xiaoling","甜心小玲"],["qiaopi_mengmei","俏皮萌妹"],["wumei_yujie","妩媚御姐"],["diadia_xuemei","嗲嗲学妹"],["danya_xuejie","淡雅学姐"],["Chinese (Mandarin)_Reliable_Executive","沉稳高管"],["Chinese (Mandarin)_News_Anchor","新闻女声"],["Chinese (Mandarin)_Mature_Woman","傲娇御姐"],["Chinese (Mandarin)_Unrestrained_Young_Man","不羁青年"],["Arrogant_Miss","嚣张小姐"],["Robot_Armor","机械战甲"],["Chinese (Mandarin)_Kind-hearted_Antie","热心大婶"],["Chinese (Mandarin)_HK_Flight_Attendant","港普空姐"],["Chinese (Mandarin)_Humorous_Elder","搞笑大爷"],["Chinese (Mandarin)_Gentleman","温润男声"],["Chinese (Mandarin)_Warm_Bestie","温暖闺蜜"],["Chinese (Mandarin)_Male_Announcer","播报男声"],["Chinese (Mandarin)_Sweet_Lady","甜美女声"],["Chinese (Mandarin)_Southern_Young_Man","南方小哥"],["Chinese (Mandarin)_Wise_Women","阅历姐姐"],["Chinese (Mandarin)_Gentle_Youth","温润青年"],["Chinese (Mandarin)_Warm_Girl","温暖少女"],["Chinese (Mandarin)_Kind-hearted_Elder","花甲奶奶"],["Chinese (Mandarin)_Cute_Spirit","憨憨萌兽"],["Chinese (Mandarin)_Radio_Host","电台男主播"],["Chinese (Mandarin)_Lyrical_Voice","抒情男声"],["Chinese (Mandarin)_Straightforward_Boy","率真弟弟"],["Chinese (Mandarin)_Sincere_Adult","真诚青年"],["Chinese (Mandarin)_Gentle_Senior","温柔学姐"],["Chinese (Mandarin)_Stubborn_Friend","嘴硬竹马"],["Chinese (Mandarin)_Crisp_Girl","清脆少女"],["Chinese (Mandarin)_Pure-hearted_Boy","清澈邻家弟弟"],["Chinese (Mandarin)_Soft_Girl","柔和少女"],["Cantonese_ProfessionalHost（F)","专业女主持"],["Cantonese_GentleLady","温柔女声"],["Cantonese_ProfessionalHost（M)","专业男主持"],["Cantonese_PlayfulMan","活泼男声"],["Cantonese_CuteGirl","可爱女孩"],["Cantonese_KindWoman","善良女声"],["Santa_Claus","Santa Claus"],["Grinch","Grinch"],["Rudolph","Rudolph"],["Arnold","Arnold"],["Charming_Santa","Charming Santa"],["Charming_Lady","Charming Lady"],["Sweet_Girl","Sweet Girl"],["Cute_Elf","Cute Elf"],["Attractive_Girl","Attractive Girl"],["Serene_Woman","Serene Woman"],["English_Trustworthy_Man","Trustworthy Man"],["English_Graceful_Lady","Graceful Lady"],["English_Aussie_Bloke","Aussie Bloke"],["English_Whispering_girl","Whispering girl"],["English_Diligent_Man","Diligent Man"],["English_Gentle-voiced_man","Gentle-voiced man"],["Japanese_IntellectualSenior","Intellectual Senior"],["Japanese_DecisivePrincess","Decisive Princess"],["Japanese_LoyalKnight","Loyal Knight"],["Japanese_DominantMan","Dominant Man"],["Japanese_SeriousCommander","Serious Commander"],["Japanese_ColdQueen","Cold Queen"],["Japanese_DependableWoman","Dependable Woman"],["Japanese_GentleButler","Gentle Butler"],["Japanese_KindLady","Kind Lady"],["Japanese_CalmLady","Calm Lady"],["Japanese_OptimisticYouth","Optimistic Youth"],["Japanese_GenerousIzakayaOwner","Generous Izakaya Owner"],["Japanese_SportyStudent","Sporty Student"],["Japanese_InnocentBoy","Innocent Boy"],["Japanese_GracefulMaiden","Graceful Maiden"],["Korean_SweetGirl","Sweet Girl"],["Korean_CheerfulBoyfriend","Cheerful Boyfriend"],["Korean_EnchantingSister","Enchanting Sister"],["Korean_ShyGirl","Shy Girl"],["Korean_ReliableSister","Reliable Sister"],["Korean_StrictBoss","Strict Boss"],["Korean_SassyGirl","Sassy Girl"],["Korean_ChildhoodFriendGirl","Childhood Friend Girl"],["Korean_PlayboyCharmer","Playboy Charmer"],["Korean_ElegantPrincess","Elegant Princess"],["Korean_BraveFemaleWarrior","Brave Female Warrior"],["Korean_BraveYouth","Brave Youth"],["Korean_CalmLady","Calm Lady"],["Korean_EnthusiasticTeen","Enthusiastic Teen"],["Korean_SoothingLady","Soothing Lady"],["Korean_IntellectualSenior","Intellectual Senior"],["Korean_LonelyWarrior","Lonely Warrior"],["Korean_MatureLady","Mature Lady"],["Korean_InnocentBoy","Innocent Boy"],["Korean_CharmingSister","Charming Sister"],["Korean_AthleticStudent","Athletic Student"],["Korean_BraveAdventurer","Brave Adventurer"],["Korean_CalmGentleman","Calm Gentleman"],["Korean_WiseElf","Wise Elf"],["Korean_CheerfulCoolJunior","Cheerful Cool Junior"],["Korean_DecisiveQueen","Decisive Queen"],["Korean_ColdYoungMan","Cold Young Man"],["Korean_MysteriousGirl","Mysterious Girl"],["Korean_QuirkyGirl","Quirky Girl"],["Korean_ConsiderateSenior","Considerate Senior"],["Korean_CheerfulLittleSister","Cheerful Little Sister"],["Korean_DominantMan","Dominant Man"],["Korean_AirheadedGirl","Airheaded Girl"],["Korean_ReliableYouth","Reliable Youth"],["Korean_FriendlyBigSister","Friendly Big Sister"],["Korean_GentleBoss","Gentle Boss"],["Korean_ColdGirl","Cold Girl"],["Korean_HaughtyLady","Haughty Lady"],["Korean_CharmingElderSister","Charming Elder Sister"],["Korean_IntellectualMan","Intellectual Man"],["Korean_CaringWoman","Caring Woman"],["Korean_WiseTeacher","Wise Teacher"],["Korean_ConfidentBoss","Confident Boss"],["Korean_AthleticGirl","Athletic Girl"],["Korean_PossessiveMan","Possessive Man"],["Korean_GentleWoman","Gentle Woman"],["Korean_CockyGuy","Cocky Guy"],["Korean_ThoughtfulWoman","Thoughtful Woman"],["Korean_OptimisticYouth","Optimistic Youth"],["Spanish_SereneWoman","Serene Woman"],["Spanish_MaturePartner","Mature Partner"],["Spanish_CaptivatingStoryteller","Captivating Storyteller"],["Spanish_Narrator","Narrator"],["Spanish_WiseScholar","Wise Scholar"],["Spanish_Kind-heartedGirl","Kind-hearted Girl"],["Spanish_DeterminedManager","Determined Manager"],["Spanish_BossyLeader","Bossy Leader"],["Spanish_ReservedYoungMan","Reserved Young Man"],["Spanish_ConfidentWoman","Confident Woman"],["Spanish_ThoughtfulMan","Thoughtful Man"],["Spanish_Strong-WilledBoy","Strong-willed Boy"],["Spanish_SophisticatedLady","Sophisticated Lady"],["Spanish_RationalMan","Rational Man"],["Spanish_AnimeCharacter","Anime Character"],["Spanish_Deep-tonedMan","Deep-toned Man"],["Spanish_Fussyhostess","Fussy hostess"],["Spanish_SincereTeen","Sincere Teen"],["Spanish_FrankLady","Frank Lady"],["Spanish_Comedian","Comedian"],["Spanish_Debator","Debator"],["Spanish_ToughBoss","Tough Boss"],["Spanish_Wiselady","Wise Lady"],["Spanish_Steadymentor","Steady Mentor"],["Spanish_Jovialman","Jovial Man"],["Spanish_SantaClaus","Santa Claus"],["Spanish_Rudolph","Rudolph"],["Spanish_Intonategirl","Intonate Girl"],["Spanish_Arnold","Arnold"],["Spanish_Ghost","Ghost"],["Spanish_HumorousElder","Humorous Elder"],["Spanish_EnergeticBoy","Energetic Boy"],["Spanish_WhimsicalGirl","Whimsical Girl"],["Spanish_StrictBoss","Strict Boss"],["Spanish_ReliableMan","Reliable Man"],["Spanish_SereneElder","Serene Elder"],["Spanish_AngryMan","Angry Man"],["Spanish_AssertiveQueen","Assertive Queen"],["Spanish_CaringGirlfriend","Caring Girlfriend"],["Spanish_PowerfulSoldier","Powerful Soldier"],["Spanish_PassionateWarrior","Passionate Warrior"],["Spanish_ChattyGirl","Chatty Girl"],["Spanish_RomanticHusband","Romantic Husband"],["Spanish_CompellingGirl","Compelling Girl"],["Spanish_PowerfulVeteran","Powerful Veteran"],["Spanish_SensibleManager","Sensible Manager"],["Spanish_ThoughtfulLady","Thoughtful Lady"],["Portuguese_SentimentalLady","Sentimental Lady"],["Portuguese_BossyLeader","Bossy Leader"],["Portuguese_Wiselady","Wise lady"],["Portuguese_Strong-WilledBoy","Strong-willed Boy"],["Portuguese_Deep-VoicedGentleman","Deep-voiced Gentleman"],["Portuguese_UpsetGirl","Upset Girl"],["Portuguese_PassionateWarrior","Passionate Warrior"],["Portuguese_AnimeCharacter","Anime Character"],["Portuguese_ConfidentWoman","Confident Woman"],["Portuguese_AngryMan","Angry Man"],["Portuguese_CaptivatingStoryteller","Captivating Storyteller"],["Portuguese_Godfather","Godfather"],["Portuguese_ReservedYoungMan","Reserved Young Man"],["Portuguese_SmartYoungGirl","Smart Young Girl"],["Portuguese_Kind-heartedGirl","Kind-hearted Girl"],["Portuguese_Pompouslady","Pompous lady"],["Portuguese_Grinch","Grinch"],["Portuguese_Debator","Debator"],["Portuguese_SweetGirl","Sweet Girl"],["Portuguese_AttractiveGirl","Attractive Girl"],["Portuguese_ThoughtfulMan","Thoughtful Man"],["Portuguese_PlayfulGirl","Playful Girl"],["Portuguese_GorgeousLady","Gorgeous Lady"],["Portuguese_LovelyLady","Lovely Lady"],["Portuguese_SereneWoman","Serene Woman"],["Portuguese_SadTeen","Sad Teen"],["Portuguese_MaturePartner","Mature Partner"],["Portuguese_Comedian","Comedian"],["Portuguese_NaughtySchoolgirl","Naughty Schoolgirl"],["Portuguese_Narrator","Narrator"],["Portuguese_ToughBoss","Tough Boss"],["Portuguese_Fussyhostess","Fussy hostess"],["Portuguese_Dramatist","Dramatist"],["Portuguese_Steadymentor","Steady Mentor"],["Portuguese_Jovialman","Jovial Man"],["Portuguese_CharmingQueen","Charming Queen"],["Portuguese_SantaClaus","Santa Claus"],["Portuguese_Rudolph","Rudolph"],["Portuguese_Arnold","Arnold"],["Portuguese_CharmingSanta","Charming Santa"],["Portuguese_CharmingLady","Charming Lady"],["Portuguese_Ghost","Ghost"],["Portuguese_HumorousElder","Humorous Elder"],["Portuguese_CalmLeader","Calm Leader"],["Portuguese_GentleTeacher","Gentle Teacher"],["Portuguese_EnergeticBoy","Energetic Boy"],["Portuguese_ReliableMan","Reliable Man"],["Portuguese_SereneElder","Serene Elder"],["Portuguese_GrimReaper","Grim Reaper"],["Portuguese_AssertiveQueen","Assertive Queen"],["Portuguese_WhimsicalGirl","Whimsical Girl"],["Portuguese_StressedLady","Stressed Lady"],["Portuguese_FriendlyNeighbor","Friendly Neighbor"],["Portuguese_CaringGirlfriend","Caring Girlfriend"],["Portuguese_PowerfulSoldier","Powerful Soldier"],["Portuguese_FascinatingBoy","Fascinating Boy"],["Portuguese_RomanticHusband","Romantic Husband"],["Portuguese_StrictBoss","Strict Boss"],["Portuguese_InspiringLady","Inspiring Lady"],["Portuguese_PlayfulSpirit","Playful Spirit"],["Portuguese_ElegantGirl","Elegant Girl"],["Portuguese_CompellingGirl","Compelling Girl"],["Portuguese_PowerfulVeteran","Powerful Veteran"],["Portuguese_SensibleManager","Sensible Manager"],["Portuguese_ThoughtfulLady","Thoughtful Lady"],["Portuguese_TheatricalActor","Theatrical Actor"],["Portuguese_FragileBoy","Fragile Boy"],["Portuguese_ChattyGirl","Chatty Girl"],["Portuguese_Conscientiousinstructor","Conscientious Instructor"],["Portuguese_RationalMan","Rational Man"],["Portuguese_WiseScholar","Wise Scholar"],["Portuguese_FrankLady","Frank Lady"],["Portuguese_DeterminedManager","Determined Manager"],["French_Male_Speech_New","Level-Headed Man"],["French_Female_News Anchor","Patient Female Presenter"],["French_CasualMan","Casual Man"],["French_MovieLeadFemale","Movie Lead Female"],["French_FemaleAnchor","Female Anchor"],["French_MaleNarrator","Male Narrator"],["Indonesian_SweetGirl","Sweet Girl"],["Indonesian_ReservedYoungMan","Reserved Young Man"],["Indonesian_CharmingGirl","Charming Girl"],["Indonesian_CalmWoman","Calm Woman"],["Indonesian_ConfidentWoman","Confident Woman"],["Indonesian_CaringMan","Caring Man"],["Indonesian_BossyLeader","Bossy Leader"],["Indonesian_DeterminedBoy","Determined Boy"],["Indonesian_GentleGirl","Gentle Girl"],["German_FriendlyMan","Friendly Man"],["German_SweetLady","Sweet Lady"],["German_PlayfulMan","Playful Man"],["Russian_HandsomeChildhoodFriend","Handsome Childhood Friend"],["Russian_BrightHeroine","Bright Queen"],["Russian_AmbitiousWoman","Ambitious Woman"],["Russian_ReliableMan","Reliable Man"],["Russian_CrazyQueen","Crazy Girl"],["Russian_PessimisticGirl","Pessimistic Girl"],["Russian_AttractiveGuy","Attractive Guy"],["Russian_Bad-temperedBoy","Bad-tempered Boy"],["Italian_BraveHeroine","Brave Heroine"],["Italian_Narrator","Narrator"],["Italian_WanderingSorcerer","Wandering Sorcerer"],["Italian_DiligentLeader","Diligent Leader"],["Arabic_CalmWoman","Calm Woman"],["Arabic_FriendlyGuy","Friendly Guy"],["Turkish_CalmWoman","Calm Woman"],["Turkish_Trustworthyman","Trustworthy man"],["Ukrainian_CalmWoman","Calm Woman"],["Ukrainian_WiseScholar","Wise Scholar"],["Dutch_kindhearted_girl","Kind-hearted girl"],["Dutch_bossy_leader","Bossy leader"],["Vietnamese_kindhearted_girl","Kind-hearted girl"],["Thai_male_1_sample8","Serene Man"],["Thai_male_2_sample2","Friendly Man"],["Thai_female_1_sample1","Confident Woman"],["Thai_female_2_sample2","Energetic Woman"],["Polish_male_1_sample4","Male Narrator"],["Polish_male_2_sample3","Male Anchor"],["Polish_female_1_sample1","Calm Woman"],["Polish_female_2_sample3","Casual Woman"],["Romanian_male_1_sample2","Reliable Man"],["Romanian_male_2_sample1","Energetic Youth"],["Romanian_female_1_sample4","Optimistic Youth"],["Romanian_female_2_sample1","Gentle Woman"],["greek_male_1a_v1","Thoughtful Mentor"],["Greek_female_1_sample1","Gentle Lady"],["Greek_female_2_sample3","Girl Next Door"],["czech_male_1_v1","Assured Presenter"],["czech_female_5_v7","Steadfast Narrator"],["czech_female_2_v2","Elegant Lady"],["finnish_male_3_v1","Upbeat Man"],["finnish_male_1_v2","Friendly Boy"],["finnish_female_4_v1","Assetive Woman"],["hindi_male_1_v2","Trustworthy Advisor"],["hindi_female_2_v1","Tranquil Woman"],["hindi_female_1_v2","News Anchor"]]}},"siliconflow":{"models":[["FunAudioLLM/CosyVoice2-0.5B","FunAudioLLM/CosyVoice2-0.5B"],["fnlp/MOSS-TTSD-v0.5","fnlp/MOSS-TTSD-v0.5"]],"voices":{"FunAudioLLM/CosyVoice2-0.5B":[["FunAudioLLM/CosyVoice2-0.5B:alex","alex"],["FunAudioLLM/CosyVoice2-0.5B:benjamin","benjamin"],["FunAudioLLM/CosyVoice2-0.5B:charles","charles"],["FunAudioLLM/CosyVoice2-0.5B:david","david"],["FunAudioLLM/CosyVoice2-0.5B:anna","anna"],["FunAudioLLM/CosyVoice2-0.5B:bella","bella"],["FunAudioLLM/CosyVoice2-0.5B:claire","claire"],["FunAudioLLM/CosyVoice2-0.5B:diana","diana"],["ref-sample-1","音色素材 1"],["ref-sample-2","音色素材 2"],["ref-sample-3","音色素材 3"],["ref-sample-4","音色素材 4"],["ref-sample-5","音色素材 5"],["ref-sample-6","音色素材 6"],["ref-sample-7","音色素材 7"],["ref-hinata-shaonv","日向雏田·少女（中文）"]],"fnlp/MOSS-TTSD-v0.5":[["fnlp/MOSS-TTSD-v0.5:alex","Alex（官方接口示例）"]]}},"volcengine":{"models":[["seed-tts-2.0","seed-tts-2.0"],["seed-tts-2.0-standard","seed-tts-2.0-standard"],["seed-tts-2.0-expressive","seed-tts-2.0-expressive"]],"voices":{"seed-tts-2.0":[["zh_female_vv_uranus_bigtts","Vivi 2.0"],["zh_female_xiaohe_uranus_bigtts","小何 2.0"],["zh_male_m191_uranus_bigtts","云舟 2.0"],["zh_male_taocheng_uranus_bigtts","小天 2.0"],["zh_male_liufei_uranus_bigtts","刘飞 2.0"],["zh_female_sophie_uranus_bigtts","魅力苏菲 2.0"],["zh_female_qingxinnvsheng_uranus_bigtts","清新女声 2.0"],["zh_female_cancan_uranus_bigtts","知性灿灿 2.0"],["zh_female_sajiaoxuemei_uranus_bigtts","撒娇学妹 2.0"],["zh_female_tianmeixiaoyuan_uranus_bigtts","甜美小源 2.0"],["zh_female_tianmeitaozi_uranus_bigtts","甜美桃子 2.0"],["zh_female_shuangkuaisisi_uranus_bigtts","爽快思思 2.0"],["zh_female_peiqi_uranus_bigtts","佩奇猪 2.0"],["zh_female_linjianvhai_uranus_bigtts","邻家女孩 2.0"],["zh_male_shaonianzixin_uranus_bigtts","少年梓辛 2.0"],["zh_male_sunwukong_uranus_bigtts","猴哥 2.0"],["zh_female_yingyujiaoxue_uranus_bigtts","Tina老师 2.0"],["zh_female_kefunvsheng_uranus_bigtts","暖阳女声 2.0"],["zh_female_xiaoxue_uranus_bigtts","儿童绘本 2.0"],["zh_male_dayi_uranus_bigtts","大壹 2.0"],["zh_female_mizai_uranus_bigtts","黑猫侦探社咪仔 2.0"],["zh_female_jitangnv_uranus_bigtts","鸡汤女 2.0"],["zh_female_meilinvyou_uranus_bigtts","魅力女友 2.0"],["zh_female_liuchangnv_uranus_bigtts","流畅女声 2.0"],["zh_male_ruyayichen_uranus_bigtts","儒雅逸辰 2.0"],["en_male_tim_uranus_bigtts","Tim"],["en_female_dacey_uranus_bigtts","Dacey"],["en_female_stokie_uranus_bigtts","Stokie"],["zh_female_wenroumama_uranus_bigtts","温柔妈妈 2.0"],["zh_male_jieshuoxiaoming_uranus_bigtts","解说小明 2.0"],["zh_female_tvbnv_uranus_bigtts","TVB女声 2.0"],["zh_male_yizhipiannan_uranus_bigtts","译制片男 2.0"],["zh_female_qiaopinv_uranus_bigtts","俏皮女声 2.0"],["zh_female_zhishuaiyingzi_uranus_bigtts","直率英子 2.0"],["zh_male_linjiananhai_uranus_bigtts","邻家男孩 2.0"],["zh_male_silang_uranus_bigtts","四郎 2.0"],["zh_male_ruyaqingnian_uranus_bigtts","儒雅青年 2.0"],["zh_male_qingcang_uranus_bigtts","擎苍 2.0"],["zh_male_xionger_uranus_bigtts","熊二 2.0"],["zh_female_yingtaowanzi_uranus_bigtts","樱桃丸子 2.0"],["zh_male_wennuanahu_uranus_bigtts","温暖阿虎 2.0"],["zh_male_naiqimengwa_uranus_bigtts","奶气萌娃 2.0"],["zh_female_popo_uranus_bigtts","婆婆 2.0"],["zh_female_gaolengyujie_uranus_bigtts","高冷御姐 2.0"],["zh_male_aojiaobazong_uranus_bigtts","傲娇霸总 2.0"],["zh_male_lanyinmianbao_uranus_bigtts","懒音绵宝 2.0"],["zh_male_fanjuanqingnian_uranus_bigtts","反卷青年 2.0"],["zh_female_wenroushunv_uranus_bigtts","温柔淑女 2.0"],["zh_female_gufengshaoyu_uranus_bigtts","古风少御 2.0"],["zh_male_huolixiaoge_uranus_bigtts","活力小哥 2.0"],["zh_male_baqiqingshu_uranus_bigtts","霸气青叔 2.0"],["zh_male_xuanyijieshuo_uranus_bigtts","悬疑解说 2.0"],["zh_female_mengyatou_uranus_bigtts","萌丫头 2.0"],["zh_female_tiexinnvsheng_uranus_bigtts","贴心女声 2.0"],["zh_female_jitangmei_uranus_bigtts","鸡汤妹妹 2.0"],["zh_male_cixingjieshuonan_uranus_bigtts","磁性解说男声 2.0"],["zh_male_liangsangmengzai_uranus_bigtts","亮嗓萌仔 2.0"],["zh_female_kailangjiejie_uranus_bigtts","开朗姐姐 2.0"],["zh_male_gaolengchenwen_uranus_bigtts","高冷沉稳 2.0"],["zh_male_shenyeboke_uranus_bigtts","深夜播客 2.0"],["zh_male_lubanqihao_uranus_bigtts","鲁班七号 2.0"],["zh_female_jiaochuannv_uranus_bigtts","娇喘女声 2.0"],["zh_female_linxiao_uranus_bigtts","林潇 2.0"],["zh_female_lingling_uranus_bigtts","玲玲姐姐 2.0"],["zh_female_chunribu_uranus_bigtts","春日部姐姐 2.0"],["zh_male_tangseng_uranus_bigtts","唐僧 2.0"],["zh_male_zhuangzhou_uranus_bigtts","庄周 2.0"],["zh_male_kailangdidi_uranus_bigtts","开朗弟弟 2.0"],["zh_male_zhubajie_uranus_bigtts","猪八戒 2.0"],["zh_female_ganmaodianyin_uranus_bigtts","感冒电音姐姐 2.0"],["zh_female_chanmeinv_uranus_bigtts","谄媚女声 2.0"],["zh_female_nvleishen_uranus_bigtts","女雷神 2.0"],["zh_female_qinqienv_uranus_bigtts","亲切女声 2.0"],["zh_male_kuailexiaodong_uranus_bigtts","快乐小东 2.0"],["zh_male_kailangxuezhang_uranus_bigtts","开朗学长 2.0"],["zh_male_youyoujunzi_uranus_bigtts","悠悠君子 2.0"],["zh_female_wenjingmaomao_uranus_bigtts","文静毛毛 2.0"],["zh_female_zhixingnv_uranus_bigtts","知性女声 2.0"],["zh_male_qingshuangnanda_uranus_bigtts","清爽男大 2.0"],["zh_male_yuanboxiaoshu_uranus_bigtts","渊博小叔 2.0"],["zh_male_yangguangqingnian_uranus_bigtts","阳光青年 2.0"],["zh_female_qingchezizi_uranus_bigtts","清澈梓梓 2.0"],["zh_female_tianmeiyueyue_uranus_bigtts","甜美悦悦 2.0"],["zh_female_xinlingjitang_uranus_bigtts","心灵鸡汤 2.0"],["zh_male_wenrouxiaoge_uranus_bigtts","温柔小哥 2.0"],["zh_female_roumeinvyou_uranus_bigtts","柔美女友 2.0"],["zh_male_dongfanghaoran_uranus_bigtts","东方浩然 2.0"],["zh_female_wenrouxiaoya_uranus_bigtts","温柔小雅 2.0"],["zh_male_tiancaitongsheng_uranus_bigtts","天才童声 2.0"],["zh_female_wuzetian_uranus_bigtts","武则天 2.0"],["zh_female_gujie_uranus_bigtts","顾姐 2.0"],["zh_male_guanggaojieshuo_uranus_bigtts","广告解说 2.0"],["zh_female_shaoergushi_uranus_bigtts","少儿故事 2.0"],["ICL_uranus_en_female_charlie_tob","Charlie 2.0"],["ICL_uranus_en_male_ethan_tob","Ethan 2.0"],["ICL_uranus_en_male_alastor_tob","Alastor 2.0"],["ICL_uranus_en_male_chucky_tob","Chucky 2.0"],["ICL_uranus_en_male_noah_tob","Noah 2.0"],["ICL_uranus_en_male_jigsaw_tob","Jigsaw 2.0"],["ICL_uranus_en_male_clown_man_tob","Clown Man 2.0"],["ICL_uranus_en_male_cartoon_chef_tob","Cartoon Chef 2.0"],["ICL_uranus_en_male_frosty_man_tob","Frosty Man 2.0"],["ICL_uranus_en_male_the_grinch_tob","The Grinch 2.0"],["ICL_uranus_en_male_kevin_mccallister_tob","Kevin McCallister 2.0"],["ICL_uranus_en_male_michael_tob","Michael 2.0"],["ICL_uranus_en_male_big_boogie_tob","Big Boogie 2.0"],["ICL_uranus_en_male_xavier_tob","Xavier 2.0"],["ICL_uranus_en_male_zayne_tob","Zayne 2.0"],["ICL_uranus_zh_female_kefuwanjun_tob","客服婉君 2.0"],["ICL_uranus_zh_female_yingxiaokefu_v2_tob","营销小楠 2.0"],["ICL_uranus_zh_female_aojiaonvyou_tob","傲娇女友 2.0"],["ICL_uranus_zh_female_aomanjiaosheng_tob","傲慢娇声 2.0"],["ICL_uranus_zh_female_xiemeinvwang_tob","邪魅女王 2.0"],["ICL_uranus_zh_female_bingjiaojiejie_tob","病娇姐姐 2.0"],["ICL_uranus_zh_female_bingjiaomengmei_tob","病娇萌妹 2.0"],["ICL_uranus_zh_female_bingruoshaonv_tob","病弱少女 2.0"],["ICL_uranus_zh_female_chengshuwenrou_tob","成熟温柔 2.0"],["ICL_uranus_zh_female_chengshujiejie_tob","成熟姐姐 2.0"],["ICL_uranus_zh_female_chunzhenshaonv_tob","纯真少女 2.0"],["ICL_uranus_zh_female_chunchenvsheng_tob","纯澈女生 2.0"],["ICL_uranus_zh_female_wumeikeren_tob","妩媚可人 2.0"],["ICL_uranus_zh_female_guaiqiaokeer_tob","乖巧可儿 2.0"],["ICL_uranus_zh_female_heainainai_tob","和蔼奶奶 2.0"],["ICL_uranus_zh_female_huopodiaoman_tob","活泼刁蛮 2.0"],["ICL_uranus_zh_female_huoponvhai_tob","活泼女孩 2.0"],["ICL_uranus_zh_female_jiaohannvwang_tob","娇憨女王 2.0"],["ICL_uranus_zh_female_jiaoruoluoli_tob","娇弱萝莉 2.0"],["ICL_uranus_zh_female_jiaxiaozi_tob","假小子 2.0"],["ICL_uranus_zh_female_jinglingxiangdao_tob","精灵向导 2.0"],["ICL_uranus_zh_female_kailangtingting_tob","开朗婷婷 2.0"],["ICL_uranus_zh_female_kefunvshengwenhecuishou_tob","外呼凌凌 2.0"],["ICL_uranus_zh_female_kaixinxiaohong_tob","开心小鸿 2.0"],["ICL_uranus_zh_female_keainvsheng_tob","可爱女生 2.0"],["ICL_uranus_zh_female_lingdongxinxin_tob","灵动欣欣 2.0"],["ICL_uranus_zh_female_linjuayi_tob","邻居阿姨 2.0"],["ICL_uranus_zh_female_tianmeijiaoqiao_tob","甜美娇俏 2.0"],["ICL_uranus_zh_female_qinglenggaoya_tob","清冷高雅 2.0"],["ICL_uranus_zh_female_lixingyuanzi_tob","理性圆子 2.0"],["ICL_uranus_zh_female_xingganmeihuo_tob","性感魅惑 2.0"],["ICL_uranus_zh_female_nuanxinqianqian_tob","暖心茜茜 2.0"],["ICL_uranus_zh_female_nuanxinxuejie_tob","暖心学姐 2.0"],["ICL_uranus_zh_female_qingtianmeimei_tob","清甜莓莓 2.0"],["ICL_uranus_zh_female_qingtiantaotao_tob","清甜桃桃 2.0"],["ICL_uranus_zh_female_qingxixiaoxue_tob","清晰小雪 2.0"],["ICL_uranus_zh_female_qingxinshaonv_tob","倾心少女 2.0"],["ICL_uranus_zh_female_rouguhunshi_tob","柔骨魂师 2.0"],["ICL_uranus_zh_female_ruanmengtangtang_tob","软萌糖糖 2.0"],["ICL_uranus_zh_female_ruanmengtuanzi_tob","软萌团子 2.0"],["ICL_uranus_zh_female_tianmeihuopo_tob","甜美活泼 2.0"],["ICL_uranus_zh_female_tianmeixiaoju_tob","甜美小橘 2.0"],["ICL_uranus_zh_female_tianmeixiaoyu_tob","甜美小雨 2.0"],["ICL_uranus_zh_female_tiaopigongzhu_tob","调皮公主 2.0"],["ICL_uranus_zh_female_tiexinnvyou_tob","贴心女友 2.0"],["ICL_uranus_zh_female_wenrounvshen_tob","温柔女神 2.0"],["ICL_uranus_zh_female_wenrouwenya_tob","温柔文雅 2.0"],["ICL_uranus_zh_female_zhixinjiejie_tob","知心姐姐 2.0"],["ICL_uranus_zh_female_wumeiyujie_tob","妩媚御姐 2.0"],["ICL_uranus_zh_female_yuanqitianmei_tob","元气甜妹 2.0"],["ICL_uranus_zh_female_xiemeiyujie_tob","邪魅御姐 2.0"],["ICL_uranus_zh_female_xingganyujie_tob","性感御姐 2.0"],["ICL_uranus_zh_female_xiuliqianqian_tob","秀丽倩倩 2.0"],["ICL_uranus_zh_female_tiexinguimi_tob","贴心闺蜜 2.0"],["ICL_uranus_zh_female_tiexinmeimei_tob","贴心妹妹 2.0"],["ICL_uranus_zh_female_wenroubaiyueguang_tob","温柔白月光 2.0"],["ICL_uranus_zh_female_chuliannvyou_tob","初恋女友 2.0"],["ICL_uranus_zh_female_zhixingwenwan_tob","知性温婉 2.0"],["ICL_uranus_zh_male_aoqilingren_tob","傲气凌人 2.0"],["ICL_uranus_zh_male_anrenqinzhu_tob","黯刃秦主 2.0"],["ICL_uranus_zh_male_aojiaogongzi_tob","傲娇公子 2.0"],["ICL_uranus_zh_male_aojiaojingying_tob","傲娇精英 2.0"],["ICL_uranus_zh_male_aomanqingnian_tob","傲慢青年 2.0"],["ICL_uranus_zh_male_aomanshaoye_tob","傲慢少爷 2.0"],["ICL_uranus_zh_male_zhenbiandiyu_tob","枕边低语 2.0"],["ICL_uranus_zh_male_badaoshaoye_tob","霸道少爷 2.0"],["ICL_uranus_zh_male_badaozongcai_tob","霸道总裁 2.0"],["ICL_uranus_zh_male_bingjiaobailian_tob","病娇白莲 2.0"],["ICL_uranus_zh_male_bingjiaodidi_tob","病娇弟弟 2.0"],["ICL_uranus_zh_male_bingjiaogege_tob","病娇哥哥 2.0"],["ICL_uranus_zh_male_bingjiaonanyou_tob","病娇男友 2.0"],["ICL_uranus_zh_male_bingjiaoshaonian_tob","病娇少年 2.0"],["ICL_uranus_zh_male_bingruogongzi_tob","病弱公子 2.0"],["ICL_uranus_zh_male_bingruoshaonian_tob","病弱少年 2.0"],["ICL_uranus_zh_male_bujiqingnian_tob","不羁青年 2.0"],["ICL_uranus_zh_male_chunhoudiyin_tob","醇厚低音 2.0"],["ICL_uranus_zh_male_paoxiaoxiaoge_tob","咆哮小哥 2.0"],["ICL_uranus_zh_male_yangyang_tob","炀炀 2.0"],["ICL_uranus_zh_male_chanruoshaoye_tob","孱弱少爷 2.0"],["ICL_uranus_zh_male_chengshuzongcai_tob","成熟总裁 2.0"],["ICL_uranus_zh_male_chenwenmingzai_tob","沉稳明仔 2.0"],["ICL_uranus_zh_male_qingyisugan_tob","清逸苏感 2.0"],["ICL_uranus_zh_male_chunzhenxuedi_tob","纯真学弟 2.0"],["ICL_uranus_zh_male_cixingnansang_tob","磁性男嗓 2.0"],["ICL_uranus_zh_male_cujingnansheng_tob","醋精男生 2.0"],["ICL_uranus_zh_male_cujingnanyou_tob","醋精男友 2.0"],["ICL_uranus_zh_male_diyinchenyu_tob","低音沉郁 2.0"],["ICL_uranus_zh_male_fengfashaonian_tob","风发少年 2.0"],["ICL_uranus_zh_male_ruyagongzi_tob","儒雅公子 2.0"],["ICL_uranus_zh_male_fuheigongzi_tob","腹黑公子 2.0"],["ICL_uranus_zh_male_ganjingshaonian_tob","干净少年 2.0"],["ICL_uranus_zh_male_gaolengzongcai_tob","高冷总裁 2.0"],["ICL_uranus_zh_male_guaogongzi_tob","孤傲公子 2.0"],["ICL_uranus_zh_male_gugaogongzi_tob","孤高公子 2.0"],["ICL_uranus_zh_male_guiyishenmi_tob","诡异神秘 2.0"],["ICL_uranus_zh_male_guzhibingjiao_tob","固执病娇 2.0"],["ICL_uranus_zh_male_hanhoudunshi_tob","憨厚敦实 2.0"],["ICL_uranus_zh_male_huoliqingnian_tob","活力青年 2.0"],["ICL_uranus_zh_male_huoponanyou_tob","活泼男友 2.0"],["ICL_uranus_zh_male_huoposhuanglang_tob","活泼爽朗 2.0"],["ICL_uranus_zh_male_huzishushu_tob","胡子叔叔 2.0"],["ICL_uranus_zh_male_jijiazhineng_tob","机甲智能 2.0"],["ICL_uranus_zh_male_jingyingqingnian_tob","精英青年 2.0"],["ICL_uranus_zh_male_junyigongzi_tob","俊逸公子 2.0"],["ICL_uranus_zh_male_kailangqingkuai_tob","开朗轻快 2.0"],["ICL_uranus_zh_male_kailangqingnian_tob","开朗青年 2.0"],["ICL_uranus_zh_male_lanyincaohunshi_tob","蓝银草魂师 2.0"],["ICL_uranus_zh_male_lengaozongcai_tob","冷傲总裁 2.0"],["ICL_uranus_zh_male_lengdanshuli_tob","冷淡疏离 2.0"],["ICL_uranus_zh_male_lengjungaozhi_tob","冷峻高智 2.0"],["ICL_uranus_zh_male_lengjunshangsi_tob","冷峻上司 2.0"],["ICL_uranus_zh_male_lengkugege_tob","冷酷哥哥 2.0"],["ICL_uranus_zh_male_lenglianxiongzhang_tob","冷脸兄长 2.0"],["ICL_uranus_zh_male_lenglianxueba_tob","冷脸学霸 2.0"],["ICL_uranus_zh_male_lengmonanyou_tob","冷漠男友 2.0"],["ICL_uranus_zh_male_lengmoxiongzhang_tob","冷漠兄长 2.0"],["ICL_uranus_zh_male_lingyunqingnian_tob","凌云青年 2.0"],["ICL_uranus_zh_male_qinglengjingui_tob","清冷矜贵 2.0"],["ICL_uranus_zh_male_lvchaxiaoge_tob","绿茶小哥 2.0"],["ICL_uranus_zh_male_mengdongqingnian_tob","懵懂青年 2.0"],["ICL_uranus_zh_male_menyoupingxiaoge_tob","闷油瓶小哥 2.0"],["ICL_uranus_zh_male_xiaozhangxiaoge_tob","嚣张小哥 2.0"],["ICL_uranus_zh_male_nianrennanyou_tob","粘人男友 2.0"],["ICL_uranus_zh_male_neiliancaijun_tob","内敛才俊 2.0"],["ICL_uranus_zh_male_nuanxintitie_tob","暖心体贴 2.0"],["ICL_uranus_zh_male_pianpiangongzi_tob","翩翩公子 2.0"],["ICL_uranus_zh_male_chenwenyouya_tob","沉稳优雅 2.0"],["ICL_uranus_zh_male_qingsexiaosheng_tob","青涩小生 2.0"],["ICL_uranus_zh_male_qingseqingnian_tob","青涩青年 2.0"],["ICL_uranus_zh_male_qingshuangshaonian_tob","清爽少年 2.0"],["ICL_uranus_zh_male_qingxinbobo_tob","清新波波 2.0"],["ICL_uranus_zh_male_qinqieqingnian_tob","亲切青年 2.0"],["ICL_uranus_zh_male_qinqiexiaozhuo_tob","亲切小卓 2.0"],["ICL_uranus_zh_male_qinglangwenrun_tob","清朗温润 2.0"],["ICL_uranus_zh_male_rexueshaonian_tob","热血少年 2.0"],["ICL_uranus_zh_male_ruyacaijun_tob","儒雅才俊 2.0"],["ICL_uranus_zh_male_ruyajunzi_tob","儒雅君子 2.0"],["ICL_uranus_zh_male_ruyazongcai_tob","儒雅总裁 2.0"],["ICL_uranus_zh_male_sajiaonansheng_tob","撒娇男生 2.0"],["ICL_uranus_zh_male_sajiaonanyou_tob","撒娇男友 2.0"],["ICL_uranus_zh_male_sajiaonianren_tob","撒娇粘人 2.0"],["ICL_uranus_zh_male_satuoqingnian_tob","洒脱青年 2.0"],["ICL_uranus_zh_male_shaonianjiangjun_tob","少年将军 2.0"],["ICL_uranus_zh_male_shenchenzongcai_tob","深沉总裁 2.0"],["ICL_uranus_zh_male_jilingxiaohuo_tob","机灵小伙 2.0"],["ICL_uranus_zh_male_shenmifashi_tob","神秘法师 2.0"],["ICL_uranus_zh_male_shuaizhenxiaohuo_tob","率真小伙 2.0"],["ICL_uranus_zh_male_shuanglangxiaoyang_tob","爽朗小阳 2.0"],["ICL_uranus_zh_male_dichenqianquan_tob","低沉缱绻 2.0"],["ICL_uranus_zh_male_siwenqingnian_tob","斯文青年 2.0"],["ICL_uranus_zh_male_tianxinanyou_tob","甜系男友 2.0"],["ICL_uranus_zh_male_tiexinnanyou_tob","贴心男友 2.0"],["ICL_uranus_zh_male_wenrounantongzhuo_tob","温柔男同桌 2.0"],["ICL_uranus_zh_male_wenrounanyou_tob","温柔男友 2.0"],["ICL_uranus_zh_male_wenrouxuezhang_tob","温柔学长 2.0"],["ICL_uranus_zh_male_wenrunxuezhe_tob","温润学者 2.0"],["ICL_uranus_zh_male_wenshunshaonian_tob","温顺少年 2.0"],["ICL_uranus_zh_male_guayanxiaoge_tob","寡言小哥 2.0"],["ICL_uranus_zh_male_xiaohouye_tob","小侯爷 2.0"],["ICL_uranus_zh_male_naiqixiaosheng_tob","奶气小生 2.0"],["ICL_uranus_zh_male_xiaosasuixing_tob","潇洒随性 2.0"],["ICL_uranus_zh_male_wenrouneilian_tob","温柔内敛 2.0"],["ICL_uranus_zh_male_xuebanantongzhuo_tob","学霸男同桌 2.0"],["ICL_uranus_zh_male_xuebatongzhuo_tob","学霸同桌 2.0"],["ICL_uranus_zh_male_yangguangyangyang_tob","阳光洋洋 2.0"],["ICL_uranus_zh_male_wennuanshaonian_tob","温暖少年 2.0"],["ICL_uranus_zh_male_yiqishaonian_tob","意气少年 2.0"],["ICL_uranus_zh_male_younidashu_tob","油腻大叔 2.0"],["ICL_uranus_zh_male_youmodaye_tob","幽默大爷 2.0"],["ICL_uranus_zh_male_youmoshushu_tob","幽默叔叔 2.0"],["ICL_uranus_zh_male_youroubangzhu_tob","优柔帮主 2.0"],["ICL_uranus_zh_male_yourougongzi_tob","优柔公子 2.0"],["ICL_uranus_zh_male_yuanqishaonian_tob","元气少年 2.0"],["ICL_uranus_zh_male_zhangjianjunzi_tob","仗剑君子 2.0"],["ICL_uranus_zh_male_zhangjianxiake_tob","仗剑侠客 2.0"],["ICL_uranus_zh_male_zhengzhiqingnian_tob","正直青年 2.0"],["ICL_uranus_zh_male_zhishuaiqingnian_tob","直率青年 2.0"],["ICL_uranus_zh_male_zhongerqingnian_tob","中二青年 2.0"],["ICL_uranus_zh_male_zifuqingnian_tob","自负青年 2.0"],["ICL_uranus_zh_male_zixinqingnian_tob","自信青年 2.0"],["ICL_uranus_zh_male_tiancaitongzhuo_tob","天才同桌 2.0"],["ICL_uranus_zh_male_qingxinmumu_tob","清新沐沐 2.0"],["ICL_uranus_zh_female_wenwanshanshan_tob","温婉珊珊 2.0"],["ICL_uranus_zh_female_reqingaina_tob","热情艾娜 2.0"],["ICL_uranus_zh_male_shuanglangshaonian_tob","爽朗少年 2.0"],["ICL_uranus_zh_female_qingyingduoduo_tob","轻盈朵朵 2.0"],["id_female_cesna_uranus_bigtts","Cesna"],["id_male_ikbal_uranus_bigtts","Ikbal"],["vi_female_f01507b_uranus_bigtts","Hannah"],["es_male_mariano_uranus_bigtts","Mariano"],["es_female_romina_uranus_bigtts","Romina"],["ms_male_hazeem_uranus_bigtts","Hazeem"],["ms_female_qis_uranus_bigtts","Qis"],["th_male_angpao_uranus_bigtts","Angpao"],["th_female_elle_uranus_bigtts","Elle"],["th_female_cake_uranus_bigtts","Cake"],["th_male_paran_uranus_bigtts","Paran"],["id_female_prisma_uranus_bigtts","Prisma"],["en_male_ryan_uranus_bigtts","Ryan"],["ja_male_yusuke_uranus_bigtts","Yusuke"],["mx_male_migu_uranus_bigtts","Migu"],["it_male_luca_uranus_bigtts","Luca"],["it_male_enzo2_uranus_bigtts","Enzo2"],["es_male_angel_uranus_bigtts","Angel"],["es_male_francisc_uranus_bigtts","Francisc"],["ar_female_dina_uranus_bigtts","Dina"],["ar_female_fatma_uranus_bigtts","Fatma"],["ar_male_youssef_uranus_bigtts","Youssef"],["de_female_bv081_uranus_bigtts","Stella"],["de_male_sven_uranus_bigtts","Sven"],["en_male_alberto_uranus_bigtts","Alberto"],["en_male_alex_uranus_bigtts","Alex"],["en_female_allison_uranus_bigtts","Allison"],["en_male_bill_jones_corey_uranus_bigtts","Bill"],["en_male_brad_pitt_p1_uranus_bigtts","Brad_Pitt"],["en_female_brittney_uranus_bigtts","Brittney"],["en_female_brittney_pimintel_uranus_bigtts","Zoe"],["en_male_bruce_uranus_bigtts","Adrian"],["en_male_chandler_p1_uranus_bigtts","Leo"],["en_male_cowboy_john_b_uranus_bigtts","John"],["en_male_david_uranus_bigtts","David"],["en_male_diyuwenrounan_uranus_bigtts","Julian"],["en_male_godfather_uranus_bigtts","Godfather"],["en_male_gollum_uranus_bigtts","Gollum"],["en_male_hades_uranus_bigtts","Beau"],["en_female_hayley_uranus_bigtts","Hayley"],["en_male_jamie_uranus_bigtts","Jamie"],["en_female_jane_uranus_bigtts","Jane"],["en_female_jenny_uranus_bigtts","Jenny"],["en_male_jidongchuanjiaoshi_uranus_bigtts","Blaze"],["en_male_jimmy_uranus_bigtts","Jimmy"],["en_female_joanne_uranus_bigtts","Joanne"],["en_male_joker_uranus_bigtts","Joker"],["en_male_josh_uranus_bigtts","Josh"],["en_male_josh_coery_uranus_bigtts","Josiah"],["en_male_kevin_uranus_bigtts","Kevin"],["en_male_knightley_uranus_bigtts","Knightley"],["en_female_lana_del_rey_kelley_d_p1_uranus_bigtts","Lynn"],["en_female_lana_del_rey_parky_s_p1_uranus_bigtts","Ivy"],["en_male_marcus_uranus_bigtts","Marcus"],["en_female_mel_uranus_bigtts","Mel"],["en_male_michael_uranus_bigtts","Hank"],["en_male_michael_kevin_uranus_bigtts","Michael_Kevin"],["en_female_myra_uranus_bigtts","Myra"],["en_female_myra_cmb_uranus_bigtts","Sunny"],["en_female_nadia_uranus_bigtts","Blair"],["en_female_natasha_uranus_bigtts","Natasha"],["en_female_rachel_p1_uranus_bigtts","Rachel"],["en_male_ronald_uranus_bigtts","Ronald"],["en_male_russell_uranus_bigtts","Russell"],["en_female_scarlet_p1_uranus_bigtts","Scarlet"],["en_female_sharron_uranus_bigtts","Sharron"],["en_male_simba_p1_uranus_bigtts","Simba"],["en_female_skye_uranus_bigtts","Skye"],["en_male_tom_hiddleston_p1_uranus_bigtts","Tom"],["en_male_valentino_uranus_bigtts","Valentino"],["en_male_valentino_corey_uranus_bigtts","Clark"],["en_female_wenrouzhishijieshuonv_uranus_bigtts","Megan"],["en_female_xinwenjieshuonv_uranus_bigtts","Kayla"],["en_male_yangguangjieshuonan_uranus_bigtts","Dylan"],["en_female_zendaya_p1_uranus_bigtts","Zendaya"],["es_female_bv084_uranus_bigtts","Gracie"],["es_male_dani_uranus_bigtts","Dani"],["es_male_guillem_uranus_bigtts","Guillem"],["es_female_ht_mx_f6_uranus_bigtts","Marisol"],["fr_female_fr_bv078_uranus_bigtts","Simone"],["fr_female_fr_f47_uranus_bigtts","Camille"],["fr_male_fr_m29_uranus_bigtts","Maurice"],["fr_male_usseau_uranus_bigtts","Usseau"],["id_male_bv160_uranus_bigtts","Rocco"],["id_male_bv160dialogue_uranus_bigtts","Jude"],["id_male_bv160narration_uranus_bigtts","Hugo"],["id_female_bv161_uranus_bigtts","Clara"],["id_female_bv161dialogue_uranus_bigtts","Sylvia"],["id_female_bv161narration_uranus_bigtts","Celeste"],["id_female_bv164_uranus_bigtts","Crew"],["id_male_bv164dialogue_uranus_bigtts","Elian"],["id_male_bv164narration_uranus_bigtts","Ronan"],["id_female_f20_uranus_bigtts","Chloe"],["id_male_han_uranus_bigtts","Han"],["id_male_m08_uranus_bigtts","Kyle"],["id_female_phulia_uranus_bigtts","Phulia"],["ja_female_bv024_uranus_bigtts","Bonnie"],["ja_female_bv520_uranus_bigtts","Poppy"],["ja_female_bv521_uranus_bigtts","Aoi"],["ja_female_bv522_uranus_bigtts","Hana"],["ja_female_bv523_uranus_bigtts","Lily"],["ja_male_bv524_uranus_bigtts","Ken"],["ja_female_minimi_uranus_bigtts","Minimi"],["ja_female_shirou_uranus_bigtts","Shirou"],["ko_male_bv545_uranus_bigtts","Jay"],["ko_female_bv546_uranus_bigtts","Momo"],["ko_male_m03_uranus_bigtts","Minho"],["ko_male_shane_uranus_bigtts","Shane"],["ms_male_ham_uranus_bigtts","Ham"],["ms_male_naim_uranus_bigtts","Naim"],["mx_female_bv065_uranus_bigtts","Irene"],["mx_male_bv165dialogue_uranus_bigtts","Diego"],["mx_male_bv165narrator_uranus_bigtts","Marcos"],["mx_female_bv166dialogue_uranus_bigtts","Lucy"],["mx_female_bv166emotion_uranus_bigtts","Rosa"],["mx_female_bv166narrator_uranus_bigtts","Freya"],["mx_male_felipe_uranus_bigtts","Felipe"],["mx_male_ht_mx_m012_uranus_bigtts","Derek"],["mx_female_leslie_uranus_bigtts","Leslie"],["mx_male_marcelo_uranus_bigtts","Marcelo"],["pt_male_bv172_uranus_bigtts","Sam"],["pt_male_bv172dialogue_uranus_bigtts","Walter"],["pt_male_bv172emotion_uranus_bigtts","Vincent"],["pt_male_bv172narrator_uranus_bigtts","Miles"],["pt_female_bv173_uranus_bigtts","Diana"],["pt_female_bv173dialogue_uranus_bigtts","Elena"],["pt_female_bv173emotion_uranus_bigtts","Lola"],["pt_female_bv173narrator_uranus_bigtts","Emma"],["pt_female_bv530_uranus_bigtts","Sofia"],["pt_male_bv531_uranus_bigtts","Arthur"],["pt_female_mari_uranus_bigtts","Mari"],["pt_male_martins_uranus_bigtts","Toby"],["pt_male_rael_uranus_bigtts","Rael"],["ru_female_af07_uranus_bigtts","Amelia"],["ru_female_irinae_uranus_bigtts","Irinae"],["ru_male_pavel_uranus_bigtts","Pavel"],["ru_female_sophie_uranus_bigtts","Ksenia"],["ru_male_vlad_uranus_bigtts","Silas"],["th_female_bv568_angry_uranus_bigtts","Valeria"],["th_female_bv568_fear_uranus_bigtts","Iris"],["th_female_bv568_happy_uranus_bigtts","Zara"],["th_female_bv568_hate_uranus_bigtts","Valentina"],["th_female_bv568_neutral_uranus_bigtts","Mildred"],["th_female_bv568_sad_uranus_bigtts","Lydia"],["th_female_bv568_suprise_uranus_bigtts","Phoebe"],["tl_female_annika_uranus_bigtts","Annika"],["tl_male_ed_uranus_bigtts","Ed"],["tl_female_hervie_uranus_bigtts","Hervie"],["vi_female_hong_uranus_bigtts","Hong"],["vi_female_ling_uranus_bigtts","Ling"],["vi_female_linh_uranus_bigtts","Linh"],["vi_female_partner_uranus_bigtts","Partner"],["vi_female_ruan_uranus_bigtts","Ruan"],["vi_female_wu_uranus_bigtts","Wu"],["vi_male_wumg_uranus_bigtts","Wumg"],["it_male_enzo_uranus_bigtts","Enzo"]],"seed-tts-2.0-standard":[["zh_female_vv_uranus_bigtts","Vivi 2.0"],["zh_female_xiaohe_uranus_bigtts","小何 2.0"],["zh_male_m191_uranus_bigtts","云舟 2.0"],["zh_male_taocheng_uranus_bigtts","小天 2.0"],["zh_male_liufei_uranus_bigtts","刘飞 2.0"],["zh_female_sophie_uranus_bigtts","魅力苏菲 2.0"],["zh_female_qingxinnvsheng_uranus_bigtts","清新女声 2.0"],["zh_female_cancan_uranus_bigtts","知性灿灿 2.0"],["zh_female_sajiaoxuemei_uranus_bigtts","撒娇学妹 2.0"],["zh_female_tianmeixiaoyuan_uranus_bigtts","甜美小源 2.0"],["zh_female_tianmeitaozi_uranus_bigtts","甜美桃子 2.0"],["zh_female_shuangkuaisisi_uranus_bigtts","爽快思思 2.0"],["zh_female_peiqi_uranus_bigtts","佩奇猪 2.0"],["zh_female_linjianvhai_uranus_bigtts","邻家女孩 2.0"],["zh_male_shaonianzixin_uranus_bigtts","少年梓辛 2.0"],["zh_male_sunwukong_uranus_bigtts","猴哥 2.0"],["zh_female_yingyujiaoxue_uranus_bigtts","Tina老师 2.0"],["zh_female_kefunvsheng_uranus_bigtts","暖阳女声 2.0"],["zh_female_xiaoxue_uranus_bigtts","儿童绘本 2.0"],["zh_male_dayi_uranus_bigtts","大壹 2.0"],["zh_female_mizai_uranus_bigtts","黑猫侦探社咪仔 2.0"],["zh_female_jitangnv_uranus_bigtts","鸡汤女 2.0"],["zh_female_meilinvyou_uranus_bigtts","魅力女友 2.0"],["zh_female_liuchangnv_uranus_bigtts","流畅女声 2.0"],["zh_male_ruyayichen_uranus_bigtts","儒雅逸辰 2.0"],["en_male_tim_uranus_bigtts","Tim"],["en_female_dacey_uranus_bigtts","Dacey"],["en_female_stokie_uranus_bigtts","Stokie"],["zh_female_wenroumama_uranus_bigtts","温柔妈妈 2.0"],["zh_male_jieshuoxiaoming_uranus_bigtts","解说小明 2.0"],["zh_female_tvbnv_uranus_bigtts","TVB女声 2.0"],["zh_male_yizhipiannan_uranus_bigtts","译制片男 2.0"],["zh_female_qiaopinv_uranus_bigtts","俏皮女声 2.0"],["zh_female_zhishuaiyingzi_uranus_bigtts","直率英子 2.0"],["zh_male_linjiananhai_uranus_bigtts","邻家男孩 2.0"],["zh_male_silang_uranus_bigtts","四郎 2.0"],["zh_male_ruyaqingnian_uranus_bigtts","儒雅青年 2.0"],["zh_male_qingcang_uranus_bigtts","擎苍 2.0"],["zh_male_xionger_uranus_bigtts","熊二 2.0"],["zh_female_yingtaowanzi_uranus_bigtts","樱桃丸子 2.0"],["zh_male_wennuanahu_uranus_bigtts","温暖阿虎 2.0"],["zh_male_naiqimengwa_uranus_bigtts","奶气萌娃 2.0"],["zh_female_popo_uranus_bigtts","婆婆 2.0"],["zh_female_gaolengyujie_uranus_bigtts","高冷御姐 2.0"],["zh_male_aojiaobazong_uranus_bigtts","傲娇霸总 2.0"],["zh_male_lanyinmianbao_uranus_bigtts","懒音绵宝 2.0"],["zh_male_fanjuanqingnian_uranus_bigtts","反卷青年 2.0"],["zh_female_wenroushunv_uranus_bigtts","温柔淑女 2.0"],["zh_female_gufengshaoyu_uranus_bigtts","古风少御 2.0"],["zh_male_huolixiaoge_uranus_bigtts","活力小哥 2.0"],["zh_male_baqiqingshu_uranus_bigtts","霸气青叔 2.0"],["zh_male_xuanyijieshuo_uranus_bigtts","悬疑解说 2.0"],["zh_female_mengyatou_uranus_bigtts","萌丫头 2.0"],["zh_female_tiexinnvsheng_uranus_bigtts","贴心女声 2.0"],["zh_female_jitangmei_uranus_bigtts","鸡汤妹妹 2.0"],["zh_male_cixingjieshuonan_uranus_bigtts","磁性解说男声 2.0"],["zh_male_liangsangmengzai_uranus_bigtts","亮嗓萌仔 2.0"],["zh_female_kailangjiejie_uranus_bigtts","开朗姐姐 2.0"],["zh_male_gaolengchenwen_uranus_bigtts","高冷沉稳 2.0"],["zh_male_shenyeboke_uranus_bigtts","深夜播客 2.0"],["zh_male_lubanqihao_uranus_bigtts","鲁班七号 2.0"],["zh_female_jiaochuannv_uranus_bigtts","娇喘女声 2.0"],["zh_female_linxiao_uranus_bigtts","林潇 2.0"],["zh_female_lingling_uranus_bigtts","玲玲姐姐 2.0"],["zh_female_chunribu_uranus_bigtts","春日部姐姐 2.0"],["zh_male_tangseng_uranus_bigtts","唐僧 2.0"],["zh_male_zhuangzhou_uranus_bigtts","庄周 2.0"],["zh_male_kailangdidi_uranus_bigtts","开朗弟弟 2.0"],["zh_male_zhubajie_uranus_bigtts","猪八戒 2.0"],["zh_female_ganmaodianyin_uranus_bigtts","感冒电音姐姐 2.0"],["zh_female_chanmeinv_uranus_bigtts","谄媚女声 2.0"],["zh_female_nvleishen_uranus_bigtts","女雷神 2.0"],["zh_female_qinqienv_uranus_bigtts","亲切女声 2.0"],["zh_male_kuailexiaodong_uranus_bigtts","快乐小东 2.0"],["zh_male_kailangxuezhang_uranus_bigtts","开朗学长 2.0"],["zh_male_youyoujunzi_uranus_bigtts","悠悠君子 2.0"],["zh_female_wenjingmaomao_uranus_bigtts","文静毛毛 2.0"],["zh_female_zhixingnv_uranus_bigtts","知性女声 2.0"],["zh_male_qingshuangnanda_uranus_bigtts","清爽男大 2.0"],["zh_male_yuanboxiaoshu_uranus_bigtts","渊博小叔 2.0"],["zh_male_yangguangqingnian_uranus_bigtts","阳光青年 2.0"],["zh_female_qingchezizi_uranus_bigtts","清澈梓梓 2.0"],["zh_female_tianmeiyueyue_uranus_bigtts","甜美悦悦 2.0"],["zh_female_xinlingjitang_uranus_bigtts","心灵鸡汤 2.0"],["zh_male_wenrouxiaoge_uranus_bigtts","温柔小哥 2.0"],["zh_female_roumeinvyou_uranus_bigtts","柔美女友 2.0"],["zh_male_dongfanghaoran_uranus_bigtts","东方浩然 2.0"],["zh_female_wenrouxiaoya_uranus_bigtts","温柔小雅 2.0"],["zh_male_tiancaitongsheng_uranus_bigtts","天才童声 2.0"],["zh_female_wuzetian_uranus_bigtts","武则天 2.0"],["zh_female_gujie_uranus_bigtts","顾姐 2.0"],["zh_male_guanggaojieshuo_uranus_bigtts","广告解说 2.0"],["zh_female_shaoergushi_uranus_bigtts","少儿故事 2.0"],["ICL_uranus_en_female_charlie_tob","Charlie 2.0"],["ICL_uranus_en_male_ethan_tob","Ethan 2.0"],["ICL_uranus_en_male_alastor_tob","Alastor 2.0"],["ICL_uranus_en_male_chucky_tob","Chucky 2.0"],["ICL_uranus_en_male_noah_tob","Noah 2.0"],["ICL_uranus_en_male_jigsaw_tob","Jigsaw 2.0"],["ICL_uranus_en_male_clown_man_tob","Clown Man 2.0"],["ICL_uranus_en_male_cartoon_chef_tob","Cartoon Chef 2.0"],["ICL_uranus_en_male_frosty_man_tob","Frosty Man 2.0"],["ICL_uranus_en_male_the_grinch_tob","The Grinch 2.0"],["ICL_uranus_en_male_kevin_mccallister_tob","Kevin McCallister 2.0"],["ICL_uranus_en_male_michael_tob","Michael 2.0"],["ICL_uranus_en_male_big_boogie_tob","Big Boogie 2.0"],["ICL_uranus_en_male_xavier_tob","Xavier 2.0"],["ICL_uranus_en_male_zayne_tob","Zayne 2.0"],["ICL_uranus_zh_female_kefuwanjun_tob","客服婉君 2.0"],["ICL_uranus_zh_female_yingxiaokefu_v2_tob","营销小楠 2.0"],["ICL_uranus_zh_female_aojiaonvyou_tob","傲娇女友 2.0"],["ICL_uranus_zh_female_aomanjiaosheng_tob","傲慢娇声 2.0"],["ICL_uranus_zh_female_xiemeinvwang_tob","邪魅女王 2.0"],["ICL_uranus_zh_female_bingjiaojiejie_tob","病娇姐姐 2.0"],["ICL_uranus_zh_female_bingjiaomengmei_tob","病娇萌妹 2.0"],["ICL_uranus_zh_female_bingruoshaonv_tob","病弱少女 2.0"],["ICL_uranus_zh_female_chengshuwenrou_tob","成熟温柔 2.0"],["ICL_uranus_zh_female_chengshujiejie_tob","成熟姐姐 2.0"],["ICL_uranus_zh_female_chunzhenshaonv_tob","纯真少女 2.0"],["ICL_uranus_zh_female_chunchenvsheng_tob","纯澈女生 2.0"],["ICL_uranus_zh_female_wumeikeren_tob","妩媚可人 2.0"],["ICL_uranus_zh_female_guaiqiaokeer_tob","乖巧可儿 2.0"],["ICL_uranus_zh_female_heainainai_tob","和蔼奶奶 2.0"],["ICL_uranus_zh_female_huopodiaoman_tob","活泼刁蛮 2.0"],["ICL_uranus_zh_female_huoponvhai_tob","活泼女孩 2.0"],["ICL_uranus_zh_female_jiaohannvwang_tob","娇憨女王 2.0"],["ICL_uranus_zh_female_jiaoruoluoli_tob","娇弱萝莉 2.0"],["ICL_uranus_zh_female_jiaxiaozi_tob","假小子 2.0"],["ICL_uranus_zh_female_jinglingxiangdao_tob","精灵向导 2.0"],["ICL_uranus_zh_female_kailangtingting_tob","开朗婷婷 2.0"],["ICL_uranus_zh_female_kefunvshengwenhecuishou_tob","外呼凌凌 2.0"],["ICL_uranus_zh_female_kaixinxiaohong_tob","开心小鸿 2.0"],["ICL_uranus_zh_female_keainvsheng_tob","可爱女生 2.0"],["ICL_uranus_zh_female_lingdongxinxin_tob","灵动欣欣 2.0"],["ICL_uranus_zh_female_linjuayi_tob","邻居阿姨 2.0"],["ICL_uranus_zh_female_tianmeijiaoqiao_tob","甜美娇俏 2.0"],["ICL_uranus_zh_female_qinglenggaoya_tob","清冷高雅 2.0"],["ICL_uranus_zh_female_lixingyuanzi_tob","理性圆子 2.0"],["ICL_uranus_zh_female_xingganmeihuo_tob","性感魅惑 2.0"],["ICL_uranus_zh_female_nuanxinqianqian_tob","暖心茜茜 2.0"],["ICL_uranus_zh_female_nuanxinxuejie_tob","暖心学姐 2.0"],["ICL_uranus_zh_female_qingtianmeimei_tob","清甜莓莓 2.0"],["ICL_uranus_zh_female_qingtiantaotao_tob","清甜桃桃 2.0"],["ICL_uranus_zh_female_qingxixiaoxue_tob","清晰小雪 2.0"],["ICL_uranus_zh_female_qingxinshaonv_tob","倾心少女 2.0"],["ICL_uranus_zh_female_rouguhunshi_tob","柔骨魂师 2.0"],["ICL_uranus_zh_female_ruanmengtangtang_tob","软萌糖糖 2.0"],["ICL_uranus_zh_female_ruanmengtuanzi_tob","软萌团子 2.0"],["ICL_uranus_zh_female_tianmeihuopo_tob","甜美活泼 2.0"],["ICL_uranus_zh_female_tianmeixiaoju_tob","甜美小橘 2.0"],["ICL_uranus_zh_female_tianmeixiaoyu_tob","甜美小雨 2.0"],["ICL_uranus_zh_female_tiaopigongzhu_tob","调皮公主 2.0"],["ICL_uranus_zh_female_tiexinnvyou_tob","贴心女友 2.0"],["ICL_uranus_zh_female_wenrounvshen_tob","温柔女神 2.0"],["ICL_uranus_zh_female_wenrouwenya_tob","温柔文雅 2.0"],["ICL_uranus_zh_female_zhixinjiejie_tob","知心姐姐 2.0"],["ICL_uranus_zh_female_wumeiyujie_tob","妩媚御姐 2.0"],["ICL_uranus_zh_female_yuanqitianmei_tob","元气甜妹 2.0"],["ICL_uranus_zh_female_xiemeiyujie_tob","邪魅御姐 2.0"],["ICL_uranus_zh_female_xingganyujie_tob","性感御姐 2.0"],["ICL_uranus_zh_female_xiuliqianqian_tob","秀丽倩倩 2.0"],["ICL_uranus_zh_female_tiexinguimi_tob","贴心闺蜜 2.0"],["ICL_uranus_zh_female_tiexinmeimei_tob","贴心妹妹 2.0"],["ICL_uranus_zh_female_wenroubaiyueguang_tob","温柔白月光 2.0"],["ICL_uranus_zh_female_chuliannvyou_tob","初恋女友 2.0"],["ICL_uranus_zh_female_zhixingwenwan_tob","知性温婉 2.0"],["ICL_uranus_zh_male_aoqilingren_tob","傲气凌人 2.0"],["ICL_uranus_zh_male_anrenqinzhu_tob","黯刃秦主 2.0"],["ICL_uranus_zh_male_aojiaogongzi_tob","傲娇公子 2.0"],["ICL_uranus_zh_male_aojiaojingying_tob","傲娇精英 2.0"],["ICL_uranus_zh_male_aomanqingnian_tob","傲慢青年 2.0"],["ICL_uranus_zh_male_aomanshaoye_tob","傲慢少爷 2.0"],["ICL_uranus_zh_male_zhenbiandiyu_tob","枕边低语 2.0"],["ICL_uranus_zh_male_badaoshaoye_tob","霸道少爷 2.0"],["ICL_uranus_zh_male_badaozongcai_tob","霸道总裁 2.0"],["ICL_uranus_zh_male_bingjiaobailian_tob","病娇白莲 2.0"],["ICL_uranus_zh_male_bingjiaodidi_tob","病娇弟弟 2.0"],["ICL_uranus_zh_male_bingjiaogege_tob","病娇哥哥 2.0"],["ICL_uranus_zh_male_bingjiaonanyou_tob","病娇男友 2.0"],["ICL_uranus_zh_male_bingjiaoshaonian_tob","病娇少年 2.0"],["ICL_uranus_zh_male_bingruogongzi_tob","病弱公子 2.0"],["ICL_uranus_zh_male_bingruoshaonian_tob","病弱少年 2.0"],["ICL_uranus_zh_male_bujiqingnian_tob","不羁青年 2.0"],["ICL_uranus_zh_male_chunhoudiyin_tob","醇厚低音 2.0"],["ICL_uranus_zh_male_paoxiaoxiaoge_tob","咆哮小哥 2.0"],["ICL_uranus_zh_male_yangyang_tob","炀炀 2.0"],["ICL_uranus_zh_male_chanruoshaoye_tob","孱弱少爷 2.0"],["ICL_uranus_zh_male_chengshuzongcai_tob","成熟总裁 2.0"],["ICL_uranus_zh_male_chenwenmingzai_tob","沉稳明仔 2.0"],["ICL_uranus_zh_male_qingyisugan_tob","清逸苏感 2.0"],["ICL_uranus_zh_male_chunzhenxuedi_tob","纯真学弟 2.0"],["ICL_uranus_zh_male_cixingnansang_tob","磁性男嗓 2.0"],["ICL_uranus_zh_male_cujingnansheng_tob","醋精男生 2.0"],["ICL_uranus_zh_male_cujingnanyou_tob","醋精男友 2.0"],["ICL_uranus_zh_male_diyinchenyu_tob","低音沉郁 2.0"],["ICL_uranus_zh_male_fengfashaonian_tob","风发少年 2.0"],["ICL_uranus_zh_male_ruyagongzi_tob","儒雅公子 2.0"],["ICL_uranus_zh_male_fuheigongzi_tob","腹黑公子 2.0"],["ICL_uranus_zh_male_ganjingshaonian_tob","干净少年 2.0"],["ICL_uranus_zh_male_gaolengzongcai_tob","高冷总裁 2.0"],["ICL_uranus_zh_male_guaogongzi_tob","孤傲公子 2.0"],["ICL_uranus_zh_male_gugaogongzi_tob","孤高公子 2.0"],["ICL_uranus_zh_male_guiyishenmi_tob","诡异神秘 2.0"],["ICL_uranus_zh_male_guzhibingjiao_tob","固执病娇 2.0"],["ICL_uranus_zh_male_hanhoudunshi_tob","憨厚敦实 2.0"],["ICL_uranus_zh_male_huoliqingnian_tob","活力青年 2.0"],["ICL_uranus_zh_male_huoponanyou_tob","活泼男友 2.0"],["ICL_uranus_zh_male_huoposhuanglang_tob","活泼爽朗 2.0"],["ICL_uranus_zh_male_huzishushu_tob","胡子叔叔 2.0"],["ICL_uranus_zh_male_jijiazhineng_tob","机甲智能 2.0"],["ICL_uranus_zh_male_jingyingqingnian_tob","精英青年 2.0"],["ICL_uranus_zh_male_junyigongzi_tob","俊逸公子 2.0"],["ICL_uranus_zh_male_kailangqingkuai_tob","开朗轻快 2.0"],["ICL_uranus_zh_male_kailangqingnian_tob","开朗青年 2.0"],["ICL_uranus_zh_male_lanyincaohunshi_tob","蓝银草魂师 2.0"],["ICL_uranus_zh_male_lengaozongcai_tob","冷傲总裁 2.0"],["ICL_uranus_zh_male_lengdanshuli_tob","冷淡疏离 2.0"],["ICL_uranus_zh_male_lengjungaozhi_tob","冷峻高智 2.0"],["ICL_uranus_zh_male_lengjunshangsi_tob","冷峻上司 2.0"],["ICL_uranus_zh_male_lengkugege_tob","冷酷哥哥 2.0"],["ICL_uranus_zh_male_lenglianxiongzhang_tob","冷脸兄长 2.0"],["ICL_uranus_zh_male_lenglianxueba_tob","冷脸学霸 2.0"],["ICL_uranus_zh_male_lengmonanyou_tob","冷漠男友 2.0"],["ICL_uranus_zh_male_lengmoxiongzhang_tob","冷漠兄长 2.0"],["ICL_uranus_zh_male_lingyunqingnian_tob","凌云青年 2.0"],["ICL_uranus_zh_male_qinglengjingui_tob","清冷矜贵 2.0"],["ICL_uranus_zh_male_lvchaxiaoge_tob","绿茶小哥 2.0"],["ICL_uranus_zh_male_mengdongqingnian_tob","懵懂青年 2.0"],["ICL_uranus_zh_male_menyoupingxiaoge_tob","闷油瓶小哥 2.0"],["ICL_uranus_zh_male_xiaozhangxiaoge_tob","嚣张小哥 2.0"],["ICL_uranus_zh_male_nianrennanyou_tob","粘人男友 2.0"],["ICL_uranus_zh_male_neiliancaijun_tob","内敛才俊 2.0"],["ICL_uranus_zh_male_nuanxintitie_tob","暖心体贴 2.0"],["ICL_uranus_zh_male_pianpiangongzi_tob","翩翩公子 2.0"],["ICL_uranus_zh_male_chenwenyouya_tob","沉稳优雅 2.0"],["ICL_uranus_zh_male_qingsexiaosheng_tob","青涩小生 2.0"],["ICL_uranus_zh_male_qingseqingnian_tob","青涩青年 2.0"],["ICL_uranus_zh_male_qingshuangshaonian_tob","清爽少年 2.0"],["ICL_uranus_zh_male_qingxinbobo_tob","清新波波 2.0"],["ICL_uranus_zh_male_qinqieqingnian_tob","亲切青年 2.0"],["ICL_uranus_zh_male_qinqiexiaozhuo_tob","亲切小卓 2.0"],["ICL_uranus_zh_male_qinglangwenrun_tob","清朗温润 2.0"],["ICL_uranus_zh_male_rexueshaonian_tob","热血少年 2.0"],["ICL_uranus_zh_male_ruyacaijun_tob","儒雅才俊 2.0"],["ICL_uranus_zh_male_ruyajunzi_tob","儒雅君子 2.0"],["ICL_uranus_zh_male_ruyazongcai_tob","儒雅总裁 2.0"],["ICL_uranus_zh_male_sajiaonansheng_tob","撒娇男生 2.0"],["ICL_uranus_zh_male_sajiaonanyou_tob","撒娇男友 2.0"],["ICL_uranus_zh_male_sajiaonianren_tob","撒娇粘人 2.0"],["ICL_uranus_zh_male_satuoqingnian_tob","洒脱青年 2.0"],["ICL_uranus_zh_male_shaonianjiangjun_tob","少年将军 2.0"],["ICL_uranus_zh_male_shenchenzongcai_tob","深沉总裁 2.0"],["ICL_uranus_zh_male_jilingxiaohuo_tob","机灵小伙 2.0"],["ICL_uranus_zh_male_shenmifashi_tob","神秘法师 2.0"],["ICL_uranus_zh_male_shuaizhenxiaohuo_tob","率真小伙 2.0"],["ICL_uranus_zh_male_shuanglangxiaoyang_tob","爽朗小阳 2.0"],["ICL_uranus_zh_male_dichenqianquan_tob","低沉缱绻 2.0"],["ICL_uranus_zh_male_siwenqingnian_tob","斯文青年 2.0"],["ICL_uranus_zh_male_tianxinanyou_tob","甜系男友 2.0"],["ICL_uranus_zh_male_tiexinnanyou_tob","贴心男友 2.0"],["ICL_uranus_zh_male_wenrounantongzhuo_tob","温柔男同桌 2.0"],["ICL_uranus_zh_male_wenrounanyou_tob","温柔男友 2.0"],["ICL_uranus_zh_male_wenrouxuezhang_tob","温柔学长 2.0"],["ICL_uranus_zh_male_wenrunxuezhe_tob","温润学者 2.0"],["ICL_uranus_zh_male_wenshunshaonian_tob","温顺少年 2.0"],["ICL_uranus_zh_male_guayanxiaoge_tob","寡言小哥 2.0"],["ICL_uranus_zh_male_xiaohouye_tob","小侯爷 2.0"],["ICL_uranus_zh_male_naiqixiaosheng_tob","奶气小生 2.0"],["ICL_uranus_zh_male_xiaosasuixing_tob","潇洒随性 2.0"],["ICL_uranus_zh_male_wenrouneilian_tob","温柔内敛 2.0"],["ICL_uranus_zh_male_xuebanantongzhuo_tob","学霸男同桌 2.0"],["ICL_uranus_zh_male_xuebatongzhuo_tob","学霸同桌 2.0"],["ICL_uranus_zh_male_yangguangyangyang_tob","阳光洋洋 2.0"],["ICL_uranus_zh_male_wennuanshaonian_tob","温暖少年 2.0"],["ICL_uranus_zh_male_yiqishaonian_tob","意气少年 2.0"],["ICL_uranus_zh_male_younidashu_tob","油腻大叔 2.0"],["ICL_uranus_zh_male_youmodaye_tob","幽默大爷 2.0"],["ICL_uranus_zh_male_youmoshushu_tob","幽默叔叔 2.0"],["ICL_uranus_zh_male_youroubangzhu_tob","优柔帮主 2.0"],["ICL_uranus_zh_male_yourougongzi_tob","优柔公子 2.0"],["ICL_uranus_zh_male_yuanqishaonian_tob","元气少年 2.0"],["ICL_uranus_zh_male_zhangjianjunzi_tob","仗剑君子 2.0"],["ICL_uranus_zh_male_zhangjianxiake_tob","仗剑侠客 2.0"],["ICL_uranus_zh_male_zhengzhiqingnian_tob","正直青年 2.0"],["ICL_uranus_zh_male_zhishuaiqingnian_tob","直率青年 2.0"],["ICL_uranus_zh_male_zhongerqingnian_tob","中二青年 2.0"],["ICL_uranus_zh_male_zifuqingnian_tob","自负青年 2.0"],["ICL_uranus_zh_male_zixinqingnian_tob","自信青年 2.0"],["ICL_uranus_zh_male_tiancaitongzhuo_tob","天才同桌 2.0"],["ICL_uranus_zh_male_qingxinmumu_tob","清新沐沐 2.0"],["ICL_uranus_zh_female_wenwanshanshan_tob","温婉珊珊 2.0"],["ICL_uranus_zh_female_reqingaina_tob","热情艾娜 2.0"],["ICL_uranus_zh_male_shuanglangshaonian_tob","爽朗少年 2.0"],["ICL_uranus_zh_female_qingyingduoduo_tob","轻盈朵朵 2.0"],["id_female_cesna_uranus_bigtts","Cesna"],["id_male_ikbal_uranus_bigtts","Ikbal"],["vi_female_f01507b_uranus_bigtts","Hannah"],["es_male_mariano_uranus_bigtts","Mariano"],["es_female_romina_uranus_bigtts","Romina"],["ms_male_hazeem_uranus_bigtts","Hazeem"],["ms_female_qis_uranus_bigtts","Qis"],["th_male_angpao_uranus_bigtts","Angpao"],["th_female_elle_uranus_bigtts","Elle"],["th_female_cake_uranus_bigtts","Cake"],["th_male_paran_uranus_bigtts","Paran"],["id_female_prisma_uranus_bigtts","Prisma"],["en_male_ryan_uranus_bigtts","Ryan"],["ja_male_yusuke_uranus_bigtts","Yusuke"],["mx_male_migu_uranus_bigtts","Migu"],["it_male_luca_uranus_bigtts","Luca"],["it_male_enzo2_uranus_bigtts","Enzo2"],["es_male_angel_uranus_bigtts","Angel"],["es_male_francisc_uranus_bigtts","Francisc"],["ar_female_dina_uranus_bigtts","Dina"],["ar_female_fatma_uranus_bigtts","Fatma"],["ar_male_youssef_uranus_bigtts","Youssef"],["de_female_bv081_uranus_bigtts","Stella"],["de_male_sven_uranus_bigtts","Sven"],["en_male_alberto_uranus_bigtts","Alberto"],["en_male_alex_uranus_bigtts","Alex"],["en_female_allison_uranus_bigtts","Allison"],["en_male_bill_jones_corey_uranus_bigtts","Bill"],["en_male_brad_pitt_p1_uranus_bigtts","Brad_Pitt"],["en_female_brittney_uranus_bigtts","Brittney"],["en_female_brittney_pimintel_uranus_bigtts","Zoe"],["en_male_bruce_uranus_bigtts","Adrian"],["en_male_chandler_p1_uranus_bigtts","Leo"],["en_male_cowboy_john_b_uranus_bigtts","John"],["en_male_david_uranus_bigtts","David"],["en_male_diyuwenrounan_uranus_bigtts","Julian"],["en_male_godfather_uranus_bigtts","Godfather"],["en_male_gollum_uranus_bigtts","Gollum"],["en_male_hades_uranus_bigtts","Beau"],["en_female_hayley_uranus_bigtts","Hayley"],["en_male_jamie_uranus_bigtts","Jamie"],["en_female_jane_uranus_bigtts","Jane"],["en_female_jenny_uranus_bigtts","Jenny"],["en_male_jidongchuanjiaoshi_uranus_bigtts","Blaze"],["en_male_jimmy_uranus_bigtts","Jimmy"],["en_female_joanne_uranus_bigtts","Joanne"],["en_male_joker_uranus_bigtts","Joker"],["en_male_josh_uranus_bigtts","Josh"],["en_male_josh_coery_uranus_bigtts","Josiah"],["en_male_kevin_uranus_bigtts","Kevin"],["en_male_knightley_uranus_bigtts","Knightley"],["en_female_lana_del_rey_kelley_d_p1_uranus_bigtts","Lynn"],["en_female_lana_del_rey_parky_s_p1_uranus_bigtts","Ivy"],["en_male_marcus_uranus_bigtts","Marcus"],["en_female_mel_uranus_bigtts","Mel"],["en_male_michael_uranus_bigtts","Hank"],["en_male_michael_kevin_uranus_bigtts","Michael_Kevin"],["en_female_myra_uranus_bigtts","Myra"],["en_female_myra_cmb_uranus_bigtts","Sunny"],["en_female_nadia_uranus_bigtts","Blair"],["en_female_natasha_uranus_bigtts","Natasha"],["en_female_rachel_p1_uranus_bigtts","Rachel"],["en_male_ronald_uranus_bigtts","Ronald"],["en_male_russell_uranus_bigtts","Russell"],["en_female_scarlet_p1_uranus_bigtts","Scarlet"],["en_female_sharron_uranus_bigtts","Sharron"],["en_male_simba_p1_uranus_bigtts","Simba"],["en_female_skye_uranus_bigtts","Skye"],["en_male_tom_hiddleston_p1_uranus_bigtts","Tom"],["en_male_valentino_uranus_bigtts","Valentino"],["en_male_valentino_corey_uranus_bigtts","Clark"],["en_female_wenrouzhishijieshuonv_uranus_bigtts","Megan"],["en_female_xinwenjieshuonv_uranus_bigtts","Kayla"],["en_male_yangguangjieshuonan_uranus_bigtts","Dylan"],["en_female_zendaya_p1_uranus_bigtts","Zendaya"],["es_female_bv084_uranus_bigtts","Gracie"],["es_male_dani_uranus_bigtts","Dani"],["es_male_guillem_uranus_bigtts","Guillem"],["es_female_ht_mx_f6_uranus_bigtts","Marisol"],["fr_female_fr_bv078_uranus_bigtts","Simone"],["fr_female_fr_f47_uranus_bigtts","Camille"],["fr_male_fr_m29_uranus_bigtts","Maurice"],["fr_male_usseau_uranus_bigtts","Usseau"],["id_male_bv160_uranus_bigtts","Rocco"],["id_male_bv160dialogue_uranus_bigtts","Jude"],["id_male_bv160narration_uranus_bigtts","Hugo"],["id_female_bv161_uranus_bigtts","Clara"],["id_female_bv161dialogue_uranus_bigtts","Sylvia"],["id_female_bv161narration_uranus_bigtts","Celeste"],["id_female_bv164_uranus_bigtts","Crew"],["id_male_bv164dialogue_uranus_bigtts","Elian"],["id_male_bv164narration_uranus_bigtts","Ronan"],["id_female_f20_uranus_bigtts","Chloe"],["id_male_han_uranus_bigtts","Han"],["id_male_m08_uranus_bigtts","Kyle"],["id_female_phulia_uranus_bigtts","Phulia"],["ja_female_bv024_uranus_bigtts","Bonnie"],["ja_female_bv520_uranus_bigtts","Poppy"],["ja_female_bv521_uranus_bigtts","Aoi"],["ja_female_bv522_uranus_bigtts","Hana"],["ja_female_bv523_uranus_bigtts","Lily"],["ja_male_bv524_uranus_bigtts","Ken"],["ja_female_minimi_uranus_bigtts","Minimi"],["ja_female_shirou_uranus_bigtts","Shirou"],["ko_male_bv545_uranus_bigtts","Jay"],["ko_female_bv546_uranus_bigtts","Momo"],["ko_male_m03_uranus_bigtts","Minho"],["ko_male_shane_uranus_bigtts","Shane"],["ms_male_ham_uranus_bigtts","Ham"],["ms_male_naim_uranus_bigtts","Naim"],["mx_female_bv065_uranus_bigtts","Irene"],["mx_male_bv165dialogue_uranus_bigtts","Diego"],["mx_male_bv165narrator_uranus_bigtts","Marcos"],["mx_female_bv166dialogue_uranus_bigtts","Lucy"],["mx_female_bv166emotion_uranus_bigtts","Rosa"],["mx_female_bv166narrator_uranus_bigtts","Freya"],["mx_male_felipe_uranus_bigtts","Felipe"],["mx_male_ht_mx_m012_uranus_bigtts","Derek"],["mx_female_leslie_uranus_bigtts","Leslie"],["mx_male_marcelo_uranus_bigtts","Marcelo"],["pt_male_bv172_uranus_bigtts","Sam"],["pt_male_bv172dialogue_uranus_bigtts","Walter"],["pt_male_bv172emotion_uranus_bigtts","Vincent"],["pt_male_bv172narrator_uranus_bigtts","Miles"],["pt_female_bv173_uranus_bigtts","Diana"],["pt_female_bv173dialogue_uranus_bigtts","Elena"],["pt_female_bv173emotion_uranus_bigtts","Lola"],["pt_female_bv173narrator_uranus_bigtts","Emma"],["pt_female_bv530_uranus_bigtts","Sofia"],["pt_male_bv531_uranus_bigtts","Arthur"],["pt_female_mari_uranus_bigtts","Mari"],["pt_male_martins_uranus_bigtts","Toby"],["pt_male_rael_uranus_bigtts","Rael"],["ru_female_af07_uranus_bigtts","Amelia"],["ru_female_irinae_uranus_bigtts","Irinae"],["ru_male_pavel_uranus_bigtts","Pavel"],["ru_female_sophie_uranus_bigtts","Ksenia"],["ru_male_vlad_uranus_bigtts","Silas"],["th_female_bv568_angry_uranus_bigtts","Valeria"],["th_female_bv568_fear_uranus_bigtts","Iris"],["th_female_bv568_happy_uranus_bigtts","Zara"],["th_female_bv568_hate_uranus_bigtts","Valentina"],["th_female_bv568_neutral_uranus_bigtts","Mildred"],["th_female_bv568_sad_uranus_bigtts","Lydia"],["th_female_bv568_suprise_uranus_bigtts","Phoebe"],["tl_female_annika_uranus_bigtts","Annika"],["tl_male_ed_uranus_bigtts","Ed"],["tl_female_hervie_uranus_bigtts","Hervie"],["vi_female_hong_uranus_bigtts","Hong"],["vi_female_ling_uranus_bigtts","Ling"],["vi_female_linh_uranus_bigtts","Linh"],["vi_female_partner_uranus_bigtts","Partner"],["vi_female_ruan_uranus_bigtts","Ruan"],["vi_female_wu_uranus_bigtts","Wu"],["vi_male_wumg_uranus_bigtts","Wumg"],["it_male_enzo_uranus_bigtts","Enzo"]],"seed-tts-2.0-expressive":[["zh_female_vv_uranus_bigtts","Vivi 2.0"],["zh_female_xiaohe_uranus_bigtts","小何 2.0"],["zh_male_m191_uranus_bigtts","云舟 2.0"],["zh_male_taocheng_uranus_bigtts","小天 2.0"],["zh_male_liufei_uranus_bigtts","刘飞 2.0"],["zh_female_sophie_uranus_bigtts","魅力苏菲 2.0"],["zh_female_qingxinnvsheng_uranus_bigtts","清新女声 2.0"],["zh_female_cancan_uranus_bigtts","知性灿灿 2.0"],["zh_female_sajiaoxuemei_uranus_bigtts","撒娇学妹 2.0"],["zh_female_tianmeixiaoyuan_uranus_bigtts","甜美小源 2.0"],["zh_female_tianmeitaozi_uranus_bigtts","甜美桃子 2.0"],["zh_female_shuangkuaisisi_uranus_bigtts","爽快思思 2.0"],["zh_female_peiqi_uranus_bigtts","佩奇猪 2.0"],["zh_female_linjianvhai_uranus_bigtts","邻家女孩 2.0"],["zh_male_shaonianzixin_uranus_bigtts","少年梓辛 2.0"],["zh_male_sunwukong_uranus_bigtts","猴哥 2.0"],["zh_female_yingyujiaoxue_uranus_bigtts","Tina老师 2.0"],["zh_female_kefunvsheng_uranus_bigtts","暖阳女声 2.0"],["zh_female_xiaoxue_uranus_bigtts","儿童绘本 2.0"],["zh_male_dayi_uranus_bigtts","大壹 2.0"],["zh_female_mizai_uranus_bigtts","黑猫侦探社咪仔 2.0"],["zh_female_jitangnv_uranus_bigtts","鸡汤女 2.0"],["zh_female_meilinvyou_uranus_bigtts","魅力女友 2.0"],["zh_female_liuchangnv_uranus_bigtts","流畅女声 2.0"],["zh_male_ruyayichen_uranus_bigtts","儒雅逸辰 2.0"],["en_male_tim_uranus_bigtts","Tim"],["en_female_dacey_uranus_bigtts","Dacey"],["en_female_stokie_uranus_bigtts","Stokie"],["zh_female_wenroumama_uranus_bigtts","温柔妈妈 2.0"],["zh_male_jieshuoxiaoming_uranus_bigtts","解说小明 2.0"],["zh_female_tvbnv_uranus_bigtts","TVB女声 2.0"],["zh_male_yizhipiannan_uranus_bigtts","译制片男 2.0"],["zh_female_qiaopinv_uranus_bigtts","俏皮女声 2.0"],["zh_female_zhishuaiyingzi_uranus_bigtts","直率英子 2.0"],["zh_male_linjiananhai_uranus_bigtts","邻家男孩 2.0"],["zh_male_silang_uranus_bigtts","四郎 2.0"],["zh_male_ruyaqingnian_uranus_bigtts","儒雅青年 2.0"],["zh_male_qingcang_uranus_bigtts","擎苍 2.0"],["zh_male_xionger_uranus_bigtts","熊二 2.0"],["zh_female_yingtaowanzi_uranus_bigtts","樱桃丸子 2.0"],["zh_male_wennuanahu_uranus_bigtts","温暖阿虎 2.0"],["zh_male_naiqimengwa_uranus_bigtts","奶气萌娃 2.0"],["zh_female_popo_uranus_bigtts","婆婆 2.0"],["zh_female_gaolengyujie_uranus_bigtts","高冷御姐 2.0"],["zh_male_aojiaobazong_uranus_bigtts","傲娇霸总 2.0"],["zh_male_lanyinmianbao_uranus_bigtts","懒音绵宝 2.0"],["zh_male_fanjuanqingnian_uranus_bigtts","反卷青年 2.0"],["zh_female_wenroushunv_uranus_bigtts","温柔淑女 2.0"],["zh_female_gufengshaoyu_uranus_bigtts","古风少御 2.0"],["zh_male_huolixiaoge_uranus_bigtts","活力小哥 2.0"],["zh_male_baqiqingshu_uranus_bigtts","霸气青叔 2.0"],["zh_male_xuanyijieshuo_uranus_bigtts","悬疑解说 2.0"],["zh_female_mengyatou_uranus_bigtts","萌丫头 2.0"],["zh_female_tiexinnvsheng_uranus_bigtts","贴心女声 2.0"],["zh_female_jitangmei_uranus_bigtts","鸡汤妹妹 2.0"],["zh_male_cixingjieshuonan_uranus_bigtts","磁性解说男声 2.0"],["zh_male_liangsangmengzai_uranus_bigtts","亮嗓萌仔 2.0"],["zh_female_kailangjiejie_uranus_bigtts","开朗姐姐 2.0"],["zh_male_gaolengchenwen_uranus_bigtts","高冷沉稳 2.0"],["zh_male_shenyeboke_uranus_bigtts","深夜播客 2.0"],["zh_male_lubanqihao_uranus_bigtts","鲁班七号 2.0"],["zh_female_jiaochuannv_uranus_bigtts","娇喘女声 2.0"],["zh_female_linxiao_uranus_bigtts","林潇 2.0"],["zh_female_lingling_uranus_bigtts","玲玲姐姐 2.0"],["zh_female_chunribu_uranus_bigtts","春日部姐姐 2.0"],["zh_male_tangseng_uranus_bigtts","唐僧 2.0"],["zh_male_zhuangzhou_uranus_bigtts","庄周 2.0"],["zh_male_kailangdidi_uranus_bigtts","开朗弟弟 2.0"],["zh_male_zhubajie_uranus_bigtts","猪八戒 2.0"],["zh_female_ganmaodianyin_uranus_bigtts","感冒电音姐姐 2.0"],["zh_female_chanmeinv_uranus_bigtts","谄媚女声 2.0"],["zh_female_nvleishen_uranus_bigtts","女雷神 2.0"],["zh_female_qinqienv_uranus_bigtts","亲切女声 2.0"],["zh_male_kuailexiaodong_uranus_bigtts","快乐小东 2.0"],["zh_male_kailangxuezhang_uranus_bigtts","开朗学长 2.0"],["zh_male_youyoujunzi_uranus_bigtts","悠悠君子 2.0"],["zh_female_wenjingmaomao_uranus_bigtts","文静毛毛 2.0"],["zh_female_zhixingnv_uranus_bigtts","知性女声 2.0"],["zh_male_qingshuangnanda_uranus_bigtts","清爽男大 2.0"],["zh_male_yuanboxiaoshu_uranus_bigtts","渊博小叔 2.0"],["zh_male_yangguangqingnian_uranus_bigtts","阳光青年 2.0"],["zh_female_qingchezizi_uranus_bigtts","清澈梓梓 2.0"],["zh_female_tianmeiyueyue_uranus_bigtts","甜美悦悦 2.0"],["zh_female_xinlingjitang_uranus_bigtts","心灵鸡汤 2.0"],["zh_male_wenrouxiaoge_uranus_bigtts","温柔小哥 2.0"],["zh_female_roumeinvyou_uranus_bigtts","柔美女友 2.0"],["zh_male_dongfanghaoran_uranus_bigtts","东方浩然 2.0"],["zh_female_wenrouxiaoya_uranus_bigtts","温柔小雅 2.0"],["zh_male_tiancaitongsheng_uranus_bigtts","天才童声 2.0"],["zh_female_wuzetian_uranus_bigtts","武则天 2.0"],["zh_female_gujie_uranus_bigtts","顾姐 2.0"],["zh_male_guanggaojieshuo_uranus_bigtts","广告解说 2.0"],["zh_female_shaoergushi_uranus_bigtts","少儿故事 2.0"],["ICL_uranus_en_female_charlie_tob","Charlie 2.0"],["ICL_uranus_en_male_ethan_tob","Ethan 2.0"],["ICL_uranus_en_male_alastor_tob","Alastor 2.0"],["ICL_uranus_en_male_chucky_tob","Chucky 2.0"],["ICL_uranus_en_male_noah_tob","Noah 2.0"],["ICL_uranus_en_male_jigsaw_tob","Jigsaw 2.0"],["ICL_uranus_en_male_clown_man_tob","Clown Man 2.0"],["ICL_uranus_en_male_cartoon_chef_tob","Cartoon Chef 2.0"],["ICL_uranus_en_male_frosty_man_tob","Frosty Man 2.0"],["ICL_uranus_en_male_the_grinch_tob","The Grinch 2.0"],["ICL_uranus_en_male_kevin_mccallister_tob","Kevin McCallister 2.0"],["ICL_uranus_en_male_michael_tob","Michael 2.0"],["ICL_uranus_en_male_big_boogie_tob","Big Boogie 2.0"],["ICL_uranus_en_male_xavier_tob","Xavier 2.0"],["ICL_uranus_en_male_zayne_tob","Zayne 2.0"],["ICL_uranus_zh_female_kefuwanjun_tob","客服婉君 2.0"],["ICL_uranus_zh_female_yingxiaokefu_v2_tob","营销小楠 2.0"],["ICL_uranus_zh_female_aojiaonvyou_tob","傲娇女友 2.0"],["ICL_uranus_zh_female_aomanjiaosheng_tob","傲慢娇声 2.0"],["ICL_uranus_zh_female_xiemeinvwang_tob","邪魅女王 2.0"],["ICL_uranus_zh_female_bingjiaojiejie_tob","病娇姐姐 2.0"],["ICL_uranus_zh_female_bingjiaomengmei_tob","病娇萌妹 2.0"],["ICL_uranus_zh_female_bingruoshaonv_tob","病弱少女 2.0"],["ICL_uranus_zh_female_chengshuwenrou_tob","成熟温柔 2.0"],["ICL_uranus_zh_female_chengshujiejie_tob","成熟姐姐 2.0"],["ICL_uranus_zh_female_chunzhenshaonv_tob","纯真少女 2.0"],["ICL_uranus_zh_female_chunchenvsheng_tob","纯澈女生 2.0"],["ICL_uranus_zh_female_wumeikeren_tob","妩媚可人 2.0"],["ICL_uranus_zh_female_guaiqiaokeer_tob","乖巧可儿 2.0"],["ICL_uranus_zh_female_heainainai_tob","和蔼奶奶 2.0"],["ICL_uranus_zh_female_huopodiaoman_tob","活泼刁蛮 2.0"],["ICL_uranus_zh_female_huoponvhai_tob","活泼女孩 2.0"],["ICL_uranus_zh_female_jiaohannvwang_tob","娇憨女王 2.0"],["ICL_uranus_zh_female_jiaoruoluoli_tob","娇弱萝莉 2.0"],["ICL_uranus_zh_female_jiaxiaozi_tob","假小子 2.0"],["ICL_uranus_zh_female_jinglingxiangdao_tob","精灵向导 2.0"],["ICL_uranus_zh_female_kailangtingting_tob","开朗婷婷 2.0"],["ICL_uranus_zh_female_kefunvshengwenhecuishou_tob","外呼凌凌 2.0"],["ICL_uranus_zh_female_kaixinxiaohong_tob","开心小鸿 2.0"],["ICL_uranus_zh_female_keainvsheng_tob","可爱女生 2.0"],["ICL_uranus_zh_female_lingdongxinxin_tob","灵动欣欣 2.0"],["ICL_uranus_zh_female_linjuayi_tob","邻居阿姨 2.0"],["ICL_uranus_zh_female_tianmeijiaoqiao_tob","甜美娇俏 2.0"],["ICL_uranus_zh_female_qinglenggaoya_tob","清冷高雅 2.0"],["ICL_uranus_zh_female_lixingyuanzi_tob","理性圆子 2.0"],["ICL_uranus_zh_female_xingganmeihuo_tob","性感魅惑 2.0"],["ICL_uranus_zh_female_nuanxinqianqian_tob","暖心茜茜 2.0"],["ICL_uranus_zh_female_nuanxinxuejie_tob","暖心学姐 2.0"],["ICL_uranus_zh_female_qingtianmeimei_tob","清甜莓莓 2.0"],["ICL_uranus_zh_female_qingtiantaotao_tob","清甜桃桃 2.0"],["ICL_uranus_zh_female_qingxixiaoxue_tob","清晰小雪 2.0"],["ICL_uranus_zh_female_qingxinshaonv_tob","倾心少女 2.0"],["ICL_uranus_zh_female_rouguhunshi_tob","柔骨魂师 2.0"],["ICL_uranus_zh_female_ruanmengtangtang_tob","软萌糖糖 2.0"],["ICL_uranus_zh_female_ruanmengtuanzi_tob","软萌团子 2.0"],["ICL_uranus_zh_female_tianmeihuopo_tob","甜美活泼 2.0"],["ICL_uranus_zh_female_tianmeixiaoju_tob","甜美小橘 2.0"],["ICL_uranus_zh_female_tianmeixiaoyu_tob","甜美小雨 2.0"],["ICL_uranus_zh_female_tiaopigongzhu_tob","调皮公主 2.0"],["ICL_uranus_zh_female_tiexinnvyou_tob","贴心女友 2.0"],["ICL_uranus_zh_female_wenrounvshen_tob","温柔女神 2.0"],["ICL_uranus_zh_female_wenrouwenya_tob","温柔文雅 2.0"],["ICL_uranus_zh_female_zhixinjiejie_tob","知心姐姐 2.0"],["ICL_uranus_zh_female_wumeiyujie_tob","妩媚御姐 2.0"],["ICL_uranus_zh_female_yuanqitianmei_tob","元气甜妹 2.0"],["ICL_uranus_zh_female_xiemeiyujie_tob","邪魅御姐 2.0"],["ICL_uranus_zh_female_xingganyujie_tob","性感御姐 2.0"],["ICL_uranus_zh_female_xiuliqianqian_tob","秀丽倩倩 2.0"],["ICL_uranus_zh_female_tiexinguimi_tob","贴心闺蜜 2.0"],["ICL_uranus_zh_female_tiexinmeimei_tob","贴心妹妹 2.0"],["ICL_uranus_zh_female_wenroubaiyueguang_tob","温柔白月光 2.0"],["ICL_uranus_zh_female_chuliannvyou_tob","初恋女友 2.0"],["ICL_uranus_zh_female_zhixingwenwan_tob","知性温婉 2.0"],["ICL_uranus_zh_male_aoqilingren_tob","傲气凌人 2.0"],["ICL_uranus_zh_male_anrenqinzhu_tob","黯刃秦主 2.0"],["ICL_uranus_zh_male_aojiaogongzi_tob","傲娇公子 2.0"],["ICL_uranus_zh_male_aojiaojingying_tob","傲娇精英 2.0"],["ICL_uranus_zh_male_aomanqingnian_tob","傲慢青年 2.0"],["ICL_uranus_zh_male_aomanshaoye_tob","傲慢少爷 2.0"],["ICL_uranus_zh_male_zhenbiandiyu_tob","枕边低语 2.0"],["ICL_uranus_zh_male_badaoshaoye_tob","霸道少爷 2.0"],["ICL_uranus_zh_male_badaozongcai_tob","霸道总裁 2.0"],["ICL_uranus_zh_male_bingjiaobailian_tob","病娇白莲 2.0"],["ICL_uranus_zh_male_bingjiaodidi_tob","病娇弟弟 2.0"],["ICL_uranus_zh_male_bingjiaogege_tob","病娇哥哥 2.0"],["ICL_uranus_zh_male_bingjiaonanyou_tob","病娇男友 2.0"],["ICL_uranus_zh_male_bingjiaoshaonian_tob","病娇少年 2.0"],["ICL_uranus_zh_male_bingruogongzi_tob","病弱公子 2.0"],["ICL_uranus_zh_male_bingruoshaonian_tob","病弱少年 2.0"],["ICL_uranus_zh_male_bujiqingnian_tob","不羁青年 2.0"],["ICL_uranus_zh_male_chunhoudiyin_tob","醇厚低音 2.0"],["ICL_uranus_zh_male_paoxiaoxiaoge_tob","咆哮小哥 2.0"],["ICL_uranus_zh_male_yangyang_tob","炀炀 2.0"],["ICL_uranus_zh_male_chanruoshaoye_tob","孱弱少爷 2.0"],["ICL_uranus_zh_male_chengshuzongcai_tob","成熟总裁 2.0"],["ICL_uranus_zh_male_chenwenmingzai_tob","沉稳明仔 2.0"],["ICL_uranus_zh_male_qingyisugan_tob","清逸苏感 2.0"],["ICL_uranus_zh_male_chunzhenxuedi_tob","纯真学弟 2.0"],["ICL_uranus_zh_male_cixingnansang_tob","磁性男嗓 2.0"],["ICL_uranus_zh_male_cujingnansheng_tob","醋精男生 2.0"],["ICL_uranus_zh_male_cujingnanyou_tob","醋精男友 2.0"],["ICL_uranus_zh_male_diyinchenyu_tob","低音沉郁 2.0"],["ICL_uranus_zh_male_fengfashaonian_tob","风发少年 2.0"],["ICL_uranus_zh_male_ruyagongzi_tob","儒雅公子 2.0"],["ICL_uranus_zh_male_fuheigongzi_tob","腹黑公子 2.0"],["ICL_uranus_zh_male_ganjingshaonian_tob","干净少年 2.0"],["ICL_uranus_zh_male_gaolengzongcai_tob","高冷总裁 2.0"],["ICL_uranus_zh_male_guaogongzi_tob","孤傲公子 2.0"],["ICL_uranus_zh_male_gugaogongzi_tob","孤高公子 2.0"],["ICL_uranus_zh_male_guiyishenmi_tob","诡异神秘 2.0"],["ICL_uranus_zh_male_guzhibingjiao_tob","固执病娇 2.0"],["ICL_uranus_zh_male_hanhoudunshi_tob","憨厚敦实 2.0"],["ICL_uranus_zh_male_huoliqingnian_tob","活力青年 2.0"],["ICL_uranus_zh_male_huoponanyou_tob","活泼男友 2.0"],["ICL_uranus_zh_male_huoposhuanglang_tob","活泼爽朗 2.0"],["ICL_uranus_zh_male_huzishushu_tob","胡子叔叔 2.0"],["ICL_uranus_zh_male_jijiazhineng_tob","机甲智能 2.0"],["ICL_uranus_zh_male_jingyingqingnian_tob","精英青年 2.0"],["ICL_uranus_zh_male_junyigongzi_tob","俊逸公子 2.0"],["ICL_uranus_zh_male_kailangqingkuai_tob","开朗轻快 2.0"],["ICL_uranus_zh_male_kailangqingnian_tob","开朗青年 2.0"],["ICL_uranus_zh_male_lanyincaohunshi_tob","蓝银草魂师 2.0"],["ICL_uranus_zh_male_lengaozongcai_tob","冷傲总裁 2.0"],["ICL_uranus_zh_male_lengdanshuli_tob","冷淡疏离 2.0"],["ICL_uranus_zh_male_lengjungaozhi_tob","冷峻高智 2.0"],["ICL_uranus_zh_male_lengjunshangsi_tob","冷峻上司 2.0"],["ICL_uranus_zh_male_lengkugege_tob","冷酷哥哥 2.0"],["ICL_uranus_zh_male_lenglianxiongzhang_tob","冷脸兄长 2.0"],["ICL_uranus_zh_male_lenglianxueba_tob","冷脸学霸 2.0"],["ICL_uranus_zh_male_lengmonanyou_tob","冷漠男友 2.0"],["ICL_uranus_zh_male_lengmoxiongzhang_tob","冷漠兄长 2.0"],["ICL_uranus_zh_male_lingyunqingnian_tob","凌云青年 2.0"],["ICL_uranus_zh_male_qinglengjingui_tob","清冷矜贵 2.0"],["ICL_uranus_zh_male_lvchaxiaoge_tob","绿茶小哥 2.0"],["ICL_uranus_zh_male_mengdongqingnian_tob","懵懂青年 2.0"],["ICL_uranus_zh_male_menyoupingxiaoge_tob","闷油瓶小哥 2.0"],["ICL_uranus_zh_male_xiaozhangxiaoge_tob","嚣张小哥 2.0"],["ICL_uranus_zh_male_nianrennanyou_tob","粘人男友 2.0"],["ICL_uranus_zh_male_neiliancaijun_tob","内敛才俊 2.0"],["ICL_uranus_zh_male_nuanxintitie_tob","暖心体贴 2.0"],["ICL_uranus_zh_male_pianpiangongzi_tob","翩翩公子 2.0"],["ICL_uranus_zh_male_chenwenyouya_tob","沉稳优雅 2.0"],["ICL_uranus_zh_male_qingsexiaosheng_tob","青涩小生 2.0"],["ICL_uranus_zh_male_qingseqingnian_tob","青涩青年 2.0"],["ICL_uranus_zh_male_qingshuangshaonian_tob","清爽少年 2.0"],["ICL_uranus_zh_male_qingxinbobo_tob","清新波波 2.0"],["ICL_uranus_zh_male_qinqieqingnian_tob","亲切青年 2.0"],["ICL_uranus_zh_male_qinqiexiaozhuo_tob","亲切小卓 2.0"],["ICL_uranus_zh_male_qinglangwenrun_tob","清朗温润 2.0"],["ICL_uranus_zh_male_rexueshaonian_tob","热血少年 2.0"],["ICL_uranus_zh_male_ruyacaijun_tob","儒雅才俊 2.0"],["ICL_uranus_zh_male_ruyajunzi_tob","儒雅君子 2.0"],["ICL_uranus_zh_male_ruyazongcai_tob","儒雅总裁 2.0"],["ICL_uranus_zh_male_sajiaonansheng_tob","撒娇男生 2.0"],["ICL_uranus_zh_male_sajiaonanyou_tob","撒娇男友 2.0"],["ICL_uranus_zh_male_sajiaonianren_tob","撒娇粘人 2.0"],["ICL_uranus_zh_male_satuoqingnian_tob","洒脱青年 2.0"],["ICL_uranus_zh_male_shaonianjiangjun_tob","少年将军 2.0"],["ICL_uranus_zh_male_shenchenzongcai_tob","深沉总裁 2.0"],["ICL_uranus_zh_male_jilingxiaohuo_tob","机灵小伙 2.0"],["ICL_uranus_zh_male_shenmifashi_tob","神秘法师 2.0"],["ICL_uranus_zh_male_shuaizhenxiaohuo_tob","率真小伙 2.0"],["ICL_uranus_zh_male_shuanglangxiaoyang_tob","爽朗小阳 2.0"],["ICL_uranus_zh_male_dichenqianquan_tob","低沉缱绻 2.0"],["ICL_uranus_zh_male_siwenqingnian_tob","斯文青年 2.0"],["ICL_uranus_zh_male_tianxinanyou_tob","甜系男友 2.0"],["ICL_uranus_zh_male_tiexinnanyou_tob","贴心男友 2.0"],["ICL_uranus_zh_male_wenrounantongzhuo_tob","温柔男同桌 2.0"],["ICL_uranus_zh_male_wenrounanyou_tob","温柔男友 2.0"],["ICL_uranus_zh_male_wenrouxuezhang_tob","温柔学长 2.0"],["ICL_uranus_zh_male_wenrunxuezhe_tob","温润学者 2.0"],["ICL_uranus_zh_male_wenshunshaonian_tob","温顺少年 2.0"],["ICL_uranus_zh_male_guayanxiaoge_tob","寡言小哥 2.0"],["ICL_uranus_zh_male_xiaohouye_tob","小侯爷 2.0"],["ICL_uranus_zh_male_naiqixiaosheng_tob","奶气小生 2.0"],["ICL_uranus_zh_male_xiaosasuixing_tob","潇洒随性 2.0"],["ICL_uranus_zh_male_wenrouneilian_tob","温柔内敛 2.0"],["ICL_uranus_zh_male_xuebanantongzhuo_tob","学霸男同桌 2.0"],["ICL_uranus_zh_male_xuebatongzhuo_tob","学霸同桌 2.0"],["ICL_uranus_zh_male_yangguangyangyang_tob","阳光洋洋 2.0"],["ICL_uranus_zh_male_wennuanshaonian_tob","温暖少年 2.0"],["ICL_uranus_zh_male_yiqishaonian_tob","意气少年 2.0"],["ICL_uranus_zh_male_younidashu_tob","油腻大叔 2.0"],["ICL_uranus_zh_male_youmodaye_tob","幽默大爷 2.0"],["ICL_uranus_zh_male_youmoshushu_tob","幽默叔叔 2.0"],["ICL_uranus_zh_male_youroubangzhu_tob","优柔帮主 2.0"],["ICL_uranus_zh_male_yourougongzi_tob","优柔公子 2.0"],["ICL_uranus_zh_male_yuanqishaonian_tob","元气少年 2.0"],["ICL_uranus_zh_male_zhangjianjunzi_tob","仗剑君子 2.0"],["ICL_uranus_zh_male_zhangjianxiake_tob","仗剑侠客 2.0"],["ICL_uranus_zh_male_zhengzhiqingnian_tob","正直青年 2.0"],["ICL_uranus_zh_male_zhishuaiqingnian_tob","直率青年 2.0"],["ICL_uranus_zh_male_zhongerqingnian_tob","中二青年 2.0"],["ICL_uranus_zh_male_zifuqingnian_tob","自负青年 2.0"],["ICL_uranus_zh_male_zixinqingnian_tob","自信青年 2.0"],["ICL_uranus_zh_male_tiancaitongzhuo_tob","天才同桌 2.0"],["ICL_uranus_zh_male_qingxinmumu_tob","清新沐沐 2.0"],["ICL_uranus_zh_female_wenwanshanshan_tob","温婉珊珊 2.0"],["ICL_uranus_zh_female_reqingaina_tob","热情艾娜 2.0"],["ICL_uranus_zh_male_shuanglangshaonian_tob","爽朗少年 2.0"],["ICL_uranus_zh_female_qingyingduoduo_tob","轻盈朵朵 2.0"],["id_female_cesna_uranus_bigtts","Cesna"],["id_male_ikbal_uranus_bigtts","Ikbal"],["vi_female_f01507b_uranus_bigtts","Hannah"],["es_male_mariano_uranus_bigtts","Mariano"],["es_female_romina_uranus_bigtts","Romina"],["ms_male_hazeem_uranus_bigtts","Hazeem"],["ms_female_qis_uranus_bigtts","Qis"],["th_male_angpao_uranus_bigtts","Angpao"],["th_female_elle_uranus_bigtts","Elle"],["th_female_cake_uranus_bigtts","Cake"],["th_male_paran_uranus_bigtts","Paran"],["id_female_prisma_uranus_bigtts","Prisma"],["en_male_ryan_uranus_bigtts","Ryan"],["ja_male_yusuke_uranus_bigtts","Yusuke"],["mx_male_migu_uranus_bigtts","Migu"],["it_male_luca_uranus_bigtts","Luca"],["it_male_enzo2_uranus_bigtts","Enzo2"],["es_male_angel_uranus_bigtts","Angel"],["es_male_francisc_uranus_bigtts","Francisc"],["ar_female_dina_uranus_bigtts","Dina"],["ar_female_fatma_uranus_bigtts","Fatma"],["ar_male_youssef_uranus_bigtts","Youssef"],["de_female_bv081_uranus_bigtts","Stella"],["de_male_sven_uranus_bigtts","Sven"],["en_male_alberto_uranus_bigtts","Alberto"],["en_male_alex_uranus_bigtts","Alex"],["en_female_allison_uranus_bigtts","Allison"],["en_male_bill_jones_corey_uranus_bigtts","Bill"],["en_male_brad_pitt_p1_uranus_bigtts","Brad_Pitt"],["en_female_brittney_uranus_bigtts","Brittney"],["en_female_brittney_pimintel_uranus_bigtts","Zoe"],["en_male_bruce_uranus_bigtts","Adrian"],["en_male_chandler_p1_uranus_bigtts","Leo"],["en_male_cowboy_john_b_uranus_bigtts","John"],["en_male_david_uranus_bigtts","David"],["en_male_diyuwenrounan_uranus_bigtts","Julian"],["en_male_godfather_uranus_bigtts","Godfather"],["en_male_gollum_uranus_bigtts","Gollum"],["en_male_hades_uranus_bigtts","Beau"],["en_female_hayley_uranus_bigtts","Hayley"],["en_male_jamie_uranus_bigtts","Jamie"],["en_female_jane_uranus_bigtts","Jane"],["en_female_jenny_uranus_bigtts","Jenny"],["en_male_jidongchuanjiaoshi_uranus_bigtts","Blaze"],["en_male_jimmy_uranus_bigtts","Jimmy"],["en_female_joanne_uranus_bigtts","Joanne"],["en_male_joker_uranus_bigtts","Joker"],["en_male_josh_uranus_bigtts","Josh"],["en_male_josh_coery_uranus_bigtts","Josiah"],["en_male_kevin_uranus_bigtts","Kevin"],["en_male_knightley_uranus_bigtts","Knightley"],["en_female_lana_del_rey_kelley_d_p1_uranus_bigtts","Lynn"],["en_female_lana_del_rey_parky_s_p1_uranus_bigtts","Ivy"],["en_male_marcus_uranus_bigtts","Marcus"],["en_female_mel_uranus_bigtts","Mel"],["en_male_michael_uranus_bigtts","Hank"],["en_male_michael_kevin_uranus_bigtts","Michael_Kevin"],["en_female_myra_uranus_bigtts","Myra"],["en_female_myra_cmb_uranus_bigtts","Sunny"],["en_female_nadia_uranus_bigtts","Blair"],["en_female_natasha_uranus_bigtts","Natasha"],["en_female_rachel_p1_uranus_bigtts","Rachel"],["en_male_ronald_uranus_bigtts","Ronald"],["en_male_russell_uranus_bigtts","Russell"],["en_female_scarlet_p1_uranus_bigtts","Scarlet"],["en_female_sharron_uranus_bigtts","Sharron"],["en_male_simba_p1_uranus_bigtts","Simba"],["en_female_skye_uranus_bigtts","Skye"],["en_male_tom_hiddleston_p1_uranus_bigtts","Tom"],["en_male_valentino_uranus_bigtts","Valentino"],["en_male_valentino_corey_uranus_bigtts","Clark"],["en_female_wenrouzhishijieshuonv_uranus_bigtts","Megan"],["en_female_xinwenjieshuonv_uranus_bigtts","Kayla"],["en_male_yangguangjieshuonan_uranus_bigtts","Dylan"],["en_female_zendaya_p1_uranus_bigtts","Zendaya"],["es_female_bv084_uranus_bigtts","Gracie"],["es_male_dani_uranus_bigtts","Dani"],["es_male_guillem_uranus_bigtts","Guillem"],["es_female_ht_mx_f6_uranus_bigtts","Marisol"],["fr_female_fr_bv078_uranus_bigtts","Simone"],["fr_female_fr_f47_uranus_bigtts","Camille"],["fr_male_fr_m29_uranus_bigtts","Maurice"],["fr_male_usseau_uranus_bigtts","Usseau"],["id_male_bv160_uranus_bigtts","Rocco"],["id_male_bv160dialogue_uranus_bigtts","Jude"],["id_male_bv160narration_uranus_bigtts","Hugo"],["id_female_bv161_uranus_bigtts","Clara"],["id_female_bv161dialogue_uranus_bigtts","Sylvia"],["id_female_bv161narration_uranus_bigtts","Celeste"],["id_female_bv164_uranus_bigtts","Crew"],["id_male_bv164dialogue_uranus_bigtts","Elian"],["id_male_bv164narration_uranus_bigtts","Ronan"],["id_female_f20_uranus_bigtts","Chloe"],["id_male_han_uranus_bigtts","Han"],["id_male_m08_uranus_bigtts","Kyle"],["id_female_phulia_uranus_bigtts","Phulia"],["ja_female_bv024_uranus_bigtts","Bonnie"],["ja_female_bv520_uranus_bigtts","Poppy"],["ja_female_bv521_uranus_bigtts","Aoi"],["ja_female_bv522_uranus_bigtts","Hana"],["ja_female_bv523_uranus_bigtts","Lily"],["ja_male_bv524_uranus_bigtts","Ken"],["ja_female_minimi_uranus_bigtts","Minimi"],["ja_female_shirou_uranus_bigtts","Shirou"],["ko_male_bv545_uranus_bigtts","Jay"],["ko_female_bv546_uranus_bigtts","Momo"],["ko_male_m03_uranus_bigtts","Minho"],["ko_male_shane_uranus_bigtts","Shane"],["ms_male_ham_uranus_bigtts","Ham"],["ms_male_naim_uranus_bigtts","Naim"],["mx_female_bv065_uranus_bigtts","Irene"],["mx_male_bv165dialogue_uranus_bigtts","Diego"],["mx_male_bv165narrator_uranus_bigtts","Marcos"],["mx_female_bv166dialogue_uranus_bigtts","Lucy"],["mx_female_bv166emotion_uranus_bigtts","Rosa"],["mx_female_bv166narrator_uranus_bigtts","Freya"],["mx_male_felipe_uranus_bigtts","Felipe"],["mx_male_ht_mx_m012_uranus_bigtts","Derek"],["mx_female_leslie_uranus_bigtts","Leslie"],["mx_male_marcelo_uranus_bigtts","Marcelo"],["pt_male_bv172_uranus_bigtts","Sam"],["pt_male_bv172dialogue_uranus_bigtts","Walter"],["pt_male_bv172emotion_uranus_bigtts","Vincent"],["pt_male_bv172narrator_uranus_bigtts","Miles"],["pt_female_bv173_uranus_bigtts","Diana"],["pt_female_bv173dialogue_uranus_bigtts","Elena"],["pt_female_bv173emotion_uranus_bigtts","Lola"],["pt_female_bv173narrator_uranus_bigtts","Emma"],["pt_female_bv530_uranus_bigtts","Sofia"],["pt_male_bv531_uranus_bigtts","Arthur"],["pt_female_mari_uranus_bigtts","Mari"],["pt_male_martins_uranus_bigtts","Toby"],["pt_male_rael_uranus_bigtts","Rael"],["ru_female_af07_uranus_bigtts","Amelia"],["ru_female_irinae_uranus_bigtts","Irinae"],["ru_male_pavel_uranus_bigtts","Pavel"],["ru_female_sophie_uranus_bigtts","Ksenia"],["ru_male_vlad_uranus_bigtts","Silas"],["th_female_bv568_angry_uranus_bigtts","Valeria"],["th_female_bv568_fear_uranus_bigtts","Iris"],["th_female_bv568_happy_uranus_bigtts","Zara"],["th_female_bv568_hate_uranus_bigtts","Valentina"],["th_female_bv568_neutral_uranus_bigtts","Mildred"],["th_female_bv568_sad_uranus_bigtts","Lydia"],["th_female_bv568_suprise_uranus_bigtts","Phoebe"],["tl_female_annika_uranus_bigtts","Annika"],["tl_male_ed_uranus_bigtts","Ed"],["tl_female_hervie_uranus_bigtts","Hervie"],["vi_female_hong_uranus_bigtts","Hong"],["vi_female_ling_uranus_bigtts","Ling"],["vi_female_linh_uranus_bigtts","Linh"],["vi_female_partner_uranus_bigtts","Partner"],["vi_female_ruan_uranus_bigtts","Ruan"],["vi_female_wu_uranus_bigtts","Wu"],["vi_male_wumg_uranus_bigtts","Wumg"],["it_male_enzo_uranus_bigtts","Enzo"]]}},"mimo":{"models":[["mimo-v2.5-tts","mimo-v2.5-tts"],["mimo-v2.5-tts-voicedesign","mimo-v2.5-tts-voicedesign"],["mimo-v2.5-tts-voiceclone","mimo-v2.5-tts-voiceclone"]],"voices":{"mimo-v2.5-tts":[["mimo_default","mimo_default"],["冰糖","冰糖"],["茉莉","茉莉"],["苏打","苏打"],["白桦","白桦"],["Mia","Mia"],["Chloe","Chloe"],["Milo","Milo"],["Dean","Dean"]],"mimo-v2.5-tts-voicedesign":[],"mimo-v2.5-tts-voiceclone":[]}},"gpt_sovits":{"models":[],"voices":{}},"compatible":{"models":[["gpt-4o-mini-tts","gpt-4o-mini-tts"],["gpt-4o-mini-tts-2025-12-15","gpt-4o-mini-tts-2025-12-15"],["gpt-4o-mini-tts-2025-03-20","gpt-4o-mini-tts-2025-03-20"],["tts-1","tts-1"],["tts-1-hd","tts-1-hd"]],"voices":{"gpt-4o-mini-tts":[],"gpt-4o-mini-tts-2025-12-15":[],"gpt-4o-mini-tts-2025-03-20":[],"tts-1":[["alloy","alloy"],["ash","ash"],["coral","coral"],["echo","echo"],["fable","fable"],["onyx","onyx"],["nova","nova"],["sage","sage"],["shimmer","shimmer"]],"tts-1-hd":[["alloy","alloy"],["ash","ash"],["coral","coral"],["echo","echo"],["fable","fable"],["onyx","onyx"],["nova","nova"],["sage","sage"],["shimmer","shimmer"]]}},"tencenthub":{"models":[["minimax-speech-2.8-turbo","minimax-speech-2.8-turbo"],["speech-2.8-hd","speech-2.8-hd"],["speech-2.8-turbo","speech-2.8-turbo"],["speech-2.6-hd","speech-2.6-hd"],["speech-2.6-turbo","speech-2.6-turbo"],["speech-02-hd","speech-02-hd"],["speech-02-turbo","speech-02-turbo"],["speech-01-hd","speech-01-hd"],["speech-01-turbo","speech-01-turbo"],["MiniMax/speech-02-hd","MiniMax/speech-02-hd"],["MiniMax/speech-02-turbo","MiniMax/speech-02-turbo"],["MiniMax/speech-2.8-hd","MiniMax/speech-2.8-hd"],["MiniMax/speech-2.8-turbo","MiniMax/speech-2.8-turbo"],["gpt-4o-mini-tts","gpt-4o-mini-tts"],["gpt-4o-mini-tts-2025-12-15","gpt-4o-mini-tts-2025-12-15"],["gpt-4o-mini-tts-2025-03-20","gpt-4o-mini-tts-2025-03-20"],["tts-1","tts-1"],["tts-1-hd","tts-1-hd"]],"voices":{"minimax-speech-2.8-turbo":[["hinata-tencent","雏田(腾讯云克隆)"],["Chinese_wenrounvxing","治愈博主"],["Chinese_huolishaonv","元气少女"],["Chinese_worker_female","班味女社畜"],["Chinese_patitent_teacher","温柔女教师"],["Chinese (Mandarin)_Mature_Woman","傲娇御姐"],["Arrogant_Miss","嚣张小姐"],["Chinese (Mandarin)_HK_Flight_Attendant","港普空姐"],["Chinese (Mandarin)_Warm_Bestie","温暖闺蜜"],["Chinese (Mandarin)_Sweet_Lady","甜美女声"],["Chinese_sweet_girl_nv1","甜美少女"],["Chinese_news_anchor_nv1","新闻主播"],["Chinese_crisp_podcaster_nv1","清爽女声"],["moss_audio_3dee3d0c-7ce6-11f0-8ff8-2a857e2646d2","Wary Willow"],["moss_audio_aaa1346a-7ce7-11f0-8e61-2e6e3c7ee85d","Grounded Grace"],["Chinese (Mandarin)_Warm_Girl","温暖少女"],["Chinese (Mandarin)_Cute_Spirit","憨憨萌兽"],["Chinese (Mandarin)_Gentle_Senior","温柔学姐"],["Chinese (Mandarin)_Crisp_Girl","清脆少女"],["Chinese (Mandarin)_Soft_Girl","软软女孩"],["Chinese (Mandarin)_IntellectualGirl","智性少女"],["Chinese (Mandarin)_Warm_HeartedGirl","热心女孩"],["Chinese (Mandarin)_Laid_BackGirl","松弛女声"],["Chinese (Mandarin)_ExplorativeGirl","漫游少女"],["Chinese (Mandarin)_BashfulGirl","腼腆女孩"]],"speech-2.8-hd":[],"speech-2.8-turbo":[],"speech-2.6-hd":[],"speech-2.6-turbo":[],"speech-02-hd":[],"speech-02-turbo":[],"speech-01-hd":[],"speech-01-turbo":[],"MiniMax/speech-02-hd":[],"MiniMax/speech-02-turbo":[],"MiniMax/speech-2.8-hd":[],"MiniMax/speech-2.8-turbo":[],"gpt-4o-mini-tts":[],"gpt-4o-mini-tts-2025-12-15":[],"gpt-4o-mini-tts-2025-03-20":[],"tts-1":[],"tts-1-hd":[]}}};
+  var VOICE_REFERENCES = {"ref-sample-1":{"name":"音色素材 1","file":"reference_audio/sample-1.wav","text":"今天天气不错，我打算去公园走走。路上遇到一位老朋友，我们聊了很久，还一起喝了杯咖啡。"},"ref-sample-2":{"name":"音色素材 2","file":"reference_audio/sample-2.wav","text":"今天天气不错，我打算去公园走走。路上遇到一位老朋友，我们聊了很久，还一起喝了杯咖啡。"},"ref-sample-3":{"name":"音色素材 3","file":"reference_audio/sample-3.wav","text":"今天天气不错，我打算去公园走走。路上遇到一位老朋友，我们聊了很久，还一起喝了杯咖啡。"},"ref-sample-4":{"name":"音色素材 4","file":"reference_audio/sample-4.wav","text":"今天天气不错，我打算去公园走走。路上遇到一位老朋友，我们聊了很久，还一起喝了杯咖啡。"},"ref-sample-5":{"name":"音色素材 5","file":"reference_audio/sample-5.wav","text":"今天天气不错，我打算去公园走走。路上遇到一位老朋友，我们聊了很久，还一起喝了杯咖啡。"},"ref-sample-6":{"name":"音色素材 6","file":"reference_audio/sample-6.wav","text":"今天天气不错，我打算去公园走走。路上遇到一位老朋友，我们聊了很久，还一起喝了杯咖啡。"},"ref-sample-7":{"name":"音色素材 7","file":"reference_audio/sample-7.wav","text":"今天天气不错，我打算去公园走走。路上遇到一位老朋友，我们聊了很久，还一起喝了杯咖啡。"},"ref-hinata-shaonv":{"name":"日向雏田·少女（中文）","file":"reference_audio/hinata-zh-shaonv.wav","text":"今天天气不错，我打算去公园走走。路上遇到一位老朋友，我们聊了很久，还一起喝了杯咖啡。"}};
+
+  function voiceStudioStatus(text, isError) {
+    var el = $("voice-status");
+    if (!el) { return; }
+    el.textContent = text || "";
+    el.className = "config-save-status" + (isError ? " is-error" : "");
+  }
+
+  function voiceStudioFormStatus(id, text, isError) {
+    var el = $(id);
+    if (!el) { return; }
+    el.textContent = text || "";
+    el.classList.toggle("is-error", !!isError);
+  }
+
+  function voiceStudioSetOptions(select, pairs, selected) {
+    if (!select) { return; }
+    select.textContent = "";
+    var placeholder = select.getAttribute("data-placeholder");
+    if (placeholder) {
+      var empty = document.createElement("option");
+      empty.value = "";
+      empty.textContent = placeholder;
+      select.appendChild(empty);
+    }
+    var seen = {};
+    for (var i = 0; i < pairs.length; i += 1) {
+      if (seen[pairs[i][0]]) { continue; }
+      seen[pairs[i][0]] = true;
+      var opt = document.createElement("option");
+      opt.value = pairs[i][0];
+      opt.textContent = pairs[i][1] || pairs[i][0];
+      select.appendChild(opt);
+    }
+    if (selected && !seen[selected]) {
+      var custom = document.createElement("option");
+      custom.value = selected;
+      custom.textContent = selected;
+      select.appendChild(custom);
+    }
+    select.value = selected || (placeholder ? "" : (pairs.length ? pairs[0][0] : ""));
+  }
+
+  /* ── 三级树状态：服务商 → 模型 → 音色，全部存在 providers_json ── */
+  var voiceStudioLoading = false;
+  var voiceAutosaveTimer = null;
+  var voiceStudioHidden = { response_format: "wav", speed: 1 };
+  var voiceStudioRealKey = "";
+  var voiceLocalEditingId = "";
+  var voiceTree = { providers: [] };
+  var voiceRoute = { provider: "", model: "", voice: "" };
+  var botVoiceRoutes = {};
+  var botVoiceRouteDrafts = {};
+  var botVoiceSaveQueue = Promise.resolve();
+  var botVoiceEditVersion = 0;
+  var botVoiceRoutesLoading = false;
+  var voiceStudioReady = Promise.resolve();
+  var voicePreviewGeneration = 0;
+  var voiceLastSyncedRoute = null;
+
+  function voiceStudioClearPreview() {
+    voicePreviewGeneration += 1;
+    var player = $("voice-player");
+    var wrap = $("voice-player-wrap");
+    if (player) {
+      try { player.pause(); player.removeAttribute("src"); player.load(); } catch (e) {}
+    }
+    if (wrap) { wrap.hidden = true; }
+  }
+
+  function voiceStudioMaskKey(key) {
+    var raw = String(key || "");
+    if (!raw) { return ""; }
+    if (raw.length <= 8) { return raw.charAt(0) + "…" + raw.charAt(raw.length - 1); }
+    return raw.slice(0, 4) + "*".repeat(Math.min(12, raw.length - 8)) + raw.slice(-4);
+  }
+
+  function voiceTreeProvider(id) {
+    var want = id || voiceRoute.provider;
+    var list = voiceTree.providers || [];
+    for (var i = 0; i < list.length; i += 1) { if (list[i].id === want) { return list[i]; } }
+    return list.length ? list[0] : null;
+  }
+
+  function voiceTreeModel(provider, id) {
+    var p = provider || voiceTreeProvider();
+    var models = (p && p.models) || [];
+    var want = id || voiceRoute.model;
+    for (var i = 0; i < models.length; i += 1) { if (models[i].id === want) { return models[i]; } }
+    return models.length ? models[0] : null;
+  }
+
+  function voiceTreeVoice(model, id) {
+    var m = model || voiceTreeModel();
+    var voices = (m && m.voices) || [];
+    var want = id || voiceRoute.voice;
+    for (var i = 0; i < voices.length; i += 1) { if (voices[i].id === want) { return voices[i]; } }
+    return voices.length ? voices[0] : null;
+  }
+
+  function voiceStudioRefreshProviderOptions() {
+    var pairs = (voiceTree.providers || []).map(function (p) {
+      var label = p.name || (VOICE_PRESETS[p.kind] && VOICE_PRESETS[p.kind].label) || p.id;
+      return [p.id, label];
+    });
+    voiceStudioSetOptions($("voice-provider-select"), pairs, voiceRoute.provider);
+    var addPairs = VOICE_PROVIDER_OPTIONS.filter(function (item) {
+      return !!VOICE_PRESETS[item[0]];
+    });
+    voiceStudioSetOptions($("voice-provider-add-select"), addPairs, "");
+  }
+
+  function voiceStudioRefreshModelOptions() {
+    var p = voiceTreeProvider();
+    var models = (p && p.models) || [];
+    var pairs = models.map(function (m) { return [m.id, m.name || m.id]; });
+    voiceStudioSetOptions($("voice-model-select"), pairs, voiceRoute.model);
+    var addModels = p ? ((VOICE_CATALOG[p.kind] || {}).models || []) : [];
+    var presentModels = {};
+    models.forEach(function (item) { presentModels[item.id] = true; });
+    addModels = addModels.filter(function (item) { return !presentModels[item[0]]; });
+    voiceStudioSetOptions($("voice-model-add-select"), addModels, "");
+  }
+
+  function voiceStudioRefreshVoiceOptions() {
+    var p = voiceTreeProvider();
+    var m = voiceTreeModel();
+    var pairs = ((m && m.voices) || []).map(function (v) { return [v.id, v.name || v.id]; });
+    voiceStudioSetOptions($("voice-select"), pairs, voiceRoute.voice);
+    var catalog = (p && VOICE_CATALOG[p.kind]) || {};
+    var defaults = (catalog.voices && m && catalog.voices[m.id]) || [];
+    var current = {};
+    pairs.forEach(function (pair) { current[pair[0]] = true; });
+    var addPairs = defaults.filter(function (pair) { return !current[pair[0]]; });
+    voiceStudioSetOptions($("voice-voice-add-select"), addPairs, "");
+    var hasModel = !!m;
+    $("voice-catalog-add").disabled = !hasModel || !addPairs.length;
+    $("voice-add").disabled = !hasModel;
+    $("voice-add-local").disabled = !hasModel || !p || p.kind !== "siliconflow";
+  }
+
+  function voiceStudioAskDelete(title, detail, onDelete) {
+    var overlay = $("confirm-overlay");
+    if (!overlay) { voiceStudioStatus("确认窗口不可用，未执行删除。", true); return; }
+    // 通用确认窗口在 boot() 初始化；语音页可能先于 boot() 被打开。
+    // 这里直接绑定确认/取消，确保按钮不是只打开弹窗却无法实际删除。
+    var ok = $("confirm-ok");
+    var cancel = $("confirm-cancel");
+    $("confirm-title").textContent = title;
+    $("confirm-detail").textContent = detail;
+    ok.textContent = "确认删除";
+    confirmAction = onDelete;
+    ok.onclick = function () {
+      var action = confirmAction;
+      closeConfirm();
+      if (action) { action(); }
+    };
+    cancel.onclick = closeConfirm;
+    overlay.onclick = function (event) { if (event.target === overlay) { closeConfirm(); } };
+    overlay.hidden = false;
+    ok.focus();
+  }
+
+  function voiceStudioUniqueProviderId(kind) {
+    var base = kind + "_" + Date.now().toString(36);
+    var id = base, suffix = 2;
+    while ((voiceTree.providers || []).some(function (p) { return p.id === id; })) {
+      id = base + "_" + suffix++;
+    }
+    return id;
+  }
+
+  function voiceStudioSyncAll() {
+    var p = voiceTreeProvider();
+    var m = voiceTreeModel();
+    var v = voiceTreeVoice();
+    var nextRoute = {
+      provider: p ? p.id : "",
+      model: m ? m.id : "",
+      voice: v ? v.id : ""
+    };
+    if (voiceLastSyncedRoute && (
+      voiceLastSyncedRoute.provider !== nextRoute.provider
+      || voiceLastSyncedRoute.model !== nextRoute.model
+      || voiceLastSyncedRoute.voice !== nextRoute.voice
+    )) {
+      voiceStudioClearPreview();
+    }
+    voiceLastSyncedRoute = nextRoute;
+    voiceRoute.provider = nextRoute.provider;
+    voiceRoute.model = nextRoute.model;
+    voiceRoute.voice = nextRoute.voice;
+    voiceStudioRefreshProviderOptions();
+    voiceStudioRefreshModelOptions();
+    voiceStudioRefreshVoiceOptions();
+    $("voice-service-name").value = p ? (p.name || "") : "";
+    voiceStudioRealKey = p ? (p.api_key || "") : "";
+    var keyField = $("voice-api-key");
+    keyField.value = document.activeElement === keyField ? voiceStudioRealKey : voiceStudioMaskKey(voiceStudioRealKey);
+    $("voice-name-input").value = v ? (v.name || "") : "";
+    $("voice-id-input").value = v ? (v.id || "") : "";
+    $("voice-remote-name").value = "";
+    $("voice-remote-id").value = "";
+    $("voice-local-name").value = "";
+    $("voice-reference-file").value = v ? (v.reference_file || "") : "";
+    $("voice-reference-text").value = v ? (v.reference_text || "") : "";
+    voiceStudioRefreshLabels();
+    voiceStudioShowLocalCreate(!!(p && p.kind === "siliconflow"));
+    voiceStudioSetCurrentEnabled(!!v);
+  }
+
+  function voiceStudioSetCurrentEnabled(enabled) {
+    var card = $("voice-current-card");
+    if (card) { card.hidden = !enabled; }
+    ["voice-recreate", "voice-remove"].forEach(function (id) {
+      var button = $(id); if (button) { button.disabled = !enabled; }
+    });
+  }
+
+  function voiceStudioShowLocalCreate(show) {
+    var local = $("voice-local-create");
+    var manualField = $("voice-manual-field");
+    var remote = $("voice-remote-create");
+    var hasModel = !!voiceTreeModel();
+    if (local) { local.hidden = !(show && hasModel); }
+    if (remote) { remote.hidden = !hasModel; }
+    if (manualField) { manualField.hidden = !hasModel; }
+  }
+
+
+  function voiceStudioRefreshLabels() {
+    var p = voiceTreeProvider();
+    var m = voiceTreeModel();
+    voiceStudioStatus("服务商 " + (voiceTree.providers || []).length + " 个 · 模型 "
+      + ((p && p.models) || []).length + " 个 · 当前模型音色 "
+      + ((m && m.voices) || []).length + " 个");
+  }
+
+  function voiceStudioRememberProvider() {
+    var p = voiceTreeProvider();
+    if (!p) { return; }
+    p.name = $("voice-service-name").value.trim() || p.name;
+    p.api_key = voiceStudioRealKey;
+  }
+
+  function voiceStudioRememberModel() {
+    return;
+  }
+
+  function voiceStudioRememberVoice() {
+    var v = voiceTreeVoice();
+    if (!v) { return; }
+    v.name = $("voice-name-input").value.trim() || v.name;
+    var id = $("voice-id-input").value.trim();
+    if (id) { v.id = id; }
+    voiceRoute.voice = v.id;
+  }
+
+  function isCompleteBotVoiceRoute(route) {
+    return !!(route && route.provider && route.model && route.voice);
+  }
+
+  function setBotVoiceRouteControlsDisabled(disabled) {
+    var root = $("bot-voice-usage-rows");
+    if (!root) { return; }
+    Array.prototype.forEach.call(root.querySelectorAll("select"), function (select) {
+      select.disabled = !!disabled;
+    });
+  }
+
+  function saveBotVoiceRoutes() {
+    botVoiceSaveQueue = botVoiceSaveQueue.then(function () {
+      var completeDrafts = Object.entries(botVoiceRouteDrafts).filter(function ([, route]) {
+        return isCompleteBotVoiceRoute(route);
+      });
+      if (!completeDrafts.length) { return; }
+      return enqueueQuery("shell_general_config_get").then(function (result) {
+        if (!result || !result.ok) { throw new Error((result && result.error) || "读取 Bot 音色配置失败"); }
+        var voice = ((result.config || {}).voice || {});
+        var raw = voice.bot_routes_json || "{}";
+        var latestRoutes = {};
+        try { latestRoutes = typeof raw === "string" ? JSON.parse(raw || "{}") : (raw || {}); }
+        catch (e) { throw new Error("Bot 音色配置格式异常"); }
+        var merged = Object.assign({}, latestRoutes);
+        completeDrafts.forEach(function ([key, route]) {
+          merged[key] = route;
+        });
+        return enqueueAction("shell_general_config_save", {
+          config_json: JSON.stringify({ voice: { bot_routes_json: JSON.stringify(merged) } })
+        }).then(function (saveResult) {
+          if (!saveResult || !saveResult.ok) {
+            throw new Error((saveResult && saveResult.error) || "保存 Bot 音色失败");
+          }
+          botVoiceRoutes = merged;
+          completeDrafts.forEach(function ([key, route]) {
+            if (botVoiceRouteDrafts[key] === route) {
+              delete botVoiceRouteDrafts[key];
+            }
+          });
+          renderBotVoiceConfiguredState();
+          voiceStudioStatus("Bot 音色已保存。");
+        });
+      }).catch(function (error) {
+        voiceStudioStatus(error.message || "保存 Bot 音色失败", true);
+      });
+    });
+  }
+
+  // 2026-12-21：语音页与图片页的 Bot 显示统一为「昵称-Bot名」。
+  //   图片页名单的 bot_name 被后端填成昵称 ⇒ 按 bot_id 从受管名单补回真 Bot 名。
+  //   必须定义在顶层作用域：图片页在嵌套作用域、语音页在顶层，两边都要能调到。
+  function formatBotUsageLabel(bot) {
+    var b = bot || {};
+    var peer = String(b.peer_name || "").trim();
+    var name = String(b.bot_name || "").trim();
+    if (name && name === peer) {
+      var managed = (state.managedBots || []).filter(function (m) {
+        return String(m.bot_id || "") === String(b.bot_id || "");
+      })[0];
+      var real = managed ? String(managed.bot_name || "").trim() : "";
+      if (real && real !== name) { name = real; }
+    }
+    var parts = [];
+    if (peer) { parts.push(peer); }
+    if (name && name !== peer) { parts.push(name); }
+    return parts.join("-") || String(b.bot_id || "");
+  }
+
+  // ★ 2026-12-23 语音设置页的 Bot 名单**含傀儡 Bot**（后端 shell_bot_voice_routes 下发全量）。
+  //   原来各处直接读 state.managedBots：那是「麦麦Bot」窗口口径（过滤掉傀儡）
+  //   ⇒ 傀儡行不显示 / 交互重渲染后消失。
+  function voiceRosterBots() {
+    var cached = state.voiceRosterBots;
+    if (cached && cached.length) { return cached; }
+    return (state.managedBots || []).filter(function (bot) {
+      return bot && bot.bot_id && bot.selectable !== false;
+    });
+  }
+
+  function voiceStudioRenderBotRoutes(bots) {
+    var root = $("bot-voice-usage-rows");
+    if (!root) { return; }
+    root.innerHTML = "";
+    var roster = (bots || []).filter(function (bot) {
+      return bot && bot.bot_id && bot.selectable !== false;
+    });
+    if (!roster.length) {
+      var empty = document.createElement("div");
+      empty.className = "bot-voice-empty";
+      empty.textContent = "当前没有可配置的受管 Bot。";
+      root.appendChild(empty);
+      return;
+    }
+    roster.forEach(function (bot) {
+      var botId = String(bot.bot_id);
+      var saved = botVoiceRoutes[botId] || {};
+      var draft = botVoiceRouteDrafts[botId];
+      var current = draft ? {
+        provider: draft.provider || "",
+        model: draft.model || "",
+        voice: draft.voice || ""
+      } : {
+        provider: saved.provider || "",
+        model: saved.model || "",
+        voice: saved.voice || ""
+      };
+      var row = document.createElement("div");
+      row.className = "bot-voice-row";
+      row.setAttribute("data-bot-id", botId);
+      var name = document.createElement("div");
+      name.className = "bot-voice-name";
+      name.textContent = formatBotUsageLabel(bot);
+      name.title = name.textContent;
+      var selects = document.createElement("div");
+      selects.className = "bot-voice-selects";
+      var provider = document.createElement("select");
+      var model = document.createElement("select");
+      var voice = document.createElement("select");
+      provider.setAttribute("aria-label", name.textContent + "服务商");
+      model.setAttribute("aria-label", name.textContent + "模型");
+      voice.setAttribute("aria-label", name.textContent + "音色");
+      function options(select, entries, selected, placeholder) {
+        select.innerHTML = "";
+        var first = document.createElement("option");
+        first.value = "";
+        first.textContent = placeholder;
+        select.appendChild(first);
+        (entries || []).forEach(function (entry) {
+          var option = document.createElement("option");
+          option.value = entry.id;
+          option.textContent = entry.name || entry.id;
+          select.appendChild(option);
+        });
+        select.value = selected || "";
+      }
+      function selectedProvider() {
+        return voiceTree.providers.find(function (item) { return item.id === provider.value; }) || null;
+      }
+      function selectedModel() {
+        var p = selectedProvider();
+        return ((p && p.models) || []).find(function (item) { return item.id === model.value; }) || null;
+      }
+      function persist() {
+        var next = { provider: provider.value, model: model.value, voice: voice.value };
+        botVoiceEditVersion += 1;
+        botVoiceRouteDrafts[botId] = next;
+        renderBotVoiceConfiguredState();
+        var complete = isCompleteBotVoiceRoute(next);
+        voiceStudioStatus(complete ? "Bot 音色保存中…" : "请选择完整的服务商、模型和音色后保存。", !complete);
+        saveBotVoiceRoutes();
+      }
+      function refreshModels() {
+        var p = selectedProvider();
+        options(model, (p && p.models) || [], current.model, "选择模型");
+        refreshVoices();
+      }
+      function refreshVoices() {
+        var m = selectedModel();
+        options(voice, (m && m.voices) || [], current.voice, "选择音色");
+      }
+      options(provider, voiceTree.providers, current.provider, "选择服务商");
+      refreshModels();
+      provider.addEventListener("change", function () {
+        current = { provider: provider.value, model: "", voice: "" };
+        options(model, (selectedProvider() || {}).models || [], "", "选择模型");
+        options(voice, [], "", "选择音色");
+        persist();
+      });
+      model.addEventListener("change", function () {
+        current.model = model.value;
+        current.voice = "";
+        options(voice, (selectedModel() || {}).voices || [], "", "选择音色");
+        persist();
+      });
+      voice.addEventListener("change", function () {
+        current.voice = voice.value;
+        persist();
+      });
+      selects.appendChild(provider);
+      selects.appendChild(model);
+      selects.appendChild(voice);
+      row.appendChild(name);
+      row.appendChild(selects);
+      root.appendChild(row);
+    });
+    setBotVoiceRouteControlsDisabled(botVoiceRoutesLoading);
+  }
+
+  function renderBotVoiceConfiguredState() {
+    var configured = {};
+    // ★ 2026-12-23 含傀儡 Bot（与语音页名册同口径）—— 原来只遍历 managedBots
+    //   ⇒ 傀儡 Bot 的 voiceConfigured 永远 false。
+    voiceRosterBots().forEach(function (bot) {
+      var id = String(bot.bot_id || "");
+      configured[id] = isCompleteBotVoiceRoute(botVoiceRoutes[id]);
+    });
+    state.voiceConfigured = configured;
+    renderMembers();
+    renderPrivatePeers();
+  }
+
+  function loadBotVoiceRoutes() {
+    if (botVoiceRoutesLoading) { return; }
+    botVoiceRoutesLoading = true;
+    var loadVersion = botVoiceEditVersion;
+    setBotVoiceRouteControlsDisabled(true);
+    Promise.resolve(voiceStudioReady).then(function () {
+      return botVoiceSaveQueue.then(function () {
+        var routeTreePromise = enqueueQuery("shell_general_config_get").then(function (result) {
+          var voice = ((result && result.config) || {}).voice || {};
+          voiceTree = { providers: (voice.tree && voice.tree.providers) || [] };
+          return voice;
+        });
+        return Promise.all([enqueueQuery("bot_voice_routes"), routeTreePromise]);
+      });
+    }).then(function (results) {
+      var rosterResult = results[0] || {};
+      var voice = results[1] || {};
+      var raw = voice.bot_routes_json || "{}";
+      var loadedRoutes = {};
+      try { loadedRoutes = typeof raw === "string" ? JSON.parse(raw || "{}") : (raw || {}); }
+      catch (e) { loadedRoutes = {}; }
+      setBotVoiceRouteControlsDisabled(false);
+      if (botVoiceEditVersion !== loadVersion || Object.keys(botVoiceRouteDrafts).length) { return; }
+      botVoiceRoutes = loadedRoutes;
+      botVoiceRouteDrafts = {};
+      state.voiceRosterBots = rosterResult.bots || [];
+      voiceStudioRenderBotRoutes(rosterResult.bots || []);
+      renderBotVoiceConfiguredState();
+    }).catch(function (error) {
+      voiceStudioStatus(error.message || "读取 Bot 音色配置失败", true);
+    }).then(function () {
+      botVoiceRoutesLoading = false;
+      setBotVoiceRouteControlsDisabled(false);
+    });
+  }
+
+  function voiceStudioFill(cfg) {
+    var c = cfg && typeof cfg === "object" ? cfg : {};
+    voiceTree = { providers: (c.tree && c.tree.providers) || [] };
+    var keys = (c.api_keys && typeof c.api_keys === "object") ? c.api_keys : {};
+    (voiceTree.providers || []).forEach(function (p) {
+      if (!p.api_key && keys[p.id]) { p.api_key = keys[p.id]; }
+    });
+    var route = c.route || {};
+    voiceRoute = {
+      provider: route.provider_id || ((voiceTree.providers[0] || {}).id || ""),
+      model: route.model_id || "",
+      voice: route.voice_id || ""
+    };
+    voiceStudioHidden = {
+      response_format: c.response_format === "mp3" ? "mp3" : "wav",
+      speed: c.speed === undefined ? 1 : Number(c.speed) || 1
+    };
+    voiceStudioSyncAll();
+    voiceStudioRenderBotRoutes(voiceRosterBots());
+  }
+
+  function voiceStudioCollect() {
+    voiceStudioRememberProvider();
+    voiceStudioRememberModel();
+    voiceStudioRememberVoice();
+    var p = voiceTreeProvider();
+    var v = voiceTreeVoice();
+    var keys = {};
+    (voiceTree.providers || []).forEach(function (item) { keys[item.id] = item.api_key || ""; });
+    return {
+      providers_json: JSON.stringify({ providers: voiceTree.providers }),
+      active_provider: voiceRoute.provider,
+      active_model: voiceRoute.model,
+      active_voice: voiceRoute.voice,
+      provider: p ? p.kind : "",
+      api_key: p ? (p.api_key || "") : "",
+      api_keys: keys,
+      model: voiceRoute.model,
+      voice: voiceRoute.voice,
+      voice_name: v ? (v.name || "") : "",
+      voice_reference_file: v ? (v.reference_file || "") : "",
+      voice_reference_text: v ? (v.reference_text || "") : "",
+      voice_editor_mode: (v && (v.reference_file || v.reference_text)) ? "reference" : "id",
+      response_format: voiceStudioHidden.response_format,
+      speed: voiceStudioHidden.speed
+    };
+  }
+
+  function loadVoiceStudio() {
+    if (voiceStudioLoading) { return; }
+    voiceStudioLoading = true;
+    voiceStudioStatus("读取中…");
+    voiceStudioReady = enqueueQuery("shell_general_config_get").then(function (res) {
+      if (!res || !res.ok) { throw new Error((res && res.error) || "读取失败"); }
+      voiceStudioFill((res.config || {}).voice || {});
+      voiceStudioStatus("配置已读取。");
+    }).catch(function (err) {
+      voiceStudioStatus(err && err.message ? err.message : "读取失败", true);
+    }).then(function () { voiceStudioLoading = false; });
+  }
+
+  function saveVoiceStudio(silent) {
+    var cfg = voiceStudioCollect();
+    if (!silent) { voiceStudioStatus("保存中…"); }
+    enqueueAction("shell_general_config_save", {
+      config_json: JSON.stringify({voice: cfg})
+    }).then(function (res) {
+      if (!res || !res.ok) { throw new Error((res && res.error) || "保存失败"); }
+      voiceStudioStatus("已保存。");
+    }).catch(function (err) { voiceStudioStatus(err.message || "保存失败", true); });
+  }
+
+  function voiceStudioUploadReference(file) {
+    var uploadId = "u_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 10);
+    var chunkSize = 45 * 1024;
+    var result = null;
+    var chain = Promise.resolve();
+    for (var offset = 0; offset < file.size; offset += chunkSize) {
+      (function (start) {
+        chain = chain.then(function () {
+          return file.slice(start, Math.min(start + chunkSize, file.size)).arrayBuffer();
+        }).then(function (buffer) {
+          var bytes = new Uint8Array(buffer);
+          var binary = "";
+          for (var i = 0; i < bytes.length; i += 8192) {
+            binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
+          }
+          return enqueueAction("shell_tts_reference_upload", {
+            upload_id: uploadId, name: file.name, offset: start,
+            data: btoa(binary), size: file.size, final: start + chunkSize >= file.size
+          });
+        }).then(function (response) {
+          if (!response || !response.ok) { throw new Error((response && response.error) || "参考音频上传失败。"); }
+          result = response;
+        });
+      }(offset));
+    }
+    return chain.then(function () {
+      if (!result || !result.done || !result.path) { throw new Error("上传未完成：服务端没有确认文件已保存。"); }
+      return result.path;
+    }).catch(function (err) {
+      var message = String(err && err.message || "");
+      if (/API.*执行失败/i.test(message)) {
+        throw new Error("上传被宿主拒绝：请确认插件已重新加载，并检查上传接口参数限制。");
+      }
+      throw new Error(message || "上传参考音频失败，请重新选择文件后重试。");
+    });
+  }
+
+  function voicePreview() {
+    voiceStudioClearPreview();
+    var generation = voicePreviewGeneration;
+    var player = $("voice-player");
+    var wrap = $("voice-player-wrap");
+    voiceStudioStatus("正在合成试听…");
+    enqueueAction("shell_tts_preview", { text: "你好呀，我是麦麦。今天也想用声音，和你分享一点小小的快乐。" }).then(function (res) {
+      if (generation !== voicePreviewGeneration) { return null; }
+      if (!res || !res.ok || !res.media_id || !res.chunks) {
+        throw new Error((res && res.error) || "试听接口没返回音频引用");
+      }
+      return resolveMedia(res.media_id, res.chunks);
+    }).then(function (dataUri) {
+      if (generation !== voicePreviewGeneration || !dataUri) { return; }
+      if (!player || !wrap) { throw new Error("试听播放条不存在"); }
+      wrap.hidden = false;
+      player.src = dataUri;
+      player.load();
+      var playing = player.play();
+      if (playing && typeof playing.catch === "function") {
+        playing.catch(function () {
+          if (generation === voicePreviewGeneration) {
+            voiceStudioStatus("音频已生成；浏览器拦了自动播放，请点播放条。");
+          }
+        });
+      } else {
+        voiceStudioStatus("试听音频已生成。");
+      }
+    }).catch(function (err) {
+      if (generation === voicePreviewGeneration) { voiceStudioStatus(err.message || "试听失败", true); }
+    });
+  }
+
+  (function bindVoiceStudio() {
+    if (!$("voice-provider-select")) { return; }
+    $("voice-api-key").addEventListener("focus", function () {
+      if (this.value === voiceStudioMaskKey(voiceStudioRealKey)) { this.value = voiceStudioRealKey; }
+    });
+    $("voice-api-key").addEventListener("input", function () {
+      voiceStudioRealKey = this.value;
+      voiceStudioRememberProvider();
+      scheduleVoiceAutosave();
+    });
+    $("voice-api-key").addEventListener("blur", function () {
+      this.value = voiceStudioMaskKey(voiceStudioRealKey);
+    });
+    $("voice-provider-select").addEventListener("change", function () {
+      voiceStudioClearPreview();
+      voiceStudioRememberProvider();
+      voiceStudioRememberVoice();
+      voiceRoute.provider = this.value;
+      voiceRoute.model = "";
+      voiceRoute.voice = "";
+      voiceStudioSyncAll();
+      scheduleVoiceAutosave();
+    });
+    $("voice-model-select").addEventListener("change", function () {
+      voiceStudioClearPreview();
+      voiceStudioRememberVoice();
+      voiceRoute.model = this.value;
+      voiceRoute.voice = "";
+      voiceStudioSyncAll();
+      scheduleVoiceAutosave();
+    });
+    $("voice-select").addEventListener("change", function () {
+      voiceStudioClearPreview();
+      voiceStudioRememberVoice();
+      voiceRoute.voice = this.value;
+      voiceStudioSyncAll();
+      scheduleVoiceAutosave();
+    });
+    $("voice-provider-add").addEventListener("click", function () {
+      var kind = $("voice-provider-add-select").value;
+      var preset = VOICE_PRESETS[kind];
+      if (!preset) { voiceStudioStatus("请先选择要添加的服务商。", true); return; }
+      voiceStudioClearPreview();
+      var id = voiceStudioUniqueProviderId(kind);
+      voiceTree.providers.push({
+        id: id, kind: kind, name: preset.label, endpoint: preset.endpoint || "",
+        api_key: "", models: []
+      });
+      voiceStudioRefreshProviderOptions();
+      voiceStudioRenderBotRoutes(voiceRosterBots());
+      voiceStudioStatus("服务商空模板已加入管理列表。现在可从管理列表选择它并填写 API Key。");
+      scheduleVoiceAutosave();
+    });
+    $("voice-provider-delete").addEventListener("click", function () {
+      var p = voiceTreeProvider();
+      if (!p) { voiceStudioStatus("请先在管理列表选择要删除的服务商。", true); return; }
+      voiceStudioAskDelete("删除服务商", "删除「" + (p.name || p.id) + "」及其全部模型与音色？", function () {
+        voiceTree.providers = voiceTree.providers.filter(function (item) { return item.id !== p.id; });
+        voiceStudioClearPreview();
+        voiceRoute = { provider: "", model: "", voice: "" };
+        voiceStudioSyncAll();
+        voiceStudioRenderBotRoutes(voiceRosterBots());
+        scheduleVoiceAutosave();
+        voiceStudioStatus("服务商已删除。");
+      });
+    });
+    $("voice-model-add").addEventListener("click", function () {
+      var p = voiceTreeProvider();
+      var id = $("voice-model-add-select").value;
+      if (!p) { voiceStudioStatus("请先添加服务商。", true); return; }
+      if (!id) { voiceStudioStatus("请选择要添加的模型。", true); return; }
+      voiceStudioClearPreview();
+      if ((p.models || []).some(function (m) { return m.id === id; })) {
+        voiceStudioStatus("该模型已添加；请在管理列表中选择它。", true);
+        return;
+      }
+      var catalog = VOICE_CATALOG[p.kind] || {};
+      var pair = (catalog.models || []).filter(function (row) { return row[0] === id; })[0];
+      p.models.push({ id: id, name: pair ? (pair[1] || id) : id, voices: [] });
+      voiceStudioRefreshModelOptions();
+      voiceStudioRenderBotRoutes(voiceRosterBots());
+      voiceStudioStatus("模型已添加到当前服务商，请通过管理模型下拉框选择。 ");
+      scheduleVoiceAutosave();
+    });
+    $("voice-model-remove").addEventListener("click", function () {
+      var p = voiceTreeProvider();
+      var m = voiceTreeModel();
+      if (!p || !m) { voiceStudioStatus("请先在管理列表选择要删除的模型。", true); return; }
+      voiceStudioAskDelete("删除模型", "删除「" + (m.name || m.id) + "」及其音色？", function () {
+        p.models = p.models.filter(function (item) { return item.id !== m.id; });
+        voiceStudioClearPreview();
+        voiceRoute.model = "";
+        voiceRoute.voice = "";
+        voiceStudioSyncAll();
+        voiceStudioRenderBotRoutes(voiceRosterBots());
+        scheduleVoiceAutosave();
+        voiceStudioStatus("模型已删除。");
+      });
+    });
+    $("voice-catalog-add").addEventListener("click", function () {
+      var p = voiceTreeProvider();
+      var m = voiceTreeModel();
+      var id = $("voice-voice-add-select").value;
+      if (!p || !m) { voiceStudioStatus("请先在管理列表选择服务商和模型。", true); return; }
+      if (!id) { voiceStudioStatus("请选择要添加的音色。", true); return; }
+      var catalog = VOICE_CATALOG[p.kind] || {};
+      var pair = ((catalog.voices || {})[m.id] || []).filter(function (row) { return row[0] === id; })[0];
+      if (!pair) { voiceStudioStatus("预设音色目录中找不到此音色。", true); return; }
+      if ((m.voices || []).some(function (v) { return v.id === id; })) {
+        voiceStudioStatus("该音色已添加；请在管理列表中选择它。", true);
+        return;
+      }
+      var ref = VOICE_REFERENCES[id] || {};
+      m.voices.push({ id: id, name: pair[1] || id,
+        reference_file: ref.file || "", reference_text: ref.text || "" });
+      voiceStudioRefreshVoiceOptions();
+      voiceStudioRenderBotRoutes(voiceRosterBots());
+      voiceStudioStatus("已快捷添加音色到当前模型的管理列表。 ");
+      scheduleVoiceAutosave();
+    });
+    $("voice-add").addEventListener("click", function () {
+      var m = voiceTreeModel();
+      var id = $("voice-remote-id").value.trim();
+      var name = $("voice-remote-name").value.trim();
+      if (!m) { voiceStudioFormStatus("voice-remote-status", "请先选择模型。", true); return; }
+      if (!id || !name) { voiceStudioFormStatus("voice-remote-status", "请填写音色名称和音色 ID。", true); return; }
+      if ((m.voices || []).some(function (v) { return v.id === id; })) {
+        voiceStudioFormStatus("voice-remote-status", "这个音色 ID 已存在。", true); return;
+      }
+      m.voices.push({ id: id, name: name, reference_file: "", reference_text: "" });
+      $("voice-remote-name").value = "";
+      $("voice-remote-id").value = "";
+      voiceStudioRefreshVoiceOptions();
+      voiceStudioFormStatus("voice-remote-status", "远程音色已添加。", false);
+      scheduleVoiceAutosave();
+    });
+    $("voice-add-local").addEventListener("click", function () {
+      var m = voiceTreeModel();
+      var name = $("voice-local-name").value.trim();
+      var file = $("voice-reference-file-input").files && $("voice-reference-file-input").files[0];
+      var text = $("voice-reference-text").value.trim();
+      if (!voiceTreeProvider() || voiceTreeProvider().kind !== "siliconflow") {
+        voiceStudioFormStatus("voice-local-status", "只有硅基流动支持本地素材音色。", true); return;
+      }
+      if (!m) { voiceStudioFormStatus("voice-local-status", "请先选择模型。", true); return; }
+      var isEditing = !!voiceLocalEditingId;
+      if (!name || (!file && !isEditing) || !text) {
+        voiceStudioFormStatus("voice-local-status", "请填写音色名称、音频文件和音频文件台词。", true); return;
+      }
+      if (file && file.size > 4 * 1024 * 1024) { voiceStudioFormStatus("voice-local-status", "音频文件不能超过 4 MiB。", true); return; }
+      voiceStudioFormStatus("voice-local-status", file ? "正在上传音频文件…" : "正在保存音色资料…");
+      var upload = file ? voiceStudioUploadReference(file) : Promise.resolve($("voice-reference-file").value.trim());
+      upload.then(function (path) {
+        if (!path) { throw new Error("请选择音频文件。"); }
+        var id = voiceLocalEditingId || ("reference_" + Date.now().toString(36));
+        var existing = (m.voices || []).filter(function (v) { return v.id === id; })[0];
+        if (existing) {
+          existing.name = name;
+          existing.reference_file = path;
+          existing.reference_text = text;
+        } else {
+          m.voices.push({ id: id, name: name, reference_file: path, reference_text: text });
+        }
+        voiceLocalEditingId = "";
+        $("voice-local-name").value = "";
+        $("voice-reference-file").value = "";
+        $("voice-reference-text").value = "";
+        $("voice-reference-file-input").value = "";
+        voiceStudioRefreshVoiceOptions();
+        voiceStudioFormStatus("voice-local-status", "本地素材音色已添加到管理列表。", false);
+        scheduleVoiceAutosave();
+      }).catch(function (err) {
+        voiceStudioFormStatus("voice-local-status", err.message || "上传参考音频失败。", true);
+      });
+    });
+    $("voice-reference-pick").addEventListener("click", function () { $("voice-reference-file-input").click(); });
+    $("voice-reference-file-input").addEventListener("change", function () {
+      var file = this.files && this.files[0];
+      if (file) { $("voice-reference-file").value = file.name; }
+      if (!file && !voiceLocalEditingId) { $("voice-reference-file").value = ""; }
+    });
+    $("voice-recreate").addEventListener("click", function () {
+      var v = voiceTreeVoice();
+      var p = voiceTreeProvider();
+      if (!v || !p || p.kind !== "siliconflow") { return; }
+      $("voice-local-name").value = v.name || "";
+      $("voice-reference-file").value = v.reference_file || "";
+      $("voice-reference-text").value = v.reference_text || "";
+      voiceLocalEditingId = v.id;
+      voiceStudioShowLocalCreate(true);
+      voiceStudioStatus("本地素材音色已载入表单；替换音频或台词后点“手动添加音色-本地素材”添加为新音色。 ");
+    });
+    $("voice-remove").addEventListener("click", function () {
+      var m = voiceTreeModel();
+      var v = voiceTreeVoice();
+      if (!m || !v) { return; }
+      voiceStudioAskDelete("删除音色", "删除「" + (v.name || v.id) + "」？", function () {
+        m.voices = m.voices.filter(function (item) { return item.id !== v.id; });
+        voiceRoute.voice = "";
+        voiceStudioSyncAll();
+        scheduleVoiceAutosave();
+        voiceStudioStatus("音色已删除。");
+      });
+    });
+    $("voice-preview").addEventListener("click", voicePreview);
+    var voiceRoot = $("settings-voice");
+    function scheduleVoiceAutosave() {
+      if (voiceAutosaveTimer) { clearTimeout(voiceAutosaveTimer); }
+      voiceAutosaveTimer = setTimeout(function () {
+        voiceAutosaveTimer = null;
+        saveVoiceStudio(true);
+      }, 500);
+    }
+    voiceRoot.addEventListener("change", function (ev) {
+      var t = ev && ev.target;
+      if (!t || t.id === "voice-player" || (t.closest && t.closest("#bot-voice-usage-rows"))) { return; }
+      scheduleVoiceAutosave();
+    });
+    voiceRoot.addEventListener("input", function (ev) {
+      var t = ev && ev.target;
+      if (!t || (t.tagName !== "INPUT" && t.tagName !== "TEXTAREA")) { return; }
+      if (t.id === "voice-service-name" || t.id === "voice-api-key") {
+        voiceStudioRememberProvider();
+      }
+      if (t.id === "voice-name-input" || t.id === "voice-id-input") {
+        voiceStudioRememberVoice();
+        voiceStudioRefreshVoiceOptions();
+      }
+      scheduleVoiceAutosave();
+    });
+  }());
+
+  $("settings-entry").addEventListener("click", function () {
+    switchPage("settings");
+    loadGeneralConfig(false);
+    if (window.__maiknockRenderReqStats) { window.__maiknockRenderReqStats(); }
+  });
+  $("settings-back").addEventListener("click", function () {
+    switchPage("usage");
+  });
+  // 通用配置：改完即存（与项目其它操作口径一致），不再需要「保存配置」按钮。
+  // change 覆盖勾选 / 下拉 / 数字框失焦；350ms 合并连续改动，避免一次滑动发多次写。
+  var generalConfigAutosaveTimer = null;
+  $("settings-modules").addEventListener("change", function (ev) {
+    var target = ev && ev.target;
+    if (!target || !target.getAttribute || !target.getAttribute("data-config-key")) { return; }
+    if (generalConfigAutosaveTimer) { clearTimeout(generalConfigAutosaveTimer); }
+    generalConfigAutosaveTimer = setTimeout(function () {
+      generalConfigAutosaveTimer = null;
+      saveGeneralConfig();
+    }, 350);
+  });
+  $("settings-config-reload").addEventListener("click", function () { loadGeneralConfig(true); });
+  (function bindSettingsTabs() {
+    var tabs = document.querySelectorAll(".settings-tab[data-setting-tab]");
+    for (var i = 0; i < tabs.length; i += 1) {
+      tabs[i].addEventListener("click", function () { selectSettingsTab(this); });
+    }
+  }());
+

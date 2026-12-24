@@ -71,6 +71,32 @@
             }
           }
         },
+        "bg_tick": {
+          "api": "shell_bg_tick",
+          "parameters": {
+            "limit": {
+              "type": "integer",
+              "required": false,
+              "minimum": 1,
+              "maximum": 500
+            },
+            "peer_member_id": {
+              "type": "string",
+              "required": false,
+              "max_length": 128
+            },
+            "my_member_id": {
+              "type": "string",
+              "required": false,
+              "max_length": 128
+            },
+            "clock_room_id": {
+              "type": "string",
+              "required": false,
+              "max_length": 128
+            }
+          }
+        },
         "timeline": {
           "api": "shell_timeline",
           "parameters": {
@@ -89,6 +115,46 @@
               "type": "integer",
               "required": false,
               "minimum": 0
+            },
+            "since_seq": {
+              "type": "integer",
+              "required": false,
+              "minimum": 0
+            }
+          }
+        },
+        "truncate_preview": {
+          "api": "shell_truncate_preview",
+          "parameters": {
+            "room_id": {
+              "type": "string",
+              "required": true,
+              "max_length": 64
+            },
+            "cutoff_seq": {
+              "type": "integer",
+              "required": true
+            }
+          }
+        },
+        "search_messages": {
+          "api": "shell_search_messages",
+          "parameters": {
+            "room_id": {
+              "type": "string",
+              "required": true,
+              "max_length": 128
+            },
+            "keyword": {
+              "type": "string",
+              "required": true,
+              "max_length": 100
+            },
+            "limit": {
+              "type": "integer",
+              "required": false,
+              "minimum": 1,
+              "maximum": 100
             }
           }
         },
@@ -140,6 +206,17 @@
               "type": "string",
               "required": false,
               "max_length": 16
+            },
+            "offset": {
+              "type": "integer",
+              "required": false,
+              "minimum": 0
+            },
+            "max_chars": {
+              "type": "integer",
+              "required": false,
+              "minimum": 1,
+              "maximum": 60000
             }
           }
         },
@@ -374,6 +451,30 @@
             }
           }
         },
+        "mark_read": {
+          "api": "shell_mark_read",
+          "parameters": {
+            "room_id": {
+              "type": "string",
+              "required": false,
+              "max_length": 128
+            },
+            "message_id": {
+              "type": "string",
+              "required": false,
+              "max_length": 128
+            },
+            "scope_kind": {
+              "type": "string",
+              "required": false,
+              "max_length": 16
+            },
+            "all_rooms": {
+              "type": "boolean",
+              "required": false
+            }
+          }
+        },
         "replay_guard_private": {
           "api": "replay_guard_private",
           "parameters": {
@@ -487,6 +588,10 @@
               "type": "string",
               "required": false,
               "max_length": 1024
+            },
+            "include_media": {
+              "type": "boolean",
+              "required": false
             }
           }
         },

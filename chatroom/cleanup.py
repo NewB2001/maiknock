@@ -44,6 +44,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set
 
 from .forget import purge_fact_episode_residue
+from .mediastore import gc_unreferenced_media
 
 _log = logging.getLogger("plugin.maiknock.webui_companion")
 
@@ -749,6 +750,12 @@ def _purge_ledger(
                         f"DELETE FROM {table} WHERE room_id IN ({ph_p})", private_rooms
                     )
                     counts[f"private.{table}"] = int(cur.rowcount or 0)
+            # 2026-12-24 P1-4：整线程删除时一并清掉该会话的已读游标（防孤儿）。
+            if _table_exists(conn, "read_state"):
+                cur = conn.execute(
+                    f"DELETE FROM read_state WHERE room_id IN ({ph_p})", private_rooms
+                )
+                counts["private.read_state"] = int(cur.rowcount or 0)
             # 2026-12-15：写「回读收集下限」——对方 Bot 的宿主流里仍有旧历史，
             #   它的回读器下次扫到会把旧回复当新消息重新灌回账本（用户实机：
             #   重置后再发一条，旧记录全跑到第 2 幕去了）。下限之前的消息一律跳过。
@@ -824,6 +831,15 @@ def _purge_ledger(
             counts["empty_segments"] = 0
 
         conn.commit()
+        # 2026-12-24：清理后回收无引用的外置媒体文件/元数据（防孤儿）。
+        try:
+            media_gc = gc_unreferenced_media(
+                conn, ledger_path.parent / "media", min_age_sec=0.0
+            )
+            counts["media_files"] = int(media_gc.get("files") or 0)
+            conn.commit()
+        except Exception as exc:  # noqa: BLE001 - 主清理已提交，回收失败不判整单失败
+            out["errors"].append(f"回收媒体文件失败：{exc}")
     except sqlite3.Error as exc:
         conn.rollback()
         out["errors"].append(f"账本清理失败（已回滚）：{exc}")

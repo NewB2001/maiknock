@@ -13,12 +13,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from typing import Any, Dict, List, Optional
 
 from maibot_sdk import API
 
 _log = logging.getLogger("plugin.maiknock.webui_companion")
 
+from .apiguard import guard_response
 from .mediaref import is_inline, pack_media
 
 
@@ -65,6 +67,7 @@ class ChatroomApiMixin:
         #    2 秒只是**上限**，防止回读卡死时把组件调用一起拖死。
         #    ⇒ 「页面查询慢」不要往这里找：真正的原因是账本里的数据本身坏了
         #    （见 ledger._decode_config_json 的注释：存/取不对称 ⇒ 单行涨到 512 MiB）。
+        started = time.perf_counter()
         collector = getattr(self, "_chatroom_collector", None)
         idle = getattr(collector, "rpc_idle", None)
         if idle is not None:
@@ -127,9 +130,24 @@ class ChatroomApiMixin:
                     result = dict(result)
                     # 保留业务方法自己带回的警告（如画像改名同步失败），别覆盖掉。
                     result["warnings"] = list(result.get("warnings") or []) + warnings
-            return result
+            elapsed = time.perf_counter() - started
+            if elapsed >= 1.5:
+                _log.warning(
+                    "[聊天室][慢接口] %s 耗时 %.2fs", method_name, elapsed
+                )
+            return self._guarded(method_name, result)
         finally:
             self._chatroom_api_busy = max(0, getattr(self, "_chatroom_api_busy", 1) - 1)
+
+    def _guarded(self, method_name: str, result: Any) -> Any:
+        """响应体积守卫（P0-1）：超 500 KB 降级为显式错误，避免宿主 502。"""
+        guarded = guard_response(method_name, result)
+        if guarded is not result:
+            _log.warning(
+                "[聊天室][响应守卫] %s 响应 %s 字节超过安全上限，已降级为错误提示",
+                method_name, (guarded or {}).get("bytes") if isinstance(guarded, dict) else "?",
+            )
+        return guarded
 
     def _svc(self):
         """拿中控服务实例。"""
@@ -452,18 +470,41 @@ class ChatroomApiMixin:
 
         ⚠️ **懒加载**：bootstrap 一次带全部线程会超过宿主 API 上限（512 KiB）。
         """
-        return await self._svc().shell_private_threads()
+        return self._guarded("shell_private_threads", await self._svc().shell_private_threads())
 
-    @API("shell_timeline", description="读取某个房间/私聊线程的时间线（游标分页）", version="1")
+    @API("shell_timeline", description="读取某个房间/私聊线程的时间线（游标分页/增量）", version="1")
     async def shell_timeline(
-        self, room_id: str, limit: int = 20, before_seq: int = 0
+        self, room_id: str, limit: int = 20, before_seq: int = 0, since_seq: int = 0
     ) -> Dict[str, Any]:
         """一个房间/私聊线程的时间线（默认最近 20 幕，`before_seq` 向上翻页）。
 
+        `since_seq` 用于轮询增量：返回 `seq >= since_seq` 的最近 30 幕（含边界幕）。
         ⚠️ **按房间懒加载 + 分页**：一次把全部正文塞进 bootstrap/响应
         会超过宿主的 API 上限（512 KiB，实测报「JSON 超过 512 KiB」）。
         """
-        return await self._svc().shell_timeline(room_id, limit=limit, before_seq=before_seq)
+        return self._guarded(
+            "shell_timeline",
+            await self._svc().shell_timeline(
+                room_id, limit=limit, before_seq=before_seq, since_seq=since_seq
+            ),
+        )
+
+    @API("shell_search_messages", description="在当前房间/私聊线程内搜索历史消息", version="1")
+    async def shell_search_messages(
+        self, room_id: str, keyword: str = "", limit: int = 50
+    ) -> Dict[str, Any]:
+        """按关键词搜索当前会话的历史消息（只查文本正文，不碰媒体）。"""
+        return await self._svc_call("shell_search_messages", room_id, keyword, limit)
+
+    @API("shell_bg_tick", description="后台轮询聚合：错误摘要/Bot 状态/未读/一致性/时间锁一次返回", version="1")
+    async def shell_bg_tick(
+        self, limit: int = 200, peer_member_id: str = "",
+        my_member_id: str = "", clock_room_id: str = "",
+    ) -> Dict[str, Any]:
+        """后台 8 秒轮询聚合接口（P0-2）。"""
+        return await self._svc_call(
+            "shell_bg_tick", limit, peer_member_id, my_member_id, clock_room_id
+        )
 
     @API("shell_downloads_dir", description="读取系统下载目录（导出保存路径默认值）", version="1")
     async def shell_downloads_dir(self) -> Dict[str, Any]:
@@ -492,10 +533,13 @@ class ChatroomApiMixin:
 
     @API("shell_export_save", description="把房间导出保存到本地下载目录（限 .md/.json）", version="1")
     async def shell_export_save(
-        self, room_id: str, fmt: str = "markdown", target_dir: str = ""
+        self, room_id: str, fmt: str = "markdown", target_dir: str = "",
+        include_media: bool = True,
     ) -> Dict[str, Any]:
         """保存导出文件；路径硬约束在下载目录内，内容是后端重新生成的。"""
-        return await self._svc().shell_export_save(room_id, fmt, target_dir)
+        return await self._svc().shell_export_save(
+            room_id, fmt, target_dir, include_media
+        )
 
     @API("shell_save_image", description="分片保存图片/语音；choose=true 时弹系统另存为窗口", version="1")
     async def shell_save_image(
@@ -510,12 +554,17 @@ class ChatroomApiMixin:
         return self._svc().shell_save_media_status(dialog_id)
 
     @API("shell_export_room", description="导出房间剧情（Markdown / JSON，含已作废段）", version="1")
-    async def shell_export_room(self, room_id: str, fmt: str = "markdown") -> Dict[str, Any]:
-        """导出房间剧情。
+    async def shell_export_room(
+        self, room_id: str, fmt: str = "markdown", offset: int = 0, max_chars: int = 0
+    ) -> Dict[str, Any]:
+        """导出房间剧情（分页预览按 offset/max_chars 取片段）。
 
         ⚠️ 含已作废段（否则对不上账）；⚠️ 绝不捎带 api_key。
         """
-        return await self._svc().shell_export_room(room_id, fmt)
+        return self._guarded(
+            "shell_export_room",
+            await self._svc().shell_export_room(room_id, fmt, offset, max_chars),
+        )
 
     @API("shell_rooms", description="读取房间列表（假数据）", version="1")
     async def shell_rooms(self) -> Dict[str, Any]:
@@ -684,8 +733,18 @@ class ChatroomApiMixin:
 
     @API("shell_unread_save", description="保存新消息未读计数", version="1")
     async def shell_unread_save(self, state_json: str = "") -> Dict[str, Any]:
-        """保存未读计数；``state_json`` = 页面序列化后的 JSON 字符串。"""
+        """保存未读计数；``state_json`` = 页面序列化后的 JSON 字符串（已废弃兼容）。"""
         return await self._svc_call("shell_unread_save", state_json=state_json)
+
+    @API("shell_mark_read", description="上报会话已读游标（服务端未读游标）", version="1")
+    async def shell_mark_read(
+        self, room_id: str = "", message_id: str = "",
+        scope_kind: str = "", all_rooms: bool = False,
+    ) -> Dict[str, Any]:
+        """推进服务端已读游标（只增不减；支持清空全部群聊）。"""
+        return await self._svc_call(
+            "shell_mark_read", room_id, message_id, scope_kind, all_rooms
+        )
 
     @API("shell_proactive_config_get", description="读取「麦麦找你」聊天室私聊配置（总开关+配对白名单）", version="1")
     async def shell_proactive_config_get(self) -> Dict[str, Any]:
@@ -819,6 +878,11 @@ class ChatroomApiMixin:
         波及范围 = 源房间 + 所有交集连坐房间（传递闭包，只认共有 Bot）。
         """
         return await self._svc_call("shell_delete_room", room_id)
+
+    @API("shell_truncate_preview", description="「回到此处」预览：只读统计将作废的幕与消息数", version="1")
+    async def shell_truncate_preview(self, room_id: str, cutoff_seq: int) -> Dict[str, Any]:
+        """确认气泡的数字以服务端统计为准（分页后前端只加载了部分幕）。"""
+        return await self._svc().shell_truncate_preview(room_id, cutoff_seq)
 
     @API("shell_truncate_from", description="「回到此处」：作废某段及之后，并按发言时间秘密回退剧情时间线", version="1")
     async def shell_truncate_from(

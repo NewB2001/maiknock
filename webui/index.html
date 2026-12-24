@@ -153,11 +153,11 @@
   }
 
   /* 2026-12-08：左栏两块面板铺满整栏（hidden 的那组不参与 flex）
-     私聊：麦麦Bot / 我的角色 = 4:6；群聊：房间 / 群员 = 4:6 */
+     私聊：麦麦Bot / 我的角色 = 4:6；群聊：房间 / 群员 = 4:6
+     2026-12-24：恢复固定 4:6 高度（人数上限仍取消），人多了在面板内部出滚动条 */
   .side > .panel { flex: 1 1 0; min-height: 0; }
   #panel-private { flex: 4 1 0; }
   #panel-my-roles { flex: 6 1 0; }
-  /* 2026-12-11：房间硬上限 4 个 ⇒ 恢复固定 4:6 比例，不再自适应 */
   #panel-rooms { flex: 4 1 0; }
   #panel-members { flex: 6 1 0; }
 
@@ -770,11 +770,11 @@
   /* 滚轮切换时只留当前一栏可见（类选择器的 display:flex 会盖掉 [hidden] 的默认样式） */
   .proactive-pair[hidden] { display: none !important; }
   .proactive-pair-head { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 11px; }
-  /* 2026-12-09：滚轮换栏时标题行闪一下（#2E2E2E → #444444 → #2E2E2E） */
+  /* 2026-12-09：滚轮换栏时标题行闪一下（#2F2F30 → #444444 → #2F2F30） */
   @keyframes proactive-head-flash {
-    0%   { background-color: #2E2E2E; }
+    0%   { background-color: #2F2F30; }
     50%  { background-color: #444444; }
-    100% { background-color: #2E2E2E; }
+    100% { background-color: #2F2F30; }
   }
   .proactive-pair-head.is-flash { animation: proactive-head-flash 420ms ease-out; }
   /* 2026-12-07：标题行三个按钮（停用勾选 / 展开 / 删除）统一右间距，别挤成一团 */
@@ -848,14 +848,14 @@
   #stage-view > .panel-head > #stage-room-name,
   #private-view > .panel-head > #private-title { white-space: nowrap; }
 
-  /* 2026-12-07：翻幕器（聊天窗标题栏里的「第 N 幕 跳转」） */
+  /* 2026-12-24：翻幕器移入「搜索聊天记录」弹窗，紧跟提示语之后 */
   .beat-nav {
-    display: inline-flex; align-items: center; gap: 4px;
-    flex: 0 0 auto; white-space: nowrap; font-size: 12px; color: var(--muted);
-    margin-left: 1em;   /* 2026-12-07：跟时光机保持一个字的距离 */
+    display: flex; align-items: center; gap: 6px;
+    white-space: nowrap; font-size: 12px; color: var(--muted);
+    margin: 12px 0 8px;
   }
   .beat-nav input {
-    width: 42px; padding: 3px 5px; text-align: center;
+    width: 72px; padding: 4px 6px; text-align: center;
     border: 1px solid var(--border); border-radius: 6px;
     background: var(--soft); color: var(--fg); font: inherit;
     -moz-appearance: textfield;   /* 去掉数字 spinner（type=text 本来就无，兜底） */
@@ -1359,13 +1359,13 @@
 
   .beat-divider:first-child { margin-top: 0; }
 
-  /* 2026-12-15：「回到此处」「展开/收起此处」统一灰底（#3A3A3A）白字圆角按钮，
+  /* 2026-12-15：「回到此处」「展开/收起此处」统一灰底（#3A3A3B）白字圆角按钮，
      不再用绿/金彩色字（↶ / ▼ 图标 + title 仍说明它到底会干什么）。 */
   .beat-jump {
     font: inherit;
     font-size: 11px;
     color: #fff;
-    background: #3A3A3A;
+    background: #2F2F30;
     border: 1px solid transparent;
     border-radius: 8px;   /* 跟全局 button 的 8px !important 口径一致 */
     padding: 2px 8px;
@@ -1385,7 +1385,7 @@
   .segment.is-folded > .msg { display: none; }
   .segment.is-fold-hidden { display: none; }
   /* 2026-12-15：折叠开关跟「回到此处」统一灰底白字圆角按钮，不再用金色强调 */
-  .beat-jump.beat-fold { color: #fff; background: #3A3A3A; }
+  .beat-jump.beat-fold { color: #fff; background: #2F2F30; }
   .beat-jump.beat-fold:hover { color: #fff; border-color: #555; background: #4a4a4a; }
 
   .msg { display: flex; gap: 10px; margin-bottom: 14px; }
@@ -1857,6 +1857,9 @@
     background: var(--soft);
     font-size: 12px;
     color: var(--fg);
+    /* 2026-12-24：高度 + 透明度由 JS 内联过渡（见 animateBubbleIn / fadeOutTruncateBubble），
+       气泡展开/收起时下方消息平滑推移，不再硬插硬删 */
+    transition: opacity .15s ease;
   }
   .truncate-confirm .tc-text { margin-bottom: 8px; }
   .truncate-confirm .tc-actions { display: flex; gap: 8px; }
@@ -1876,6 +1879,11 @@
     padding: 6px 8px; border: 1px solid var(--border);
     border-radius: 9px; background: var(--bg); color: var(--fg);
   }
+  .export-card .export-field input[type="checkbox"] {
+    flex: 0 0 auto; width: 14px; height: 14px; padding: 0; margin: 0;
+    accent-color: var(--primary);
+  }
+  .export-card .export-field .export-check-label { flex: 1; color: var(--fg); font-size: 12px; }
   .export-card .export-hint { font-size: 11px; color: var(--muted); word-break: break-all; }
   .export-card .export-text {
     flex: 1 1 auto; min-height: 120px; max-height: 38vh; width: 100%; resize: vertical;
@@ -1883,6 +1891,34 @@
     padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border);
     background: var(--soft); color: var(--fg);
   }
+
+  /* ── 历史消息搜索（2026-12-24，P1-5）：标题栏小按钮 + 复用确认弹窗壳 ── */
+  .panel-head .chat-search-btn {
+    flex: 0 0 auto; font-weight: 400; font-size: 11px; padding: 2px 8px;
+  }
+  .confirm-card.search-card {
+    max-width: 560px; max-height: 78vh; display: flex; flex-direction: column; gap: 8px;
+    border-left-color: var(--primary);
+  }
+  .search-card .cf-title, .search-card .cf-detail { margin-bottom: 0; }
+  .search-card .chat-search-input {
+    width: 100%; box-sizing: border-box; font: inherit; font-size: 13px;
+    padding: 7px 9px; border: 1px solid var(--border); border-radius: 9px;
+    background: var(--bg); color: var(--fg);
+  }
+  .search-card .chat-search-status { min-height: 16px; font-size: 11px; color: var(--muted); }
+  .search-card .chat-search-results {
+    display: flex; flex-direction: column; gap: 6px; overflow: auto; max-height: 44vh;
+  }
+  .search-card .chat-search-result {
+    display: flex; flex-direction: column; gap: 2px; width: 100%; text-align: left;
+    padding: 7px 9px; border: 1px solid var(--border); border-radius: 8px;
+    background: var(--soft); color: var(--fg); cursor: pointer; font: inherit;
+  }
+  .search-card .chat-search-result:hover { border-color: var(--primary); }
+  .search-card .chat-search-result-head { font-size: 11px; color: var(--muted); }
+  .search-card .chat-search-result-text { font-size: 12px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; }
+  .segment.is-search-hit { outline: 2px solid var(--primary); outline-offset: 2px; }
 
   /* ── 危险操作的通用确认层（删除房间 / 角色 / 群员 / 私聊对象）───────── */
   .confirm-overlay {
@@ -2030,13 +2066,7 @@
   }
   /* ── 人物造型窗口（2026-12-20）：性别+年龄一行下拉，其余三项双击开详情框 ── */
   #role-detail-overlay .appearance-form { display: flex; flex-direction: column; gap: 10px; }
-  /* 2026-12-24：提示词风格开关（只控制本角色造型随机尺度，与生图提示词风格无关） */
-  #role-detail-overlay .appearance-row.appearance-style-row { display: flex; align-items: center; gap: 10px; }
-  #role-detail-overlay .appearance-style-row label {
-    display: inline-flex; align-items: center; gap: 4px;
-    color: var(--fg); font-size: 12px; cursor: pointer; white-space: nowrap;
-  }
-  #role-detail-overlay .appearance-style-row input[type="radio"] { margin: 0; }
+  /* 2026-12-24：造型的提示词风格已取消独立开关，跟随右下角 18禁总阀 */
   #role-detail-overlay .appearance-field { display: flex; flex-direction: column; gap: 4px; }
   #role-detail-overlay .appearance-label { color: var(--fg); font-size: 12px; white-space: nowrap; }
   /* 造型「随机」按钮：无边框、跟在 label 文字右边，平时次要色、hover 才明显 */
@@ -2135,10 +2165,15 @@
   .tm-number { width: 92px; }
   /* 2026-12-04：方向下拉跟后面两个控件同款样式，只保留自己的窄宽度 */
   .tm-direction { max-width: 76px; }
+  /* 2026-12-24：「当前剧情时间线」与「时间锁」上下两行并排 */
   .tm-anchor {
     align-self: center;
+    flex: 1 1 auto;
+    min-width: 0;
     font-size: 12px;
-    line-height: 1.3;
+    line-height: 1.4;
+  }
+  .tm-anchor > div {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -2155,12 +2190,12 @@
     color: var(--muted);
     margin: 6px 0 8px;
   }
-  /* 2026-12-20：注入旁白操作行（生成剧情 + 优化旁白·SFW + 优化旁白·NSFW）与优化提示 */
+  /* 2026-12-24：注入旁白操作行（生成剧情 + 优化旁白，模式由 18禁总阀决定）与优化提示 */
   .tm-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  /* 2026-12-20：两个「优化旁白」按钮改直角（与「生成剧情」同口径），保持灰底不变 */
-  #tm-optimize-sfw, #tm-optimize-nsfw { border-radius: 0 !important; }
-  /* 2026-12-20：无米之炊门禁——输入框没有超过 5 字的旁白时两按钮置灰禁用 */
-  #tm-optimize-sfw:disabled, #tm-optimize-nsfw:disabled {
+  /* 2026-12-24：「优化旁白」按钮改直角（与「生成剧情」同口径），保持灰底不变 */
+  #tm-optimize { border-radius: 0 !important; }
+  /* 无米之炊门禁——输入框没有超过 5 字的旁白时置灰禁用 */
+  #tm-optimize:disabled {
     opacity: .45 !important;
     cursor: not-allowed !important;
     pointer-events: none !important;
@@ -2319,7 +2354,7 @@
 
   .script-row .icon-btn { padding: 3px 2px; font-size: 11px; line-height: 1; white-space: nowrap; }
   /* 2026-12-07：台词行「上移/下移/删除」改成行内文字按钮（跟群员窗口 Bot 行按钮同款，
-     无边框、无底色），覆盖深色主题的 #3A3A3A !important 灰底 */
+     无边框、无底色），覆盖深色主题的 #3A3A3B !important 灰底 */
   .script-row-actions .icon-btn {
     background: transparent !important;
     border: 0 !important;
@@ -2623,18 +2658,18 @@
   /* ── 1. 主题变量：微信 PC 深色 ─────────────────────────────────── */
   :root {
     --bg: #1e1e1e;            /* 聊天区：近黑深灰 */
-    --surface: #2e2e2e;       /* 面板：略浅一级深灰 */
+    --surface: #2F2F30;       /* 面板：略浅一级深灰 */
     --fg: #d8d8d8;            /* 主文字：浅灰白 */
     --muted: #8a8a8a;         /* 次要说明：灰 */
-    --soft: #3a3a3a;          /* hover / 浅底 */
-    --border: #3a3a3a;        /* 极细暗分割线 */
+    --soft: #3A3A3B;          /* hover / 浅底 */
+    --border: #3A3A3B;        /* 极细暗分割线 */
     --primary: #0da869;       /* 微信绿：主按钮 / 选中态 / 角标 */
     --primary-fg: #ffffff;
     --danger: #fa5151;        /* 微信红 */
     --radius: 10px;           /* 柔和圆角 8–12px */
 
     /* 气泡专用（不覆盖原生 --soft，避免波及工具栏底色） */
-    --wx-bubble-peer: #3a3a3a;      /* 对方：中深灰气泡 */
+    --wx-bubble-peer: #3A3A3B;      /* 对方：中深灰气泡 */
     --wx-bubble-mine: #3eb575;      /* 我方：微信绿气泡（PC 深色） */
     --wx-bubble-narrator: #33301f;  /* 剧情旁白：深褐底 */
   }
@@ -2653,7 +2688,7 @@
   .msg-head .time, .voice-time { color: #6f6f6f; }
 
   /* 顶栏分段控件：深色胶囊 */
-  .viewtabs { background: #252525; border-color: #3a3a3a; }
+  .viewtabs { background: #252525; border-color: #3A3A3B; }
   .viewtab { color: #9a9a9a; }
   .viewtab.is-active { background: var(--primary); color: #fff; }
 
@@ -2688,7 +2723,7 @@
 
   /* ── 3. 按钮：微信绿主操作 / 深灰次操作 ─────────────────────────── */
   button.maibot-button, .maibot-button {
-    background: #3a3a3a;
+    background: #2F2F30;
     border-color: #4a4a4a;
     color: var(--fg);
     border-radius: 8px;
@@ -2809,7 +2844,7 @@
   /* 2026-12-15：这里再统一写一遍灰底白字，压住旧版遗留的绿/金彩色字规则 */
   .beat-jump,
   .beat-jump:not(.beat-fold),
-  .beat-jump.beat-fold { color: #fff; background: #3A3A3A; }
+  .beat-jump.beat-fold { color: #fff; background: #2F2F30; }
   .beat-jump:hover,
   .beat-jump.beat-fold:hover { color: #fff; background: #4a4a4a; border-color: #555; }
   .beat-divider .beat-skip { color: #c9a227; border-color: #4a4228; }
@@ -2823,17 +2858,17 @@
 
   /* ── 9. 浮层/弹窗：深灰卡片，无投影 ────────────────────────────── */
   .alert-pop, .proactive-pop, .confirm-card, .tm-panel, .truncate-confirm, .img-viewer-save {
-    background: #2e2e2e;
+    background: #2F2F30;
     border-color: #444;
     color: var(--fg);
     box-shadow: none;
   }
   .alert-pop { color: var(--fg); }
-  .alert-list li { border-top-color: #3a3a3a; }
+  .alert-list li { border-top-color: #3A3A3B; }
   .proactive-master { background: #5D3838; border-color: #6a3535; }
   .proactive-master.is-on { background: #0DA869; }
   .proactive-field select, .proactive-field input, .proactive-quiet-select { background: #252525; color: var(--fg); }
-  .voice-menu { background: #2e2e2e; border-color: #444; color: var(--fg); }
+  .voice-menu { background: #2F2F30; border-color: #444; color: var(--fg); }
 
   /* ── 10. 滚动条：细窄深灰，悬浮微亮 ────────────────────────────── */
   .panel, .composer { scrollbar-width: thin; scrollbar-color: #4a4a4a transparent; }
@@ -2908,7 +2943,7 @@
   /* ── 14. 下拉菜单：参考微信语言选择（2026-12-05 用户要求） ───────── */
   /* 原生 select 弹出层由浏览器绘制：能改 option 配色，圆角/间距做不到 */
   select option {
-    background: #2e2e2e;
+    background: #2F2F30;
     color: #d8d8d8;
   }
   select option:checked {
@@ -2917,7 +2952,7 @@
   }
   select option:disabled {
     color: #6f6f6f;
-    background: #2e2e2e;
+    background: #2F2F30;
   }
 
   /* ── 15. 房间名 hover 不再变绿（2026-12-05 用户要求） ───────────── */
@@ -2930,7 +2965,7 @@
      压住宿主注入样式与任何内联样式。 */
   button.maibot-button-primary,
   button.maibot-button.maibot-button-primary {
-    background: #3a3a3a !important;
+    background: #2F2F30 !important;
     border: 1px solid #4a4a4a !important;
     color: var(--fg) !important;
     box-shadow: none !important;
@@ -2951,7 +2986,7 @@
      压住宿主注入的 danger 配色；只作用于这三个按钮，不动「确认删除」「同步」。 */
   button.maibot-button-plain,
   button.maibot-button.maibot-button-plain {
-    background: #3a3a3a !important;
+    background: #2F2F30 !important;
     border: 1px solid #4a4a4a !important;
     color: var(--fg) !important;
     box-shadow: none !important;
@@ -3146,7 +3181,7 @@
     left: 0;
     min-width: 100%;
     z-index: 9999;
-    background: #2e2e2e;
+    background: #2F2F30;
     border: 1px solid #444;
     border-radius: 10px !important;
     padding: 6px;
@@ -3203,12 +3238,23 @@
   /* ── 27. 置灰幕折叠开关（2026-12-07：跟「回到此处」一样排在幕号右边） ── */
   .beat-divider .beat-jump.beat-fold { grid-row: 1; grid-column: 3; justify-self: end; }
 
-  /* ── 28. 折叠开关淡入淡出（2026-12-05） ────────────────────────── */
-  .beat-divider .beat-jump.beat-fold {
+  /* ── 28. 折叠开关 / 回到此处 / 消息窗展开按钮 淡入淡出（2026-12-24 扩展） ── */
+  /* 与「收起此处」同款：点击先加 .is-fading 淡出（150ms），切换/重绘后新态淡入，
+     不再硬切箭头文字造成「卡死前闪烁」。 */
+  .beat-divider .beat-jump,
+  .composer-toggle {
     transition: opacity .15s ease;
-    animation: fold-fade-in .28s ease;
   }
-  .beat-divider .beat-jump.beat-fold.is-fading { opacity: 0; }
+  /* 2026-12-24：入场淡入只给被点的那一个按钮（.is-entering），
+     renderScope 重建整条时间线时其余幕的按钮不再一起闪 */
+  .beat-divider .beat-jump.is-entering { animation: fold-fade-in .28s ease; }
+  .composer-toggle { animation: fold-fade-in .28s ease; }
+  /* 2026-12-24：展开按钮淡出 150ms 后切箭头，新态用 240ms 淡入，
+     与消息窗 280ms 行高过渡同步，肉眼可见且不再硬闪。 */
+  .composer-toggle { transition: opacity .24s ease; }
+  .composer-toggle.is-fading { transition: opacity .15s ease !important; }
+  .beat-divider .beat-jump.is-fading,
+  .composer-toggle.is-fading { opacity: 0; }
   @keyframes fold-fade-in { from { opacity: 0; } to { opacity: 1; } }
 
   /* ── 29. 新消息未读气泡（2026-12-05 v2，零新增请求） ───────────── */
@@ -3261,6 +3307,36 @@
   }
   .bottom-float:hover { background: var(--primary); }
 
+  /* 2026-12-24：时间线顶部历史分页状态条（群聊/私聊共用，挂在 .stage 顶部） */
+  .timeline-pager {
+    position: absolute; left: 50%; transform: translateX(-50%);
+    z-index: 18;
+    max-width: calc(100% - 96px);
+    padding: 4px 12px;
+    border: 1px solid var(--border);
+    border-radius: 999px !important;
+    background: rgba(30, 30, 30, .88);
+    color: #ddd !important;
+    font: inherit;
+    font-size: 11px;
+    line-height: 1.4;
+    white-space: nowrap;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, .25);
+    cursor: default;
+    pointer-events: none;
+  }
+  .timeline-pager.is-more, .timeline-pager.is-error {
+    cursor: pointer;
+    pointer-events: auto;
+  }
+  .timeline-pager.is-more:hover, .timeline-pager.is-error:hover {
+    border-color: #666;
+    color: #fff !important;
+    background: #3A3A3B;
+  }
+  .timeline-pager.is-error { color: #ffb3b3 !important; }
+  .timeline-pager.is-done { opacity: .72; }
+
   /* ── 30. 发送消息按钮：绿底白字直角（2026-12-05 用户要求） ───────── */
   /* 跟「私聊/群聊拨片」同款：微信绿底 + 白字 + 无圆角；
      用 ID 选择器 + !important 压过 .maibot-button-primary 的深灰和全局 8px 圆角。 */
@@ -3276,12 +3352,12 @@
     color: #fff !important;
   }
   #add-line:disabled, #submit-beat:disabled, #submit-private:disabled, #tm-generate:disabled, #suggest-beat:disabled, #suggest-private:disabled {
-    background: #3a3a3a !important;
+    background: #2F2F30 !important;
     border-color: #4a4a4a !important;
     color: #9a9a9a !important;
   }
-  /* 2026-12-20：纯我的角色「精简版替我想」= 灰底直角（仿「优化旁白」按钮） */
-  #suggest-sfw, #suggest-nsfw, #suggest-private-sfw, #suggest-private-nsfw {
+  /* 2026-12-24：纯我的角色「精简版替我想」= 单按钮灰底直角（仿「优化旁白」按钮） */
+  #suggest-simple, #suggest-private-simple {
     border-radius: 0 !important;
   }
 
@@ -3359,22 +3435,21 @@
   /* ── 37. 置灰幕折叠开关（2026-12-07：已并入 grid 布局，跟「回到此处」一样靠右） ── */
   /* 旧的 absolute:left:0 + 隐形 spacer 是 flex 时代的补丁，grid 下会覆盖靠右定位 ⇒ 删除。 */
 
-  /* ── 36. 所有灰色按钮统一背景 #3A3A3A（2026-12-05） ────────────── */
+  /* ── 36. 所有灰色按钮统一背景 #3A3A3B（2026-12-05） ────────────── */
   /* 包括次要按钮、危险按钮、文字小按钮（编辑/删除/上移/刷新/关闭…）、
      弹窗里的取消/关闭等；不碰绿色主按钮（maibot-button-primary）和红色危险字。 */
   button.maibot-button-secondary,
   button.maibot-button-danger,
   button.icon-btn {
-    background: #3A3A3A !important;
+    background: #2F2F30 !important;
   }
   button.icon-btn:disabled,
-  button.maibot-button-secondary:disabled { background: #3A3A3A !important; }
+  button.maibot-button-secondary:disabled { background: #2F2F30 !important; }
 
-  /* ── 35. 所有头像统一「方角无边框」（2026-12-05） ───────────────── */
-  /* 对齐「麦麦Bot」窗口头像：button.avatar 之前被恢复了 8px 圆角 + 1px 边框，
-     这里统一归零。div.avatar / .avatar-img 本来就近方，一并写死口径。 */
+  /* ── 35. 所有头像统一「6px 圆角无边框」（2026-12-24 改回圆角，对齐微信 PC 深色） ── */
+  /* 头像与消息气泡同属「软容器」，保留小圆角；按钮/拨片仍保持方角。 */
   .avatar, button.avatar, button.avatar.avatar-readonly, .avatar-img {
-    border-radius: 0 !important;
+    border-radius: 6px !important;
     border: 0 !important;
   }
   button.avatar:hover, button.avatar:disabled:hover,
@@ -3405,7 +3480,7 @@
 
   /* ── 33. 麦麦找你按钮背景（2026-12-05） ─────────────────────────── */
   #proactive-config-btn {
-    background: #3A3A3A !important;
+    background: #2F2F30 !important;
   }
 
   /* ── 32. 群员标题行的「剧情时间线不同」警告（2026-12-05） ──────── */
@@ -3567,15 +3642,15 @@
     z-index: 3;
   }
   /* 2026-12-11：标签式消息窗不再跟聊天区融为一体 —— 像输入框式那样留左右边距、
-     上深下浅两层配色（顶部台词区 #252525，底部操作栏 #3A3A3A） */
-  /* 2026-12-11：直接照抄私聊输入框式盒模型 —— 外框 #2E2E2E、内框 #252525、
+     上深下浅两层配色（顶部台词区 #252525，底部操作栏 #3A3A3B） */
+  /* 2026-12-11：直接照抄私聊输入框式盒模型 —— 外框 #2F2F30、内框 #252525、
      底栏透明露出外框色；margin:0、padding:0 6px，不再另造边距/双框 */
   #composer:not([hidden]):not(.is-single-role) {
     margin: 0 !important;
     padding: 0 6px !important;
     gap: 0 !important;
     height: 100% !important;
-    background: #2e2e2e !important;
+    background: #2F2F30 !important;
     border: 1px solid var(--border) !important;
     box-sizing: border-box;
   }
@@ -3661,6 +3736,254 @@
   #composer:not(.is-single-role) #script-rows:has(.wx-select-menu.open) {
     overflow: visible !important;
   }
+
+  /* ── 2026-12-24：右侧聊天窗口统一微信深色 #1E1E1F ────────────────
+     只覆盖 <main class="main"> 里的聊天区（消息窗 + 输入窗）及其非气泡容器；
+     左侧 .side / .panel 与所有消息气泡、按钮、选中态配色一律不动。 */
+  .main > .stage,
+  .main > .composer,
+  .main > .stage .timeline,
+  .main > .stage .turnstate,
+  .main > .composer .composer-head,
+  .main > .composer .script-rows,
+  .main > .composer .attach-strip,
+  .main > #composer:not([hidden]):not(.is-single-role),
+  .main > #composer:not([hidden]):not(.is-single-role) .script-rows,
+  .main > #composer-private:not([hidden]):not(.is-single-role),
+  .main > #composer-private:not([hidden]):not(.is-single-role) .script-rows,
+  .main > .composer .script-big,
+  .main > .composer .script-speaker,
+  .main > .composer .script-text,
+  .main > .composer .tm-number,
+  .main > .composer .tm-unit,
+  .main > .composer .tm-direction,
+  .main > .composer .tm-plot {
+    background: #1E1E1F !important;
+  }
+  /* 私聊/群聊拨片（未选中态）底色 #2F2F30，方角无圆角 */
+  .side-tabs .viewtabs { background: #2F2F30 !important; border-radius: 0 !important; }
+  .side-tabs .viewtab, .side-tabs .viewtabs::before { border-radius: 0 !important; }
+  /* 聊天窗口顶部栏：#2F2F30，高度与私聊/群聊拨片（37px）对齐 */
+  .main > .stage .panel-head {
+    background: #2F2F30 !important;
+    height: 37px;
+    padding-top: 0;
+    padding-bottom: 0;
+    align-items: center;
+  }
+  /* 消息编辑窗底部放按钮的操作栏：保持 #2F2F30，不跟聊天区一起变 #1E1E1F */
+  .main > .composer .composer-foot { background: #2F2F30 !important; }
+
+  /* ── 2026-12-24 方案 A：按钮「无描边 + 明度分层」（仿微信深色客户端）
+     容器/底栏/顶部栏 #2F2F30 → 按钮常态 #3A3A3B → hover #454547，方角统一；
+     绿色主按钮、主动私聊总开关、禁用态、头像保持各自语义。 */
+  button:not(.avatar):not(.proactive-master):not(.is-active):not(:disabled),
+  button.maibot-button:not(.avatar):not(.proactive-master):not(:disabled),
+  button.icon-btn:not(.avatar):not(.proactive-master):not(:disabled),
+  button.maibot-button-secondary:not(.avatar):not(.proactive-master):not(:disabled),
+  button.maibot-button-danger:not(.avatar):not(.proactive-master):not(:disabled),
+  button.maibot-button-plain:not(.avatar):not(.proactive-master):not(:disabled),
+  .side-tabs .viewtab:not(.is-active):not(:disabled) {
+    background: #3A3A3B !important;
+    border-color: transparent !important;
+    border-radius: 0 !important;
+  }
+  button:not(.avatar):not(.proactive-master):not(.is-active):not(:disabled):hover,
+  .side-tabs .viewtab:not(.is-active):not(:disabled):hover {
+    background: #454547 !important;
+    border-color: transparent !important;
+  }
+  button.maibot-button:not(.avatar):not(.proactive-master):not(:disabled):hover,
+  button.maibot-button-secondary:not(.avatar):not(.proactive-master):not(:disabled):hover,
+  button.maibot-button-primary:not(.avatar):not(.proactive-master):not(:disabled):hover,
+  button.maibot-button-plain:not(.avatar):not(.proactive-master):not(:disabled):hover {
+    color: var(--fg) !important;
+  }
+  .icon-btn:not(:disabled):hover,
+  button.avatar:not(:disabled):hover,
+  button.avatar.avatar-readonly:hover {
+    border-color: transparent !important;
+  }
+  .proactive-master:not(:disabled):hover { filter: brightness(1.12) !important; }
+  .side-tabs .viewtab:not(.is-active):not(:disabled):hover { color: var(--fg) !important; }
+  /* 选中拨片保持绿色高亮，不被通用 hover 灰底盖住 */
+  .side-tabs .viewtab.is-active:hover { background: transparent !important; }
+
+  /* ── 2026-12-24：顶部栏「搜索聊天记录」——方角、与幕号输入框同档尺寸 */
+  .panel-head .chat-search-btn {
+    font-size: 12px !important;
+    padding: 3px 8px !important;
+    border-radius: 0 !important;
+    line-height: 1.4;
+  }
+  /* 2026-12-24：私聊窗口不要气泡上方的角色名/回复时间，时间统一看幕分隔符 */
+  #private-timeline .msg-head { display: none !important; }
+
+  /* ── 2026-12-24：列表行内按钮对齐「麦麦Bot」窗口（私聊角色行）
+     选中态：按钮融进 #0DA869 绿底；悬浮态：不加背景亮色，仅文字上浮一跳。 */
+  #my-roles li .member-actions .icon-btn,
+  #roomlist li > .icon-btn,
+  #members-user li .member-actions .icon-btn,
+  #members-bot li .member-actions .icon-btn,
+  #private-peers li .icon-btn {
+    background: transparent !important;
+    border-color: transparent !important;
+  }
+  /* 2026-12-24：有绿色滑块 .row-slide 的三个列表，行内按钮等滑块到位（285ms）
+     再由 JS 加 .is-btn-green 变绿，保证「li 先绿、button 后绿」。
+     另外两个列表（群员/群员Bot）没有滑块，按钮仍随 li 立即变绿。 */
+  #my-roles li.is-current .member-actions .icon-btn,
+  #roomlist li.is-current > .icon-btn,
+  #private-peers li.is-current .icon-btn {
+    background: transparent !important;
+  }
+  #my-roles li.is-current.is-btn-green .member-actions .icon-btn,
+  #roomlist li.is-current.is-btn-green > .icon-btn,
+  #private-peers li.is-current.is-btn-green .icon-btn,
+  #members-user li.is-current .member-actions .icon-btn,
+  #members-bot li.is-current .member-actions .icon-btn {
+    background: #0DA869 !important;
+  }
+  #my-roles li .member-actions .icon-btn:hover,
+  #roomlist li > .icon-btn:hover,
+  #members-user li .member-actions .icon-btn:hover,
+  #members-bot li .member-actions .icon-btn:hover,
+  #private-peers li .icon-btn:hover {
+    background: transparent !important;
+    transform: translateY(-2px);
+    font-weight: 600;
+  }
+  #my-roles li.is-current .member-actions .icon-btn:hover,
+  #roomlist li.is-current > .icon-btn:hover,
+  #members-user li.is-current .member-actions .icon-btn:hover,
+  #members-bot li.is-current .member-actions .icon-btn:hover,
+  #private-peers li.is-current .icon-btn:hover {
+    background: #0DA869 !important;
+  }
+  /* 两套窗口顶部「幕号」输入框压低到与「搜索聊天记录」同高 25px */
+  .main > .stage .panel-head .beat-nav input {
+    height: 25px !important;
+    box-sizing: border-box;
+    padding: 3px 5px !important;
+    line-height: 1.4 !important;
+  }
+  /* 2026-12-24：取消聊天窗口与消息窗之间的左右缝隙（#composer-private 左右 6px padding） */
+  .main > #composer-private,
+  .main > #composer {
+    padding-left: 0 !important;
+    padding-right: 0 !important;
+  }
+  /* ── 2026-12-24：语音播放条「灰白黑」克制款 + 软容器圆角分级 ────────── */
+  /* 分级：头像 6px、气泡 10px、语音条 8px、输入框/菜单 6px；按钮与拨片仍方角 */
+  .voice-bar {
+    width: clamp(200px, var(--voice-bar-width, 220px), 400px) !important;
+    height: 36px !important;
+    padding: 0 10px !important;
+    gap: 8px !important;
+    border: 0 !important;
+    border-radius: 8px !important;
+    background: #3A3A3B !important;
+    color: var(--fg) !important;
+  }
+  .voice-bar > button.voice-btn.voice-play-btn:not(:disabled):not(.is-active) {
+    width: 28px !important;
+    height: 28px !important;
+    border-radius: 50% !important;
+    background: #4A4A4B !important;
+    color: #F0F0F2 !important;
+    opacity: 1 !important;
+    transition: background 140ms ease;
+  }
+  .voice-bar > button.voice-btn.voice-play-btn:not(:disabled):not(.is-active):hover { background: #575759 !important; }
+  .voice-bar > button.voice-btn.voice-menu-btn:not(:disabled):not(.is-active) {
+    width: 24px !important;
+    height: 24px !important;
+    border-radius: 6px !important;
+    background: transparent !important;
+    color: #B8B8BA !important;
+    opacity: 1 !important;
+  }
+  .voice-bar > button.voice-btn.voice-menu-btn:not(:disabled):not(.is-active):hover { background: #4A4A4B !important; }
+  .voice-track-bar {
+    height: 6px !important;
+    border: 0 !important;
+    border-radius: 999px !important;
+    background: #575759 !important;
+  }
+  .voice-track-fill {
+    background: #E8E8EA !important;
+    opacity: 1 !important;
+    border-radius: 999px !important;
+  }
+  .voice-track-thumb {
+    width: 10px !important;
+    height: 10px !important;
+    margin-left: -5px !important;
+    background: #F5F5F7 !important;
+    border-radius: 50% !important;
+    opacity: 0;
+    transition: opacity 120ms ease;
+  }
+  .voice-time {
+    font-size: 12px !important;
+    color: #A8A8AA !important;
+  }
+  .voice-menu { border-radius: 6px !important; }
+  .voice-menu-item { border-radius: 4px !important; }
+  .main > .composer .script-big { border-radius: 6px !important; }
+
+  /* ── 2026-12-24：18禁总阀（SFW/NSFW 统一模式开关）
+     私聊/群聊底栏都放在右下角展开按钮的紧左边；关闭=绿底 SFW，开启=黄底 NSFW。
+     同时驱动「替我想」「优化旁白」与详情弹窗-人物造型的提示词风格。 */
+  #composer .composer-foot .nsfw-master-btn,
+  #composer-private .composer-foot .nsfw-master-btn {
+    order: 98 !important;
+    margin-left: auto !important;
+  }
+  #composer .composer-foot .composer-toggle,
+  #composer-private .composer-foot .composer-toggle {
+    order: 99 !important;
+    margin-left: 0 !important;
+  }
+  /* 收起态总阀被隐藏 ⇒ 展开按钮自己靠最右 */
+  #composer.is-collapsed .composer-foot .composer-toggle,
+  #composer-private.is-collapsed .composer-foot .composer-toggle {
+    margin-left: auto !important;
+  }
+  button.nsfw-master-btn:not(.avatar):not(.proactive-master):not(.is-active):not(:disabled),
+  button.nsfw-master-btn:not(.avatar):not(.proactive-master):not(.is-active):not(:disabled):hover {
+    background: #0DA869 !important;
+    border: 0 !important;
+    box-shadow: none !important;
+    border-radius: 0 !important;
+    color: #FFFFFF !important;
+    height: 28px !important;
+    min-width: 34px;
+    padding: 2px 6px !important;
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  button.nsfw-master-btn.is-nsfw:not(.avatar):not(.proactive-master):not(.is-active):not(:disabled),
+  button.nsfw-master-btn.is-nsfw:not(.avatar):not(.proactive-master):not(.is-active):not(:disabled):hover {
+    background: #e8b84b !important;
+    color: #FFFFFF !important;
+  }
+  /* 2026-12-24：收起态 44px 窄栏由 .composer-foot 整条填满，消除下方 #1E1E1F 黑条 */
+  #composer.is-collapsed > .composer-foot,
+  #composer-private.is-collapsed > .composer-foot {
+    height: 100% !important;
+    background: #2F2F30 !important;
+    align-items: center !important;
+    padding: 0 !important;
+  }
+  /* 2026-12-24：搜索弹窗紧凑版 —— 提示语紧跟「跳转到幕」，搜索按钮贴输入框右侧，无取消按钮 */
+  .confirm-card.search-card .cf-detail { margin-bottom: 0 !important; }
+  .confirm-card.search-card .beat-nav { margin: 0 !important; }
+  .confirm-card.search-card .chat-search-row { display: flex; align-items: stretch; gap: 6px; }
+  .confirm-card.search-card .chat-search-row .chat-search-input { flex: 1 1 auto; min-width: 0; }
+  .confirm-card.search-card .chat-search-row .maibot-button { flex: 0 0 auto; }
 </style>
 </head>
 <body class="maibot-page">
@@ -3747,11 +4070,9 @@
         <div class="panel-head">
           <span id="stage-room-name">—</span>
           <!-- 2026-12-08：时光机按钮已移到剧本窗底部操作栏（并改名「注入旁白」） -->
-          <!-- 2026-12-07：翻幕器 —— 输入第 N 幕，聊天窗滚到那一幕 -->
-          <span class="beat-nav" id="beat-nav" hidden>
-            <span class="beat-nav-label">跳转到幕</span>
-            <input type="text" inputmode="numeric" id="beat-nav-input" placeholder="幕号">
-          </span>
+          <!-- 2026-12-24：「跳转到幕」已移入「搜索聊天记录」弹窗，见 openChatSearch -->
+          <button class="maibot-button chat-search-btn" type="button" id="chat-search-group"
+                  title="搜索当前房间的历史消息">搜索聊天记录</button>
           <span class="head-notice" id="script-error" hidden></span>
           <button class="alert-bell" type="button" id="alert-bell-group" hidden
                   title="后台有故障（点击查看）"></button>
@@ -3766,11 +4087,9 @@
         <div class="panel-head">
           <span id="private-title">私聊</span>
           <!-- 2026-12-08：时光机按钮已移到消息编辑窗底部操作栏（并改名「注入旁白」） -->
-          <!-- 2026-12-07：私聊聊天窗的翻幕器（跟群聊同款） -->
-          <span class="beat-nav" id="beat-nav-private" hidden>
-            <span class="beat-nav-label">跳转到幕</span>
-            <input type="text" inputmode="numeric" id="beat-nav-private-input" placeholder="幕号">
-          </span>
+          <!-- 2026-12-24：「跳转到幕」已移入「搜索聊天记录」弹窗，见 openChatSearch -->
+          <button class="maibot-button chat-search-btn" type="button" id="chat-search-private"
+                  title="搜索当前私聊的历史消息">搜索聊天记录</button>
           <span class="head-notice" id="private-script-error" hidden></span>
           <button class="alert-bell" type="button" id="alert-bell-private" hidden
                   title="后台有故障（点击查看）"></button>
@@ -3798,9 +4117,8 @@
           <button class="maibot-button maibot-button-primary" type="button" id="submit-beat">发送消息</button>
           <!-- 2026-12-12 傀儡Bot：「替我想」壳，当前角色是傀儡Bot 时显示（后端逻辑未接） -->
           <button class="maibot-button maibot-button-primary" type="button" id="suggest-beat" hidden>替我想</button>
-          <!-- 2026-12-20：纯我的角色「精简版替我想」—— 仿「优化旁白」，SFW / NSFW 两套模板 -->
-          <button class="maibot-button" type="button" id="suggest-sfw" hidden>替我想-SFW</button>
-          <button class="maibot-button" type="button" id="suggest-nsfw" hidden>替我想-NSFW</button>
+          <!-- 2026-12-24：纯我的角色「精简版替我想」合并为单按钮，模式由右下角 18禁总阀决定 -->
+          <button class="maibot-button" type="button" id="suggest-simple" hidden>替我想</button>
           <!-- 2026-12-08：停止本轮移到注入旁白左边；注入旁白隐藏时它自动往左一位 -->
           <button class="maibot-button maibot-button-plain stop-turn-btn" type="button" id="stop-turn" hidden>停止本轮</button>
           <button class="maibot-button maibot-button-secondary" type="button" id="time-machine-btn" disabled
@@ -3822,6 +4140,15 @@
               <circle cx="9" cy="9" r="2"></circle>
             </svg>
           </button>
+          <!-- 2026-12-24：18禁总阀（SFW/NSFW 统一模式，控制「替我想」「优化旁白」「人物造型」） -->
+          <button class="maibot-button nsfw-master-btn" type="button" id="nsfw-master-group"
+                  aria-pressed="false" title="合乎周礼">
+            <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+              <circle cx="12" cy="12" r="9.5" fill="none" stroke="currentColor" stroke-width="2.1"></circle>
+              <text x="12" y="15.9" text-anchor="middle" font-size="12.5" font-weight="900" fill="currentColor">18</text>
+              <line x1="4.6" y1="19.4" x2="19.4" y2="4.6" stroke="currentColor" stroke-width="2.3"></line>
+            </svg>
+          </button>
           <!-- 2026-12-09：消息窗展开/收起（放在操作栏最右，不悬浮不遮字） -->
           <button class="maibot-button maibot-button-secondary composer-toggle" type="button"
                   id="composer-toggle-group" aria-expanded="true">↓</button>
@@ -3841,9 +4168,8 @@
           <button class="maibot-button maibot-button-primary" type="button" id="submit-private">发送消息</button>
           <!-- 2026-12-12 傀儡Bot：「替我想」壳，当前角色是傀儡Bot 时显示（后端逻辑未接） -->
           <button class="maibot-button maibot-button-primary" type="button" id="suggest-private" hidden>替我想</button>
-          <!-- 2026-12-20：纯我的角色「精简版替我想」—— 仿「优化旁白」，SFW / NSFW 两套模板 -->
-          <button class="maibot-button" type="button" id="suggest-private-sfw" hidden>替我想-SFW</button>
-          <button class="maibot-button" type="button" id="suggest-private-nsfw" hidden>替我想-NSFW</button>
+          <!-- 2026-12-24：纯我的角色「精简版替我想」合并为单按钮，模式由右下角 18禁总阀决定 -->
+          <button class="maibot-button" type="button" id="suggest-private-simple" hidden>替我想</button>
           <!-- 2026-12-08：停止本轮移到注入旁白左边；注入旁白隐藏时它自动往左一位 -->
           <button class="maibot-button maibot-button-plain stop-turn-btn" type="button" id="stop-private-turn" hidden>停止本轮</button>
           <button class="maibot-button maibot-button-secondary" type="button" id="time-machine-private-btn"
@@ -3857,6 +4183,15 @@
               <path d="M21 11.5V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7.5"></path>
               <path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"></path>
               <circle cx="9" cy="9" r="2"></circle>
+            </svg>
+          </button>
+          <!-- 2026-12-24：18禁总阀（私聊同款，与群聊共享同一持久化状态） -->
+          <button class="maibot-button nsfw-master-btn" type="button" id="nsfw-master-private"
+                  aria-pressed="false" title="合乎周礼">
+            <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+              <circle cx="12" cy="12" r="9.5" fill="none" stroke="currentColor" stroke-width="2.1"></circle>
+              <text x="12" y="15.9" text-anchor="middle" font-size="12.5" font-weight="900" fill="currentColor">18</text>
+              <line x1="4.6" y1="19.4" x2="19.4" y2="4.6" stroke="currentColor" stroke-width="2.3"></line>
             </svg>
           </button>
           <button class="maibot-button maibot-button-secondary composer-toggle" type="button"
@@ -3939,6 +4274,17 @@
             <button class="maibot-button maibot-button-plain" type="button" id="settings-config-reload">重新读取</button>
             <span class="config-save-status" id="settings-config-status">读取中…</span>
           </div>
+
+          <!-- 2026-12-24 P2-3：前端请求耗时/失败统计（调试用） -->
+          <details class="config-module" id="req-stats-panel">
+            <summary>
+              <span class="config-module-title">请求统计（调试）</span>
+              <span class="config-module-desc">最近接口调用次数、耗时与失败记录。</span>
+            </summary>
+            <div class="config-module-body">
+              <pre id="req-stats-body" style="margin:0;white-space:pre-wrap;word-break:break-word;font:11px/1.6 ui-monospace,Consolas,monospace;color:var(--muted);">暂无请求记录</pre>
+            </div>
+          </details>
         </div>
 
         <!-- 与「通用」平级的独立标签页：每行最多两个 config-field -->
@@ -4319,11 +4665,6 @@
       <!-- 2026-12-20：人物造型窗口 —— 五个字段默认为空，有值就套用，留空则生图时自动生成。 -->
       <div class="role-detail-pane" id="role-detail-appearance-pane" hidden>
         <div class="appearance-form">
-          <div class="appearance-row appearance-style-row">
-            <span class="appearance-label">提示词风格</span>
-            <label><input type="radio" name="appearance-prompt-style" value="sfw" checked>SFW</label>
-            <label><input type="radio" name="appearance-prompt-style" value="nsfw">NSFW</label>
-          </div>
           <div class="appearance-row">
             <span class="appearance-label">性别</span>
             <select id="appearance-gender"></select>
@@ -4408,6 +4749,34 @@
   "use strict";
 
   var $ = function (id) { return document.getElementById(id); };
+
+  // 2026-12-24：18禁总阀（SFW/NSFW 统一模式开关）。
+  // ⚠️ 宿主 iframe 沙箱禁 localStorage（SecurityError，见下方 voidedFolded 说明）⇒ 状态放内存，
+  //    持久化复用「置灰幕折叠」同款后端 meta 通道（save_voided_fold / voided_fold_get）。
+  // 同时驱动「替我想」「优化旁白」与详情弹窗-人物造型的提示词风格。
+  var MASTER_NSFW_META_KEY = "__nsfw_master__";
+  var masterNsfwState = false;
+  function masterNsfwEnabled() { return masterNsfwState; }
+  function masterNsfwStyle() { return masterNsfwState ? "nsfw" : "sfw"; }
+  function syncMasterNsfwUi() {
+    var on = masterNsfwState;
+    ["nsfw-master-group", "nsfw-master-private"].forEach(function (id) {
+      var b = $(id);
+      if (!b) { return; }
+      b.classList.toggle("is-nsfw", on);
+      b.setAttribute("aria-pressed", on ? "true" : "false");
+      b.title = on ? "淫秽不堪" : "合乎周礼";
+    });
+  }
+  function setMasterNsfw(on) {
+    masterNsfwState = !!on;
+    syncMasterNsfwUi();
+    // 值用单元素数组，兼容后端 _parse_voided_fold 的「只收 list」校验
+    if (typeof voidedFolded === "object" && voidedFolded) {
+      voidedFolded[MASTER_NSFW_META_KEY] = [masterNsfwState ? "1" : "0"];
+      if (typeof saveVoidedFolded === "function") { saveVoidedFolded(); }
+    }
+  }
 
   (function assignStableDomIds() {
     var nextId = 1;
@@ -4579,38 +4948,120 @@
   // 「用户正看着最新 ⇒ 不算未读」还是「正在回看 ⇒ 计未读 + 弹浮泡」。
   // 由 scroll 事件维护，不实时算 scrollHeight —— 内容变高时实时算会把贴底误判成回看。
   var unreadAtBottom = { room: true, peer: true };
-  // 2026-12-05：未读计数落账本 meta（iframe 沙箱禁 localStorage）。
-  // 串行化写入，防止快速连续变化时旧快照后到覆盖新状态。
-  var unreadSaveChain = Promise.resolve();
-  var unreadLoaded = false;   // 读回完成前不写，免得用空态覆盖库里的计数
+  // 2026-12-24 P1-4：未读/已读改服务端游标（read_state）。
+  //   - 前端 unread 只做徽标缓存；真实未读数由 unread_get 按游标统计；
+  //   - 看到消息/滚到底/进入会话时上报 mark_read（单调只增，带 message_id 水位）；
+  //   - 不再整份 JSON save_unread，多窗口最终一致（最多下一轮刷新对齐）。
+  var unreadMarkChain = Promise.resolve();
+  var unreadMarkLast = {};
+  var unreadRefreshBusy = false;
+  var unreadLoaded = false;   // 读回完成前不上报，免得把未初始化状态当已读
 
-  function saveUnread() {
+  function conversationRoomId(kind, key) {
+    if (kind === "room") { return String(key || ""); }
+    var pairKey = String(key || "");
+    var found = "";
+    (state.privateThreads || []).forEach(function (thread) {
+      if (found) { return; }
+      if (peerPairKey(thread.peer_member_id, thread.my_member_id) === pairKey) {
+        found = String(thread.thread_id || "");
+      }
+    });
+    if (found) { return found; }
+    var parts = pairKey.split("::");
+    if (parts.length >= 2 && parts[0] && parts[1]) {
+      return "private_" + parts[0] + "_" + parts[1];
+    }
+    return "";
+  }
+
+  function latestMessageOf(kind, key) {
+    var msgs = [];
+    if (kind === "room") {
+      msgs = roomMessages(key);
+    } else {
+      var parts = String(key || "").split("::");
+      msgs = peerMessages(parts[0] || "", parts[1] || "");
+    }
+    if (!msgs.length) { return null; }
+    return msgs[msgs.length - 1] || null;
+  }
+
+  function markRead(kind, key) {
     if (!unreadLoaded) { return; }
-    var snapshot = JSON.stringify(unread);
-    unreadSaveChain = unreadSaveChain.catch(function () {}).then(function () {
-      return enqueueAction("save_unread", { state_json: snapshot });
-    }).catch(function () { /* 存失败不影响当前交互 */ });
+    var roomId = conversationRoomId(kind, key);
+    if (!roomId) { return; }
+    var last = latestMessageOf(kind, key);
+    var messageId = String((last && last.message_id) || "");
+    if (!messageId) { return; }
+    if (unreadMarkLast[roomId] === messageId) { return; }
+    unreadMarkLast[roomId] = messageId;
+    var payload = {
+      room_id: roomId,
+      message_id: messageId,
+      scope_kind: kind === "peer" ? "peer" : "room",
+      all_rooms: false
+    };
+    unreadMarkChain = unreadMarkChain.catch(function () {}).then(function () {
+      return enqueueAction("mark_read", payload);
+    }).then(function (res) {
+      if (!res || res.ok === false || res.updated === false) {
+        if (unreadMarkLast[roomId] === messageId) { delete unreadMarkLast[roomId]; }
+      }
+    }).catch(function () {
+      if (unreadMarkLast[roomId] === messageId) { delete unreadMarkLast[roomId]; }
+    });
+  }
+
+  function markAllRoomsRead() {
+    if (!unreadLoaded) { return; }
+    unreadMarkChain = unreadMarkChain.catch(function () {}).then(function () {
+      return enqueueAction("mark_read", {
+        room_id: "", message_id: "", scope_kind: "rooms", all_rooms: true
+      });
+    }).catch(function () {});
+  }
+
+  function applyUnreadPayload(rawUnread) {
+    var nextRoom = {};
+    var nextPeer = {};
+    if (rawUnread && typeof rawUnread === "object") {
+      var room = rawUnread.room;
+      var peer = rawUnread.peer;
+      if (room && typeof room === "object") {
+        Object.keys(room).forEach(function (k) {
+          var n = Number(room[k]) || 0;
+          if (n > 0) { nextRoom[k] = n; }
+        });
+      }
+      if (peer && typeof peer === "object") {
+        Object.keys(peer).forEach(function (k) {
+          // 旧口径（一个 peer 一个 key）已作废：留着会在角色行上画出永远清不掉的气泡
+          if (k.indexOf("::") < 0) { return; }
+          var n = Number(peer[k]) || 0;
+          if (n > 0) { nextPeer[k] = n; }
+        });
+      }
+    }
+    unread.room = nextRoom;
+    unread.peer = nextPeer;
+    refreshUnreadBadges();
   }
 
   async function loadUnread() {
     try {
       var data = await enqueueQuery("unread_get");
       if (data && data.unread && typeof data.unread === "object") {
-        var room = data.unread.room;
-        var peer = data.unread.peer;
-        if (room && typeof room === "object") {
-          Object.keys(room).forEach(function (k) { unread.room[k] = room[k]; });
-        }
-        if (peer && typeof peer === "object") {
-          Object.keys(peer).forEach(function (k) {
-            // 旧口径（一个 peer 一个 key）已作废：留着会在角色行上画出永远清不掉的气泡
-            if (k.indexOf("::") < 0) { return; }
-            unread.peer[k] = peer[k];
-          });
-        }
+        applyUnreadPayload(data.unread);
       }
-    } catch (e) { /* 读失败 ⇒ 空态起步，不挡渲染 */ }
+    } catch (e) { /* 读失败 ⇒ 保留当前缓存，不挡渲染 */ }
     unreadLoaded = true;
+  }
+
+  async function refreshUnreadCounts() {
+    if (unreadRefreshBusy) { return; }
+    unreadRefreshBusy = true;
+    try { await loadUnread(); } finally { unreadRefreshBusy = false; }
   }
 
   function unreadLabel(n) { return n > 99 ? "99+" : String(n); }
@@ -4703,12 +5154,21 @@
       var curVisible = kind === "peer"
         ? !!( $("private-view") && !$("private-view").hidden )
         : !!( $("stage-view") && !$("stage-view").hidden );
-      if (key === curKey && curVisible && unreadAtBottom[kind]) { return; }
+      if (key === curKey && curVisible && unreadAtBottom[kind]) {
+        // 当前会话且贴底：用户正看着 ⇒ 直接把服务端游标推进到最新，不计未读
+        if (unread[kind] && unread[kind][key]) {
+          delete unread[kind][key];
+          refreshUnreadBadges();
+        }
+        markRead(kind, key);
+        return;
+      }
       unread[kind][key] = (unread[kind][key] || 0) + fresh;
       // 2026-12-06：只有「Bot 新回复 + 触发未读气泡」才响（这里 fresh 已排除自己发的消息）
       sfx.play("reply", 1);
       refreshUnreadBadges();
-      saveUnread();
+      // 2026-12-24 P1-4：不再整份写 meta；未读数由服务端游标实时统计，
+      // 下一次 refreshUnreadCounts 会以服务端结果校准。
     }
   }
 
@@ -4730,12 +5190,13 @@
   function clearUnread(kind, key) {
     var dict = unread[kind] || (unread[kind] = {});
     var had = Object.prototype.hasOwnProperty.call(dict, key) && !!dict[key];
-    delete dict[key];
-    refreshUnreadBadges();
-    // ★ 2026-12-18：没有真的清掉未读就不写账本。renderPrivate() 每次重绘都会调这里，
-    //    而私聊视图下后台刷新每 8 秒强制 renderPrivate(true) 一次 ⇒ 原来每 8 秒
-    //    都空发一次 save_unread 直达 action（写账本 + 占桥槽）。
-    if (had) { saveUnread(); }
+    if (had) {
+      delete dict[key];
+      refreshUnreadBadges();
+    }
+    // 2026-12-24 P1-4：把服务端游标推进到当前最新消息（markRead 按 message_id 去重，
+    // 频繁重绘/滚动不会重复发请求）。
+    markRead(kind, key);
   }
 
   // 2026-12-05：聊天窗滚动联动——记录贴底意图，滚回底部清未读，滚离底部恢复浮泡
@@ -4751,7 +5212,10 @@
           var key = kind === "peer"
             ? peerPairKey(state.currentPeerId, state.privateSpeaker)
             : state.currentRoomId;
-          if (key && unread[kind][key]) { delete unread[kind][key]; saveUnread(); }
+          if (key) {
+            if (unread[kind] && unread[kind][key]) { delete unread[kind][key]; }
+            markRead(kind, key);
+          }
         }
         refreshUnreadBadges();
       }, { passive: true });
@@ -5490,8 +5954,8 @@
 
   // 2026-12-11：关联组 = 靠「共有 Bot」连通的房间传递闭包（与后端时间锁口径一致）。
   // 同组同色、组内相邻；整组按「组内最近操作过的房间」排序。
-  // 2026-12-11：用户要求只用黑灰两色、相邻关联组交替（#252525 / #3A3A3A）
-  var ROOM_GROUP_COLORS = ["#252525", "#3A3A3A"];
+  // 2026-12-11：用户要求只用黑灰两色、相邻关联组交替（#252525 / #3A3A3B）
+  var ROOM_GROUP_COLORS = ["#252525", "#3A3A3B"];
   var roomGroupColorMap = {};
   function roomBotIds(room) {
     var out = {};
@@ -5583,11 +6047,7 @@
     list.innerHTML = "";
     $("room-count").textContent = state.rooms.length + " 个";
     updateComposerDisabled();
-    var createBtn = $("room-create-form") && $("room-create-form").querySelector("button[type=submit]");
-    if (createBtn) {
-      createBtn.disabled = state.rooms.length >= 4;
-      // 2026-12-20：删掉悬浮提示（用户嫌碍事）；禁用态本身已表达不可新建
-    }
+    // 2026-12-24：取消房间数上限，新建按钮恒可用；人多了房间窗口自己出滚动条
     var roomGroups = roomGroupSnapshot();
     orderedRoomsForDisplay().forEach(function (room) {
       var li = document.createElement("li");
@@ -5810,11 +6270,9 @@
   async function exportRoom(room) {
     try {
       var md = await enqueueQuery("export_room", { room_id: room.room_id, fmt: "markdown" });
-      var js = await enqueueQuery("export_room", { room_id: room.room_id, fmt: "json" });
       var dirResult = await enqueueQuery("downloads_dir");
       var downloadsPath = (dirResult && dirResult.ok && dirResult.path) || "";
-      showExportModal(room, (md && md.content) || "", (js && js.content) || "",
-        (md && md.messages) || 0, downloadsPath);
+      showExportModal(room, md || {}, downloadsPath);
     } catch (error) {
       showError("导出失败：" + (error && error.message ? error.message : error));
     }
@@ -5822,7 +6280,19 @@
 
   // 导出弹窗：和「重置数据」同款 confirm-overlay + cleanup-card。
   // 字段：保存类型（Markdown/JSON）、保存路径（默认系统下载目录）、保存到本地。
-  function showExportModal(room, markdownText, jsonText, count, downloadsPath) {
+  // 2026-12-24：Markdown 先拉预览，JSON 切过去时再懒加载；完整内容走后端保存到本地。
+  function showExportModal(room, mdResult, downloadsPath) {
+    var markdownText = String((mdResult && mdResult.content) || "");
+    var count = (mdResult && mdResult.messages) || 0;
+    var mdOffset = markdownText.length;
+    var mdHasMore = !!(mdResult && (mdResult.has_more || mdResult.truncated));
+    var jsonText = "";
+    var jsonResult = null;
+    var jsonLoaded = false;
+    var jsonLoading = false;
+    var jsonOffset = 0;
+    var jsonHasMore = false;
+    var moreLoading = false;
     var overlay = document.createElement("div");
     overlay.className = "confirm-overlay";
     var panel = document.createElement("div");
@@ -5866,21 +6336,154 @@
     pathRow.appendChild(pathLabel);
     pathRow.appendChild(pathInput);
 
+    var mediaRow = document.createElement("div");
+    mediaRow.className = "export-field";
+    var mediaLabel = document.createElement("label");
+    mediaLabel.textContent = "附加媒体";
+    var mediaCheck = document.createElement("input");
+    mediaCheck.type = "checkbox";
+    mediaCheck.id = "export-include-media";
+    mediaCheck.checked = true;
+    var mediaText = document.createElement("span");
+    mediaText.className = "export-check-label";
+    mediaText.textContent = "包含图片 / 语音（不勾选只导出纯文本）";
+    mediaRow.appendChild(mediaLabel);
+    mediaRow.appendChild(mediaCheck);
+    mediaRow.appendChild(mediaText);
+
     var hint = document.createElement("div");
     hint.className = "export-hint";
     hint.textContent = "将导出一个目录（聊天记录 + 图片/语音），保存到系统下载目录及其子目录";
+
+    var previewNote = document.createElement("div");
+    previewNote.className = "export-hint";
+    previewNote.hidden = true;
+    var moreBtn = document.createElement("button");
+    moreBtn.type = "button";
+    moreBtn.id = "export-load-more";
+    moreBtn.className = "maibot-button";
+    moreBtn.textContent = "加载更多预览";
+    moreBtn.hidden = true;
 
     var area = document.createElement("textarea");
     area.className = "export-text";
     area.value = markdownText;
     area.readOnly = true;
-    typeSelect.onchange = function () {
-      area.value = typeSelect.value === "json" ? jsonText : markdownText;
+
+    function setPreviewNote(result) {
+      if (result && (result.truncated || result.has_more)) {
+        previewNote.hidden = false;
+        if (Number(result.offset || 0) > 0) {
+          previewNote.textContent = "已加载 " + Number(result.next_offset || 0)
+            + " / " + (result.total_chars || 0)
+            + " 字符，可继续点「加载更多预览」或直接保存到本地。";
+        } else {
+          previewNote.textContent = "预览已截断：仅显示前 " + (result.preview_limit || 60000)
+            + " 字符（全文共 " + (result.total_chars || 0) + " 字符）。完整内容请点「保存到本地」由后端导出。";
+        }
+      } else {
+        previewNote.hidden = true;
+        previewNote.textContent = "";
+      }
+    }
+
+    function syncMoreButton() {
+      var isJson = typeSelect.value === "json";
+      var hasMore = isJson ? (jsonLoaded && jsonHasMore) : mdHasMore;
+      moreBtn.hidden = !hasMore;
+      moreBtn.disabled = moreLoading;
+    }
+
+    function updatePreviewArea() {
+      if (typeSelect.value === "json") {
+        if (jsonLoaded) {
+          area.value = jsonText;
+          setPreviewNote(jsonResult);
+          syncMoreButton();
+          return;
+        }
+        area.value = "正在加载 JSON 预览…";
+        setPreviewNote(null);
+        syncMoreButton();
+        if (!jsonLoading) {
+          jsonLoading = true;
+          enqueueQuery("export_room", { room_id: room.room_id, fmt: "json" }).then(function (js) {
+            jsonLoading = false;
+            jsonLoaded = true;
+            jsonResult = js || {};
+            jsonText = String(jsonResult.content || "");
+            jsonOffset = jsonText.length;
+            jsonHasMore = !!(jsonResult.has_more || jsonResult.truncated);
+            if (typeSelect.value === "json") {
+              area.value = jsonText;
+              setPreviewNote(jsonResult);
+              syncMoreButton();
+            }
+          }, function (error) {
+            jsonLoading = false;
+            if (typeSelect.value === "json") {
+              area.value = "";
+              previewNote.hidden = false;
+              previewNote.textContent = "JSON 预览加载失败："
+                + (error && error.message ? error.message : error);
+              syncMoreButton();
+            }
+          });
+        }
+        return;
+      }
+      area.value = markdownText;
+      setPreviewNote(mdResult);
+      syncMoreButton();
+    }
+    moreBtn.onclick = function () {
+      if (moreLoading) { return; }
+      var fmt = typeSelect.value === "json" ? "json" : "markdown";
+      var hasMore = fmt === "json" ? (jsonLoaded && jsonHasMore) : mdHasMore;
+      if (!hasMore) { return; }
+      var offset = fmt === "json" ? jsonOffset : mdOffset;
+      moreLoading = true;
+      moreBtn.disabled = true;
+      enqueueQuery("export_room", {
+        room_id: room.room_id, fmt: fmt, offset: offset, max_chars: 60000
+      }).then(function (part) {
+        moreLoading = false;
+        part = part || {};
+        var extra = String(part.content || "");
+        if (fmt === "json") {
+          jsonText += extra;
+          jsonOffset = jsonText.length;
+          jsonResult = part;
+          jsonHasMore = !!(part.has_more || part.truncated);
+        } else {
+          markdownText += extra;
+          mdOffset = markdownText.length;
+          mdResult = part;
+          mdHasMore = !!(part.has_more || part.truncated);
+        }
+        if (typeSelect.value === fmt) {
+          area.value = fmt === "json" ? jsonText : markdownText;
+          setPreviewNote(fmt === "json" ? jsonResult : mdResult);
+        }
+        syncMoreButton();
+      }, function (error) {
+        moreLoading = false;
+        previewNote.hidden = false;
+        previewNote.textContent = "加载更多失败："
+          + (error && error.message ? error.message : error);
+        syncMoreButton();
+      });
     };
+    typeSelect.onchange = updatePreviewArea;
+    setPreviewNote(mdResult);
+    syncMoreButton();
 
     fields.appendChild(typeRow);
     fields.appendChild(pathRow);
+    fields.appendChild(mediaRow);
     fields.appendChild(hint);
+    fields.appendChild(previewNote);
+    fields.appendChild(moreBtn);
     fields.appendChild(area);
     panel.appendChild(fields);
 
@@ -5915,7 +6518,8 @@
       enqueueAction("save_export", {
         room_id: room.room_id,
         fmt: typeSelect.value,
-        target_dir: dir
+        target_dir: dir,
+        include_media: !!mediaCheck.checked
       }).then(function (result) {
         saveBtn.disabled = false;
         if (result && result.ok) {
@@ -6198,10 +6802,6 @@
       return;
     }
     clearNotice($("room-error"));   // 已经输入了 ⇒ 上次那条提示可以收掉
-    if ((state.rooms || []).length >= 4) {
-      setNotice($("room-error"), "err", "最多 4 个房间，先删掉一个再新建");
-      return;
-    }
     if ((state.rooms || []).some(function (room) { return room.name === name; })) {
       // 2026-12-05：重名提示挪到「房间」窗口自己的标题行（跟群员窗口一致，可双击隐藏）
       setNotice($("room-error"), "err", "请勿重复使用「" + name + "」");
@@ -6965,10 +7565,9 @@
       var free = freeByKind[chosen] || [];
       kindSelect.disabled = !hasRoom || !anyFree;
       memberSelect.disabled = !hasRoom || !free.length;
-      // 2026-12-11：房间硬上限 6 个角色（我的角色 + 麦麦Bot）
-      var fullMembers = !!room && (room.member_ids || []).length >= 5;
-      addButton.disabled = !hasRoom || !free.length || fullMembers;
-      addButton.title = fullMembers ? "一个房间最多 5 个角色（我的角色+麦麦Bot）" : "";
+      // 2026-12-24：取消群员人数上限，只要上游还有可加角色就能继续添加；窗口自己出滚动条
+      addButton.disabled = !hasRoom || !free.length;
+      addButton.title = "";
       memberSelect.innerHTML = "";
       if (!hasRoom || !free.length) {
         var done = document.createElement("option");
@@ -7819,25 +8418,22 @@
       };
       actions.appendChild(rowSuggest);
     } else if (isPureMyRole(speakerMember)) {
-      [["sfw", "替我想-SFW"], ["nsfw", "替我想-NSFW"]].forEach(function (spec) {
-        var btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "maibot-button script-simple-suggest";
-        btn.dataset.style = spec[0];
-        btn.textContent = spec[1];
-        btn.title = "按" + spec[0].toUpperCase() + "模板帮「" + (speakerMember.display_name || "我的角色") + "」想一句台词";
-        // 先按当前幕状态/输入内容定初值；按钮始终显示（禁用置灰），不隐藏
-        var gateReady = simpleSuggestHasRef("group", index);
-        btn.hidden = false;
-        btn.disabled = !gateReady;
-        btn.dataset.gate = gateReady ? "1" : "0";
-        btn.onclick = function () {
-          simpleSuggestThink({ style: spec[0], rowIndex: index, memberId: row.member_id, btn: btn });
-        };
-        actions.appendChild(btn);
-        // 行重绘期间其它 UI 同步可能把 disabled 抹掉 ⇒ 下一帧再兜一次
-        if (!gateReady) { setTimeout(function () { btn.disabled = true; }, 0); }
-      });
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "maibot-button script-simple-suggest";
+      btn.textContent = "替我想";
+      btn.title = "帮「" + (speakerMember.display_name || "我的角色") + "」想一句台词（模式由右下角 18禁总阀决定）";
+      // 先按当前幕状态/输入内容定初值；按钮始终显示（禁用置灰），不隐藏
+      var gateReady = simpleSuggestHasRef("group", index);
+      btn.hidden = false;
+      btn.disabled = !gateReady;
+      btn.dataset.gate = gateReady ? "1" : "0";
+      btn.onclick = function () {
+        simpleSuggestThink({ rowIndex: index, memberId: row.member_id, btn: btn });
+      };
+      actions.appendChild(btn);
+      // 行重绘期间其它 UI 同步可能把 disabled 抹掉 ⇒ 下一帧再兜一次
+      if (!gateReady) { setTimeout(function () { btn.disabled = true; }, 0); }
     }
 
     var del = document.createElement("button");
@@ -8307,20 +8903,20 @@
     var privHide = privWaiting || !privPure;
     var grpRef = simpleSuggestHasRef("group");
     var privRef = simpleSuggestHasRef("private");
-    ["suggest-sfw", "suggest-nsfw"].forEach(function (id) {
-      var b = $(id);
+    (function () {
+      var b = $("suggest-simple");
       if (b) {
         if (b.dataset.busy === "1") { b.hidden = false; b.disabled = true; return; }
         b.hidden = grpHide; b.disabled = !grpRef;
       }
-    });
-    ["suggest-private-sfw", "suggest-private-nsfw"].forEach(function (id) {
-      var b = $(id);
+    })();
+    (function () {
+      var b = $("suggest-private-simple");
       if (b) {
         if (b.dataset.busy === "1") { b.hidden = false; b.disabled = true; return; }
         b.hidden = privHide; b.disabled = !privRef;
       }
-    });
+    })();
     Array.prototype.forEach.call(document.querySelectorAll(".script-simple-suggest"), function (b) {
       if (b.dataset.busy === "1") { b.disabled = true; return; }
       var rowEl = b.closest(".script-row");
@@ -8956,11 +9552,8 @@
       del.title = "删掉这个角色（也会从所有房间里移除）";
       del.onclick = function (event) {
         event.stopPropagation();   // 别触发「选中这个角色」
-        askConfirm(
-          "删除我的角色「" + member.display_name + "」？",
-          "这个角色会从所有房间里一并移除，不可撤销。",
-          function () { deleteMyRole(member.member_id); }
-        );
+        // 2026-12-24：删除确认只保留 deleteMyRole 里那份详细说明，不再双重弹窗
+        deleteMyRole(member.member_id);
       };
       actions.appendChild(del);
     }
@@ -9147,8 +9740,18 @@
   // （2026-12-01 修的三个语音 bug 的共同根因）。
   function timelinesEqual(a, b) {
     if (a === b) { return true; }
-    if (!a || !b) { return false; }
-    return JSON.stringify(a) === JSON.stringify(b);
+    if (!a || !b || a.length !== b.length) { return false; }
+    // 2026-12-24 P2-4：先比引用（合并后未变化的幕节点是同一对象），只对
+    // 被替换的边界幕/变更幕做字符串比较，避免每 8 秒整段 stringify。
+    for (var i = 0; i < a.length; i += 1) {
+      var sa = a[i];
+      var sb = b[i];
+      if (sa === sb) { continue; }
+      if (sa == null || sb == null) { return false; }
+      if (sa.seq !== sb.seq) { return false; }
+      if (JSON.stringify(sa) !== JSON.stringify(sb)) { return false; }
+    }
+    return true;
   }
 
   // ── 2026-12-24：时间线游标分页（经典 REST 三层分离）──────────────────
@@ -9156,6 +9759,33 @@
   // 向上滚动用 before_seq=已加载最小 seq 逐页补更早的幕；轮询只合并最新页，
   // **不丢弃已加载的更早页**。私聊历史复用同一查询（room_id = thread_id）。
   var TIMELINE_PAGE_SIZE = 20;
+  // 2026-12-24 P2-4：会话时间线缓存按最近使用保留有限份数，切走很久的会话释放内存。
+  var TIMELINE_CACHE_LIMIT = 12;
+  var timelineCacheTouched = { room: {}, peer: {} };
+  function touchTimelineCache(kind, key) {
+    key = String(key || "");
+    if (!key) { return; }
+    timelineCacheTouched[kind][key] = Date.now();
+    var map = kind === "room" ? (state.timeline || {}) : (state.privateTimeline || {});
+    var keys = Object.keys(map);
+    if (keys.length <= TIMELINE_CACHE_LIMIT) { return; }
+    keys.sort(function (a, b) {
+      return (timelineCacheTouched[kind][a] || 0) - (timelineCacheTouched[kind][b] || 0);
+    });
+    var keepCurrent = kind === "room"
+      ? String(state.currentRoomId || "")
+      : privatePairKey(state.currentPeerId, state.privateSpeaker);
+    var drop = keys.length - TIMELINE_CACHE_LIMIT;
+    for (var i = 0; i < keys.length && drop > 0; i += 1) {
+      var k = keys[i];
+      if (k === keepCurrent) { continue; }
+      delete map[k];
+      delete timelineCacheTouched[kind][k];
+      if (kind === "room") { delete state.timelinePaging["room:" + k]; }
+      else { delete state.privateTimelinePaging[k]; }
+      drop -= 1;
+    }
+  }
 
   function clearPrivateTimelineCache() {
     state.privateTimeline = {};
@@ -9169,9 +9799,10 @@
     return map[key];
   }
 
-  function timelineQueryArgs(roomId, beforeSeq) {
+  function timelineQueryArgs(roomId, beforeSeq, sinceSeq) {
     var args = { room_id: roomId, limit: TIMELINE_PAGE_SIZE };
     if (beforeSeq) { args.before_seq = Number(beforeSeq) || 0; }
+    if (sinceSeq) { args.since_seq = Number(sinceSeq) || 0; }
     return args;
   }
 
@@ -9214,6 +9845,16 @@
       if (!min || n < min) { min = n; }
     });
     return min;
+  }
+
+  function latestTimelineSeq(segments) {
+    var max = 0;
+    (segments || []).forEach(function (seg) {
+      var n = Number(seg && seg.seq);
+      if (!isFinite(n) || n <= 0) { return; }
+      if (n > max) { max = n; }
+    });
+    return max;
   }
 
   function privateThreadIdOf(peerId, myRoleId) {
@@ -9276,7 +9917,8 @@
         );
         timelineChanged = !!(tl && tl.changed);
       }
-      if (!noRender && (changed || force || timelineChanged)) {
+      var needRender = !!(changed || force || timelineChanged);
+      if (!noRender && needRender) {
         renderPrivatePeers(); renderPrivate();
         // 恢复轮等待期间，线程列表每次到达都要把顶部等待条和发送按钮状态
         // 重新算一次；否则 firstManagedPeer/重绘会把它冲掉，用户就看到「等待中」消失。
@@ -9286,10 +9928,14 @@
           updateSubmitButtons();
         }
       }
+      // 2026-12-24 P1-3：把「是否有变化 / 是否已渲染」回给后台刷新，
+      // 没变化时不再无条件重建整窗 DOM。
+      return { changed: needRender, rendered: !noRender && needRender };
     } catch (error) {
       /* 拉不到就先用已有的 */
       // 2026-12-24：失败也要收口「加载中…」，避免空态一直转圈
       state.privateThreadsLoaded = true;
+      return { changed: false, rendered: false };
     }
   }
 
@@ -9304,24 +9950,39 @@
     if (older && paging.loadingMore) { return { segments: state.privateTimeline[key] || [], changed: false }; }
     if (older) { paging.loadingMore = true; }
     try {
-      var data = await enqueueQuery("timeline", timelineQueryArgs(roomId, beforeSeq));
-      var incoming = (data && data.segments) || [];
       var old = state.privateTimeline[key] || [];
       var wasInitialized = paging.initialized;
-      var firstPage = force || !wasInitialized;
+      var latestSeq = latestTimelineSeq(old);
+      var useDelta = !force && !older && wasInitialized && latestSeq > 0;
+      var data = await enqueueQuery(
+        "timeline", timelineQueryArgs(roomId, beforeSeq, useDelta ? latestSeq : 0)
+      );
+      var isDelta = !!(useDelta && data && data.delta);
+      var resetToLatest = false;
+      if (isDelta && data.delta_has_more) {
+        // 增量超过 30 幕：退回最新一页整体替换，避免中间出现未加载的空洞
+        var full = await enqueueQuery("timeline", timelineQueryArgs(roomId, 0, 0));
+        if (full && full.segments) { data = full; isDelta = false; resetToLatest = true; }
+      }
+      var incoming = (data && data.segments) || [];
+      old = state.privateTimeline[key] || [];
+      var firstPage = force || !wasInitialized || resetToLatest;
       var merged;
       if (older) { merged = mergeTimelineSegments(old, incoming); }
       else if (firstPage) { merged = incoming.map(cloneSegment); }
       else { merged = mergeTimelineSegments(old, incoming); }
       if (firstPage || older) { paging.hasMore = !!(data && data.has_more); }
       paging.initialized = true;
-      var changed = force || older || !timelinesEqual(old, merged);
+      paging.loadError = false;
+      var changed = force || older || resetToLatest || !timelinesEqual(old, merged);
       state.privateTimeline[key] = merged;
+      touchTimelineCache("peer", key);
       syncUnreadPeer(peerId, myRoleId, older || !wasInitialized);
       var isCurrent = privatePairKey(state.currentPeerId, state.privateSpeaker) === key;
       if (isCurrent && !noRender && changed) { renderPrivate(); }
       return { segments: merged, changed: changed };
     } catch (error) {
+      if (older || !(state.privateTimeline[key] || []).length) { paging.loadError = true; }
       return { segments: state.privateTimeline[key] || [], changed: false };
     } finally {
       if (older) { paging.loadingMore = false; }
@@ -9337,23 +9998,39 @@
     if (older && paging.loadingMore) { return null; }
     if (older) { paging.loadingMore = true; }
     try {
-      var data = await enqueueQuery("timeline", timelineQueryArgs(roomId, beforeSeq));
-      var incoming = (data && data.segments) || [];
       var old = state.timeline[roomId] || [];
-      var firstPage = force || !paging.initialized;
+      var wasInitialized = paging.initialized;
+      var latestSeq = latestTimelineSeq(old);
+      var useDelta = !force && !older && wasInitialized && latestSeq > 0;
+      var data = await enqueueQuery(
+        "timeline", timelineQueryArgs(roomId, beforeSeq, useDelta ? latestSeq : 0)
+      );
+      var isDelta = !!(useDelta && data && data.delta);
+      var resetToLatest = false;
+      if (isDelta && data.delta_has_more) {
+        // 增量超过 30 幕：退回最新一页整体替换，避免中间出现未加载的空洞
+        var full = await enqueueQuery("timeline", timelineQueryArgs(roomId, 0, 0));
+        if (full && full.segments) { data = full; isDelta = false; resetToLatest = true; }
+      }
+      var incoming = (data && data.segments) || [];
+      old = state.timeline[roomId] || [];
+      var firstPage = force || !wasInitialized || resetToLatest;
       var merged;
       if (older) { merged = mergeTimelineSegments(old, incoming); }
       else if (firstPage) { merged = incoming.map(cloneSegment); }
       else { merged = mergeTimelineSegments(old, incoming); }
       if (firstPage || older) { paging.hasMore = !!(data && data.has_more); }
       paging.initialized = true;
-      var changed = force || older || !timelinesEqual(old, merged);
+      paging.loadError = false;
+      var changed = force || older || resetToLatest || !timelinesEqual(old, merged);
       state.timeline[roomId] = merged;
+      touchTimelineCache("room", roomId);
       state.roomHasChat[roomId] = merged.length > 0;
       syncUnreadRoom(roomId, older);
       if (state.currentRoomId === roomId && !noRender && changed) { renderTimeline(); }
       return merged;
     } catch (error) {
+      if (older || !(state.timeline[roomId] || []).length) { paging.loadError = true; }
       /* 拉不到就先用已有的，别把界面搞崩 */
       return null;
     } finally {
@@ -9363,10 +10040,11 @@
 
   // 2026-12-24：向上滚到顶（≤80px）时用 before_seq 拉更早一页，并钉住视口锚点，
   // 让新增的更早内容垫在视口上方而不跳。群聊 / 私聊共用同一套逻辑。
+  // force=true：顶部状态条点击「加载更早 / 重试」时允许不依赖滚动位置触发。
   var timelineOlderLoading = false;
-  async function maybeLoadOlderTimeline(box) {
+  async function maybeLoadOlderTimeline(box, force) {
     if (!box || !box.clientHeight || timelineOlderLoading) { return; }
-    if (box.scrollTop > 80) { return; }
+    if (!force && box.scrollTop > 80) { return; }
     var isPrivate = box.id === "private-timeline";
     var pairKey = "";
     var roomId = "";
@@ -9376,7 +10054,7 @@
     if (isPrivate) {
       if (!state.currentPeerId || !state.privateSpeaker) { return; }
       pairKey = privatePairKey(state.currentPeerId, state.privateSpeaker);
-      paging = state.privateTimelinePaging[pairKey];
+      paging = (state.privateTimelinePaging || {})[pairKey];
       if (!paging || !paging.initialized || !paging.hasMore || paging.loadingMore) { return; }
       segments = state.privateTimeline[pairKey] || [];
       beforeSeq = earliestTimelineSeq(segments);
@@ -9384,19 +10062,27 @@
     } else {
       roomId = state.currentRoomId;
       if (!roomId) { return; }
-      paging = state.timelinePaging["room:" + roomId];
+      paging = (state.timelinePaging || {})["room:" + roomId];
       if (!paging || !paging.initialized || !paging.hasMore || paging.loadingMore) { return; }
       segments = state.timeline[roomId] || [];
       beforeSeq = earliestTimelineSeq(segments);
       if (!beforeSeq) { return; }
     }
     timelineOlderLoading = true;
+    paging.loadError = false;
+    syncTimelinePager(box);
     try {
+      var loadingPromise;
       if (isPrivate) {
-        await loadPrivateTimeline(state.currentPeerId, state.privateSpeaker, false, true, beforeSeq);
+        loadingPromise = loadPrivateTimeline(
+          state.currentPeerId, state.privateSpeaker, false, true, beforeSeq
+        );
       } else {
-        await loadRoomTimeline(roomId, false, true, beforeSeq);
+        loadingPromise = loadRoomTimeline(roomId, false, true, beforeSeq);
       }
+      // 同步 start 后 load* 已把 loadingMore 置 true，立刻刷新状态条
+      syncTimelinePager(box);
+      await loadingPromise;
       // 加载期间换了会话/对象 ⇒ 不重绘、不动滚动
       if (isPrivate) {
         if (privatePairKey(state.currentPeerId, state.privateSpeaker) !== pairKey) { return; }
@@ -9424,9 +10110,11 @@
       syncBottomFloat(box);
       refreshUnreadBadges();
     } catch (error) {
-      /* 加载更早的幕失败：保留现状，下次滚到顶再试 */
+      /* 加载更早的幕失败：保留现状，由状态条给出重试入口 */
+      paging.loadError = true;
     } finally {
       timelineOlderLoading = false;
+      syncTimelinePager(box);
     }
   }
 
@@ -9484,9 +10172,18 @@
       cancelTruncate();
       return;
     }
-    state.truncateTarget = { scope: scope, index: index };
+    var segments = segmentsOf(scope);
+    var seg = segments[index];
+    var target = {
+      scope: scope,
+      index: index,
+      seq: seg ? seg.seq : null,
+      preview: null
+    };
+    state.truncateTarget = target;
     // 保持滚动位置：点「回到此处」不该把聊天窗口拽到最底端
     renderScope(scope, true);
+    fetchTruncatePreview(scope, target);
   }
 
   // ★ 2026-12-11 A：操作级 in-flight 去重（防「卡一下点了两次」⇒ 消息发两遍 / Bot 两次等待中）。
@@ -9517,15 +10214,83 @@
     }
   }
 
+  var truncateBubbleFading = false;
+  // 2026-12-24：确认气泡平滑展开（高度 + 透明度同步过渡，下方消息柔和推移）
+  function animateBubbleIn(card) {
+    if (!card) { return; }
+    var h = card.getBoundingClientRect().height;
+    card.style.transition = "none";   // 先固化起点，避免已有 CSS transition 提前吃掉淡入
+    card.style.overflow = "hidden";
+    card.style.height = "0px";
+    card.style.paddingTop = "0px";
+    card.style.paddingBottom = "0px";
+    card.style.marginTop = "0px";
+    card.style.marginBottom = "0px";
+    card.style.opacity = "0";
+    void card.offsetHeight;   // 强制提交起点
+    card.style.transition = "height .26s ease, opacity .24s ease, padding .26s ease, margin .26s ease";
+    card.style.height = h + "px";
+    card.style.paddingTop = "";
+    card.style.paddingBottom = "";
+    card.style.marginTop = "";
+    card.style.marginBottom = "";
+    card.style.opacity = "1";
+    setTimeout(function () {
+      if (!card.isConnected) { return; }
+      card.style.height = "";
+      card.style.overflow = "";
+      card.style.transition = "";
+      card.style.opacity = "";
+    }, 300);
+  }
+  // 2026-12-24：确认气泡平滑收起（150ms），供「再点回到此处」「点窗外」「抹除/重放」共用
+  function fadeOutTruncateBubble(after) {
+    var card = document.querySelector(".truncate-confirm");
+    if (!card || truncateBubbleFading) { if (after) { after(); } return; }
+    truncateBubbleFading = true;
+    var h = card.getBoundingClientRect().height;
+    card.style.transition = "none";
+    card.style.overflow = "hidden";
+    card.style.height = h + "px";
+    void card.offsetHeight;   // 强制提交起点
+    card.style.transition = "height .15s ease, opacity .15s ease, padding .15s ease, margin .15s ease";
+    card.style.height = "0px";
+    card.style.paddingTop = "0px";
+    card.style.paddingBottom = "0px";
+    card.style.marginTop = "0px";
+    card.style.marginBottom = "0px";
+    card.style.opacity = "0";
+    setTimeout(function () {
+      truncateBubbleFading = false;
+      if (after) { after(); }
+    }, 150);
+  }
   function cancelTruncate() {
     var scope = state.truncateTarget ? state.truncateTarget.scope : "group";
-    state.truncateTarget = null;
-    renderScope(scope, true);
+    if (truncateBubbleFading) { return; }
+    fadeOutTruncateBubble(function () {
+      state.truncateTarget = null;
+      renderScope(scope, true);
+    });
   }
 
   // 确认气泡里的文案（2026-12-04 重写）：只数「正常幕」（置灰幕不参与），
   // 用**数量**说话而不是穷举幕号 —— 100 幕也没法在这儿一一列出来。
   // 单位统一用「幕」。绝不拼「第 a~b 段」这种会倒挂（3~2）的范围。
+  function formatTruncateSummaryText(keep, voidCount, count) {
+    if (keep === 0) {
+      // 从第一个正常幕开始 ⇒ 全部作废（不列幕号）
+      return "将作废全部（共 " + voidCount + " 幕，" + count + " 条消息）";
+    }
+    if (voidCount === 1) {
+      // 只作废当前这一幕 ⇒ 说清保留几幕 + 作废此幕
+      return (keep === 1 ? "只保留第 1 幕" : "保留前 " + keep + " 幕")
+        + "，作废此幕（共 " + count + " 条消息）";
+    }
+    // 保留前 K 幕，作废 V 幕（仍不列范围，避免倒挂）
+    return "保留前 " + keep + " 幕，作废 " + voidCount + " 幕（共 " + count + " 条消息）";
+  }
+
   function truncateSummary(scope, index) {
     var segments = segmentsOf(scope);
     if (!segments.length) { return { text: "这里还没有内容。", count: 0, first: 0, last: 0 }; }
@@ -9545,22 +10310,41 @@
     var keep = vi;                       // 前面保留的正常幕数
     var count = 0;                       // 将被作废的消息条数
     toVoid.forEach(function (s) { count += (s.messages || []).length; });
-    var text;
-    if (keep === 0) {
-      // 从第一个正常幕开始 ⇒ 全部作废（不列幕号）
-      text = "将作废全部（共 " + voidCount + " 幕，" + count + " 条消息）";
-    } else if (voidCount === 1) {
-      // 只作废当前这一幕 ⇒ 说清保留几幕 + 作废此幕
-      text = (keep === 1 ? "只保留第 1 幕" : "保留前 " + keep + " 幕")
-        + "，作废此幕（共 " + count + " 条消息）";
-    } else {
-      // 保留前 K 幕，作废 V 幕（仍不列范围，避免倒挂）
-      text = "保留前 " + keep + " 幕，作废 " + voidCount + " 幕（共 " + count + " 条消息）";
-    }
+    var text = formatTruncateSummaryText(keep, voidCount, count);
     return {
       text: text, count: count, keep: keep, voidCount: voidCount,
       first: target.seq, last: active.length ? active[active.length - 1].seq : target.seq
     };
+  }
+
+  // 2026-12-24：分页后前端只加载了部分幕，气泡里的「将作废多少幕/消息」改以
+  // 服务端只读统计为准；请求失败/旧后端时保留上面的本地 truncateSummary 兜底。
+  async function fetchTruncatePreview(scope, target) {
+    if (!target) { return; }
+    var roomId = scope === "private"
+      ? privateThreadIdOf(state.currentPeerId, state.privateSpeaker)
+      : state.currentRoomId;
+    var cutoff = Number(target.seq);
+    if (!roomId || !isFinite(cutoff) || cutoff <= 0) { return; }
+    try {
+      var data = await enqueueQuery("truncate_preview", {
+        room_id: roomId,
+        cutoff_seq: cutoff
+      });
+      if (state.truncateTarget !== target) { return; }
+      if (!data || !data.ok) { return; }
+      target.preview = {
+        cutoff: cutoff,
+        keep: Number(data.keep) || 0,
+        voidCount: Number(data.void_count) || 0,
+        count: Number(data.message_count) || 0,
+        first: data.first_seq,
+        last: data.last_seq
+      };
+      if (target.scope === scope) { renderTruncateBubble(scope); }
+    } catch (error) {
+      /* 服务端不可用：保留本地统计兜底，不打断用户 */
+    }
   }
 
   // ★ 2026-12-13：opts.story_landing = 落点口径 ——
@@ -10015,7 +10799,7 @@
 
     var plot = document.createElement("textarea");
     plot.className = "tm-plot";
-    plot.placeholder = "此处写入剧情（推荐用旁白视角）…\n（回车发送，Shift+回车换行）";
+    plot.placeholder = " 此处写入剧情（推荐用旁白视角）…\n（回车发送，Shift+回车换行）";
     // 2026-12-13：回车=生成剧情，Shift+回车=换行；输入法选词回车不触发（跟消息框同口径）
     plot.onkeydown = function (event) {
       if (event.key !== "Enter" || event.shiftKey || event.isComposing || event.keyCode === 229) { return; }
@@ -10070,24 +10854,20 @@
         return generatePlot(scope, number.value, unit.value, plot.value, panel, direction.value, plot);
       });
     };
-    // 2026-12-20：「优化旁白」两个按钮（SFW / NSFW 各一套模板），结果直接回填输入框
-    var optButtons = [];
-    [["sfw", "优化旁白·SFW", "tm-optimize-sfw"], ["nsfw", "优化旁白·NSFW", "tm-optimize-nsfw"]].forEach(function (spec) {
-      var btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "maibot-button";
-      btn.id = spec[2];
-      btn.dataset.style = spec[0];
-      btn.textContent = spec[1];
-      btn.onclick = function () {
-        optimizePlot(scope, spec[0], number.value, unit.value, direction.value, plot, optButtons, optHint);
-      };
-      optButtons.push(btn);
-    });
-    syncNarratorOptButtons();   // 初始空输入 ⇒ 两按钮禁用
+    // 2026-12-24：「优化旁白」合并为单按钮，模式由右下角 18禁总阀决定，结果直接回填输入框
+    var optButton = document.createElement("button");
+    optButton.type = "button";
+    optButton.className = "maibot-button";
+    optButton.id = "tm-optimize";
+    optButton.textContent = "优化旁白";
+    optButton.onclick = function () {
+      optimizePlot(scope, masterNsfwStyle(), number.value, unit.value, direction.value, plot, [optButton], optHint);
+    };
+    var optButtons = [optButton];
+    syncNarratorOptButtons();   // 初始空输入 ⇒ 禁用
     var actionsRow = document.createElement("div");
     actionsRow.className = "tm-actions";
-    actionsRow.append(generate, optButtons[0], optButtons[1]);
+    actionsRow.append(generate, optButton);
     panel.appendChild(actionsRow);
 
     slot.appendChild(panel);
@@ -10378,6 +11158,7 @@
     for (var i = 0; i < list.length; i += 1) {
       if (list[i] && list[i].dataset && list[i].dataset.style === style) { clicked = list[i]; break; }
     }
+    if (!clicked && list.length === 1) { clicked = list[0]; }
     var oldText = clicked ? clicked.textContent : "";
     list.forEach(function (btn) {
       if (btn) { btn.dataset.busy = "1"; btn.disabled = true; }
@@ -10435,11 +11216,10 @@
       list = Array.prototype.slice.call(btn.parentElement.querySelectorAll(".script-simple-suggest"));
     }
     if (!list.length) {
-      // 底栏按钮没有 script-simple-suggest 类 ⇒ 按 scope 找那一对
-      var ids = scope === "private"
-        ? ["suggest-private-sfw", "suggest-private-nsfw"]
-        : ["suggest-sfw", "suggest-nsfw"];
-      list = ids.map(function (id) { return $(id); }).filter(Boolean);
+      // 底栏按钮没有 script-simple-suggest 类 ⇒ 按 scope 找那一个
+      var id = scope === "private" ? "suggest-private-simple" : "suggest-simple";
+      var b = $(id);
+      if (b) { list = [b]; }
     }
     return list;
   }
@@ -10458,7 +11238,7 @@
     var memberId = ctx.memberId || (privateMode ? state.privateSpeaker
       : (target.rowEl ? ((state.scriptRows[ctx.rowIndex] || {}).member_id || "") : ""));
     var member = memberById(memberId) || {};
-    var style = ctx.style === "nsfw" ? "nsfw" : "sfw";
+    var style = masterNsfwStyle();
     var buttons = simpleSuggestButtons(scope, ctx.btn);
     var oldTexts = buttons.map(function (b) { return b.textContent; });
     buttons.forEach(function (b) { b.dataset.busy = "1"; b.disabled = true; });
@@ -10541,16 +11321,32 @@
       }
       var data = await enqueueQuery("story_now", params);
       panel.anchorTs = data && data.story_ts ? Number(data.story_ts) : 0;
+      // 2026-12-24：「当前剧情时间线」与「时间锁」改为上下两行并排
+      function setAnchorLines(line1, line2) {
+        var node = panel.anchorNode;
+        node.textContent = "";
+        var l1 = document.createElement("div");
+        l1.textContent = line1;
+        node.appendChild(l1);
+        if (line2) {
+          var l2 = document.createElement("div");
+          l2.textContent = line2;
+          node.appendChild(l2);
+        }
+      }
       if (data && data.story_now) {
         // 2026-12-11：统一口径「已锁/未锁」，操作入口固定指到麦麦Bot头像的同步页
-        panel.anchorNode.textContent = "当前剧情时间线：" + data.story_now
-          + "　时间锁：" + (data.locked ? "已锁" : "未锁")
-          + "（如需修改，请前往 麦麦Bot头像-同步剧情时间 操作。）";
+        setAnchorLines("当前剧情时间线：" + data.story_now,
+          "时间锁：" + (data.locked ? "已锁" : "未锁")
+          + "（如需修改，请前往 麦麦Bot头像-同步剧情时间 操作。）");
       } else {
-        panel.anchorNode.textContent = "当前剧情时间线：（读不到）";
+        setAnchorLines("当前剧情时间线：（读不到）", "");
       }
     } catch (error) {
-      panel.anchorNode.textContent = "当前剧情时间线：（读不到）";
+      panel.anchorNode.textContent = "";
+      var l = document.createElement("div");
+      l.textContent = "当前剧情时间线：（读不到）";
+      panel.anchorNode.appendChild(l);
     }
   }
   // ── 正在播的语音跨重绘保活（2026-12-01）───────────────────────────
@@ -10598,6 +11394,83 @@
     });
   }
 
+  // 2026-12-24 P1-3：键控增量渲染 —— 未变化的幕复用原 DOM 节点（保留图片/音频/观察器），
+  // 只重建内容或上下文（头像/剧情偏移/折叠态）变化的幕；有语音正在播放时退回整体重建，
+  // 保留原有的 preservePlayingVoices/restorePlayingVoices 语义。
+  function clearBoxChildren(box) {
+    if (!box) { return; }
+    while (box.firstChild) { box.removeChild(box.firstChild); }
+  }
+  function hasPlayingVoiceInBox(box) {
+    var audios = box ? box.querySelectorAll("audio[data-mk-voice]") : [];
+    for (var i = 0; i < audios.length; i += 1) {
+      if (!audios[i].paused && !audios[i].ended) { return true; }
+    }
+    return false;
+  }
+  function segmentRenderContextSig(scope) {
+    var parts = [String((state.narrator && state.narrator.avatar) || "")];
+    if (scope === "private") { parts.push("pm:" + (privateTimeManaged() ? "1" : "0")); }
+    var pool = state.memberPool || [];
+    for (var i = 0; i < pool.length; i += 1) {
+      var m = pool[i] || {};
+      parts.push(String(m.member_id || "") + ":" + String(m.kind || "") + ":"
+        + String(m.display_name || "") + ":" + String(m.avatar || "") + ":"
+        + String(m.puppet || 0) + ":" + String(m.bot_id || ""));
+    }
+    var roles = state.myRoles || [];
+    for (var j = 0; j < roles.length; j += 1) {
+      parts.push("r:" + String((roles[j] && roles[j].member_id) || ""));
+    }
+    var bots = state.managedBots || [];
+    for (var k = 0; k < bots.length; k += 1) {
+      parts.push("b:" + String((bots[k] && bots[k].peer_member_id) || "") + ":"
+        + String((bots[k] && bots[k].status) || ""));
+    }
+    return parts.join("|");
+  }
+  function renderSegmentsIntoBox(box, segments, scope, convChanged) {
+    if (!box) { return; }
+    var reuse = !convChanged && !hasPlayingVoiceInBox(box);
+    var oldNodes = {};
+    if (reuse) {
+      var oldSegs = box.querySelectorAll(":scope > .segment");
+      for (var oi = 0; oi < oldSegs.length; oi += 1) {
+        var oldEl = oldSegs[oi];
+        var oldKey = oldEl.getAttribute("data-seg-key") || "";
+        if (oldKey && !oldNodes[oldKey]) { oldNodes[oldKey] = oldEl; }
+      }
+    }
+    clearBoxChildren(box);
+    var ctxSig = segmentRenderContextSig(scope);
+    segments.forEach(function (segment, index) {
+      var key = (segment && segment.seq !== undefined && segment.seq !== null)
+        ? ("s:" + String(segment.seq))
+        : ("id:" + String((segment && segment.segment_id) || ""));
+      var offset = (segment && typeof segment.story_offset_sec === "number")
+        ? segment.story_offset_sec : storyOffsetOf(scope);
+      var foldSig = "";
+      if (segment && segment.voided && isVoidedRunStart(segments, index)) {
+        foldSig = isVoidedFolded(scope, segment) ? "F1" : "F0";
+      }
+      var sig = ctxSig + "|" + String(offset) + "|" + foldSig + "|" + JSON.stringify(segment);
+      var el = reuse ? oldNodes[key] : null;
+      if (el && el.__segSig === sig && el.getAttribute("data-seg-key") === key) {
+        el.classList.remove("is-folded");
+        el.classList.remove("is-fold-hidden");
+        el.classList.remove("is-search-hit");
+        var jumpBtn = el.querySelector(".beat-jump:not(.beat-fold)");
+        if (jumpBtn) { bindJumpFade(jumpBtn, scope, index); }
+      } else {
+        el = segmentElement(segment, index, scope);
+        el.setAttribute("data-seg-key", key);
+        el.__segSig = sig;
+      }
+      applyVoidedFold(el, segments, index, scope);
+      box.appendChild(el);
+    });
+  }
+
   function renderTimeline(keepScroll) {
     activeClockScope = "group";   // 消息时分按群聊当前流的剧情偏移换算
     var box = $("timeline");
@@ -10613,7 +11486,6 @@
     var hiddenNow = document.hidden || !box.clientHeight;
     if (!hiddenNow && !convChanged && st.visible) { snapshotScroll(box); }
     preservePlayingVoices(box);
-    box.innerHTML = "";
     var room = currentRoom();
     // 顶栏标题直接显示房间名，不加「群聊 ·」前缀（视图本身已经说明了当前模式）
     $("stage-room-name").textContent = !roomHasAvailableMember()
@@ -10622,39 +11494,62 @@
 
     // ⚠️ **空态**（2026-11-26 用户拍板）：没有房间 ⇒ 中栏提示 + 右栏窗口禁用
     if (!room) {
+      clearBoxChildren(box);
       var none = document.createElement("div");
       none.className = "empty";
       none.textContent = "无可用聊天，请先创建房间。";
       box.appendChild(none);
       restorePlayingVoices(box);
       syncFreezeUi();   // 2026-12-06：重绘后重施冻结
+      syncTimelinePager(box);
+      if (window.__maiknockSyncBeatNav) { window.__maiknockSyncBeatNav(); }
       return;
     }
 
     var segments = segmentsOf("group");
     if (!segments.length) {
+      clearBoxChildren(box);
       var empty = document.createElement("div");
       empty.className = "empty";
-      empty.textContent = "房间还没有聊天记录。";
+      var pagingNow = state.currentRoomId && state.timelinePaging["room:" + state.currentRoomId];
+      if (pagingNow && pagingNow.loadError) {
+        empty.style.cursor = "pointer";
+        empty.textContent = "加载失败，点击重试";
+        empty.onclick = function () {
+          var rid = state.currentRoomId;
+          if (!rid) { return; }
+          loadRoomTimeline(rid, true, true).then(function () {
+            if (state.currentRoomId === rid) { renderTimeline(); }
+          });
+        };
+      } else {
+        empty.textContent = "房间还没有聊天记录。";
+      }
       box.appendChild(empty);
       renderTruncateBubble("group");   // 重绘后恢复「回到此处」确认气泡（轮询兜底会重绘）
       restorePlayingVoices(box);
       syncFreezeUi();   // 2026-12-06：重绘后重施冻结
+      syncTimelinePager(box);
+      if (window.__maiknockSyncBeatNav) { window.__maiknockSyncBeatNav(); }
       return;
     }
     pruneVoidedFoldIds("group", segments);
-    segments.forEach(function (segment, index) {
-      var el = segmentElement(segment, index, "group");
-      applyVoidedFold(el, segments, index, "group");
-      box.appendChild(el);
-    });
+    renderSegmentsIntoBox(box, segments, "group", convChanged);
     if (hiddenNow) { st.pending = true; }
     else { applyScrollAfterRender(box, keepScroll, convChanged); }
     renderTruncateBubble("group");     // ⚠️ 任何重绘都要恢复气泡：8s 低频拉时间线会冲掉它
     restorePlayingVoices(box);
     syncUnreadRoom(state.currentRoomId);
+    // 2026-12-24 P1-4：群聊窗口可见且贴底 ⇒ 上报已读游标（按最新消息去重）。
+    var _svNow = $("stage-view");
+    if (state.currentRoomId && _svNow && !_svNow.hidden && !userScrollingBack(box)) {
+      clearUnread("room", state.currentRoomId);
+    }
     refreshUnreadBadges();
     syncFreezeUi();   // 2026-12-06：重绘后重施冻结（新画的「回到此处」要重新禁掉）
+    syncTimelinePager(box);
+    if (window.__maiknockSyncBeatNav) { window.__maiknockSyncBeatNav(); }
+    scheduleAutoFillOlder(box);
   }
 
   // 一段的 DOM：分隔线 + 这段的所有消息
@@ -10662,6 +11557,9 @@
     var wrap = document.createElement("div");
     wrap.className = "segment" + (segment.voided ? " is-voided" : "")
       + (segment.kind === "plot" ? " is-plot" : "");
+    if (segment.seq !== undefined && segment.seq !== null) {
+      wrap.setAttribute("data-seq", String(segment.seq));
+    }
     wrap.appendChild(segmentDivider(segment, index, scope));
     // ⚠️ 2026-12-02 用户拍板：时光机剧情段**永远一个气泡**（像第 4 幕那样），
     //    不再「每个换行一个气泡」。账本里仍是一条输入一行消息（投递旁白
@@ -10858,6 +11756,21 @@
     return "";
   }
 
+  // 2026-12-24：幕分隔符时间戳的时分秒 = 幕内第一个气泡的时间（与气泡同源的剧情偏移）
+  function segmentFirstClock(segment, scope) {
+    var offset = (segment && typeof segment.story_offset_sec === "number")
+      ? segment.story_offset_sec
+      : storyOffsetOf(scope);
+    var msgs = (segment && segment.messages) || [];
+    for (var i = 0; i < msgs.length; i += 1) {
+      var m = msgs[i];
+      if (!m) { continue; }
+      var clock = storyClock(m.time || m.created_at, offset);
+      if (clock) { return clock; }
+    }
+    return "";
+  }
+
   /* ── 置灰幕「折叠此处」状态（2026-12-04）────────────────────────────
      缓存按「聊天流」绑定，落 localStorage：宿主切走插件页会重建 iframe，
      只放内存的话回来就全展开了（用户明确要求跨切换/重启保留）。
@@ -10882,6 +11795,10 @@
       var data = await enqueueQuery("voided_fold_get");
       if (data && data.folded && typeof data.folded === "object") {
         voidedFolded = data.folded;
+        // 2026-12-24：18禁总阀随折叠态 meta 一起装载
+        var mf = voidedFolded[MASTER_NSFW_META_KEY];
+        masterNsfwState = !!(Array.isArray(mf) && String(mf[0]) === "1");
+        syncMasterNsfwUi();
       }
     } catch (e) { /* 读失败 ⇒ 空态起步，不挡页面渲染 */ }
   }
@@ -11004,6 +11921,7 @@
     });
     var changed = false;
     Object.keys(voidedFolded).forEach(function (key) {
+      if (key === MASTER_NSFW_META_KEY) { return; }  // 18禁总阀不是聊天流，别被清理
       if (!alive[key]) { delete voidedFolded[key]; changed = true; }
     });
     if (changed) { saveVoidedFolded(); }
@@ -11038,6 +11956,40 @@
     el.classList.add(index === start ? "is-folded" : "is-fold-hidden");
   }
 
+  // 2026-12-24：只让被点的那一个「回到此处」播放入场淡入，
+  // renderScope 重建整条时间线时其余幕的按钮保持原样，不再一起闪
+  function fadeInOneJump(scope, index) {
+    var box = $(scope === "private" ? "private-timeline" : "timeline");
+    var seg = box && box.querySelectorAll(":scope > .segment")[index];
+    var btn = seg && seg.querySelector(".beat-jump:not(.beat-fold)");
+    if (!btn) { return; }
+    btn.classList.add("is-entering");
+    setTimeout(function () { btn.classList.remove("is-entering"); }, 300);
+  }
+
+  // 2026-12-24：「回到此处」点击淡出（新建节点 + 复用节点共用，
+  // 避免 renderSegmentsIntoBox 复用分支把 onclick 覆盖成裸 openTruncateConfirm）
+  function bindJumpFade(btn, scope, index) {
+    btn.onclick = function () {
+      var b = this;
+      var cur = state.truncateTarget;
+      var closing = cur && cur.scope === scope && cur.index === index;
+      b.classList.add("is-fading");   // 跟「收起此处」一样先淡出
+      if (closing) { fadeOutTruncateBubble(); }   // 收起时气泡与按钮同步淡出
+      setTimeout(function () {
+        if (closing) {
+          truncateBubbleFading = false;
+          state.truncateTarget = null;
+          renderScope(scope, true);
+        } else {
+          openTruncateConfirm(scope, index);
+        }
+        b.classList.remove("is-fading");
+        fadeInOneJump(scope, index);
+      }, 150);
+    };
+  }
+
   function segmentDivider(segment, index, scope) {
     // 剧情日期要用当前流的偏移（缓存 20s，一次查询管很多次重绘）
     ensureStoryOffset(scope);
@@ -11047,6 +11999,9 @@
       + (segment.voided ? " is-voided" : "")
       // 2026-12-05：段首作废幕会挂「收起/展开此处」按钮，加标记给 CSS 对齐「第N幕」
       + (segment.voided && isVoidedRunStart(segmentsOf(scope), index) ? " has-fold" : "");
+    if (segment.seq !== undefined && segment.seq !== null) {
+      div.setAttribute("data-seq", String(segment.seq));
+    }
 
     var label = document.createElement("span");
     label.className = "beat-label";
@@ -11055,9 +12010,10 @@
     label.appendChild(document.createTextNode("第 " + segment.seq + " 幕"));
     var beatDate = segmentDate(segment, scope);
     if (beatDate) {
+      var beatClock = segmentFirstClock(segment, scope);
       var dateTag = document.createElement("span");
       dateTag.className = "beat-date";
-      dateTag.textContent = "（" + beatDate + "）";
+      dateTag.textContent = "（" + beatDate + (beatClock ? " " + beatClock : "") + "）";
       label.appendChild(dateTag);
     }
     // 2026-12-04：旁白幕不再显示「 · 剧情」后缀（金色分隔线本身已表示剧情幕）
@@ -11129,7 +12085,7 @@
       jump.className = "beat-jump";
       jump.textContent = "↶ 回到此处";
       jump.title = "让剧情回到这里，点击打开详情。";
-      jump.onclick = function () { openTruncateConfirm(scope, index); };
+      bindJumpFade(jump, scope, index);
       div.appendChild(jump);
     }
 
@@ -11144,16 +12100,42 @@
   }
 
   function renderTruncateBubble(scope) {
+    if (truncateBubbleFading) { return; }   // 2026-12-24：淡出期间别被轮询/重绘硬复活
     var host = scope === "private" ? $("private-timeline") : $("timeline");
     if (!host) { return; }
     var old = host.querySelector(".truncate-confirm");
-    if (old) { old.remove(); }
     var target = state.truncateTarget;
-    if (!target || target.scope !== scope) { return; }
+    if (!target || target.scope !== scope) { if (old) { old.remove(); } return; }
 
     var segments = segmentsOf(scope);
-    if (target.index >= segments.length) { state.truncateTarget = null; return; }
-    var summary = truncateSummary(scope, target.index);
+    var index = target.index;
+    if (target.seq !== undefined && target.seq !== null) {
+      for (var si = 0; si < segments.length; si += 1) {
+        if (String(segments[si] && segments[si].seq) === String(target.seq)) {
+          index = si;
+          break;
+        }
+      }
+    }
+    if (index < 0 || index >= segments.length) {
+      state.truncateTarget = null;
+      if (old) { old.remove(); }
+      return;
+    }
+    target.index = index;
+    var summary = truncateSummary(scope, index);
+    if (target.preview && String(target.preview.cutoff) === String(target.seq)) {
+      summary = {
+        text: formatTruncateSummaryText(
+          target.preview.keep, target.preview.voidCount, target.preview.count
+        ),
+        count: target.preview.count,
+        keep: target.preview.keep,
+        voidCount: target.preview.voidCount,
+        first: target.preview.first,
+        last: target.preview.last
+      };
+    }
 
     var card = document.createElement("div");
     card.className = "truncate-confirm";
@@ -11181,9 +12163,9 @@
     ok.textContent = "抹除剧情";
     ok.onclick = function () {
       // ★ 2026-12-11 A+B：连点去重 + 点下即收起气泡（cancelTruncate 会保住滚动位置）
-      runActionOnce("truncate:" + scope + ":" + target.index, function () {
+      runActionOnce("truncate:" + scope + ":" + index, function () {
         // ★ 2026-12-13：抹除剧情 = 回到**前一幕**的剧情时间（不是这一幕自己的）
-        return confirmTruncate(scope, target.index, { story_landing: "prev" });
+        return confirmTruncate(scope, index, { story_landing: "prev" });
       }, cancelTruncate);
     };
     actions.appendChild(ok);
@@ -11221,8 +12203,8 @@
     if (!_allMuted) { replay.onclick = function () {
       // ★ 2026-12-11 A+B：连点去重 + 点下即收起气泡。
       //   key 用 replay: 前缀，与内部 confirmTruncate 的 truncate: 分开，避免自锁。
-      runActionOnce("replay:" + scope + ":" + target.index, function () {
-        return replayTruncate(scope, target.index);
+      runActionOnce("replay:" + scope + ":" + index, function () {
+        return replayTruncate(scope, index);
       }, function () { cancelTruncate(); });
     }; }
     actions.appendChild(replay);
@@ -11239,10 +12221,17 @@
     actions.appendChild(cancel);
     card.appendChild(actions);
 
+    // 2026-12-24：预览统计返回时若文案与重放按钮状态都没变，保留原节点，
+    // 避免重建气泡打断淡入（视觉上再闪一次）
+    var oldReplay = old && old.querySelector("[data-tc-replay]");
+    if (old && old.textContent === card.textContent && oldReplay
+      && oldReplay.disabled === replay.disabled) { return; }
+    if (old) { old.remove(); }
+
     // 插到第 index 段的分隔线后面
     var wraps = host.querySelectorAll(".segment");
-    if (wraps[target.index]) {
-      wraps[target.index].insertBefore(card, wraps[target.index].children[1] || null);
+    if (wraps[index]) {
+      wraps[index].insertBefore(card, wraps[index].children[1] || null);
     } else {
       host.appendChild(card);
     }
@@ -11250,6 +12239,7 @@
     // 那一条要是落在视口外（或贴着视口下沿），用户就只会觉得"点了没反应"。
     // 只在看不见的时候才动滚动 —— 本来就看得见就一点都不动。
     revealCard(card, host);
+    animateBubbleIn(card);     // 2026-12-24：高度 + 透明度平滑展开
     refreshReplayDisabled();   // 2026-12-06：插入 DOM 后再判一次全禁言，防止建按钮时数据还没就绪
   }
 
@@ -11302,34 +12292,150 @@
   //    请求会被桥直接拒掉：Two requests are already running。
   //    ⇒ 统一入口 maibotCall(kind, ...)：查询与动作共用一条串行队列；万一仍被
   //    桥/宿主并发上限拒掉，短暂退避重试（120/240/360ms），不把错误甩给用户。
-  function maibotCall(kind, name, args) {
-    var queue = window.__maiknockVoiceQueue || (window.__maiknockVoiceQueue = Promise.resolve());
-    var task = queue.then(function () {
-      var attempt = 0;
-      function once() {
-        var bridge = window.maibot;
-        var call = kind === "action"
-          ? bridge.action(name, args)
-          : bridge.query(name, args);
-        return call.catch(function (error) {
-          var msg = String((error && error.message) || error || "");
-          if (attempt < 3
-              && (msg.indexOf("Two requests are already running") >= 0
-                || msg.indexOf("Concurrency limit reached") >= 0)) {
-            attempt += 1;
-            return new Promise(function (resolve) { setTimeout(resolve, 120 * attempt); }).then(once);
-          }
-          throw error;
-        });
-      }
-      return once();
+  // 2026-12-24 P0-2：记录队列里尚未完成的调用数，后台刷新遇忙主动让路，
+  // 不跟用户操作/媒体分片抢桥槽。
+  window.maibotQueueBusy = function () {
+    return (window.__maiknockPendingCalls || 0) > 0;
+  };
+  // 2026-12-24 P0-2/P2-3：显式优先级队列（用户动作/媒体分片高，普通查询中；
+  // 同一优先级按入队顺序），并统一记录请求耗时/失败统计（__maiknockReqStats）。
+  var maibotQueue = [];
+  var maibotRunning = false;
+  var maibotSeq = 0;
+  window.__maiknockReqStats = window.__maiknockReqStats || {
+    total: 0, failures: 0, retries: 0, calls: {}, recentFailures: []
+  };
+  // 2026-12-24 P2-3：设置页「请求统计（调试）」渲染（只读，展示最近接口耗时与失败）。
+  function renderReqStatsPanel() {
+    var el = $("req-stats-body");
+    if (!el) { return; }
+    var stats = window.__maiknockReqStats || { total: 0, failures: 0, retries: 0, calls: {}, recentFailures: [] };
+    var lines = ["总请求 " + stats.total + "，失败 " + stats.failures
+      + "，并发重试 " + (stats.retries || 0)];
+    var names = Object.keys(stats.calls || {});
+    names.sort(function (a, b) {
+      var ta = (stats.calls[a] && stats.calls[a].totalMs) || 0;
+      var tb = (stats.calls[b] && stats.calls[b].totalMs) || 0;
+      if (tb !== ta) { return tb - ta; }
+      return String(a).localeCompare(String(b));
     });
-    // 队列不能因一次失败断掉：吞掉错误让后续任务照常跑（调用方自己处理失败）。
-    window.__maiknockVoiceQueue = task.then(function () {}, function () {});
-    return task;
+    names.slice(0, 20).forEach(function (name) {
+      var s = stats.calls[name] || {};
+      lines.push(name + "：次数 " + (s.count || 0) + "，失败 " + (s.failures || 0)
+        + "，重试 " + (s.retries || 0)
+        + "，最近 " + (s.lastMs || 0) + "ms，最大 " + (s.maxMs || 0)
+        + "ms，累计 " + (s.totalMs || 0) + "ms");
+    });
+    var recent = (stats.recentFailures || []).slice(-8).reverse();
+    if (recent.length) {
+      lines.push("最近失败：");
+      recent.forEach(function (f) {
+        var d = new Date(Number(f.at) || 0);
+        function pad(v) { return v < 10 ? "0" + v : "" + v; }
+        lines.push("  [" + pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":"
+          + pad(d.getSeconds()) + "] " + String(f.name || "") + "：" + String(f.error || ""));
+      });
+    }
+    el.textContent = lines.join("\n");
   }
-  function enqueueQuery(name, args) { return maibotCall("query", name, args); }
-  function enqueueAction(name, args) { return maibotCall("action", name, args); }
+  window.__maiknockRenderReqStats = renderReqStatsPanel;
+
+  function noteReqStat(entry, ok, error) {
+    var stats = window.__maiknockReqStats;
+    if (!stats) { return; }
+    var name = entry.name || "?";
+    var elapsed = Math.max(0, Date.now() - entry.startedAt);
+    var s = stats.calls[name] || (stats.calls[name] = {
+      count: 0, failures: 0, retries: 0, totalMs: 0, maxMs: 0, lastMs: 0
+    });
+    stats.total += 1;
+    s.count += 1;
+    s.lastMs = elapsed;
+    s.totalMs += elapsed;
+    if (elapsed > s.maxMs) { s.maxMs = elapsed; }
+    var retriesNow = Number(entry.retries) || 0;
+    if (retriesNow) {
+      stats.retries = (stats.retries || 0) + retriesNow;
+      s.retries = (s.retries || 0) + retriesNow;
+    }
+    if (!ok) {
+      stats.failures += 1;
+      s.failures += 1;
+      var msg = String((error && error.message) || error || "失败");
+      stats.recentFailures.push({
+        name: name, at: Date.now(), ms: elapsed, error: msg.slice(0, 200)
+      });
+      if (stats.recentFailures.length > 20) {
+        stats.recentFailures.splice(0, stats.recentFailures.length - 20);
+      }
+    }
+  }
+  function maibotCall(kind, name, args, opts) {
+    var priority = 1;
+    if (opts && typeof opts.priority === "number") { priority = opts.priority; }
+    else if (kind === "action" || name === "media_chunk") { priority = 2; }
+    window.__maiknockPendingCalls = (window.__maiknockPendingCalls || 0) + 1;
+    var startedAt = Date.now();
+    return new Promise(function (resolve, reject) {
+      var entry = {
+        priority: priority, seq: ++maibotSeq, kind: kind, name: String(name || ""),
+        args: args, startedAt: startedAt, resolve: resolve, reject: reject
+      };
+      var idx = maibotQueue.length;
+      for (var i = 0; i < maibotQueue.length; i += 1) {
+        if (maibotQueue[i].priority < priority) { idx = i; break; }
+      }
+      maibotQueue.splice(idx, 0, entry);
+      pumpMaibotQueue();
+    });
+  }
+  function pumpMaibotQueue() {
+    if (maibotRunning || !maibotQueue.length) { return; }
+    maibotRunning = true;
+    var entry = maibotQueue.shift();
+    var attempt = 0;
+    function once() {
+      var bridge = window.maibot;
+      var call = entry.kind === "action"
+        ? bridge.action(entry.name, entry.args)
+        : bridge.query(entry.name, entry.args);
+      return call.then(function (result) {
+        // 2026-12-24 P0-1：后端响应体积守卫拦下大响应 ⇒ 当请求失败处理，
+        // 让调用方保留旧数据并显示友好提示（不再让宿主序列化后直接 502）。
+        if (result && result.ok === false && result.code === "response_too_large") {
+          var tooBig = new Error(result.error || "响应内容过大，请使用分页查看或保存到本地导出");
+          tooBig.code = result.code;
+          throw tooBig;
+        }
+        return result;
+      }).catch(function (error) {
+        var msg = String((error && error.message) || error || "");
+        if (attempt < 3
+            && (msg.indexOf("Two requests are already running") >= 0
+              || msg.indexOf("Concurrency limit reached") >= 0)) {
+          attempt += 1;
+          entry.retries = (Number(entry.retries) || 0) + 1;
+          return new Promise(function (resolve) { setTimeout(resolve, 120 * attempt); }).then(once);
+        }
+        throw error;
+      });
+    }
+    once().then(function (value) {
+      noteReqStat(entry, true, null);
+      window.__maiknockPendingCalls = Math.max(0, (window.__maiknockPendingCalls || 1) - 1);
+      maibotRunning = false;
+      entry.resolve(value);
+      pumpMaibotQueue();
+    }, function (error) {
+      noteReqStat(entry, false, error);
+      window.__maiknockPendingCalls = Math.max(0, (window.__maiknockPendingCalls || 1) - 1);
+      maibotRunning = false;
+      entry.reject(error);
+      pumpMaibotQueue();
+    });
+  }
+  function enqueueQuery(name, args, opts) { return maibotCall("query", name, args, opts); }
+  function enqueueAction(name, args, opts) { return maibotCall("action", name, args, opts); }
 
   // 2026-12-23：网页按钮调 LLM 统一走后台任务 + 轮询。
   // 宿主 WebUI action/query 网关硬超时 10 秒，LLM 常需 11~40 秒 ⇒ 点下立刻拿
@@ -11359,12 +12465,107 @@
     return enqueueQuery("voice", { voice_id: voiceId });
   }
 
+  // 2026-12-24：媒体缓存加朴素 LRU + 字符上限（默认约 64M 字符），防止长会话
+  // 累积大量 data URI 把页面内存撑爆；命中/未命中/淘汰计数挂在
+  // window.__maiknockMediaCacheStats 便于观测。
+  var MEDIA_CACHE_MAX_CHARS = 64 * 1024 * 1024;
+
+  function mediaCacheState() {
+    var cache = window.__maiknockMediaCache;
+    if (!cache || typeof cache !== "object") {
+      cache = {};
+      window.__maiknockMediaCache = cache;
+    }
+    var state = window.__maiknockMediaCacheState;
+    if (!state || state.cache !== cache) {
+      state = {
+        cache: cache,
+        lru: new Map(),
+        sizes: Object.create(null),
+        chars: 0,
+        hits: 0,
+        misses: 0,
+        evictions: 0
+      };
+      Object.keys(cache).forEach(function (key) {
+        var value = cache[key];
+        if (typeof value !== "string" || !value) { return; }
+        state.lru.set(key, true);
+        state.sizes[key] = value.length;
+        state.chars += value.length;
+      });
+      window.__maiknockMediaCacheState = state;
+    }
+    return state;
+  }
+
+  function syncMediaCacheStats(state) {
+    window.__maiknockMediaCacheStats = {
+      hits: state.hits,
+      misses: state.misses,
+      evictions: state.evictions,
+      entries: state.lru.size,
+      chars: state.chars,
+      limit: MEDIA_CACHE_MAX_CHARS
+    };
+  }
+
+  function mediaCacheGet(ref) {
+    if (!ref) { return ""; }
+    var state = mediaCacheState();
+    var hit = Object.prototype.hasOwnProperty.call(state.cache, ref) ? state.cache[ref] : "";
+    if (typeof hit !== "string" || !hit) {
+      state.misses += 1;
+      syncMediaCacheStats(state);
+      return "";
+    }
+    state.hits += 1;
+    if (state.sizes[ref] === undefined) {
+      state.sizes[ref] = hit.length;
+      state.chars += hit.length;
+    }
+    state.lru.delete(ref);
+    state.lru.set(ref, true);
+    syncMediaCacheStats(state);
+    return hit;
+  }
+
+  function mediaCacheSet(ref, uri) {
+    if (!ref || typeof uri !== "string" || !uri) { return; }
+    if (uri.length > MEDIA_CACHE_MAX_CHARS) { return; }
+    var state = mediaCacheState();
+    if (Object.prototype.hasOwnProperty.call(state.cache, ref)) {
+      state.chars -= (state.sizes[ref] !== undefined
+        ? state.sizes[ref] : String(state.cache[ref] || "").length);
+      if (state.chars < 0) { state.chars = 0; }
+    }
+    state.cache[ref] = uri;
+    state.sizes[ref] = uri.length;
+    state.chars += uri.length;
+    state.lru.delete(ref);
+    state.lru.set(ref, true);
+    while (state.chars > MEDIA_CACHE_MAX_CHARS && state.lru.size > 0) {
+      var oldest = state.lru.keys().next().value;
+      if (oldest === ref && state.lru.size === 1) { break; }
+      state.lru.delete(oldest);
+      if (Object.prototype.hasOwnProperty.call(state.cache, oldest)) {
+        state.chars -= (state.sizes[oldest] !== undefined
+          ? state.sizes[oldest] : String(state.cache[oldest] || "").length);
+        delete state.cache[oldest];
+      }
+      delete state.sizes[oldest];
+      if (state.chars < 0) { state.chars = 0; }
+      state.evictions += 1;
+    }
+    syncMediaCacheStats(state);
+  }
+
   // ⚠️ 大媒体分片拼装（2026-11-29）：emoji_ref / voice_ref 指向的媒体按片取回
   //    整串 data URI（每片独立落在宿主 512 KiB JSON 预算内，整段塞会报
   //    「JSON 超过 512 KiB」）。结果缓存，翻页/重绘不重复取。
   function resolveMedia(ref, chunks) {
-    var cache = window.__maiknockMediaCache || (window.__maiknockMediaCache = {});
-    if (cache[ref]) { return Promise.resolve(cache[ref]); }
+    var cached = mediaCacheGet(ref);
+    if (cached) { return Promise.resolve(cached); }
     var pending = window.__maiknockMediaPending || (window.__maiknockMediaPending = {});
     if (pending[ref]) { return pending[ref]; }
     var total = Math.max(1, chunks | 0);
@@ -11384,7 +12585,7 @@
     }
     var task = chain.then(function () {
       var uri = parts.join("");
-      cache[ref] = uri;
+      mediaCacheSet(ref, uri);
       delete pending[ref];
       return uri;
     }, function (err) {
@@ -11402,10 +12603,10 @@
   // 2026-12-24：缩略图也按引用传（emoji_thumb_ref=thumb:<message_id>），先经
   // media_chunk 取缩略图显示，滚到可见再按 emoji_ref 取原图；响应里不再有内联图片。
   function loadChunkedImage(pic, bubble, message, ref, chunks, isEmojiPic) {
-    var cache = window.__maiknockMediaCache || (window.__maiknockMediaCache = {});
-    if (ref && cache[ref]) {
-      pic.__fullUri = cache[ref];
-      pic.src = cache[ref];
+    var cachedFull = ref ? mediaCacheGet(ref) : "";
+    if (cachedFull) {
+      pic.__fullUri = cachedFull;
+      pic.src = cachedFull;
       return;
     }
     function showThumbOnly(uri) {
@@ -11426,8 +12627,9 @@
     }
     var thumbRef = String((message && message.emoji_thumb_ref) || "");
     var thumbChunks = (message && message.emoji_thumb_chunks) | 0;
-    if (thumbRef && cache[thumbRef]) {
-      showThumbOnly(cache[thumbRef]);
+    var cachedThumb = thumbRef ? mediaCacheGet(thumbRef) : "";
+    if (cachedThumb) {
+      showThumbOnly(cachedThumb);
       return;
     }
     var attempt = 0;
@@ -11592,10 +12794,10 @@
     if (!pic || !pic.__thumbOnly) { return Promise.resolve(); }
     var ref = pic.__fullRef || "";
     var chunks = pic.__fullChunks || 1;
-    var cache = window.__maiknockMediaCache || (window.__maiknockMediaCache = {});
-    if (cache[ref]) {
-      pic.src = cache[ref];
-      pic.__fullUri = cache[ref];
+    var cached = ref ? mediaCacheGet(ref) : "";
+    if (cached) {
+      pic.src = cached;
+      pic.__fullUri = cached;
       delete pic.__thumbOnly;
       unobserveThumb(pic);
       return Promise.resolve();
@@ -12217,11 +13419,11 @@
       if (emotionTip) { bar.title = emotionTip; }
 
       // —— 播放/暂停键（描边三角/双竖线，18px，同宿主图标体量）——
-      var ICON_PLAY = '<svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M5 3.5v11l9-5.5z"/></svg>';
+      var ICON_PLAY = '<svg width="18" height="18" viewBox="0 0 18 18" fill="currentColor"><path d="M5.5 3.5v11l9-5.5z"/></svg>';
       var ICON_PAUSE = '<svg width="18" height="18" viewBox="0 0 18 18" fill="currentColor"><rect x="4" y="3.5" width="3" height="11"/><rect x="11" y="3.5" width="3" height="11"/></svg>';
       var playBtn = document.createElement("button");
       playBtn.type = "button";
-      playBtn.className = "voice-btn";
+      playBtn.className = "voice-btn voice-play-btn";
       // 2026-12-20：删掉悬浮提示（用户嫌碍事）；aria-label 保留给读屏/无障碍
       playBtn.setAttribute("aria-label", "播放 / 暂停");
       playBtn.innerHTML = ICON_PLAY;
@@ -12250,7 +13452,7 @@
       // —— ⋯ 菜单（下载 + 倍速，无音量）——
       var menuBtn = document.createElement("button");
       menuBtn.type = "button";
-      menuBtn.className = "voice-btn";
+      menuBtn.className = "voice-btn voice-menu-btn";
       // 2026-12-20：删掉悬浮提示（用户嫌碍事）；aria-label 保留给读屏/无障碍
       menuBtn.setAttribute("aria-label", "更多");
       menuBtn.innerHTML = '<svg width="18" height="18" viewBox="0 0 18 18" fill="currentColor"><circle cx="4" cy="9" r="1.4"/><circle cx="9" cy="9" r="1.4"/><circle cx="14" cy="9" r="1.4"/></svg>';
@@ -12341,6 +13543,14 @@
         var ss = Math.floor(sec % 60);
         return mm + ":" + (ss < 10 ? "0" : "") + ss;
       };
+      // 2026-12-24：语音条长度随实际时长线性伸缩（微信式自适应），上下限 200~400px，
+      // 元数据到达前先给 220px 默认宽度，避免加载瞬间从 0 或固定长跳出。
+      var applyVoiceWidth = function (dur) {
+        var d = isFinite(dur) && dur > 0 ? dur : 0;
+        var target = d > 0 ? Math.round(Math.min(400, Math.max(200, 200 + d * 5.5))) : 220;
+        bar.style.setProperty("--voice-bar-width", target + "px");
+      };
+      applyVoiceWidth(0);
       var totalDur = 0;
       var renderTime = function () {
         var cur = audio.currentTime || 0;
@@ -12348,10 +13558,12 @@
         var ratio = totalDur > 0 ? Math.max(0, Math.min(1, cur / totalDur)) : 0;
         trackFill.style.width = (ratio * 100) + "%";
         trackThumb.style.left = (ratio * 100) + "%";
+        trackThumb.style.opacity = ratio > 0 ? "1" : "0";
         track.setAttribute("aria-valuetext", fmtTime(cur) + " / " + fmtTime(totalDur));
       };
       var onMeta = function () {
         totalDur = isFinite(audio.duration) ? audio.duration : 0;
+        applyVoiceWidth(totalDur);
         renderTime();
       };
       audio.addEventListener("loadedmetadata", onMeta);
@@ -12913,6 +14125,100 @@
     return (box.scrollHeight - box.scrollTop - box.clientHeight) > 80;
   }
 
+  // 2026-12-24：分页加载状态条（时间线顶部居中）。显示规则：
+  // · loading / failed 始终可见（即使已滚离顶部，失败时给可点击重试）；
+  // · has_more / 已到最早 只在靠近顶部（≤120px）时显示，避免回看历史时挡视线。
+  function timelinePagingContext(box) {
+    if (!box) { return null; }
+    if (box.id === "private-timeline") {
+      if (!state.currentPeerId || !state.privateSpeaker) { return null; }
+      var pairKey = privatePairKey(state.currentPeerId, state.privateSpeaker);
+      return {
+        paging: (state.privateTimelinePaging || {})[pairKey] || null,
+        segments: (state.privateTimeline || {})[pairKey] || []
+      };
+    }
+    if (!state.currentRoomId) { return null; }
+    return {
+      paging: (state.timelinePaging || {})["room:" + state.currentRoomId] || null,
+      segments: (state.timeline || {})[state.currentRoomId] || []
+    };
+  }
+  function syncTimelinePager(box) {
+    if (!box) { return; }
+    var isPrivate = box.id === "private-timeline";
+    var host = isPrivate ? $("private-view") : $("stage-view");
+    if (!host) { return; }
+    var visible = !host.hidden;
+    var ctx = timelinePagingContext(box);
+    var el = host.querySelector(":scope > .timeline-pager");
+    if (!visible || !box.clientHeight || !ctx || !ctx.paging
+        || !ctx.paging.initialized || !ctx.segments.length) {
+      if (el) { el.remove(); }
+      return;
+    }
+    var paging = ctx.paging;
+    var nearTop = box.scrollTop <= 120;
+    var loading = !!paging.loadingMore;
+    var failed = !!paging.loadError;
+    var hasMore = !!paging.hasMore;
+    if (!(loading || failed || nearTop)) {
+      if (el) { el.remove(); }
+      return;
+    }
+    var label = "";
+    var stateName = "";
+    var clickable = false;
+    if (loading) {
+      label = "正在加载更早…";
+      stateName = "loading";
+    } else if (failed) {
+      label = "加载失败，点击重试";
+      stateName = "error";
+      clickable = true;
+    } else if (hasMore) {
+      label = "↑ 加载更早";
+      stateName = "more";
+      clickable = true;
+    } else {
+      label = "已到最早";
+      stateName = "done";
+    }
+    if (!el) {
+      el = document.createElement("button");
+      el.type = "button";
+      host.appendChild(el);
+    }
+    var cls = "timeline-pager is-" + stateName;
+    if (el.className !== cls) { el.className = cls; }
+    if (el.textContent !== label) { el.textContent = label; }
+    if (el.disabled !== !clickable) { el.disabled = !clickable; }
+    if (clickable) {
+      el.title = stateName === "error" ? "重新加载更早的聊天记录" : "加载更早的聊天记录";
+      el.onclick = function () { maybeLoadOlderTimeline(box, true); };
+    } else {
+      el.title = "";
+      el.onclick = null;
+    }
+    var topStr = ((box.offsetTop || 0) + 8) + "px";
+    if (el.style.top !== topStr) { el.style.top = topStr; }
+  }
+
+  // 2026-12-24：首屏内容不足一屏且还有更早的页时，自动补一页（防死循环由
+  // hasMore / 无新增检查兜底；每次渲染后延时 60ms 等布局稳定）。
+  var timelineAutofillTimers = {};
+  function scheduleAutoFillOlder(box) {
+    if (!box) { return; }
+    var key = box.id || "timeline";
+    if (timelineAutofillTimers[key]) { clearTimeout(timelineAutofillTimers[key]); }
+    timelineAutofillTimers[key] = setTimeout(function () {
+      delete timelineAutofillTimers[key];
+      if (document.hidden || !box.clientHeight || timelineOlderLoading) { return; }
+      if (box.scrollHeight > box.clientHeight + 8) { return; }
+      maybeLoadOlderTimeline(box);
+    }, 60);
+  }
+
   // 2026-12-05：回到底部箭头——只在「回看历史」时出现在聊天窗口底部中央。
   // 跟未读气泡同款尺寸；点击滚到底并自隐（scroll 事件会再同步一次）。
   function syncBottomFloat(box) {
@@ -13076,6 +14382,7 @@
         syncBottomFloat(box);   // 2026-12-05：回看历史时显示「回到底部」箭头
         // 2026-12-24：滚到顶按游标拉更早一页
         if (box.scrollTop <= 80) { maybeLoadOlderTimeline(box); }
+        syncTimelinePager(box);
       });
       // 图片后加载把高度撑大：贴底时重新贴底，别把视图顶在半路
       box.addEventListener("load", function (event) {
@@ -13090,7 +14397,11 @@
         st.visible = lastVisible;
         new ResizeObserver(function () {
           var visibleNow = box.clientHeight > 0;
-          if (visibleNow && !lastVisible) { restoreAfterReveal(box); }
+          if (visibleNow && !lastVisible) {
+            restoreAfterReveal(box);
+            syncTimelinePager(box);
+            scheduleAutoFillOlder(box);
+          }
           lastVisible = visibleNow;
           st.visible = visibleNow;
         }).observe(box);
@@ -13100,10 +14411,15 @@
       if (document.hidden) { return; }
       ["timeline", "private-timeline"].forEach(function (id) {
         var box = $(id);
-        if (box && boxScrollState(box).pending) { restoreAfterReveal(box); }
+        if (!box) { return; }
+        if (boxScrollState(box).pending) { restoreAfterReveal(box); }
+        syncTimelinePager(box);
+        scheduleAutoFillOlder(box);
       });
       // ★ 2026-12-10：回到页面立刻补算等待计时 + 重建被节流的定时器
       resumeElapsedOnVisible();
+      // 隐藏期间暂停后台轮询 ⇒ 回到可见时立刻补一次（busy 防重入）
+      if (state.ready) { runBackgroundRefresh(); }
     });
     // 宿主切走/切回插件页时可能只触发 focus 而不触发 visibilitychange ⇒ 双保险
     window.addEventListener("focus", resumeElapsedOnVisible);
@@ -13125,7 +14441,6 @@
     var hiddenNow = document.hidden || !box.clientHeight;
     if (!hiddenNow && !convChanged && st.visible) { snapshotScroll(box); }
     preservePlayingVoices(box);
-    box.innerHTML = "";
     // 标题按「对方 × 我方角色」拼，跟有没有线程无关。
     // 对方从受管 Bot / 成员池里找（私聊列表的数据源），不再依赖 state.peers。
     var peer = null;
@@ -13153,7 +14468,7 @@
     // 聊天区遮盖，只给「无可用聊天」；不掺状态/配对判断，避免自作聪明误伤。
     var botListEl = $("private-peers");
     if (botListEl && botListEl.querySelectorAll("li").length === 0) {
-      box.innerHTML = "";
+      clearBoxChildren(box);
       var noBot = document.createElement("div");
       noBot.className = "empty";
       noBot.textContent = "无可用聊天";
@@ -13161,6 +14476,8 @@
       renderTruncateBubble("private");
       restorePlayingVoices(box);
       syncFreezeUi();
+      syncTimelinePager(box);
+      if (window.__maiknockSyncBeatNav) { window.__maiknockSyncBeatNav(); }
       return;
     }
     // ★ 2026-12-04：对方 Bot 已在任一群聊 ⇒ 隐藏私聊时光机。
@@ -13169,6 +14486,7 @@
 
     var segments = segmentsOf("private");
     if (!segments.length) {
+      clearBoxChildren(box);
       var empty2 = document.createElement("div");
       empty2.className = "empty";
       // 2026-12-24：线程元数据/当前对时间线还在按需加载时，别误报「还没有聊天记录」
@@ -13179,7 +14497,16 @@
       var timelineLoading = (state.currentPeerId && state.privateSpeaker)
         && (!state.privateThreadsLoaded
           || (threadForLoading && !(pagingForLoading && pagingForLoading.initialized)));
-      if (timelineLoading) {
+      if (pagingForLoading && pagingForLoading.loadError) {
+        empty2.style.cursor = "pointer";
+        empty2.textContent = "加载失败，点击重试";
+        empty2.onclick = function () {
+          var pk = privatePairKey(state.currentPeerId, state.privateSpeaker);
+          loadPrivateTimeline(state.currentPeerId, state.privateSpeaker, true, true).then(function () {
+            if (privatePairKey(state.currentPeerId, state.privateSpeaker) === pk) { renderPrivate(); }
+          });
+        };
+      } else if (timelineLoading) {
         empty2.textContent = "加载中…";
       } else {
         // ⚠️ **空态**（2026-11-26 用户拍板）：没有可用私聊对象 ⇒ 给出明确指引
@@ -13193,14 +14520,12 @@
       renderTruncateBubble("private");  // 同群聊：重绘后恢复确认气泡
       restorePlayingVoices(box);
       syncFreezeUi();   // 2026-12-06：重绘后重施冻结
+      syncTimelinePager(box);
+      if (window.__maiknockSyncBeatNav) { window.__maiknockSyncBeatNav(); }
       return;
     }
     pruneVoidedFoldIds("private", segments);
-    segments.forEach(function (segment, index) {
-      var el = segmentElement(segment, index, "private");
-      applyVoidedFold(el, segments, index, "private");
-      box.appendChild(el);
-    });
+    renderSegmentsIntoBox(box, segments, "private", convChanged);
     if (hiddenNow) { st.pending = true; }
     else { applyScrollAfterRender(box, keepScroll, convChanged); }
     renderTruncateBubble("private");    // ⚠️ 任何重绘都要恢复气泡
@@ -13216,6 +14541,9 @@
     refreshUnreadBadges();
     updateSuggestButtons();  // 2026-12-13：私聊重绘后重算「替我想」归属（防时隐时现）
     syncFreezeUi();   // 2026-12-06：重绘后重施冻结（新画的「回到此处」要重新禁掉）
+    syncTimelinePager(box);
+    if (window.__maiknockSyncBeatNav) { window.__maiknockSyncBeatNav(); }
+    scheduleAutoFillOlder(box);
   }
 
   // 「最近和当前操作角色聊过」的时间：新后端线程元数据带 last_at（完整时刻），
@@ -15140,12 +16468,9 @@
     var _imgWaitSince = 0;
     var timeoutNote = "";
     while (token === ps.token && Date.now() < deadline) {
-      // 2026-12-24：不再清整个私聊时间线缓存（会丢分页历史）；改为拉当前对 +
-      // 若已切走则补拉发起时那一对的时间线（合并进缓存）。
-      await loadPrivateThreads();
-      if (!privatePairIsCurrent(peerId, myRoleId)) {
-        await loadPrivateTimeline(peerId, myRoleId, false, true);
-      }
+      // 2026-12-24：不再清整个私聊时间线缓存（会丢分页历史）；等待期只拉
+      // 发起时那一对的时间线增量，不再每秒重拉 private_threads 元数据。
+      await refreshPrivateReplyTimeline(peerId, myRoleId);
       // 2026-12-06：读**发起时那一对**的线程（不是「当前选择」的那一对）⇒
       //   用户切走期间也不会把别人的旧回复当成这一轮的回复（判据见 privateTurnReplyOf）。
       // 只验本次提交打开的幕；旧幕已经有文字/图片，不能被当成本次回复。
@@ -15164,6 +16489,9 @@
       }
       await new Promise(function (resolve) { setTimeout(resolve, 1000); });
     }
+    // 等待收口后补一次线程元数据刷新（替代等待期间每秒重拉），保持排序/末条时间最新。
+    if (token === ps.token) { await loadPrivateThreads(false, true); }
+    if (token !== ps.token) { return; }
     // ★ 2026-12-16：后端已按配置秒数收口在途并写入友好提示 ⇒ 前端直接结束等待，
     //    不再自己再挂一个「等待中」锁，也不把迟到回复算成正常收尾。
     if (token === ps.token && timeoutNote) {
@@ -15197,6 +16525,12 @@
   //    这里补上恢复轮的等待：沿用 privateTurnReplyOf 的判据，绑死恢复出来的
   //    「那一对 × 那一轮」；手动停止或重新发消息令 token/turn 变化 ⇒ 立刻退出，
   //    绝不把别人的回复误算到这一轮，也不覆盖用户手动停掉的状态。
+  // 2026-12-24 P0-2：等待回复期间只拉目标对的时间线增量（不再每秒重拉整份
+  // private_threads 元数据）；回复收口时再刷新一次线程列表，排序/末条时间不丢。
+  async function refreshPrivateReplyTimeline(peerId, myRoleId) {
+    await loadPrivateTimeline(peerId, myRoleId, false, false);
+  }
+
   //    封顶从后端 created_at + [plugin].private_reply_timeout_seconds 起算
   //    （不因重载续命），与 pollPrivateReal 一致。
   async function resumePrivateBeat(peerId, myRoleId, turnInfo) {
@@ -15213,11 +16547,8 @@
     var timeoutNote = "";
     // 先查一次再睡：回复在重载前就已经入账的情况下，不必白等 1 秒才解锁。
     while (token === ps.token && ps.turn === turnInfo) {
-      // 2026-12-24：保留已加载分页历史，按需刷新当前对/发起对的时间线
-      await loadPrivateThreads();
-      if (!privatePairIsCurrent(peerId, myRoleId)) {
-        await loadPrivateTimeline(peerId, myRoleId, false, true);
-      }
+      // 2026-12-24：保留已加载分页历史；等待期只拉发起对的时间线增量
+      await refreshPrivateReplyTimeline(peerId, myRoleId);
       if (token !== ps.token || ps.turn !== turnInfo) { return; }
       var reply = privateTurnReplyOf(peerId, myRoleId, turnInfo.segment_id);
       hasRealReply = reply.hasRealReply;
@@ -15230,6 +16561,8 @@
       if (Date.now() >= deadline) { break; }
       await new Promise(function (resolve) { setTimeout(resolve, 1000); });
     }
+    if (token !== ps.token || ps.turn !== turnInfo) { return; }
+    await loadPrivateThreads(false, true);
     if (token !== ps.token || ps.turn !== turnInfo) { return; }
     if (timeoutNote) {
       ps.lock = null;
@@ -15668,16 +17001,20 @@
     renderErrorNotice();
   }
 
+  function applyErrorsData(data) {
+    state.errors = (data && data.errors) || [];
+    renderErrorNotice();
+    // ★ 2026-12-09：顺带取「最近一次生图失败」的提示。
+    //   下游生图插件失败时会**取消整次生图** ⇒ 聊天窗口里什么都没发生，
+    //   用户只能自己翻日志才知道 ⇒ 这里写进**聊天窗口顶部通知栏**。
+    applyMediaNotice(data && data.media_notice);
+    applyConfigDriftBanner(data && data.config_drift);
+  }
+
   async function pollErrors() {
     try {
       var data = await enqueueQuery("errors");
-      state.errors = (data && data.errors) || [];
-      renderErrorNotice();
-      // ★ 2026-12-09：顺带取「最近一次生图失败」的提示。
-      //   下游生图插件失败时会**取消整次生图** ⇒ 聊天窗口里什么都没发生，
-      //   用户只能自己翻日志才知道 ⇒ 这里写进**聊天窗口顶部通知栏**。
-      applyMediaNotice(data && data.media_notice);
-      applyConfigDriftBanner(data && data.config_drift);
+      applyErrorsData(data);
     } catch (error) {
       /* 轮询失败不打扰用户（可能是插件重载中） */
     }
@@ -15744,9 +17081,7 @@
 
   // 轮询 Bot 可用性 + 资料（2026-11-28/30）：恢复后可自动解禁，改名/换头像也自动跟上。
   // ⚠️ 只在**真的变了**才重绘 —— 避免每隔 8 秒冲掉用户在聊天窗口的滚动位置。
-  async function pollBotStatus() {
-    try {
-      var data = await enqueueQuery("bot_status");
+  function applyBotStatusData(data) {
       var fresh = (data && data.bots) || [];
       if (!fresh.length) { return; }
       var changed = false;
@@ -15784,8 +17119,73 @@
         renderTimeline();
         renderPrivate();
       }
+  }
+
+  async function pollBotStatus() {
+    try {
+      var data = await enqueueQuery("bot_status");
+      applyBotStatusData(data);
     } catch (error) {
       /* 轮询失败不打扰用户（可能是插件重载中） */
+    }
+  }
+
+  // 2026-12-24 P0-2：后台轮询聚合 —— 错误/Bot状态/未读/私聊时间一致性/房间时间锁
+  // 合成一条 bg_tick；旧后端还没重启（无此接口）时自动退回原来的分离轮询，页面无感。
+  async function pollBgTick(peerMemberId, myMemberId, clockRoomId) {
+    var args = { limit: 200 };
+    if (peerMemberId && myMemberId) {
+      args.peer_member_id = String(peerMemberId);
+      args.my_member_id = String(myMemberId);
+    }
+    if (clockRoomId) { args.clock_room_id = String(clockRoomId); }
+    try {
+      var data = await enqueueQuery("bg_tick", args);
+      if (!data || data.ok === false) { throw new Error("bg_tick_unavailable"); }
+      applyErrorsData(data);
+      applyBotStatusData(data);
+      if (data.unread && typeof data.unread === "object") {
+        applyUnreadPayload(data.unread);
+      }
+      if (peerMemberId && myMemberId && data.private_consistent
+          && typeof data.private_consistent === "object") {
+        var pairKeyNow = String(peerMemberId) + "::" + String(myMemberId);
+        state.privateTimeConsistency[pairKeyNow] = {
+          consistent: !!data.private_consistent.consistent,
+          compare: !!data.private_consistent.compare,
+          at: Date.now()
+        };
+        updateWindowDisabled();
+      }
+      if (clockRoomId && data.clock_status && typeof data.clock_status === "object") {
+        var cLi = document.querySelector('#roomlist li[data-room-id="' + clockRoomId + '"]');
+        var cBtn = cLi && cLi.querySelector(".room-clock-toggle");
+        if (cBtn) {
+          if (data.clock_status.ok) {
+            roomClockStatusCache[clockRoomId] = { at: Date.now(), data: data.clock_status };
+            applyRoomClockStatus(cBtn, data.clock_status);
+          } else {
+            delete roomClockStatusCache[clockRoomId];
+            applyRoomClockStatus(cBtn, data.clock_status);
+          }
+        }
+      }
+      return true;
+    } catch (error) {
+      try { await pollErrors(); } catch (e1) {}
+      try { await pollBotStatus(); } catch (e2) {}
+      try { await refreshUnreadCounts(); } catch (e3) {}
+      if (peerMemberId && myMemberId) {
+        try { await refreshPrivateTimeConsistency(); } catch (e4) {}
+      }
+      if (clockRoomId) {
+        var cLi2 = document.querySelector('#roomlist li[data-room-id="' + clockRoomId + '"]');
+        var cBtn2 = cLi2 && cLi2.querySelector(".room-clock-toggle");
+        if (cBtn2) {
+          try { await refreshRoomClockStatus(clockRoomId, cBtn2, true); } catch (e5) {}
+        }
+      }
+      return false;
     }
   }
 
@@ -15810,12 +17210,28 @@
 
   async function runBackgroundRefresh() {
     if (backgroundRefreshBusy) { return; }
+    if (document.hidden) { return; }   // 隐藏页不轮询；回到可见时由 visibilitychange 补一次
+    if (window.maibotQueueBusy && window.maibotQueueBusy()) { return; }  // 队列忙 ⇒ 本轮让路
     backgroundRefreshBusy = true;
     try {
-      try { await pollErrors(); bgRouteOk("错误列表"); }
-      catch (error) { bgRouteFail("错误列表", error); }
-      try { await pollBotStatus(); bgRouteOk("Bot 状态"); }
-      catch (error) { bgRouteFail("Bot 状态", error); }
+      // 2026-12-24 P0-2：后台聚合上下文（私聊对 + 本轮轮转到的房间时间锁）
+      var bgPeer = suggestIsPrivate() ? String(state.currentPeerId || "") : "";
+      var bgMy = suggestIsPrivate() ? String(state.privateSpeaker || "") : "";
+      var bgClockRoomId = "";
+      var roomsForClock = state.rooms || [];
+      if (roomsForClock.length) {
+        var clockRoom = roomsForClock[roomClockCursor % roomsForClock.length];
+        roomClockCursor = (roomClockCursor + 1) % roomsForClock.length;
+        if (clockRoom && clockRoom.room_id) {
+          var clockLi = document.querySelector('#roomlist li[data-room-id="' + clockRoom.room_id + '"]');
+          var clockBtn = clockLi && clockLi.querySelector(".room-clock-toggle");
+          if (clockBtn) { bgClockRoomId = String(clockRoom.room_id); }
+        }
+      }
+      // 2026-12-24 P0-2：错误列表 + Bot 状态 + 未读数 + 一致性 + 时间锁一次聚合（旧后端自动回退）
+      try { await pollBgTick(bgPeer, bgMy, bgClockRoomId); bgRouteOk("后台聚合"); }
+      catch (error) { bgRouteFail("后台聚合", error); }
+      if (window.maibotQueueBusy && window.maibotQueueBusy()) { return; }
       // 等待期由 pollRealBeat / pollPrivateReal 每 1s 拉，这里只兜底「收尾后」的空窗。
       // 2026-12-05 v2：仍是每轮 1 次查询，只在房间间轮转，不增加桥负载
       try {
@@ -15829,51 +17245,25 @@
         }
         bgRouteOk("群聊时间线");
       } catch (error) { bgRouteFail("群聊时间线", error); }
+      if (window.maibotQueueBusy && window.maibotQueueBusy()) { return; }
       try {
         // 2026-12-06：逐对存 ⇒ 判据改成「有没有任何一对还在等」
         //（原口径：全局只有一个 privateTurn 槽，非空就不重复拉）
         if (!anyPrivateTurnRunning()) {
-          await loadPrivateThreads();
-          // ★ 2026-12-11：迟到回复保险丝——数据已进账本、但渲染可能因任何原因漏刷
-          //   （实测：回复 21:34:54 已投递入账，页面直到切窗口才显示）。
-          //   loadPrivateThreads 的 timelinesEqual 早退 + 缓存没清会让界面停在旧内容；
-          //   这里在拿到数据后无条件清缓存重绘一次，最多 8 秒必定把回复画出来。
-          //   renderPrivate 幂等（重建 DOM），不改数据、不加请求、不影响在途轮。
+          // 2026-12-24 P1-3：改为「有差异才渲染」——loadPrivateThreads 内部已按差异
+          // 重绘线程列表与时间线；这里只在确实有变化却未渲染时补一次，避免每 8 秒
+          // 空转重建整窗 DOM（迟到回复仍会被 timelinesEqual 差异判出来）。
           // ★ 2026-12-16 修：这里和下面的后台刷新都在 suggestIsPrivate() 所在 IIFE 内，
           //   不能调另一个 IIFE 的 isPrivateView()（实测 ReferenceError，触发 F-33 连续失败提示）。
-          if (suggestIsPrivate() && !anyPrivateTurnRunning()) {
-            // 2026-12-24：不清 privateTimeline（分页历史保留），按已加载数据重绘
-            renderPrivate(true);
+          var privateRefresh = await loadPrivateThreads();
+          if (suggestIsPrivate() && !anyPrivateTurnRunning()
+              && privateRefresh && privateRefresh.changed && !privateRefresh.rendered) {
+            renderPrivatePeers(); renderPrivate(true);
           }
         }
         bgRouteOk("私聊线程");
       } catch (error) { bgRouteFail("私聊线程", error); }
-      // 2026-12-12：私聊视图下低频重算「俩Bot剧情时间一致性」（对方/我方可能异步改了时间）。
-      try {
-        if (suggestIsPrivate() && state.currentPeerId && state.privateSpeaker) {
-          await refreshPrivateTimeConsistency();
-        }
-        bgRouteOk("剧情时间一致性");
-      } catch (error) { bgRouteFail("剧情时间一致性", error); }
-      // ★ 2026-12-15：房间时间锁状态兜底刷新 —— 删群员/删角色/清理 Bot 等路径
-      //   未必清 roomClockStatusCache ⇒ 房间行可能长期挂刷新前的旧锁状态。
-      //   每轮强制重拉一个房间（8s 轮转，负载与既有 unread 轮转同级），
-      //   保证任何路径改了成员后，最多 8s×房间数 自动纠正，无需 F5。
-      try {
-        var roomsForClock = state.rooms || [];
-        if (roomsForClock.length) {
-          var clockRoom = roomsForClock[roomClockCursor % roomsForClock.length];
-          roomClockCursor = (roomClockCursor + 1) % roomsForClock.length;
-          if (clockRoom && clockRoom.room_id) {
-            var clockLi = document.querySelector('#roomlist li[data-room-id="' + clockRoom.room_id + '"]');
-            var clockBtn = clockLi && clockLi.querySelector(".room-clock-toggle");
-            if (clockBtn) {
-              await refreshRoomClockStatus(clockRoom.room_id, clockBtn, true);
-            }
-          }
-        }
-        bgRouteOk("房间时间锁");
-      } catch (error) { bgRouteFail("房间时间锁", error); }
+      // 时间一致性与房间时间锁已在顶部 bg_tick 聚合里一并刷新。
     } finally {
       backgroundRefreshBusy = false;
     }
@@ -16405,11 +17795,8 @@
 
   function appearanceField(field) { return $("appearance-" + field); }
 
-  // 2026-12-24：造型窗口自己的提示词风格（sfw / nsfw），只控制本角色造型随机尺度。
-  function appearancePromptStyle() {
-    var el = document.querySelector('#role-detail-overlay input[name="appearance-prompt-style"]:checked');
-    return el && el.value === "nsfw" ? "nsfw" : "sfw";
-  }
+  // 2026-12-24：造型的提示词风格随 18禁总阀走（不再由造型窗口单独设置）。
+  function appearancePromptStyle() { return masterNsfwStyle(); }
 
   function setAppearanceStatus(text, isError) {
     var status = $("appearance-status");
@@ -16512,11 +17899,6 @@
       APPEARANCE_TEXT_FIELDS.forEach(function (field) {
         var el = appearanceField(field);
         if (el) { el.value = String(data[field] || ""); }
-      });
-      // 2026-12-24：回填本角色自己的提示词风格（缺省 SFW）
-      var style = data.prompt_style === "nsfw" ? "nsfw" : "sfw";
-      Array.prototype.forEach.call(document.querySelectorAll('#role-detail-overlay input[name="appearance-prompt-style"]'), function (radio) {
-        radio.checked = radio.value === style;
       });
       setAppearanceStatus("", false);
     }).catch(function (error) {
@@ -16646,12 +18028,6 @@
     ["gender", "age"].forEach(function (field) {
       var el = appearanceField(field);
       if (el) { el.onchange = function () { saveAppearance(); }; }
-    });
-    // 2026-12-24：提示词风格切换即保存（SFW / NSFW 单选）
-    Array.prototype.forEach.call(document.querySelectorAll('#role-detail-overlay input[name="appearance-prompt-style"]'), function (radio) {
-      radio.onchange = function () {
-        if (radio.checked) { saveAppearance(); }
-      };
     });
     APPEARANCE_TEXT_FIELDS.forEach(function (field) {
       var el = appearanceField(field);
@@ -19307,6 +20683,7 @@
   $("settings-entry").addEventListener("click", function () {
     switchPage("settings");
     loadGeneralConfig(false);
+    if (window.__maiknockRenderReqStats) { window.__maiknockRenderReqStats(); }
   });
   $("settings-back").addEventListener("click", function () {
     switchPage("usage");
@@ -19340,14 +20717,15 @@
     // 2026-12-12：私聊未读按「对方 × 我的角色」对计 ⇒ 只清**马上要看的那一对**，
     //   别的对（如傀儡 22 那一对）用户还没看过，不能因为切了一下拨片就消失。
     if (isPrivate) {
-      delete unread.peer[peerPairKey(state.currentPeerId, state.privateSpeaker)];
+      var pairNow = peerPairKey(state.currentPeerId, state.privateSpeaker);
+      delete unread.peer[pairNow];
+      markRead("peer", pairNow);
     } else {
-      var dict = unread.room;
-      for (var k in dict) {
-        if (Object.prototype.hasOwnProperty.call(dict, k)) { delete dict[k]; }
-      }
+      unread.room = {};
+      // 2026-12-24 P1-4：切到群聊视图 = 清空全部群聊未读（服务端游标同步推进）。
+      markAllRoomsRead();
     }
-    saveUnread();
+    refreshUnreadBadges();
     // ⚠️ **私聊线程懒加载**：bootstrap 一次带全部线程会超过宿主 API 上限（512 KiB）
     if (isPrivate) {
       if (!(state.privateThreads || []).length) {
@@ -20079,6 +21457,15 @@
       slide.style.opacity = "1";
       slide.style.height = cur.offsetHeight + "px";
       slide.style.transform = "translateY(" + cur.offsetTop + "px)";
+      // 2026-12-24：绿块 280ms 滑到目标行后，行内按钮再变绿（保证 li 先绿、button 后绿）
+      Array.prototype.forEach.call(list.querySelectorAll(":scope > li.is-btn-green"), function (li) {
+        if (li !== cur) { li.classList.remove("is-btn-green"); }
+      });
+      if (!cur.classList.contains("is-btn-green")) {
+        setTimeout(function () {
+          if (cur.isConnected && cur.classList.contains("is-current")) { cur.classList.add("is-btn-green"); }
+        }, 285);
+      }
     }
     obs = new MutationObserver(function () { setTimeout(place, 0); });
     obs.observe(list, { childList: true, attributes: true, subtree: false, attributeFilter: ["class"] });
@@ -20416,18 +21803,55 @@
   }
 
   // 2026-12-09：消息窗展开/收起。状态按群聊/私聊分别存 localStorage，刷新后保持。
-  function setComposerCollapsed(scope, collapsed) {
+  // 2026-12-24：用户点击时先淡出 150ms 再切箭头与布局，随后淡入（同「收起此处」）；
+  //             初始化/程序调用不播动画，避免首屏闪一下。
+  function setComposerCollapsed(scope, collapsed, animate) {
     var composer = scope === "private" ? $("composer-private") : $("composer");
     var btn = $(scope === "private" ? "composer-toggle-private" : "composer-toggle-group");
     if (!composer || !btn) { return; }
-    composer.classList.toggle("is-collapsed", collapsed);
-    btn.textContent = collapsed ? "↑" : "↓";   // 展开态显示下箭头（点了收起），收起态显示上箭头（点了展开）
-    // 2026-12-20：删掉悬浮提示（用户嫌碍事）；aria-label 保留给读屏/无障碍
-    btn.setAttribute("aria-label", collapsed ? "展开消息窗" : "收起消息窗");
-    btn.setAttribute("aria-expanded", collapsed ? "false" : "true");
-    try { localStorage.setItem("maiknock.composer.collapsed." + scope, collapsed ? "1" : "0"); }
-    catch (e) { /* 隐私模式下 localStorage 不可用就只管本次会话 */ }
-    syncComposerAttachExtra();   // 2026-12-13：收起/展开后带图高度要跟着摘掉/恢复
+    function apply() {
+      // 2026-12-24：.main 的 grid-template-rows 两端是 fr↔px（如 8fr/2fr ↔ 1fr/44px），
+      // Chrome 无法插值 ⇒ 40ms 内硬跳，视觉上就是「卡死前闪烁」。
+      // 这里先让 CSS 算出真实目标像素，再用 px↔px 内联过渡 280ms，结束后清除内联还原响应式。
+      var main = document.querySelector(".main");
+      var startRows = animate && main ? getComputedStyle(main).gridTemplateRows : "";
+      // 关键：先关掉 CSS 行高过渡，再切 class，才能立刻读到准确的目标像素行高
+      // （否则 fr↔px 的 CSS 过渡会把 computed 停在旧值，误判为无需过渡）
+      if (animate && main && /px\s+[\d.]+px/.test(startRows)) {
+        main.style.setProperty("transition", "none");
+      }
+      composer.classList.toggle("is-collapsed", collapsed);
+      btn.textContent = collapsed ? "↑" : "↓";   // 展开态显示下箭头（点了收起），收起态显示上箭头（点了展开）
+      // 2026-12-20：删掉悬浮提示（用户嫌碍事）；aria-label 保留给读屏/无障碍
+      btn.setAttribute("aria-label", collapsed ? "展开消息窗" : "收起消息窗");
+      btn.setAttribute("aria-expanded", collapsed ? "false" : "true");
+      try { localStorage.setItem("maiknock.composer.collapsed." + scope, collapsed ? "1" : "0"); }
+      catch (e) { /* 隐私模式下 localStorage 不可用就只管本次会话 */ }
+      syncComposerAttachExtra();   // 2026-12-13：收起/展开后带图高度要跟着摘掉/恢复
+      if (animate && main && /px\s+[\d.]+px/.test(startRows)) {
+        var targetRows = getComputedStyle(main).gridTemplateRows;
+        if (targetRows !== startRows) {
+          main.style.setProperty("grid-template-rows", startRows, "important");
+          void main.offsetHeight;   // 强制提交像素起点
+          main.style.setProperty("transition", "grid-template-rows .28s ease");
+          void main.offsetHeight;   // 让过渡属性先生效，不走 rAF（后台节流会错过过渡）
+          main.style.setProperty("grid-template-rows", targetRows, "important");
+          setTimeout(function () {
+            main.style.removeProperty("grid-template-rows");
+            main.style.removeProperty("transition");
+          }, 340);
+        } else {
+          main.style.removeProperty("transition");
+        }
+      }
+      btn.classList.remove("is-fading");
+    }
+    if (animate) {
+      btn.classList.add("is-fading");
+      setTimeout(apply, 150);
+    } else {
+      apply();
+    }
   }
 
   function bindEvents() {
@@ -20568,21 +21992,22 @@
     $("submit-beat").onclick = submitBeat;
     // 2026-12-12 傀儡Bot：「替我想」两个底栏按钮接骨架（台词行按钮在渲染时单独绑）
     var suggestBeat = $("suggest-beat"); if (suggestBeat) { suggestBeat.onclick = function () { suggestThink(); }; }
-    // 2026-12-20：纯我的角色精简版替我想（群聊底栏）
-    [["suggest-sfw", "sfw"], ["suggest-nsfw", "nsfw"]].forEach(function (spec) {
-      var b = $(spec[0]);
-      if (b) { b.onclick = function () { simpleSuggestThink({ style: spec[1], btn: b }); }; }
-    });
+    // 2026-12-24：纯我的角色精简版替我想（群聊底栏），模式由 18禁总阀决定
+    var suggestSimple = $("suggest-simple");
+    if (suggestSimple) { suggestSimple.onclick = function () { simpleSuggestThink({ btn: suggestSimple }); }; }
+    // 2026-12-24：18禁总阀（群聊）
+    var masterGroup = $("nsfw-master-group");
+    if (masterGroup) { masterGroup.onclick = function () { setMasterNsfw(!masterNsfwEnabled()); }; }
     bindAttachPicker();        // 私聊：「发送图片」按钮 + 多选文件
     bindAttachPicker("group"); // 2026-12-08：群聊单角色样式同款图片按钮
     bindScriptAttachPicker();   // 剧行发图（2026-11-29）：行「插入图片」图标按钮
     $("stop-turn").onclick = stopTurn;
     // 2026-12-09：消息窗展开/收起
     $("composer-toggle-group").onclick = function () {
-      setComposerCollapsed("group", !$("composer").classList.contains("is-collapsed"));
+      setComposerCollapsed("group", !$("composer").classList.contains("is-collapsed"), true);
     };
     $("composer-toggle-private").onclick = function () {
-      setComposerCollapsed("private", !$("composer-private").classList.contains("is-collapsed"));
+      setComposerCollapsed("private", !$("composer-private").classList.contains("is-collapsed"), true);
     };
     try {
       setComposerCollapsed("group", localStorage.getItem("maiknock.composer.collapsed.group") === "1");
@@ -20591,61 +22016,301 @@
 
     $("time-machine-btn").onclick = function () { toggleTimeMachine("group"); };
     $("time-machine-private-btn").onclick = function () { toggleTimeMachine("private"); };
-    // 2026-12-07：翻幕器（群聊 + 私聊）—— 输入框失焦/回车即定位到指定幕，并清空输入。
-    // 按「从上往下数第几幕」定位（DOM 顺序，不是 seq 号），跟用户看到的一致。
-    function jumpToBeat(inputId, boxId) {
+    // 2026-12-24：翻幕器按真实幕号（segment.seq，分隔线上显示的「第 N 幕」）定位。
+    // 分页后目标幕可能还没加载 ⇒ 用 before_seq 逐页向上补拉，再按 data-seq 查找；
+    // 已加载的幕可能不是从 1 开始，所以输入上限取「已加载最新 seq」而不是 DOM 段数。
+    function latestSeqForBox(box) {
+      if (!box) { return 0; }
+      if (box.id === "private-timeline") {
+        var pk = privatePairKey(state.currentPeerId, state.privateSpeaker);
+        return latestTimelineSeq(state.privateTimeline[pk] || []);
+      }
+      return latestTimelineSeq(state.timeline[state.currentRoomId] || []);
+    }
+    var beatJumpBusy = false;
+    async function jumpToBeat(inputId, boxId) {
       var input = $(inputId);
       var box = $(boxId);
       if (!input || !box) { return; }
-      var n = parseInt(input.value, 10);
-      var segs = box.querySelectorAll(".segment");
-      if (!isFinite(n) || n < 1) { return; }   // 空/非法值：静默跳过（失焦会清空）
-      if (n > segs.length) { n = segs.length; }
-      var target = segs[n - 1];
-      if (!target) { return; }
-      target.scrollIntoView({ block: "start", behavior: "smooth" });
+      var raw = parseInt(input.value, 10);
+      if (!isFinite(raw) || raw < 1) { return; }   // 空/非法值：静默跳过（失焦会清空）
+      var isPrivate = box.id === "private-timeline";
+      if (isPrivate && (!state.currentPeerId || !state.privateSpeaker)) { return; }
+      var roomId = isPrivate ? "" : state.currentRoomId;
+      if (!isPrivate && !roomId) { return; }
+      var pairKey = isPrivate ? privatePairKey(state.currentPeerId, state.privateSpeaker) : "";
+      var segments = isPrivate
+        ? (state.privateTimeline[pairKey] || [])
+        : (state.timeline[roomId] || []);
+      var maxSeq = latestSeqForBox(box);
+      var desired = maxSeq > 0 ? Math.min(raw, maxSeq) : raw;
+      if (beatJumpBusy) { return; }
+      beatJumpBusy = true;
+      try {
+        function hasSeq(list) {
+          for (var i = 0; i < list.length; i += 1) {
+            if (Number(list[i] && list[i].seq) === desired) { return true; }
+          }
+          return false;
+        }
+        for (var guard = 0; guard < 200; guard += 1) {
+          segments = isPrivate
+            ? (state.privateTimeline[pairKey] || [])
+            : (state.timeline[roomId] || []);
+          if (hasSeq(segments)) { break; }
+          var earliest = earliestTimelineSeq(segments);
+          if (!earliest || earliest <= desired) { break; }
+          var paging = isPrivate
+            ? state.privateTimelinePaging[pairKey]
+            : state.timelinePaging["room:" + roomId];
+          if (!paging || !paging.hasMore) { break; }
+          if (paging.loadingMore) {
+            await new Promise(function (resolve) { setTimeout(resolve, 120); });
+            continue;
+          }
+          var before = earliest;
+          if (isPrivate) {
+            await loadPrivateTimeline(state.currentPeerId, state.privateSpeaker, false, true, before);
+          } else {
+            await loadRoomTimeline(roomId, false, true, before);
+          }
+          // 加载期间换了房间/私聊对象 ⇒ 放弃，不把用户拉回旧会话
+          if (isPrivate) {
+            if (privatePairKey(state.currentPeerId, state.privateSpeaker) !== pairKey) { return; }
+          } else if (state.currentRoomId !== roomId) {
+            return;
+          }
+          var nowSegments = isPrivate
+            ? (state.privateTimeline[pairKey] || [])
+            : (state.timeline[roomId] || []);
+          var nowEarliest = earliestTimelineSeq(nowSegments);
+          if (!nowEarliest || nowEarliest >= before) { break; }   // 没拿到更早页：防死循环
+          segments = nowSegments;
+        }
+        segments = isPrivate
+          ? (state.privateTimeline[pairKey] || [])
+          : (state.timeline[roomId] || []);
+        // 补拉过更早页（noRender=true）后补一次渲染，再按真实 seq 定位
+        if (box.querySelectorAll(".segment").length !== segments.length) {
+          if (isPrivate) { renderPrivate(true); } else { renderTimeline(true); }
+        }
+        var target = box.querySelector('.segment[data-seq="' + desired + '"]');
+        if (target) { target.scrollIntoView({ block: "start", behavior: "smooth" }); }
+      } finally {
+        beatJumpBusy = false;
+      }
     }
-    [["beat-nav-input", "timeline"], ["beat-nav-private-input", "private-timeline"]].forEach(function (pair) {
-      var input = $(pair[0]);
+    // 2026-12-24 P1-5：搜索/外部跳转统一入口 —— 按真实幕号定位（必要时自动补拉更早页）并高亮。
+    window.__maiknockJumpToSeq = async function (boxId, seq) {
+      var inputId = boxId === "private-timeline" ? "beat-nav-private-input" : "beat-nav-input";
+      var input = $(inputId);
       if (!input) { return; }
-      // 输入时实时校验：只留数字；<1 钳到 1；>max 钳到 max
+      var n = Math.max(1, parseInt(seq, 10) || 0);
+      input.value = String(n);
+      try {
+        await jumpToBeat(inputId, boxId);
+        var box = $(boxId);
+        var hit = box && box.querySelector('.segment[data-seq="' + n + '"]');
+        if (hit) {
+          hit.classList.add("is-search-hit");
+          setTimeout(function () { hit.classList.remove("is-search-hit"); }, 2000);
+        }
+      } finally {
+        input.value = "";
+      }
+    };
+    // 2026-12-24：「跳转到幕」移入搜索弹窗，打开弹窗时按当前视图绑定
+    function bindBeatNavInput(input, boxId) {
+      if (!input) { return; }
+      var inputId = input.id;
+      // 输入时实时校验：只留数字；<1 钳到 1；>已加载最新幕号 钳到该幕号
       input.addEventListener("input", function () {
         var digits = (this.value || "").replace(/\D/g, "");
         if (!digits) { this.value = ""; return; }
         var n = parseInt(digits, 10);
-        var max = $(pair[1]).querySelectorAll(".segment").length;
+        var max = latestSeqForBox($(boxId));
         if (n < 1) { n = 1; }
         if (max && n > max) { n = max; }
         this.value = String(n);
       });
       // 失焦 = 定位 + 清空（用户要求）
       input.addEventListener("blur", function () {
-        jumpToBeat(pair[0], pair[1]);
+        jumpToBeat(inputId, boxId);
         this.value = "";
       });
       // 回车也定位（顺手保留，失焦时再清）
       input.addEventListener("keydown", function (e) {
         if (e.key === "Enter") { e.preventDefault(); this.blur(); }
       });
-    });
-    // 幕数 >=1 才显示翻幕器；用轮询跟随渲染（渲染入口太多，逐个挂钩太散）
-    setInterval(function () {
-      [["beat-nav", "timeline"], ["beat-nav-private", "private-timeline"]].forEach(function (pair) {
-        var nav = $(pair[0]);
-        var box = $(pair[1]);
-        if (!nav || !box) { return; }
-        var has = box.querySelectorAll(".segment").length >= 1;
-        if (nav.hidden === has) { nav.hidden = !has; }
+    }
+    // 顶栏翻幕器已移除，弹窗内按需创建；保留入口避免渲染处调用报错
+    function syncBeatNavVisibility() {}
+    window.__maiknockSyncBeatNav = syncBeatNavVisibility;
+    // 2026-12-24 P1-5：历史消息搜索浮层（搜索当前房间/私聊，点结果跳幕并高亮）
+    function openChatSearch() {
+      var pv = $("private-view");
+      var isPrivate = !!(pv && !pv.hidden);
+      var boxId = isPrivate ? "private-timeline" : "timeline";
+      var scopeRoom = "";
+      if (isPrivate) {
+        if (!state.currentPeerId || !state.privateSpeaker) { return; }
+        (state.privateThreads || []).forEach(function (t) {
+          if (!scopeRoom && t.peer_member_id === state.currentPeerId
+              && t.my_member_id === state.privateSpeaker) {
+            scopeRoom = String(t.thread_id || "");
+          }
+        });
+        if (!scopeRoom) {
+          scopeRoom = "private_" + state.currentPeerId + "_" + state.privateSpeaker;
+        }
+      } else {
+        if (!state.currentRoomId) { return; }
+        scopeRoom = String(state.currentRoomId);
+      }
+      var oldOverlay = $("chat-search-overlay");
+      if (oldOverlay) { oldOverlay.remove(); }
+      var overlay = document.createElement("div");
+      overlay.className = "confirm-overlay";
+      overlay.id = "chat-search-overlay";
+      var card = document.createElement("div");
+      card.className = "confirm-card search-card";
+      var title = document.createElement("div");
+      title.className = "cf-title";
+      title.textContent = isPrivate ? "搜索当前私聊" : "搜索当前房间";
+      var detail = document.createElement("div");
+      detail.className = "cf-detail";
+      detail.textContent = "输入关键词查找，或者直接输入幕号。";
+      // 2026-12-24：「跳转到幕」从聊天窗顶栏搬进搜索弹窗，紧跟提示语之后
+      var beatNav = document.createElement("span");
+      beatNav.className = "beat-nav";
+      var beatLabel = document.createElement("span");
+      beatLabel.className = "beat-nav-label";
+      beatLabel.textContent = "跳转到幕";
+      var beatInput = document.createElement("input");
+      beatInput.type = "text";
+      beatInput.setAttribute("inputmode", "numeric");
+      beatInput.id = isPrivate ? "beat-nav-private-input" : "beat-nav-input";
+      beatInput.placeholder = "幕号";
+      beatInput.setAttribute("aria-label", "跳转到幕");
+      beatNav.appendChild(beatLabel);
+      beatNav.appendChild(beatInput);
+      bindBeatNavInput(beatInput, isPrivate ? "private-timeline" : "timeline");
+      var input = document.createElement("input");
+      input.type = "text";
+      input.id = "chat-search-input";
+      input.className = "chat-search-input";
+      input.placeholder = "输入关键词…";
+      input.maxLength = 100;
+      input.autocomplete = "off";
+      input.setAttribute("aria-label", "搜索关键词");
+      var status = document.createElement("div");
+      status.className = "chat-search-status";
+      status.id = "chat-search-status";
+      var list = document.createElement("div");
+      list.className = "chat-search-results";
+      list.id = "chat-search-results";
+      var searchBtn = document.createElement("button");
+      searchBtn.type = "button";
+      searchBtn.className = "maibot-button maibot-button-primary";
+      searchBtn.textContent = "搜索";
+      var searchRow = document.createElement("div");
+      searchRow.className = "chat-search-row";
+      searchRow.appendChild(input);
+      searchRow.appendChild(searchBtn);
+      card.appendChild(title);
+      card.appendChild(detail);
+      card.appendChild(beatNav);
+      card.appendChild(searchRow);
+      card.appendChild(status);
+      card.appendChild(list);
+      overlay.appendChild(card);
+      document.body.appendChild(overlay);
+
+      function closeSearch() {
+        document.removeEventListener("keydown", onSearchKey, true);
+        if (overlay.parentNode) { overlay.parentNode.removeChild(overlay); }
+      }
+      function onSearchKey(e) {
+        if (e.key === "Escape") { e.preventDefault(); closeSearch(); }
+      }
+      document.addEventListener("keydown", onSearchKey, true);
+      overlay.addEventListener("mousedown", function (e) {
+        if (e.target === overlay) { closeSearch(); }
       });
-    }, 150);
+
+      var searchToken = 0;
+      async function runSearch() {
+        var kw = String(input.value || "").trim();
+        if (!kw) {
+          status.textContent = "请输入搜索关键词";
+          list.innerHTML = "";
+          return;
+        }
+        var token = ++searchToken;
+        status.textContent = "搜索中…";
+        list.innerHTML = "";
+        try {
+          var res = await enqueueQuery("search_messages", {
+            room_id: scopeRoom, keyword: kw, limit: 50
+          });
+          if (token !== searchToken || !overlay.parentNode) { return; }
+          if (res && res.ok === false) {
+            status.textContent = String(res.error || "搜索失败");
+            return;
+          }
+          var rows = (res && res.results) || [];
+          status.textContent = rows.length
+            ? ("找到 " + rows.length + " 条" + (res && res.more ? "（仅显示前 50 条）" : ""))
+            : "没有找到匹配的消息";
+          rows.forEach(function (row) {
+            var btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "chat-search-result";
+            var head = document.createElement("span");
+            head.className = "chat-search-result-head";
+            head.textContent = "第 " + String(row.seq || "?") + " 幕 · "
+              + String(row.speaker_name || "未知")
+              + (row.time ? " · " + String(row.time) : "");
+            var body = document.createElement("span");
+            body.className = "chat-search-result-text";
+            body.textContent = String(row.snippet || "");
+            btn.appendChild(head);
+            btn.appendChild(body);
+            btn.onclick = function () {
+              var seq = Number(row.seq) || 0;
+              closeSearch();
+              if (seq > 0 && window.__maiknockJumpToSeq) {
+                window.__maiknockJumpToSeq(boxId, seq);
+              }
+            };
+            list.appendChild(btn);
+          });
+        } catch (error) {
+          if (token !== searchToken || !overlay.parentNode) { return; }
+          status.textContent = "搜索失败：" + (error && error.message ? error.message : error);
+        }
+      }
+      searchBtn.onclick = runSearch;
+      input.addEventListener("keydown", function (e) {
+        if (e.key === "Enter") { e.preventDefault(); runSearch(); }
+      });
+      try { input.focus(); } catch (err) {}
+    }
+    var searchGroupBtn = $("chat-search-group");
+    if (searchGroupBtn) { searchGroupBtn.onclick = openChatSearch; }
+    var searchPrivateBtn = $("chat-search-private");
+    if (searchPrivateBtn) { searchPrivateBtn.onclick = openChatSearch; }
+
     // 2026-12-05：遮罩关闭由已有的「面板外 mousedown」统一处理，这里不重复绑 click
     $("submit-private").onclick = submitPrivate;
     var suggestPrivate = $("suggest-private"); if (suggestPrivate) { suggestPrivate.onclick = function () { suggestThink(); }; }
-    // 2026-12-20：纯我的角色精简版替我想（私聊底栏）
-    [["suggest-private-sfw", "sfw"], ["suggest-private-nsfw", "nsfw"]].forEach(function (spec) {
-      var b = $(spec[0]);
-      if (b) { b.onclick = function () { simpleSuggestThink({ style: spec[1], btn: b }); }; }
-    });
+    // 2026-12-24：纯我的角色精简版替我想（私聊底栏），模式由 18禁总阀决定
+    var suggestPrivateSimple = $("suggest-private-simple");
+    if (suggestPrivateSimple) { suggestPrivateSimple.onclick = function () { simpleSuggestThink({ btn: suggestPrivateSimple }); }; }
+    // 2026-12-24：18禁总阀（私聊，与群聊共享同一持久化状态）
+    var masterPrivate = $("nsfw-master-private");
+    if (masterPrivate) { masterPrivate.onclick = function () { setMasterNsfw(!masterNsfwEnabled()); }; }
+    syncMasterNsfwUi();
     $("stop-private-turn").onclick = stopPrivateTurn;
     // 标题行提示：2026-12-05 起统一双击隐藏（见上方绑定），单击不收，方便选中复制。
     // 一开始输入名字就收掉「请先输入房间名」——提示已经没意义了（输入触发，非点击）
@@ -20742,9 +22407,7 @@
       // 点「回到此处」按钮本身要放行，否则刚 point 开就被这里的监听关掉
       if (event.target.closest && event.target.closest(".beat-jump")) { return; }
       if (!document.contains(event.target)) { return; }
-      var scope = state.truncateTarget.scope;
-      state.truncateTarget = null;
-      renderScope(scope, true);
+      cancelTruncate();   // 2026-12-24：点窗外也先淡出气泡，再收起
     });
     document.addEventListener("click", function (event) {
       var pop = $("alert-pop");
@@ -21248,87 +22911,8 @@
   }, 150);
 })();
 
-  /* 鼠标滚轮切换列表选中项（2026-12-05）：房间 / 私聊对象 / 我的角色
-     复用各行已有的点击逻辑（房间行点名字，另两个点整行），不另写一套选中状态。 */
-  function bindWheelSelect(listId, idAttr) {
-    // 本段在主 IIFE 之外，$ 不在作用域内（2026-12-05 修：原来用 $ 直接 ReferenceError，监听器没绑上）
-    var list = document.getElementById(listId);
-    if (!list) { return; }
-    var lastAt = 0;
-    list.addEventListener("wheel", function (event) {
-      // 2026-12-08：每行分「显示区 / 操作区」——
-      //   判定改为**鼠标 X 坐标在行的哪半边**（不是命中哪个子元素）：
-      //   以显示区元素（头像/名字）的最右边界为分界线，clientX ≤ 边界 ⇒ 换行；
-      //   > 边界（按钮区）⇒ 正常滚屏。这样鼠标往左边一甩就换行，
-      //   不用精确停在文字上，也不受 li 上下 padding 空白影响。
-      //   ⚠️ 与拖拽把手解耦：拖拽仍只认 [draggable=true]（名字块）。
-      if (!event.deltaY) { return; }
-      var row = event.target && event.target.closest ? event.target.closest("li") : null;
-      if (!row || !list.contains(row)) { return; }
-      var zoneEls = row.querySelectorAll(".avatar, .room-name, .member-text");
-      var boundary = -Infinity;
-      for (var zi = 0; zi < zoneEls.length; zi += 1) {
-        var zr = zoneEls[zi].getBoundingClientRect();
-        if (zr.right > boundary) { boundary = zr.right; }
-      }
-      if (boundary === -Infinity || event.clientX > boundary) { return; }
-      event.preventDefault();
-      var now = Date.now();
-      if (now - lastAt < 120) { return; }
-      var items = Array.prototype.filter.call(list.children, function (li) {
-        return li.tagName === "LI" && !li.hidden && !li.classList.contains("is-unavailable");
-      });
-      if (!items.length) { return; }
-      var current = -1;
-      for (var i = 0; i < items.length; i += 1) {
-        if (items[i].classList.contains("is-current")) { current = i; break; }
-      }
-      var next = current < 0 ? 0 : current + (event.deltaY > 0 ? 1 : -1);
-      next = Math.max(0, Math.min(items.length - 1, next));
-      lastAt = now;
-      if (next === current) { return; }
-      var target = items[next];
-      var targetId = target.getAttribute(idAttr);
-      // 2026-12-08：换到可视区外的行时滚动条跟着走。
-      // ⚠️ onclick 会 renderRooms/renderPrivatePeers 重建整个列表 ⇒ target 成了脱离 DOM 的旧节点，
-      //    直接对它 scrollIntoView 无效。必须重绘后按 id 重新查新行再滚。
-      var reveal = function () {
-        var doScroll = function () {
-          var fresh = list.querySelector('[' + idAttr + '="' + targetId + '"]');
-          if (!fresh) { return; }
-          // 2026-12-08：以「ul 标签」为可视区边界手动算滚动——
-          // 不用 scrollIntoView({block:'nearest'})：它把「部分可见」当可见，滚回第一行时滚动条卡住。
-          // 目标：让选中行贴住 ul 可视区顶部（第一行 ⇒ scrollTop 归零 ⇒ 滚动条回顶）。
-          var scroller = list.parentElement;          // .panel（实际滚动容器）
-          if (!scroller) { return; }
-          // ⚠️ 不能用 getBoundingClientRect 的相对差：重绘后 ul 跟滚动一起移动，
-          //    行与 ul 顶部的差恒为 0 ⇒ 滚回第一行时 scrollTop 不回顶（2026-12-08 bug）。
-          // 用 offsetTop（相对定位祖先的绝对位置）：行的绝对 Y - 列表顶部的绝对 Y。
-          var rowAbs = fresh.offsetTop;
-          var ulAbs = list.offsetTop;
-          var maxScroll = scroller.scrollHeight - scroller.clientHeight;
-          // 让选中行贴在 ul 可视区顶部 ⇒ scrollTop = 行绝对位置 - ul 绝对位置
-          var want = Math.max(0, Math.min(maxScroll, rowAbs - ulAbs));
-          scroller.scrollTop = want;
-        };
-        doScroll();                                   // 同步重绘：立刻滚
-        requestAnimationFrame(doScroll);              // 异步重绘兜底：下一帧再滚一次
-      };
-      if (target.onclick) {
-        target.onclick();
-        reveal();
-        return;
-      }
-      var name = target.querySelector(".room-name");
-      if (name && name.onclick) {
-        name.onclick();
-        reveal();
-      }
-    }, { passive: false });
-  }
-  bindWheelSelect("roomlist", "data-room-id");
-  bindWheelSelect("private-peers", "data-peer-id");
-  bindWheelSelect("my-roles", "data-member-id");
+  /* 2026-12-24：取消角色行滚轮换行（房间 / 私聊对象 / 我的角色），
+     滚轮统一交给侧栏面板原生滚动条；人多了窗口自然出滚动条。 */
 
   /* 2026-12-08：台词区滚轮「一滚一行」——原生滚轮按像素滚会停在半行，
      这里接管成按视觉行（3 条一段）对齐滚动，滚完正好卡在行首。 */
