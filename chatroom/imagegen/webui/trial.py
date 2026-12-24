@@ -10,6 +10,7 @@ import asyncio
 import base64
 import binascii
 import hashlib
+import json
 import logging
 import math
 import os
@@ -184,6 +185,8 @@ class TrialJob:
     # 2026-12-24：重制后实际写入的历史记录 job_id（覆盖成功=旧图 job_id；否则=本次任务 id）
     replace_job_id: str = ""
     history_job_id: str = ""
+    # 2026-12-25：重制成功后，聊天账本里同步切到新图的 message_id 列表（前端清缓存重绘用）
+    replaced_message_ids: list[str] = field(default_factory=list)
 
     def snapshot(self) -> Dict[str, Any]:
         return {
@@ -203,6 +206,7 @@ class TrialJob:
             "output_path": self.output_path,
             "replace_job_id": self.replace_job_id,
             "history_job_id": self.history_job_id,
+            "replaced_message_ids": list(self.replaced_message_ids),
             "request": self.request.model_dump(),
         }
 
@@ -316,11 +320,21 @@ class TrialManager:
                  job.mime, job.kind),
             )
 
-    def _replace_history(self, target_job_id: str, job: TrialJob) -> bool:
-        """重制：用新图与本次生成信息覆盖旧记录（保留旧 job_id / 创建时间 / 来源）。"""
+    def _replace_history(self, target_job_id: str, job: TrialJob) -> tuple[bool, str]:
+        """重制：用新图与本次生成信息覆盖旧记录（保留旧 job_id / 创建时间 / 来源）。
+
+        返回 ``(是否覆盖成功, 被覆盖前旧图的 SHA-256)``；旧哈希用于同步聊天账本媒体引用。
+        """
         self._ensure_history()
         raw = base64.b64decode(job.image_base64, validate=True) if job.image_base64 else b""
         with sqlite3.connect(self.history_path, timeout=5) as conn:
+            old_row = conn.execute(
+                "SELECT output_sha256, image_data FROM trial_history WHERE job_id = ?",
+                (target_job_id,),
+            ).fetchone()
+            old_sha = str(old_row[0] or "").strip().lower() if old_row else ""
+            if old_row and len(old_sha) != 64 and old_row[1]:
+                old_sha = hashlib.sha256(bytes(old_row[1])).hexdigest()
             cursor = conn.execute(
                 "UPDATE trial_history SET state=?, original_prompt=?, final_prompt=?, prompt_context=?, "
                 "prompt_language=?, prompt_optimized=?, model_id=?, size=?, output_sha256=?, output_path=?, "
@@ -330,7 +344,7 @@ class TrialManager:
                  job.output_sha256, job.output_path, job.error, raw, job.mime, job.kind,
                  target_job_id),
             )
-            return cursor.rowcount > 0
+            return cursor.rowcount > 0, old_sha
 
     def record_api_result(self, result: Dict[str, Any], prompt: str) -> str:
         """聊天室生图结果入总账；**只有拿到图片的成功结果才入账**。
@@ -525,9 +539,27 @@ class TrialManager:
                 try:
                     # 2026-12-24：重制模式 → 先把新图覆盖到旧图同一 job_id 记录；
                     # 旧记录在生成期间已被删除时，退回普通入账（新的 job_id）。
-                    if job.replace_job_id and self._replace_history(job.replace_job_id, job):
+                    replaced = False
+                    old_sha = ""
+                    if job.replace_job_id:
+                        replaced, old_sha = self._replace_history(job.replace_job_id, job)
+                    if replaced:
                         job.history_job_id = job.replace_job_id
                         saved = True
+                        # 2026-12-25：聊天账本里外置的旧图副本同步切成新图，否则聊天窗一直显示旧图
+                        if job.kind == "image" and old_sha and job.output_sha256 and old_sha != job.output_sha256:
+                            try:
+                                raw = base64.b64decode(job.image_base64, validate=True)
+                                prompt_json = json.dumps(
+                                    {"original": job.original_prompt, "final": job.final_prompt},
+                                    ensure_ascii=False,
+                                )
+                                synced = self.plugin.replace_chat_image_media(
+                                    old_sha, raw, job.mime, prompt_json
+                                )
+                                job.replaced_message_ids = list(synced or [])
+                            except Exception:  # noqa: BLE001
+                                logger.exception("重制后同步聊天窗口图片失败，job_id=%s", job.id)
                     else:
                         self._save_history(job)
                         job.history_job_id = job.id

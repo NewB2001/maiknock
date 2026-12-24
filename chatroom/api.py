@@ -1290,6 +1290,10 @@ class ChatroomApiMixin:
     async def img_trial_cancel(self, job_id: str) -> Dict[str, Any]:
         return await self._svc_call("img_trial_cancel", job_id)
 
+    @API("shell_narrator_avatars", description="读取剧情旁白头像目录（实时转 data URI）", version="1")
+    async def shell_narrator_avatars(self) -> Dict[str, Any]:
+        return await self._svc_call("shell_narrator_avatars")
+
     @API("img_trial_history", description="读取内置生图的生图记录", version="1")
     async def img_trial_history(self, limit: int = 100, source_bot: str = "", source_chat: str = "") -> Dict[str, Any]:
         return await self._svc_call("img_trial_history", limit, source_bot, source_chat)

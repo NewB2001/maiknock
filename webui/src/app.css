@@ -390,8 +390,9 @@
   /* 2026-12-20：绘图操作行改成左右两个 div —— 左 div 装 2 个按钮，右 div 装 2 个 span（语言靠左、风格靠右） */
   #settings-image .img-actions { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-top: 12px; }
   #settings-image .img-actions-buttons { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+  /* 2026-12-25：语言块右移靠近风格块，保留 24px 间距（不紧贴、不 space-between 拉远） */
   #settings-image .img-actions-options {
-    display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    display: flex; align-items: center; justify-content: flex-end; gap: 24px;
     flex: 1 1 320px; min-width: 0;
   }
   /* 2026-12-20：提示词标签旁的复制按钮 */
@@ -586,8 +587,14 @@
   #settings-voice .voice-model-add-row select,
   #settings-voice .voice-catalog-add-row select { flex: 1 1 140px; min-width: 120px; width: auto; }
   #settings-voice .voice-manage-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-  #settings-voice #bot-voice-usage { margin-bottom: 12px; }
-  #settings-voice #bot-voice-usage-title { font-size: 15px; font-weight: 600; margin: 0 0 8px; }
+  /* 2026-12-25：与图片页「Bot 的生图模型使用情况」同款卡片背景标签 */
+  #settings-voice #bot-voice-usage {
+    border: 1px solid var(--border);
+    background: rgba(127, 127, 127, .05);
+    padding: 16px;
+    margin-bottom: 12px;
+  }
+  #settings-voice #bot-voice-usage-title { font-size: 16px; font-weight: 600; margin: 0 0 8px; }
   /* 2026-12-22：与图片页对齐——名字按内容宽、整行靠左，操作区紧跟名字（原 1fr 撑满名字列，把下拉框顶到最右） */
   /* 2026-12-24：模型下拉框比服务商/音色列加长 25%（1fr 1.25fr 1fr），整行由 520px 相应放宽到 563px 保持另外两列宽度不变 */
   #settings-voice .bot-voice-row { display: grid; grid-template-columns: auto minmax(0, 563px); justify-content: start; gap: 10px; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--border); }
@@ -906,15 +913,18 @@
     white-space: nowrap; font-size: 12px; color: var(--muted);
     margin: 12px 0 8px;
   }
+  /* 2026-12-25：幕号框改黑色 #1E1E1E，右侧显示原生 number 上下箭头小按钮（同「出图等待上限」），宽度保持 72px 不长 */
   .beat-nav input {
     width: 72px; padding: 4px 6px; text-align: center;
     border: 1px solid var(--border); border-radius: 6px;
-    background: var(--soft); color: var(--fg); font: inherit;
-    -moz-appearance: textfield;   /* 去掉数字 spinner（type=text 本来就无，兜底） */
+    background: #1E1E1E; color: var(--fg); font: inherit;
+    color-scheme: dark;   /* 让原生 number spinner 箭头在深色底上可见（浅灰） */
+    box-sizing: border-box; height: 28px; line-height: 1;  /* 2026-12-25：与「跳转到幕」按钮严格等高 */
   }
-  /* 2026-12-07：「跳转到幕」是纯标题文字（不可点），定位动作交给输入框失焦/回车 */
-  .beat-nav-label {
-    color: var(--fg); padding: 2px 3px;
+  /* 2026-12-25：「跳转到幕」改为按钮，点击触发输入框失焦；输入框自身 blur/回车照常定位 */
+  button.maibot-button.beat-nav-label {
+    box-sizing: border-box; height: 28px; padding: 0 10px; line-height: 1;
+    font-size: 12px; color: var(--fg);
   }
   /* 标题行两端的文本往中间靠一点点（2026-11-28 用户拍板）：
      左端=房间名/私聊标题，右端=head-notice（上面已加 padding-right）。
@@ -1378,14 +1388,15 @@
     padding: 14px 16px;
   }
 
-  /* 2026-12-07：幕分隔符改两行 grid —— 第一行「幕号（日期）+ 右侧按钮」，第二行通栏横线 */
+  /* 2026-12-07：幕分隔符改两行 grid —— 第一行「幕号（日期）+ 右侧按钮」，第二行通栏横线
+     2026-12-25：删掉幕号下方的横线，收成单行 grid（::before/::after 横线均隐藏） */
   .beat-divider {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);   /* 幕号居中（中列），按钮靠右（右列） */
-    grid-template-rows: auto auto;
+    grid-template-rows: auto;
     align-items: center;
     column-gap: 10px;
-    row-gap: 5px;
+    row-gap: 0;
     margin: 16px 0 10px;
     color: var(--muted);
     font-size: 12px;
@@ -1399,13 +1410,14 @@
      比幕号淡一档 —— 补的是时间信息，不该抢「第 N 幕」的主视觉。 */
   .beat-divider .beat-date { opacity: .72; }
 
-  /* 2026-12-07：只留一条通栏横线在第二行；原来的 ::after 右半段横线作废 */
+  /* 2026-12-07：只留一条通栏横线在第二行；原来的 ::after 右半段横线作废
+     2026-12-25：用户要求删除幕号分隔符下面的横线 —— 两条伪元素横线全部隐藏 */
   .beat-divider::before, .beat-divider::after {
     content: "";
     height: 1px;
     background: var(--border);
+    display: none;
   }
-  .beat-divider::after { display: none; }
   /* 置灰幕的隐形占位（旧 flex 布局用来对齐幕号）——grid 下不再需要 */
   .beat-divider .beat-spacer { display: none; }
 
@@ -2846,7 +2858,7 @@
   .msg.kind-narrator .avatar { background: #8a6d1f; }
 
   /* ── 7. 消息气泡：对方深灰 / 我方绿，带小尖角，纯扁平 ───────────── */
-  .msg { margin-bottom: 12px; }
+  .msg { margin-bottom: 22px; }
   .bubble {
     position: relative;
     border-radius: 10px;
@@ -3062,6 +3074,10 @@
   /* 编辑/重置/导出 = .confirm-card；麦麦找你 = .proactive-pop；
      时光机 = .tm-panel —— 三者共用同一条加粗规则（2026-12-05 补上） */
   .confirm-card, .proactive-pop, .tm-panel { border-left-width: 6px !important; }
+  /* 2026-12-25：角色详情弹窗、注入旁白弹窗左边框改绿色，对齐「搜索当前私聊」弹窗。
+     第 2920 行 .confirm-card/.tm-panel 的 border-color:#444 排在 .role-detail-card/.tm-panel 之后，
+     同特异性会把左侧色盖成灰，这里压回 var(--primary)（6px 绿边，与搜索弹窗完全一致）。 */
+  .confirm-card.role-detail-card, .tm-panel { border-left-color: var(--primary) !important; }
 
   /* ── 18b. 弹窗底部强调线（2026-12-05 用户要求） ────────────────── */
   /* 同左侧线的颜色/线型，宽度取左侧 6px 的 60% = 3.6px。
@@ -3838,6 +3854,11 @@
     border-color: transparent !important;
     border-radius: 0 !important;
   }
+  /* 2026-12-25：「回到此处」「展开/收起此处」恢复 8px 圆角，豁免上面那条高特异性方角归零规则 */
+  button.beat-jump:not(.avatar):not(.proactive-master):not(.is-active):not(:disabled),
+  button.beat-jump.beat-fold:not(.avatar):not(.proactive-master):not(.is-active):not(:disabled) {
+    border-radius: 8px !important;
+  }
   button:not(.avatar):not(.proactive-master):not(.is-active):not(:disabled):hover,
   .side-tabs .viewtab:not(.is-active):not(:disabled):hover {
     background: #454547 !important;
@@ -3983,8 +4004,13 @@
   .main > .composer .script-big { border-radius: 6px !important; }
 
   /* ── 2026-12-24：18禁总阀（SFW/NSFW 统一模式开关）
-     私聊/群聊底栏都放在右下角展开按钮的紧左边；关闭=绿底 SFW，开启=黄底 NSFW。
+     私聊/群聊底栏都放在右下角展开按钮的紧左边；关闭=绿底盾牌 SFW，开启=粉底爱心 NSFW。
+     2026-12-25 方案 C：双态图标（盾牌↔爱心）+ NSFW 由黄改玫瑰粉 #E4628C（与绿同系列）。
      同时驱动「替我想」「优化旁白」与详情弹窗-人物造型的提示词风格。 */
+  /* 双态图标按 .is-nsfw 显隐（两枚 SVG 都在按钮内，只切 display，不改 DOM/JS） */
+  .nsfw-master-btn .nsfw-icon-nsfw { display: none; }
+  .nsfw-master-btn.is-nsfw .nsfw-icon-sfw { display: none; }
+  .nsfw-master-btn.is-nsfw .nsfw-icon-nsfw { display: block; }
   #composer .composer-foot .nsfw-master-btn,
   #composer-private .composer-foot .nsfw-master-btn {
     order: 98 !important;
@@ -4017,7 +4043,7 @@
   }
   button.nsfw-master-btn.is-nsfw:not(.avatar):not(.proactive-master):not(.is-active):not(:disabled),
   button.nsfw-master-btn.is-nsfw:not(.avatar):not(.proactive-master):not(.is-active):not(:disabled):hover {
-    background: #e8b84b !important;
+    background: #E4628C !important;
     color: #FFFFFF !important;
   }
   /* 2026-12-24：收起态 44px 窄栏由 .composer-foot 整条填满，消除下方 #1E1E1F 黑条 */
@@ -4032,5 +4058,17 @@
   .confirm-card.search-card .cf-detail { margin-bottom: 0 !important; }
   .confirm-card.search-card .beat-nav { margin: 0 !important; }
   .confirm-card.search-card .chat-search-row { display: flex; align-items: stretch; gap: 6px; }
-  .confirm-card.search-card .chat-search-row .chat-search-input { flex: 1 1 auto; min-width: 0; }
+  /* 2026-12-25：搜索按钮在输入框前面；输入框缩短 30%（原 flex:1 约占行宽 89%，×0.7≈62%，右侧留白） */
+  .confirm-card.search-card .chat-search-row .chat-search-input { flex: 0 0 62%; min-width: 0; }
   .confirm-card.search-card .chat-search-row .maibot-button { flex: 0 0 auto; }
+  /* 2026-12-25：搜索弹窗内所有「按钮在前」的输入框与按钮统一 28px 高
+     （beat-nav 的幕号框 + 跳转按钮，chat-search-row 的搜索框 + 搜索记录按钮，四者齐平） */
+  .confirm-card.search-card .beat-nav input,
+  .confirm-card.search-card button.maibot-button.beat-nav-label,
+  .confirm-card.search-card .chat-search-row .chat-search-input,
+  .confirm-card.search-card .chat-search-row .maibot-button {
+    box-sizing: border-box; height: 28px; line-height: 1; font-size: 12px;
+  }
+  /* 覆盖 .search-card .chat-search-input 的 padding:7px 9px / font-size:13px */
+  .confirm-card.search-card .chat-search-row .chat-search-input { padding: 0 9px; }
+  .confirm-card.search-card .chat-search-row .maibot-button.maibot-button-primary { padding: 0 10px; }

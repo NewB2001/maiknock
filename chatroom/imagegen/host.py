@@ -419,6 +419,19 @@ class ImageGenHost:
             result["image_base64"] = ""
         return result
 
+    def replace_chat_image_media(
+        self, old_sha256: str, raw: bytes, mime: str = "image/png", prompt_json: str = ""
+    ) -> List[str]:
+        """重制覆盖后同步更新聊天账本里指向旧图哈希的媒体引用。"""
+        plugin = getattr(self, "_plugin", None)
+        ledger = getattr(plugin, "_chatroom_ledger", None) if plugin is not None else None
+        if ledger is None:
+            return []
+        func = getattr(ledger, "replace_image_media", None)
+        if not callable(func):
+            return []
+        return list(func(old_sha256, raw, mime, prompt_json) or [])
+
     async def close(self) -> None:
         try:
             await self._trial_manager.close()

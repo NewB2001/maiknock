@@ -1743,6 +1743,11 @@
         }
         // 2026-12-24：重制成功时历史记录仍是旧图 job_id（新图覆盖老图），预览/保存/删除都指向它
         imgShowPreview(imgDecodeBlob(chunks.join(""), job.mime || "image/png"), job.history_job_id || job.id);
+        // 2026-12-25：后端已同步聊天账本媒体引用；清前端缓存并重绘聊天窗口，让聊天里的图也变新图
+        if (Array.isArray(job.replaced_message_ids) && job.replaced_message_ids.length
+            && typeof window.__maiknockInvalidateMessageMedia === "function") {
+          window.__maiknockInvalidateMessageMedia(job.replaced_message_ids);
+        }
         imgMessage("生成完成。");
         imgRefreshHistory(true);   // 2026-12-20：产出图片后自动刷新生图记录并选中这条
       } catch (error) {

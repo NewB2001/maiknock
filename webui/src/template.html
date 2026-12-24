@@ -165,10 +165,11 @@
           <!-- 2026-12-24：18禁总阀（SFW/NSFW 统一模式，控制「替我想」「优化旁白」「人物造型」） -->
           <button class="maibot-button nsfw-master-btn" type="button" id="nsfw-master-group"
                   aria-pressed="false" title="合乎周礼">
-            <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
-              <circle cx="12" cy="12" r="9.5" fill="none" stroke="currentColor" stroke-width="2.1"></circle>
-              <text x="12" y="15.9" text-anchor="middle" font-size="12.5" font-weight="900" fill="currentColor">18</text>
-              <line x1="4.6" y1="19.4" x2="19.4" y2="4.6" stroke="currentColor" stroke-width="2.3"></line>
+            <svg class="nsfw-icon-sfw" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+              <path d="M12 2.5 20 5.5v6c0 5-3.4 8.6-8 10.5-4.6-1.9-8-5.5-8-10.5v-6z" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linejoin="round"></path>
+            </svg>
+            <svg class="nsfw-icon-nsfw" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+              <path d="M12 20.5S3.5 15.2 3.5 9.4A4.9 4.9 0 0 1 8.4 4.5c1.6 0 2.9.8 3.6 2 .7-1.2 2-2 3.6-2a4.9 4.9 0 0 1 4.9 4.9c0 5.8-8.5 11.1-8.5 11.1z" fill="currentColor"></path>
             </svg>
           </button>
           <!-- 2026-12-09：消息窗展开/收起（放在操作栏最右，不悬浮不遮字） -->
@@ -210,10 +211,11 @@
           <!-- 2026-12-24：18禁总阀（私聊同款，与群聊共享同一持久化状态） -->
           <button class="maibot-button nsfw-master-btn" type="button" id="nsfw-master-private"
                   aria-pressed="false" title="合乎周礼">
-            <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
-              <circle cx="12" cy="12" r="9.5" fill="none" stroke="currentColor" stroke-width="2.1"></circle>
-              <text x="12" y="15.9" text-anchor="middle" font-size="12.5" font-weight="900" fill="currentColor">18</text>
-              <line x1="4.6" y1="19.4" x2="19.4" y2="4.6" stroke="currentColor" stroke-width="2.3"></line>
+            <svg class="nsfw-icon-sfw" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+              <path d="M12 2.5 20 5.5v6c0 5-3.4 8.6-8 10.5-4.6-1.9-8-5.5-8-10.5v-6z" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linejoin="round"></path>
+            </svg>
+            <svg class="nsfw-icon-nsfw" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+              <path d="M12 20.5S3.5 15.2 3.5 9.4A4.9 4.9 0 0 1 8.4 4.5c1.6 0 2.9.8 3.6 2 .7-1.2 2-2 3.6-2a4.9 4.9 0 0 1 4.9 4.9c0 5.8-8.5 11.1-8.5 11.1z" fill="currentColor"></path>
             </svg>
           </button>
           <button class="maibot-button maibot-button-secondary composer-toggle" type="button"

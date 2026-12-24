@@ -592,11 +592,12 @@
       // 2026-12-24：「跳转到幕」从聊天窗顶栏搬进搜索弹窗，紧跟提示语之后
       var beatNav = document.createElement("span");
       beatNav.className = "beat-nav";
-      var beatLabel = document.createElement("span");
-      beatLabel.className = "beat-nav-label";
+      var beatLabel = document.createElement("button");
+      beatLabel.type = "button";
+      beatLabel.className = "maibot-button beat-nav-label";
       beatLabel.textContent = "跳转到幕";
       var beatInput = document.createElement("input");
-      beatInput.type = "text";
+      beatInput.type = "number";
       beatInput.setAttribute("inputmode", "numeric");
       beatInput.id = isPrivate ? "beat-nav-private-input" : "beat-nav-input";
       beatInput.placeholder = "幕号";
@@ -604,6 +605,9 @@
       beatNav.appendChild(beatLabel);
       beatNav.appendChild(beatInput);
       bindBeatNavInput(beatInput, isPrivate ? "private-timeline" : "timeline");
+      // 2026-12-25：「跳转到幕」从标题改成按钮，点击即触发输入框失焦
+      // （jumpToBeat 仍由 bindBeatNavInput 里输入框自身的 blur/回车事件负责，二者共用同一套定位逻辑）
+      beatLabel.addEventListener("click", function () { beatInput.blur(); });
       var input = document.createElement("input");
       input.type = "text";
       input.id = "chat-search-input";
@@ -621,11 +625,13 @@
       var searchBtn = document.createElement("button");
       searchBtn.type = "button";
       searchBtn.className = "maibot-button maibot-button-primary";
-      searchBtn.textContent = "搜索";
+      // 2026-12-25：「搜索」改「搜索记录」，与「跳转到幕」同为 4 字，对齐长度
+      searchBtn.textContent = "搜索记录";
       var searchRow = document.createElement("div");
       searchRow.className = "chat-search-row";
-      searchRow.appendChild(input);
+      // 2026-12-25：搜索按钮放到输入框前面
       searchRow.appendChild(searchBtn);
+      searchRow.appendChild(input);
       card.appendChild(title);
       card.appendChild(detail);
       card.appendChild(beatNav);

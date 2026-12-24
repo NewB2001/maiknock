@@ -456,6 +456,9 @@
               "max_length": 64
             }
           }
+        },
+        "narrator_avatars": {
+          "api": "shell_narrator_avatars"
         }
       },
       "actions": {

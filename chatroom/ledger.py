@@ -5446,6 +5446,61 @@ class ChatroomLedger(ReadStateMixin):
             )
         return True
 
+    def replace_image_media(
+        self, old_media_id: str, raw: bytes, mime: str = "image/png", prompt_json: str = ""
+    ) -> List[str]:
+        """重制覆盖后，把聊天账本里引用旧图哈希的消息切到新图哈希。
+
+        2026-12-25：聊天窗口的图片是发出时外置进 ``media_blob`` 的副本，
+        与绘画总账的 ``trial_history`` 不是同一份；重制覆盖主账后必须同步
+        替换账本里的媒体引用，否则控制台是新的、聊天窗口还是旧图。
+        返回被更新的 ``message_id`` 列表（前端据此清媒体缓存并重绘）。
+        """
+        old = str(old_media_id or "").strip().lower()
+        raw_bytes = bytes(raw or b"")
+        if len(old) != 64 or not raw_bytes:
+            return []
+        new = hashlib.sha256(raw_bytes).hexdigest()
+        if new == old:
+            return []
+        mime_text = normalize_mime(mime or "image/png")
+        ext = ext_for_mime(mime_text)
+        try:
+            self._media_store().write(new, ext, raw_bytes)
+        except OSError:
+            return []
+        payload = str(prompt_json or "")
+        with self.write() as conn:
+            rows = conn.execute(
+                "SELECT message_id FROM message WHERE emoji_media_id = ?", (old,)
+            ).fetchall()
+            mids = [str(row["message_id"]) for row in rows if row and row["message_id"]]
+            if not mids:
+                return []
+            self._insert_media_blob(conn, (new, mime_text, ext, len(raw_bytes)))
+            if not payload:
+                prow = conn.execute(
+                    "SELECT prompt_json FROM image_prompt_record WHERE image_hash = ?", (old,)
+                ).fetchone()
+                payload = str(prow["prompt_json"] or "") if prow else ""
+            marks = ",".join("?" for _ in mids)
+            conn.execute(
+                f"UPDATE message SET emoji_media_id = ? WHERE message_id IN ({marks})",
+                (new, *mids),
+            )
+            if payload:
+                conn.execute(
+                    "INSERT INTO image_prompt_record(image_hash, prompt_json, created_at)"
+                    " VALUES (?,?,?) ON CONFLICT(image_hash) DO UPDATE SET"
+                    " prompt_json=excluded.prompt_json, created_at=excluded.created_at",
+                    (new, payload, time.time()),
+                )
+                conn.execute(
+                    f"UPDATE message SET image_prompt = ? WHERE message_id IN ({marks})",
+                    (payload, *mids),
+                )
+        return mids
+
     def get_image_prompt(self, image_hash: str) -> str:
         digest = str(image_hash or "").strip().lower()
         if len(digest) != 64:

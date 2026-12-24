@@ -3345,6 +3345,38 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         return parsed
 
 
+    async def shell_narrator_avatars(self) -> Dict[str, Any]:
+        """读取插件目录 images/narrator 下的旁白头像，实时转 data URI。
+
+        换掉目录里的图片后，页面自动重新拉取并替换头像，无需改代码或重打包。
+        ``v`` 是文件签名（名字+大小+mtime），前端据此判断是否变化、避免无谓重绘。
+        """
+        avatars_dir = Path(__file__).resolve().parent.parent / "images" / "narrator"
+        mime_by_ext = {
+            ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+            ".png": "image/png", ".webp": "image/webp", ".gif": "image/gif",
+        }
+        files = []
+        if avatars_dir.is_dir():
+            for entry in sorted(avatars_dir.iterdir(), key=lambda p: p.name):
+                if entry.is_file() and entry.suffix.lower() in mime_by_ext:
+                    files.append(entry)
+        avatars: List[str] = []
+        stamps: List[str] = []
+        for entry in files:
+            try:
+                raw = entry.read_bytes()
+                if not raw:
+                    continue
+                st = entry.stat()
+                avatars.append("data:%s;base64,%s" % (
+                    mime_by_ext[entry.suffix.lower()], base64.b64encode(raw).decode("ascii")
+                ))
+                stamps.append("%s:%d:%d" % (entry.name, st.st_size, int(st.st_mtime)))
+            except OSError:
+                continue
+        return {"success": True, "avatars": avatars, "v": "|".join(stamps)}
+
     async def shell_bootstrap(self) -> Dict[str, Any]:
         """一次性拉取页面需要的全部初始数据。"""
         import logging as _lg
