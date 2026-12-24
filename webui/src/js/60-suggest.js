@@ -306,20 +306,20 @@
     var privHide = privWaiting || !privPure;
     var grpRef = simpleSuggestHasRef("group");
     var privRef = simpleSuggestHasRef("private");
-    ["suggest-sfw", "suggest-nsfw"].forEach(function (id) {
-      var b = $(id);
+    (function () {
+      var b = $("suggest-simple");
       if (b) {
         if (b.dataset.busy === "1") { b.hidden = false; b.disabled = true; return; }
         b.hidden = grpHide; b.disabled = !grpRef;
       }
-    });
-    ["suggest-private-sfw", "suggest-private-nsfw"].forEach(function (id) {
-      var b = $(id);
+    })();
+    (function () {
+      var b = $("suggest-private-simple");
       if (b) {
         if (b.dataset.busy === "1") { b.hidden = false; b.disabled = true; return; }
         b.hidden = privHide; b.disabled = !privRef;
       }
-    });
+    })();
     Array.prototype.forEach.call(document.querySelectorAll(".script-simple-suggest"), function (b) {
       if (b.dataset.busy === "1") { b.disabled = true; return; }
       var rowEl = b.closest(".script-row");
@@ -955,11 +955,8 @@
       del.title = "删掉这个角色（也会从所有房间里移除）";
       del.onclick = function (event) {
         event.stopPropagation();   // 别触发「选中这个角色」
-        askConfirm(
-          "删除我的角色「" + member.display_name + "」？",
-          "这个角色会从所有房间里一并移除，不可撤销。",
-          function () { deleteMyRole(member.member_id); }
-        );
+        // 2026-12-24：删除确认只保留 deleteMyRole 里那份详细说明，不再双重弹窗
+        deleteMyRole(member.member_id);
       };
       actions.appendChild(del);
     }
@@ -1010,14 +1007,11 @@
     // ⚠️ 选中态先移到相邻角色（2026-11-30）：删掉正在用的角色后不能留空，
     //    否则消息编辑窗会被禁用、用户还得手动点一个。按当前列表取上/下一个。
     var remaining = allMyRoles().filter(function (m) { return m.member_id !== memberId; });
-    if (state.privateSpeaker === memberId) {
+    var wasCurrentRole = state.privateSpeaker === memberId;
+    var neighbor = null;
+    if (wasCurrentRole) {
       var at = allMyRoles().findIndex(function (m) { return m.member_id === memberId; });
-      var neighbor = remaining[Math.max(0, Math.min(at, remaining.length - 1))];
-      savePrivateDraft();      // 2026-12-08：旧角色的草稿先存，再切到相邻角色
-      state.privateSpeaker = neighbor ? neighbor.member_id : "";
-      loadPrivateDraft();
-      // 分隔符的日期跟「时光机」同口径（2026-12-01）：角色换了 ⇒ 重新取偏移
-      ensureStoryOffset("private", true, true);
+      neighbor = remaining[Math.max(0, Math.min(at, remaining.length - 1))];
     }
     // ⚠️ 彻底遗忘不可恢复（2026-11-27 用户拍板）：删角色 = 舞台撤走 + 宿主记忆清空，
     //    没有归档、没有恢复入口。确认文案必须说清，别让用户以为能反悔。
@@ -1029,6 +1023,13 @@
           var failure = businessError(result);
           if (failure) { showError("删除角色失败：" + failure); return; }
           applyMemberResult(result);
+          // 2026-12-24 修复：角色切换/草稿迁移只在确认删除成功后执行（取消不改状态）
+          if (wasCurrentRole) {
+            savePrivateDraft();
+            state.privateSpeaker = neighbor ? neighbor.member_id : "";
+            loadPrivateDraft();
+            ensureStoryOffset("private", true, true);
+          }
           // 2026-12-04：该角色的所有私聊流都删了 ⇒ 清掉对应的「折叠此处」缓存
           clearVoidedFolded({ scope: "private", role_id: memberId });
           clearError();

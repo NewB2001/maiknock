@@ -159,6 +159,7 @@ class MaimConnection:
         self._last_error: str = ""
         self._keepalive_interval = float(keepalive_interval)
         self._keepalive_task: Optional[asyncio.Task] = None
+        self._connect_lock: Optional[asyncio.Lock] = None
         # 连接状态变化回调（2026-11-28）：连上/断开时通知上层重写账本状态。
         # ⚠️ 只在「连通性真的翻转」时触发，ping 成功不会重复写账本。
         self._on_connection_change: Optional[Callable[[bool, str], Any]] = None
@@ -258,7 +259,18 @@ class MaimConnection:
             pass
 
     async def connect(self) -> bool:
-        """建立连接。成功返回 True。
+        """建立连接（串行化，避免保活/发消息同时重连竞态）。成功返回 True。"""
+        if self._connected:
+            return True
+        if self._connect_lock is None:
+            self._connect_lock = asyncio.Lock()
+        async with self._connect_lock:
+            if self._connected:
+                return True
+            return await self._connect_once()
+
+    async def _connect_once(self) -> bool:
+        """实际建立连接（调用方已持锁）。
 
         ⚠️ 失败**不抛异常** —— 返回 False 并记 ``last_error``，
         让调用方把它变成"这个 Bot 暂时不可用"的状态，而不是把插件带崩。
@@ -365,6 +377,8 @@ class MaimConnection:
         （02 文档 FR-07）—— 由调用方循环，本类只管"递一条给这个 Bot"。
         """
         if not self._connected or self._ws is None:
+            if self._connected and self._ws is None:
+                await self._drop_ws()
             return False
         envelope = build_envelope(
             text,
@@ -404,6 +418,8 @@ class MaimConnection:
         文本标号，见 mediaref.build_image_delivery_segments）。
         """
         if not self._connected or self._ws is None:
+            if self._connected and self._ws is None:
+                await self._drop_ws()
             return False
         envelope = build_envelope(
             "",
@@ -431,7 +447,10 @@ class MaimConnection:
 
     async def ping_once(self) -> bool:
         """探一次连通性。**连着就是心跳**（02 文档 8.4 第 5 条）。"""
-        if not self._connected or self._ws is None:
+        if not self._connected:
+            return False
+        if self._ws is None:
+            await self._drop_ws()
             return False
         try:
             pong = await self._ws.ping()

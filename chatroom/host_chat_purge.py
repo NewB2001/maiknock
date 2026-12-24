@@ -122,24 +122,38 @@ def purge_host_messages(
             return report
 
         ph = ",".join(["?"] * len(sids))
-        rows = con.execute(
-            "SELECT id, session_id, timestamp, user_nickname, "
-            "       substr(processed_plain_text, 1, 60) AS preview "
-            "FROM mai_messages WHERE session_id IN (%s) LIMIT ?" % ph,
-            list(sids) + [int(limit)],
-        ).fetchall()
-
         hit_ids: List[Any] = []
-        for row in rows:
-            ts = _parse_ts(row["timestamp"])
-            if ts is None:
-                continue
-            if b < ts <= u:
-                hit_ids.append(row["id"])
-                if len(report["samples"]) < 5:
-                    report["samples"].append(
-                        "%s %s %s" % (row["timestamp"], row["user_nickname"] or "", row["preview"] or "")
-                    )
+        try:
+            scan_limit = max(0, int(limit))
+        except (TypeError, ValueError):
+            scan_limit = 200000
+        last_rid = 0
+        scanned = 0
+        while scanned < scan_limit:
+            page_size = min(2000, scan_limit - scanned)
+            page_rows = con.execute(
+                "SELECT rowid AS _rid, id, session_id, timestamp, user_nickname, "
+                "       substr(processed_plain_text, 1, 60) AS preview "
+                "FROM mai_messages WHERE session_id IN (%s) AND rowid > ?"
+                " ORDER BY rowid LIMIT ?" % ph,
+                list(sids) + [last_rid, page_size],
+            ).fetchall()
+            if not page_rows:
+                break
+            last_rid = int(page_rows[-1]["_rid"])
+            scanned += len(page_rows)
+            for row in page_rows:
+                ts = _parse_ts(row["timestamp"])
+                if ts is None:
+                    continue
+                if b < ts <= u:
+                    hit_ids.append(row["id"])
+                    if len(report["samples"]) < 5:
+                        report["samples"].append(
+                            "%s %s %s" % (row["timestamp"], row["user_nickname"] or "", row["preview"] or "")
+                        )
+            if len(page_rows) < page_size:
+                break
         report["matched"] = len(hit_ids)
         if dry_run or not hit_ids:
             report["ok"] = True

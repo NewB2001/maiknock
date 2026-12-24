@@ -167,22 +167,26 @@ class DeliveryWorker:
             return True      # 不是房间类投递（房间被删时投递行本身也会被清掉）
         return bool(still)
 
-    def _has_line_inflight(self, room_id: str) -> bool:
+    async def _has_line_inflight(self, room_id: str) -> bool:
         """本 Bot 在该房间有没有还没进终态的台词单（= 本轮要不要说话）。
 
         ⚠️ 查不到就按「要说话」处理 —— 宁可照旧投递，也不能把该说的台词吞掉。
         """
         try:
-            return bool(self._ledger.bot_inflight_line_in_room(self._bot_id, room_id))
+            return bool(await self._ledger.run(
+                self._ledger.bot_inflight_line_in_room, self._bot_id, room_id
+            ))
         except Exception as exc:  # noqa: BLE001
             self._log.warning("[聊天室] 查在途台词单失败（room=%s）：%r", str(room_id)[:24], exc)
             return True
 
-    def _self_names(self) -> list:
+    async def _self_names(self) -> list:
         """我自己的称呼（display_name / member_id）—— 剥 @ 用。"""
         try:
-            member_id = self._ledger.find_member_by_bot_id(self._bot_id)
-            member = self._ledger.get_member(member_id) if member_id else None
+            member_id = await self._ledger.run(
+                self._ledger.find_member_by_bot_id, self._bot_id
+            )
+            member = (await self._ledger.run(self._ledger.get_member, member_id)) if member_id else None
         except Exception as exc:  # noqa: BLE001
             self._log.warning("[聊天室] 查自己的昵称失败（Bot %s）：%r", self._bot_id[:12], exc)
             return []
@@ -193,7 +197,7 @@ class DeliveryWorker:
                 names.append(value)
         return names
 
-    def _strip_self_mentions(self, task: Dict[str, Any]) -> Dict[str, Any]:
+    async def _strip_self_mentions(self, task: Dict[str, Any]) -> Dict[str, Any]:
         """把内容里对「我自己」的 ``@`` 剥掉（``@雏田`` → ``雏田``）。
 
         ⚠️ 宿主对 **@提及是强制查看**（日志 `调度=强制查看 外部频率=1.000`），
@@ -214,7 +218,7 @@ class DeliveryWorker:
                 return task
         elif "@" not in content and "@" not in segs_raw:
             return task
-        names = self._self_names()
+        names = await self._self_names()
         if not names:
             return task
 
@@ -250,7 +254,7 @@ class DeliveryWorker:
             out["segments"] = new_segs_raw
         return out
 
-    def _strip_mentions_if_silent(self, task: Dict[str, Any]) -> Dict[str, Any]:
+    async def _strip_mentions_if_silent(self, task: Dict[str, Any]) -> Dict[str, Any]:
         """★ 2026-12-06「堵死台词里的 @」（用户拍板）：**只有不开口的单**才剥 @ 我自己。
 
         为什么单独包一层：``_deliver_silent`` 只管「这一幕压根不说话」的 Bot；
@@ -263,7 +267,7 @@ class DeliveryWorker:
         """
         if str(task.get("turn_id") or ""):
             return task
-        return self._strip_self_mentions(task)
+        return await self._strip_self_mentions(task)
 
     async def refresh_puppet_state(self, force: bool = False) -> bool:
         """刷新「我是不是傀儡」并（状态变化时）通知插件。
@@ -280,6 +284,9 @@ class DeliveryWorker:
             return bool(self._puppet_state)
         self._puppet_refreshed_at = now
         value = await self._am_i_puppet()
+        if value is None:
+            # 读失败：沿用上一次状态（不把傀儡误判成普通 Bot）
+            return bool(self._puppet_state)
         if value != self._puppet_state:
             self._puppet_state = value
             callback = self._on_puppet_state
@@ -292,7 +299,7 @@ class DeliveryWorker:
                     )
         return bool(value)
 
-    async def _am_i_puppet(self) -> bool:
+    async def _am_i_puppet(self) -> Optional[bool]:
         """我（这个 Bot 进程）是不是「傀儡 Bot」—— 发言权归用户，我永远不自己接话。
 
         ★ 2026-12-12：傀儡 Bot = 被用户从「麦麦Bot」窗口剪切进「我的角色」窗口的那只
@@ -308,7 +315,7 @@ class DeliveryWorker:
             rows = await self._ledger.run(self._ledger.list_members, "bot")
         except Exception as exc:  # noqa: BLE001
             self._log.warning("[聊天室] 查傀儡标记失败（Bot %s）：%r", self._bot_id[:12], exc)
-            return False
+            return None
         return str(self._bot_id or "") in puppet_bot_ids(rows or [])
 
     async def _close_valve_for_silent(self, group_id: str) -> bool:
@@ -366,7 +373,7 @@ class DeliveryWorker:
             self._log.info(
                 "[聊天室] 静默者首投（宿主聊天流实例未建，投完立即关阀）：%s", did[:40]
             )
-        if not await self._send_one(self._strip_self_mentions(task)):
+        if not await self._send_one(await self._strip_self_mentions(task)):
             return False
         if not await self._close_valve_for_silent(group_id):
             self._log.warning("[聊天室] 静默者投后关阀未核实（有开口风险）：%s", did[:40])
@@ -411,7 +418,7 @@ class DeliveryWorker:
             except Exception:  # noqa: BLE001
                 self._log.warning("[聊天室] 投递 %s 的消息段不是合法 JSON，按纯文本递", delivery_id)
                 segments = None
-        if not self._ledger.claim_delivery(delivery_id, self._bot_id):
+        if not await self._ledger.run(self._ledger.claim_delivery, delivery_id, self._bot_id):
             return False
         send_started = time.monotonic()
         try:
@@ -433,6 +440,13 @@ class DeliveryWorker:
                     group_id=send_group_id,
                     group_name=str(task.get("group_name") or ""),
                 )
+        except asyncio.CancelledError:
+            # 发送被取消：把已 claim 的单退回待办，避免残留 delivered 直到超时
+            try:
+                await self._ledger.run(self._ledger.requeue_delivery, delivery_id, self._max_attempts)
+            except Exception:  # noqa: BLE001
+                pass
+            raise
         except Exception as exc:  # noqa: BLE001
             ok = False
             self._log.warning("[聊天室] 递话给 Bot %s 时出错：%r", self._bot_id[:12], exc)
@@ -446,7 +460,9 @@ class DeliveryWorker:
             )
             return True
         try:
-            requeued = self._ledger.requeue_delivery(delivery_id, self._max_attempts)
+            requeued = await self._ledger.run(
+                self._ledger.requeue_delivery, delivery_id, self._max_attempts
+            )
         except Exception as exc:  # noqa: BLE001
             self._log.warning("[聊天室] 回填投递状态失败：%r", exc)
             return False
@@ -482,7 +498,7 @@ class DeliveryWorker:
             return True
         for row in sees:
             did = str(row.get("delivery_id") or "")
-            if not await self._send_one(self._strip_mentions_if_silent(row)):
+            if not await self._send_one(await self._strip_mentions_if_silent(row)):
                 self._log.info(
                     "[聊天室] 先看单未递成功 ⇒ 本轮不递台词（Bot %s）：%s",
                     self._bot_id[:12], did[:40],
@@ -544,7 +560,9 @@ class DeliveryWorker:
                 cand_sender.startswith("peer.") or cand_id.startswith("peer_")
             ) and not cand_is_see and not _LISTEN_PEER_RE.search(cand_id):
                 try:
-                    self._ledger.cancel_pending_peer_delivery(cand_id, self._bot_id)
+                    await self._ledger.run(
+                        self._ledger.cancel_pending_peer_delivery, cand_id, self._bot_id
+                    )
                 except Exception as exc:  # noqa: BLE001
                     self._log.warning("[聊天室] 收口旧 peer 投递失败（%s）：%r", cand_id, exc)
                 continue
@@ -554,7 +572,7 @@ class DeliveryWorker:
             #   单独递的话阀门此刻是关的，宿主会「静默接收」⇒ 看了等于没看。
             if cand_is_see and not str(cand.get("turn_id") or ""):
                 cand_room = str(cand.get("room_id") or "")
-                if cand_room and self._has_line_inflight(cand_room):
+                if cand_room and await self._has_line_inflight(cand_room):
                     continue
             # ⚠️ **退群后零投递**（2026-12-06）：别的进程把她移出房间后，本进程
             #    内存里的名单还是旧的 ⇒ 领单时必须**查账本**核一次「我还在这个
@@ -581,7 +599,8 @@ class DeliveryWorker:
         #    台词单（「你该说这句」）对她没有意义 —— 取消，不递（也免得占住队首）；
         #    只读单（旁听/先看）照常投进她的流（她得看得见场面、记忆照常补写），
         #    但走「只读不回」三道闸（关阀核实 / 剥@ / 投后再关核实）保证她不开口。
-        if await self._am_i_puppet():
+        puppet_now = await self._am_i_puppet()
+        if puppet_now is not False:   # None=读失败 ⇒ 保守按傀儡处理（不递台词）
             if is_line:
                 did = str(task.get("delivery_id") or "")
                 try:
@@ -612,7 +631,7 @@ class DeliveryWorker:
         #   在途」的 Bot ⇒ 它是静默者 ⇒ 消息**照常投进它的聊天流**（她得读到），
         #   但走三道闸保证她不开口（递前关阀核实 / 剥掉对她的 @ / 递后立刻再关核实）。
         #   ⚠️ 有台词单在途的 Bot（后答者）不受影响：先看单照常递，先看后答不变。
-        if is_see and not is_line and room_id and not self._has_line_inflight(room_id):
+        if is_see and not is_line and room_id and not await self._has_line_inflight(room_id):
             return 1 if await self._deliver_silent(task, raw_group_id) else 0
         # ★ 递台词单：开阀 → **先看** → 递台词（顺序不能反）
         if is_line:
@@ -631,7 +650,7 @@ class DeliveryWorker:
         if is_see and not is_line:
             if not await self._open_valve_for_line(raw_group_id):
                 return 0
-        if not await self._send_one(self._strip_mentions_if_silent(task)):
+        if not await self._send_one(await self._strip_mentions_if_silent(task)):
             return 0
         if is_see:
             await self._notify_heard(task)

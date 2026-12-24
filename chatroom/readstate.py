@@ -106,10 +106,17 @@ class ReadStateMixin:
         rowid: int, message_id: str, seq: int, now: str,
     ) -> bool:
         existing = conn.execute(
-            "SELECT last_read_rowid FROM read_state WHERE room_id = ?", (room_id,)
+            "SELECT last_read_rowid, last_read_message_id FROM read_state WHERE room_id = ?", (room_id,)
         ).fetchone()
-        if existing is not None and int(existing[0] or 0) >= int(rowid):
-            return False
+        if existing is not None:
+            old_alive = True
+            old_mid = str(existing[1] or "")
+            if old_mid:
+                old_alive = conn.execute(
+                    "SELECT 1 FROM message WHERE message_id = ? LIMIT 1", (old_mid,)
+                ).fetchone() is not None
+            if old_alive and int(existing[0] or 0) >= int(rowid):
+                return False
         conn.execute(
             "INSERT INTO read_state(room_id, scope_kind, last_read_rowid,"
             " last_read_message_id, last_read_seq, read_at, updated_at)"
@@ -312,13 +319,26 @@ class ReadStateMixin:
             convs = [rid for rid in dict.fromkeys(rooms + private_rooms) if rid]
             states = {
                 str(r["room_id"]): r
-                for r in conn.execute("SELECT room_id, last_read_rowid FROM read_state").fetchall()
+                for r in conn.execute(
+                    "SELECT room_id, last_read_rowid, last_read_message_id FROM read_state"
+                ).fetchall()
             }
             room_counts: Dict[str, int] = {}
             peer_counts: Dict[str, int] = {}
             for rid in convs:
                 row = states.get(rid)
                 cursor = int(row["last_read_rowid"] or 0) if row else 0
+                if row is not None and str(row["last_read_message_id"] or ""):
+                    alive = conn.execute(
+                        "SELECT 1 FROM message WHERE message_id = ? LIMIT 1",
+                        (str(row["last_read_message_id"] or ""),),
+                    ).fetchone()
+                    if alive is None:
+                        prev = conn.execute(
+                            "SELECT COALESCE(MAX(rowid), 0) FROM message WHERE room_id = ? AND rowid < ?",
+                            (rid, cursor),
+                        ).fetchone()
+                        cursor = int(prev[0] or 0) if prev else 0
                 cnt = self._incoming_unread_count(conn, rid, cursor)
                 if rid.startswith("private_"):
                     key = pairs.get(rid)

@@ -8,6 +8,8 @@ import base64
 import datetime
 import json
 import logging
+import os
+import tempfile
 from pathlib import Path
 from typing import Any, Dict
 
@@ -16,6 +18,10 @@ from .config.model_registry import list_models, resolve_txt2img_model
 from .host import ImageGenHost
 
 logger = logging.getLogger("plugin.maiknock.imagegen")
+
+_WIN_RESERVED_NAMES = {"CON", "PRN", "AUX", "NUL"} | {
+    f"{p}{i}" for p in ("COM", "LPT") for i in range(1, 10)
+}
 
 
 class ImageGenService:
@@ -84,6 +90,8 @@ class ImageGenService:
                 return {"success": False, "error": "文件名无效：不能包含 \\ / : * ? \" < > | 等特殊字符或路径符号。"}
             if not raw_name.lower().endswith(".json"):
                 return {"success": False, "error": "只接受 .json 工作流文件。"}
+            if raw_name.split(".", 1)[0].strip().upper() in _WIN_RESERVED_NAMES:
+                return {"success": False, "error": "文件名是系统保留名，请换一个名字。"}
             try:
                 payload = base64.b64decode(content_b64, validate=True)
             except Exception:  # noqa: BLE001
@@ -101,11 +109,28 @@ class ImageGenService:
             directory = Path(self.host.plugin_dir) / "workflow"
             directory.mkdir(parents=True, exist_ok=True)
             target = directory / raw_name
-            if target.exists():
-                stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-                backup = directory / f"{raw_name}.bak_{stamp}"
-                target.replace(backup)
-            target.write_text(json.dumps(parsed, ensure_ascii=False, indent=2), encoding="utf-8")
+            data = json.dumps(parsed, ensure_ascii=False, indent=2).encode("utf-8")
+            tmp_path = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                    dir=directory, prefix=".workflow.", suffix=".tmp", delete=False
+                ) as tf:
+                    tmp_path = Path(tf.name)
+                    tf.write(data)
+                    tf.flush()
+                    os.fsync(tf.fileno())
+                if target.exists():
+                    stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+                    backup = directory / f"{raw_name}.bak_{stamp}"
+                    target.replace(backup)
+                os.replace(tmp_path, target)
+                tmp_path = None
+            finally:
+                if tmp_path is not None:
+                    try:
+                        tmp_path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
             return {"success": True, "filename": raw_name}
         except Exception as exc:  # noqa: BLE001
             logger.error("upload_workflow 失败: %s", exc, exc_info=True)

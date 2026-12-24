@@ -393,9 +393,11 @@ class MemoryForgetManager:
         try:
             preview = json.loads(body)
         except (ValueError, TypeError):
-            preview = {}
-        if preview.get("success") is False:
-            report["reason"] = f"预览被拒：{str(preview.get('error'))[:200]}"
+            report["reason"] = "预览响应不是合法 JSON"
+            return report
+        if not isinstance(preview, dict) or preview.get("success") is not True:
+            err = preview.get("error") if isinstance(preview, dict) else ""
+            report["reason"] = f"预览被拒：{str(err)[:200]}"
             return report
         report["preview_count"] = int((preview.get("counts") or {}).get("paragraphs") or 0)
         if dry_run:
@@ -409,9 +411,11 @@ class MemoryForgetManager:
         try:
             data = json.loads(body)
         except (ValueError, TypeError):
-            data = {}
-        if data.get("success") is False:
-            report["reason"] = f"删除被拒：{str(data.get('error'))[:200]}"
+            report["reason"] = "删除响应不是合法 JSON"
+            return report
+        if not isinstance(data, dict) or data.get("success") is not True:
+            err = data.get("error") if isinstance(data, dict) else ""
+            report["reason"] = f"删除被拒：{str(err)[:200]}"
             return report
         report["ok"] = True
         report["deleted"] = int(

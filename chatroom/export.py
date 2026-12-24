@@ -136,5 +136,11 @@ def safe_filename(room_name: str, room_id: str, ext: str) -> str:
     base = (room_name or room_id or "chatroom").strip()
     for ch in '/\\:*?"<>|':
         base = base.replace(ch, "_")
-    base = base.replace(" ", "_") or "chatroom"
+    base = base.replace(" ", "_").strip(". ") or "chatroom"
+    stem = base.split(".", 1)[0].strip().upper()
+    reserved = {"CON", "PRN", "AUX", "NUL"} | {
+        f"{p}{i}" for p in ("COM", "LPT") for i in range(1, 10)
+    }
+    if stem in reserved:
+        base = "_" + base
     return f"{base}.{ext}"

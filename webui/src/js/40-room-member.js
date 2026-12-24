@@ -2,8 +2,8 @@
 
   // 2026-12-11：关联组 = 靠「共有 Bot」连通的房间传递闭包（与后端时间锁口径一致）。
   // 同组同色、组内相邻；整组按「组内最近操作过的房间」排序。
-  // 2026-12-11：用户要求只用黑灰两色、相邻关联组交替（#252525 / #3A3A3A）
-  var ROOM_GROUP_COLORS = ["#252525", "#3A3A3A"];
+  // 2026-12-11：用户要求只用黑灰两色、相邻关联组交替（#252525 / #3A3A3B）
+  var ROOM_GROUP_COLORS = ["#252525", "#3A3A3B"];
   var roomGroupColorMap = {};
   function roomBotIds(room) {
     var out = {};
@@ -95,11 +95,7 @@
     list.innerHTML = "";
     $("room-count").textContent = state.rooms.length + " 个";
     updateComposerDisabled();
-    var createBtn = $("room-create-form") && $("room-create-form").querySelector("button[type=submit]");
-    if (createBtn) {
-      createBtn.disabled = state.rooms.length >= 4;
-      // 2026-12-20：删掉悬浮提示（用户嫌碍事）；禁用态本身已表达不可新建
-    }
+    // 2026-12-24：取消房间数上限，新建按钮恒可用；人多了房间窗口自己出滚动条
     var roomGroups = roomGroupSnapshot();
     orderedRoomsForDisplay().forEach(function (room) {
       var li = document.createElement("li");
@@ -854,10 +850,6 @@
       return;
     }
     clearNotice($("room-error"));   // 已经输入了 ⇒ 上次那条提示可以收掉
-    if ((state.rooms || []).length >= 4) {
-      setNotice($("room-error"), "err", "最多 4 个房间，先删掉一个再新建");
-      return;
-    }
     if ((state.rooms || []).some(function (room) { return room.name === name; })) {
       // 2026-12-05：重名提示挪到「房间」窗口自己的标题行（跟群员窗口一致，可双击隐藏）
       setNotice($("room-error"), "err", "请勿重复使用「" + name + "」");

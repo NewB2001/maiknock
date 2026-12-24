@@ -135,6 +135,13 @@ class ChatroomConfig(PluginConfigBase):
         description="单条语音从开始到拿到最终音频的总时限（秒），排队和合成都算在内，"
         "超时算失败（黄字强制语音则整条不发）。",
         json_schema_extra={"label": "语音生成超时（秒）"})
+    # 2026-12-24 修复：与 _GENERAL_CONFIG_FIELDS / console.json 对齐（按 Bot 分流生图配置）
+    bot_image_models_json: str = Field(
+        default="{}", description="按 Bot 分流生图模型（内部 JSON）",
+        json_schema_extra={"hidden": True})
+    bot_image_prompt_json: str = Field(
+        default="{}", description="按 Bot 分流提示词语言/风格（内部 JSON）",
+        json_schema_extra={"hidden": True})
 
 
 class MemoryCrossConfig(PluginConfigBase):

@@ -3639,8 +3639,6 @@
     transform: translateY(-3px) scale(1.12);
     z-index: 3;
   }
-  /* 2026-12-24：剧情旁白头像不参与悬浮放大（群聊/私聊一致） */
-  .msg.kind-narrator .avatar:hover { transform: none !important; }
   /* 2026-12-11：标签式消息窗不再跟聊天区融为一体 —— 像输入框式那样留左右边距、
      上深下浅两层配色（顶部台词区 #252525，底部操作栏 #3A3A3B） */
   /* 2026-12-11：直接照抄私聊输入框式盒模型 —— 外框 #2F2F30、内框 #252525、
@@ -5438,12 +5436,9 @@
     return (names.mine || "我方角色") + "与" + (names.peer || "对方 Bot")
       + "的剧情时间不一致，所以无法展开私聊。";
   }
-  function privatePairKey() {
-    return String(state.currentPeerId || "") + "::" + String(state.privateSpeaker || "");
-  }
   function privateTimeConsistent() {
     // 没数据（还没拉取 / 拉取失败）⇒ 放行，绝不误禁。
-    var c = state.privateTimeConsistency[privatePairKey()];
+    var c = state.privateTimeConsistency[privatePairKey(state.currentPeerId, state.privateSpeaker)];
     return !c || c.consistent !== false;
   }
   async function refreshPrivateTimeConsistency() {
@@ -5454,7 +5449,7 @@
       var data = await enqueueQuery("private_timeline_consistent", {
         peer_member_id: peer, my_member_id: mine
       });
-      state.privateTimeConsistency[privatePairKey()] = {
+      state.privateTimeConsistency[privatePairKey(state.currentPeerId, state.privateSpeaker)] = {
         consistent: !!(data && data.consistent),
         compare: !!(data && data.compare),
         at: Date.now()
@@ -8504,7 +8499,7 @@
 
   function moveRow(list, index, delta) {
     var at = index + delta;
-    if (at < 0 || at >= list.length) { return; }
+    if (at < 0 || at >= list.length || !list[index] || !list[at]) { return; }
     // 2026-12-08：FLIP 滑动特效（像私聊/群聊拨片的 280ms 平滑移动）——
     // 移动前记录每行位置，重绘后把新行先"拉回"旧位置，下一帧过渡到新位置。
     var box = $("script-rows");
@@ -8550,11 +8545,9 @@
     if (at < 0) { return; }
     state.scriptRows.splice(at, 1);
     // 2026-12-08：只摘掉这一行的 DOM，别整表重建（否则其他行的下拉框会抖）
-    var box = $("script-rows");
-    var el = box.querySelectorAll(".script-row")[at];
-    if (el && el.parentNode) { el.parentNode.removeChild(el); }
-    if (!state.scriptRows.length) { renderScriptRows(); }
-    else { refreshScriptRowChrome(); cacheScriptRowDom(); }
+    // 2026-12-24 修复：剩余行按钮的闭包捕获了创建时的旧 index，删行后必须全量重建
+    // （或逐行重绑），不能只更新禁用态/复用带旧 index 闭包的 DOM 节点。
+    renderScriptRows();
     syncComposerHeightForRows();   // ★ 2026-12-10：删行后按行数切回矮挡（如 4→3）
     updateSubmitButtons();
   }
@@ -9604,14 +9597,11 @@
     // ⚠️ 选中态先移到相邻角色（2026-11-30）：删掉正在用的角色后不能留空，
     //    否则消息编辑窗会被禁用、用户还得手动点一个。按当前列表取上/下一个。
     var remaining = allMyRoles().filter(function (m) { return m.member_id !== memberId; });
-    if (state.privateSpeaker === memberId) {
+    var wasCurrentRole = state.privateSpeaker === memberId;
+    var neighbor = null;
+    if (wasCurrentRole) {
       var at = allMyRoles().findIndex(function (m) { return m.member_id === memberId; });
-      var neighbor = remaining[Math.max(0, Math.min(at, remaining.length - 1))];
-      savePrivateDraft();      // 2026-12-08：旧角色的草稿先存，再切到相邻角色
-      state.privateSpeaker = neighbor ? neighbor.member_id : "";
-      loadPrivateDraft();
-      // 分隔符的日期跟「时光机」同口径（2026-12-01）：角色换了 ⇒ 重新取偏移
-      ensureStoryOffset("private", true, true);
+      neighbor = remaining[Math.max(0, Math.min(at, remaining.length - 1))];
     }
     // ⚠️ 彻底遗忘不可恢复（2026-11-27 用户拍板）：删角色 = 舞台撤走 + 宿主记忆清空，
     //    没有归档、没有恢复入口。确认文案必须说清，别让用户以为能反悔。
@@ -9623,6 +9613,13 @@
           var failure = businessError(result);
           if (failure) { showError("删除角色失败：" + failure); return; }
           applyMemberResult(result);
+          // 2026-12-24 修复：角色切换/草稿迁移只在确认删除成功后执行（取消不改状态）
+          if (wasCurrentRole) {
+            savePrivateDraft();
+            state.privateSpeaker = neighbor ? neighbor.member_id : "";
+            loadPrivateDraft();
+            ensureStoryOffset("private", true, true);
+          }
           // 2026-12-04：该角色的所有私聊流都删了 ⇒ 清掉对应的「折叠此处」缓存
           clearVoidedFolded({ scope: "private", role_id: memberId });
           clearError();
@@ -10355,6 +10352,10 @@
     var segments = segmentsOf(scope);
     var target = segments[index];
     var seq = target ? target.seq : 0;
+    var snapRoomId = String(state.currentRoomId || "");
+    var snapPeerId = String(state.currentPeerId || "");
+    var snapMineId = String(state.privateSpeaker || "");
+    var snapPair = privatePairKey(snapPeerId, snapMineId);
     var landing = (opts && opts.story_landing) ? String(opts.story_landing) : "";
     // ⚠️ **真模式**：必须真的写账本（软作废），否则刷新后作废就丢了。
     //    2026-12-03：群聊与私聊都在后端**同时**按这一幕的发言时间回退剧情时间线
@@ -10362,9 +10363,9 @@
     //    假模式：只有前端内存，照旧本地作废即可（壳阶段一直这么演）。
     var isReal = true;
     var result = null;
-    if (isReal && scope === "group" && state.currentRoomId) {
+    if (isReal && scope === "group" && snapRoomId) {
       try {
-        var payloadG = { room_id: state.currentRoomId, cutoff_seq: seq };
+        var payloadG = { room_id: snapRoomId, cutoff_seq: seq };
         if (landing) { payloadG.story_landing = landing; }
         result = await enqueueAction("truncate_from", payloadG);
       } catch (error) {
@@ -10373,11 +10374,11 @@
         renderScope(scope, true);
         return false;
       }
-    } else if (isReal && scope === "private" && state.currentPeerId) {
+    } else if (isReal && scope === "private" && snapPeerId) {
       try {
         var payloadP = {
-          peer_member_id: state.currentPeerId,
-          my_member_id: state.privateSpeaker,
+          peer_member_id: snapPeerId,
+          my_member_id: snapMineId,
           cutoff_seq: seq
         };
         if (landing) { payloadP.story_landing = landing; }
@@ -10406,11 +10407,24 @@
         console.info("[回到此处] 记忆摘要删除结果：", result.memory);
       }
       state.truncateTarget = null;
+      // 2026-12-24 修复：把目标会话已加载的段按 seq>=cutoff 本地置灰。
+      // 分页增量刷新（since_seq=旧最新）只返回末尾段，若不本地置灰，
+      // 中间被作废的幕仍显示正常，重放剧情的目标幕校验也会误判失败。
+      var cachedSegs = scope === "group"
+        ? (state.timeline[snapRoomId] || [])
+        : (state.privateTimeline[snapPair] || []);
+      for (var ti = 0; ti < cachedSegs.length; ti += 1) {
+        if (Number(cachedSegs[ti].seq) >= Number(seq)) { cachedSegs[ti].voided = true; }
+      }
+      var stillSameConv = scope === "group"
+        ? (String(state.currentRoomId || "") === snapRoomId)
+        : (privatePairKey(state.currentPeerId, state.privateSpeaker) === snapPair);
+      if (!stillSameConv) { return false; }   // 等待期间切了会话：不动新会话
       // ★ 2026-12-04：「回到此处」会静默 back 剧情时间 ⇒ 强制刷新偏移缓存，
       //    否则保留幕的时分/日期还按旧 offset 算（时间戳跳不回去）。
       await ensureStoryOffset(scope, true);
       // 作废段由后端置 voided，前端按 voided 灰显 ⇒ 从账本重新拉时间线
-      if (scope === "group") { await loadRoomTimeline(state.currentRoomId); }
+      if (scope === "group") { await loadRoomTimeline(snapRoomId); }
       else { await loadPrivateThreads(); }
     } else {
       for (var i = index; i < segments.length; i += 1) { segments[i].voided = true; }
@@ -11898,6 +11912,17 @@
     var key = foldStreamKey(scope);
     var list = voidedFolded[key];
     if (!list || !list.length) { return; }
+    // 2026-12-24 修复：分页未加载完整时不能把「当前已加载幕」当全集，
+    // 否则早于最新页的折叠段首 id 会被误删并写回后端。
+    if (scope === "private") {
+      var pp = state.privateTimelinePaging
+        && state.privateTimelinePaging[privatePairKey(state.currentPeerId, state.privateSpeaker)];
+      if (!pp || !pp.initialized || pp.hasMore) { return; }
+    } else {
+      var rp = state.currentRoomId && state.timelinePaging
+        && state.timelinePaging["room:" + state.currentRoomId];
+      if (!rp || !rp.initialized || rp.hasMore) { return; }
+    }
     var alive = {};
     segments.forEach(function (seg, i) {
       if (isVoidedRunStart(segments, i)) { alive[foldRunId(seg)] = true; }
@@ -13235,7 +13260,6 @@
       avatar.classList.add("is-ghost");
     } else if (isNarrator) {
       avatar.style.backgroundImage = 'url("' + NARRATOR_AVATARS[narratorAvatarIndex(message)] + '")';
-      avatar.title = "剧情旁白（固定身份，不可被扮演）";
     } else {
       // 头像可能是上传来的图片（data URI），也可能只是 emoji。
       // 统一走 fillAvatar：图片坏了就退回首字圆牌，
@@ -14482,9 +14506,6 @@
     $("private-title").textContent = !hasUsablePrivatePair()
       ? "无可用私聊"                      // 2026-12-03：没我的角色 / 私聊对象全禁用
       : (!myName ? "" : (peer ? (myName + " ⇄ " + peer.display_name) : "私聊"));
-    // 2026-12-05：消息编辑窗口标题后的「仅XX可见」小字已删除，不再显示
-    var peerNote = $("private-peer-note");
-    if (peerNote) { peerNote.hidden = true; }
     // 2026-12-13：纯看「麦麦Bot」列表 DOM —— 一个 li 都没有（全被搬成傀儡Bot）⇒
     // 聊天区遮盖，只给「无可用聊天」；不掺状态/配对判断，避免自作聪明误伤。
     var botListEl = $("private-peers");
@@ -17365,6 +17386,7 @@
   }
 
   function showCleanup(title, detail, body, onOk, okLabel, hideCancel) {
+    if (cleanupTimer) { clearInterval(cleanupTimer); cleanupTimer = null; }
     var overlay = $("cleanup-overlay");
     if (!overlay) { if (onOk) { onOk(); } return; }
     cleanupAction = onOk || null;
@@ -18198,6 +18220,7 @@
         var taskId = result.task_id;
         showCleanup("正在清理「" + displayName + "」…", "别急，正在收拾它的东西。", "正在动手…", null);
         var ticks = 0;
+        if (cleanupTimer) { clearInterval(cleanupTimer); }
         cleanupTimer = setInterval(function () {
           ticks += 1;
           enqueueQuery("cleanup_status", { task_id: taskId }).then(function (status) {
@@ -18254,7 +18277,7 @@
         hint: "回复中保留【内心想法】。" },
       { key: "动作环境", label: "动作描写", type: "bool", default: true,
         hint: "回复中保留（动作或环境描写）。" },
-      { key: "回复篇幅", label: "回复篇幅", type: "enum", default: "超短（50~110字）",
+      { key: "回复篇幅", label: "回复篇幅", type: "enum", default: "简短（90~150字）",
         options: ["超短（50~110字）", "简短（90~150字）", "适中（130~190字）", "详细（170~230字）", "自由"],
         hint: "选择回复字数档位。" }
     ],
@@ -20949,27 +20972,12 @@
     return { bots: bots, roles: roles };
   }
 
-  function updateProactiveAddBtn() {
-    var btn = $("proactive-add-pair");
-    if (!btn) { return; }
-    var full = !proactiveNextFreePair();
-    btn.disabled = full;
-    btn.title = full
-      ? "所有可用的「Bot × 我的角色」组合都已有配对；删掉一个配对即可继续添加"
-      : "";
-  }
+  function updateProactiveAddBtn() { /* 2026-12-24：旧入口已删，保留空函数兼容调用 */ }
 
   // 「麦麦找你」入口按钮：没有可用 Bot 或没有我的角色时禁用（tooltip 说明原因）
   var PROACTIVE_ENTRY_TITLE = "配置「麦麦找你」：哪个 Bot 在聊天室私聊里主动找哪个角色";
 
-  function updateProactiveEntryBtn() {
-    var btn = $("proactive-config-btn");
-    if (!btn) { return; }
-    var empty = !proactiveAvailableBots().length || !proactiveRoleOptions().length;
-    btn.classList.toggle("is-disabled", empty);
-    btn.setAttribute("aria-disabled", empty ? "true" : "false");
-    btn.title = empty ? "没可用角色" : PROACTIVE_ENTRY_TITLE;
-  }
+  function updateProactiveEntryBtn() { /* 2026-12-24：旧入口已删，保留空函数兼容调用 */ }
 
   function proactiveRoleOptions() {
     return (state.myRoles || []).map(function (m) {
@@ -22357,22 +22365,6 @@
 
     // 「麦麦找你」配置浮层（2026-12-01）
     // 2026-12-09：左栏「麦麦找你」入口已删（详情窗第三个标签即入口）
-    var proactiveBtn = $("proactive-config-btn");
-    if (proactiveBtn) {
-      proactiveBtn.onclick = function () {
-        if (this.classList.contains("is-disabled")) { return; }
-        var peerId = state.currentPeerId || "";
-        var m = memberById(peerId) || {};
-        openRoleDetail(peerId, m.display_name || "麦麦Bot", m.bot_name || "", "proactive");
-      };
-    }
-    var cancelBtn = $("proactive-cancel");
-    if (cancelBtn) {
-      cancelBtn.onclick = function () {
-        if (proactiveIsEmbedded()) { closeRoleDetail(); }
-        else { closeProactivePop(); }
-      };
-    }
     $("proactive-master-check").onchange = function () {
       if (!state.proactiveDraft) { return; }
       var on = $("proactive-master-check").checked;
@@ -22400,7 +22392,6 @@
       // 删除按钮点完会把自己从 DOM 摘掉 ⇒ target 已脱离文档，不算「点了外面」
       if (!document.contains(event.target)) { return; }
       if (pop.contains(event.target)) { return; }
-      if (event.target.closest && event.target.closest("#proactive-config-btn")) { return; }
       closeProactivePop();
     });
     document.addEventListener("keydown", function (event) {

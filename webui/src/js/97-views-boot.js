@@ -218,27 +218,12 @@
     return { bots: bots, roles: roles };
   }
 
-  function updateProactiveAddBtn() {
-    var btn = $("proactive-add-pair");
-    if (!btn) { return; }
-    var full = !proactiveNextFreePair();
-    btn.disabled = full;
-    btn.title = full
-      ? "所有可用的「Bot × 我的角色」组合都已有配对；删掉一个配对即可继续添加"
-      : "";
-  }
+  function updateProactiveAddBtn() { /* 2026-12-24：旧入口已删，保留空函数兼容调用 */ }
 
   // 「麦麦找你」入口按钮：没有可用 Bot 或没有我的角色时禁用（tooltip 说明原因）
   var PROACTIVE_ENTRY_TITLE = "配置「麦麦找你」：哪个 Bot 在聊天室私聊里主动找哪个角色";
 
-  function updateProactiveEntryBtn() {
-    var btn = $("proactive-config-btn");
-    if (!btn) { return; }
-    var empty = !proactiveAvailableBots().length || !proactiveRoleOptions().length;
-    btn.classList.toggle("is-disabled", empty);
-    btn.setAttribute("aria-disabled", empty ? "true" : "false");
-    btn.title = empty ? "没可用角色" : PROACTIVE_ENTRY_TITLE;
-  }
+  function updateProactiveEntryBtn() { /* 2026-12-24：旧入口已删，保留空函数兼容调用 */ }
 
   function proactiveRoleOptions() {
     return (state.myRoles || []).map(function (m) {
@@ -747,6 +732,15 @@
       slide.style.opacity = "1";
       slide.style.height = cur.offsetHeight + "px";
       slide.style.transform = "translateY(" + cur.offsetTop + "px)";
+      // 2026-12-24：绿块 280ms 滑到目标行后，行内按钮再变绿（保证 li 先绿、button 后绿）
+      Array.prototype.forEach.call(list.querySelectorAll(":scope > li.is-btn-green"), function (li) {
+        if (li !== cur) { li.classList.remove("is-btn-green"); }
+      });
+      if (!cur.classList.contains("is-btn-green")) {
+        setTimeout(function () {
+          if (cur.isConnected && cur.classList.contains("is-current")) { cur.classList.add("is-btn-green"); }
+        }, 285);
+      }
     }
     obs = new MutationObserver(function () { setTimeout(place, 0); });
     obs.observe(list, { childList: true, attributes: true, subtree: false, attributeFilter: ["class"] });

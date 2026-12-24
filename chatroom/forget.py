@@ -101,6 +101,15 @@ def _placeholders(items: Sequence[str]) -> str:
     return ",".join(["?"] * len(items))
 
 
+def _like_escape(value: str) -> str:
+    """转义 LIKE 通配符（配合 ESCAPE '\\'）。"""
+    return str(value).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _like_arg(value: str) -> str:
+    return "%" + _like_escape(value) + "%"
+
+
 def _soft_delete_content(
     conn: sqlite3.Connection,
     aliases: Sequence[str],
@@ -128,14 +137,14 @@ def _soft_delete_content(
             para_args: List[Any] = []
             if names:
                 # 共现段落一并删：content 命中任一别名即可（不怕牵连别人）
-                like_clauses = " OR ".join(["content LIKE ?"] * len(names))
+                like_clauses = " OR ".join(["content LIKE ? ESCAPE '\\'"] * len(names))
                 where_parts.append(f"({like_clauses})")
-                para_args.extend(f"%{name}%" for name in names)
+                para_args.extend(_like_arg(name) for name in names)
             if person_id:
                 # ⚠️ 画像事实大量是「他喜欢吃拉面」这种不含人名的段落，别名匹配必漏。
                 #    文档早就承诺按 source 兜底，2026-12-01 补上真实现。
-                where_parts.append("source LIKE ?")
-                para_args.append(f"person_fact:{person_id}%")
+                where_parts.append("source LIKE ? ESCAPE '\\'")
+                para_args.append("person_fact:" + _like_escape(person_id) + "%")
             sql = (
                 f"UPDATE paragraphs SET is_deleted=1, deleted_at=?, "
                 f"deletion_reason=? WHERE (is_deleted IS NULL OR is_deleted=0) "
@@ -148,9 +157,9 @@ def _soft_delete_content(
 
     if names:
         exact_marks = _placeholders(names)
-        like_clauses_rel = " OR ".join(["subject LIKE ?"] * len(names))
-        like_clauses_obj = " OR ".join(["object LIKE ?"] * len(names))
-        like_args = [f"%{name}%" for name in names]
+        like_clauses_rel = " OR ".join(["subject LIKE ? ESCAPE '\\'"] * len(names))
+        like_clauses_obj = " OR ".join(["object LIKE ? ESCAPE '\\'"] * len(names))
+        like_args = [_like_arg(name) for name in names]
 
         if _table_exists(conn, "entities"):
             cols = _columns(conn, "entities")

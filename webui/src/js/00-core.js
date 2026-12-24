@@ -3,6 +3,34 @@
 
   var $ = function (id) { return document.getElementById(id); };
 
+  // 2026-12-24：18禁总阀（SFW/NSFW 统一模式开关）。
+  // ⚠️ 宿主 iframe 沙箱禁 localStorage（SecurityError，见下方 voidedFolded 说明）⇒ 状态放内存，
+  //    持久化复用「置灰幕折叠」同款后端 meta 通道（save_voided_fold / voided_fold_get）。
+  // 同时驱动「替我想」「优化旁白」与详情弹窗-人物造型的提示词风格。
+  var MASTER_NSFW_META_KEY = "__nsfw_master__";
+  var masterNsfwState = false;
+  function masterNsfwEnabled() { return masterNsfwState; }
+  function masterNsfwStyle() { return masterNsfwState ? "nsfw" : "sfw"; }
+  function syncMasterNsfwUi() {
+    var on = masterNsfwState;
+    ["nsfw-master-group", "nsfw-master-private"].forEach(function (id) {
+      var b = $(id);
+      if (!b) { return; }
+      b.classList.toggle("is-nsfw", on);
+      b.setAttribute("aria-pressed", on ? "true" : "false");
+      b.title = on ? "淫秽不堪" : "合乎周礼";
+    });
+  }
+  function setMasterNsfw(on) {
+    masterNsfwState = !!on;
+    syncMasterNsfwUi();
+    // 值用单元素数组，兼容后端 _parse_voided_fold 的「只收 list」校验
+    if (typeof voidedFolded === "object" && voidedFolded) {
+      voidedFolded[MASTER_NSFW_META_KEY] = [masterNsfwState ? "1" : "0"];
+      if (typeof saveVoidedFolded === "function") { saveVoidedFolded(); }
+    }
+  }
+
   (function assignStableDomIds() {
     var nextId = 1;
     function assign(root) {

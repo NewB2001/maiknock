@@ -146,11 +146,11 @@
   }
 
   /* 2026-12-08：左栏两块面板铺满整栏（hidden 的那组不参与 flex）
-     私聊：麦麦Bot / 我的角色 = 4:6；群聊：房间 / 群员 = 4:6 */
+     私聊：麦麦Bot / 我的角色 = 4:6；群聊：房间 / 群员 = 4:6
+     2026-12-24：恢复固定 4:6 高度（人数上限仍取消），人多了在面板内部出滚动条 */
   .side > .panel { flex: 1 1 0; min-height: 0; }
   #panel-private { flex: 4 1 0; }
   #panel-my-roles { flex: 6 1 0; }
-  /* 2026-12-11：房间硬上限 4 个 ⇒ 恢复固定 4:6 比例，不再自适应 */
   #panel-rooms { flex: 4 1 0; }
   #panel-members { flex: 6 1 0; }
 
@@ -763,11 +763,11 @@
   /* 滚轮切换时只留当前一栏可见（类选择器的 display:flex 会盖掉 [hidden] 的默认样式） */
   .proactive-pair[hidden] { display: none !important; }
   .proactive-pair-head { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 11px; }
-  /* 2026-12-09：滚轮换栏时标题行闪一下（#2E2E2E → #444444 → #2E2E2E） */
+  /* 2026-12-09：滚轮换栏时标题行闪一下（#2F2F30 → #444444 → #2F2F30） */
   @keyframes proactive-head-flash {
-    0%   { background-color: #2E2E2E; }
+    0%   { background-color: #2F2F30; }
     50%  { background-color: #444444; }
-    100% { background-color: #2E2E2E; }
+    100% { background-color: #2F2F30; }
   }
   .proactive-pair-head.is-flash { animation: proactive-head-flash 420ms ease-out; }
   /* 2026-12-07：标题行三个按钮（停用勾选 / 展开 / 删除）统一右间距，别挤成一团 */
@@ -841,14 +841,14 @@
   #stage-view > .panel-head > #stage-room-name,
   #private-view > .panel-head > #private-title { white-space: nowrap; }
 
-  /* 2026-12-07：翻幕器（聊天窗标题栏里的「第 N 幕 跳转」） */
+  /* 2026-12-24：翻幕器移入「搜索聊天记录」弹窗，紧跟提示语之后 */
   .beat-nav {
-    display: inline-flex; align-items: center; gap: 4px;
-    flex: 0 0 auto; white-space: nowrap; font-size: 12px; color: var(--muted);
-    margin-left: 1em;   /* 2026-12-07：跟时光机保持一个字的距离 */
+    display: flex; align-items: center; gap: 6px;
+    white-space: nowrap; font-size: 12px; color: var(--muted);
+    margin: 12px 0 8px;
   }
   .beat-nav input {
-    width: 42px; padding: 3px 5px; text-align: center;
+    width: 72px; padding: 4px 6px; text-align: center;
     border: 1px solid var(--border); border-radius: 6px;
     background: var(--soft); color: var(--fg); font: inherit;
     -moz-appearance: textfield;   /* 去掉数字 spinner（type=text 本来就无，兜底） */
@@ -1009,7 +1009,7 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 5px 2px;
+    padding: 5px 6px;   /* 2026-12-24：头像放大到 36px 后，左右与上下留白视觉一致（实测上下 6.19px） */
   }
 
   .memberlist li.is-current { background: var(--soft); border-radius: 10px; }
@@ -1029,13 +1029,13 @@
   .memberlist li.is-unavailable .member-name { opacity: .65; }
 
   .avatar {
-    width: 28px;
-    height: 28px;
+    width: 36px;
+    height: 36px;
     border-radius: 50%;
     flex: 0 0 auto;
     display: grid;
     place-items: center;
-    font-size: 14px;
+    font-size: 18px;
     color: #fff;
     background: #5a6b80;
     /* 圆牌里只放得下一个字或一张图。
@@ -1352,13 +1352,13 @@
 
   .beat-divider:first-child { margin-top: 0; }
 
-  /* 2026-12-15：「回到此处」「展开/收起此处」统一灰底（#3A3A3A）白字圆角按钮，
+  /* 2026-12-15：「回到此处」「展开/收起此处」统一灰底（#3A3A3B）白字圆角按钮，
      不再用绿/金彩色字（↶ / ▼ 图标 + title 仍说明它到底会干什么）。 */
   .beat-jump {
     font: inherit;
     font-size: 11px;
     color: #fff;
-    background: #3A3A3A;
+    background: #2F2F30;
     border: 1px solid transparent;
     border-radius: 8px;   /* 跟全局 button 的 8px !important 口径一致 */
     padding: 2px 8px;
@@ -1378,7 +1378,7 @@
   .segment.is-folded > .msg { display: none; }
   .segment.is-fold-hidden { display: none; }
   /* 2026-12-15：折叠开关跟「回到此处」统一灰底白字圆角按钮，不再用金色强调 */
-  .beat-jump.beat-fold { color: #fff; background: #3A3A3A; }
+  .beat-jump.beat-fold { color: #fff; background: #2F2F30; }
   .beat-jump.beat-fold:hover { color: #fff; border-color: #555; background: #4a4a4a; }
 
   .msg { display: flex; gap: 10px; margin-bottom: 14px; }
@@ -1850,6 +1850,9 @@
     background: var(--soft);
     font-size: 12px;
     color: var(--fg);
+    /* 2026-12-24：高度 + 透明度由 JS 内联过渡（见 animateBubbleIn / fadeOutTruncateBubble），
+       气泡展开/收起时下方消息平滑推移，不再硬插硬删 */
+    transition: opacity .15s ease;
   }
   .truncate-confirm .tc-text { margin-bottom: 8px; }
   .truncate-confirm .tc-actions { display: flex; gap: 8px; }
@@ -1909,8 +1912,6 @@
   .search-card .chat-search-result-head { font-size: 11px; color: var(--muted); }
   .search-card .chat-search-result-text { font-size: 12px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; }
   .segment.is-search-hit { outline: 2px solid var(--primary); outline-offset: 2px; }
-  .beat-date.is-clickable { cursor: pointer; }
-  .beat-date.is-clickable:hover { color: var(--primary); text-decoration: underline; }
 
   /* ── 危险操作的通用确认层（删除房间 / 角色 / 群员 / 私聊对象）───────── */
   .confirm-overlay {
@@ -2058,13 +2059,7 @@
   }
   /* ── 人物造型窗口（2026-12-20）：性别+年龄一行下拉，其余三项双击开详情框 ── */
   #role-detail-overlay .appearance-form { display: flex; flex-direction: column; gap: 10px; }
-  /* 2026-12-24：提示词风格开关（只控制本角色造型随机尺度，与生图提示词风格无关） */
-  #role-detail-overlay .appearance-row.appearance-style-row { display: flex; align-items: center; gap: 10px; }
-  #role-detail-overlay .appearance-style-row label {
-    display: inline-flex; align-items: center; gap: 4px;
-    color: var(--fg); font-size: 12px; cursor: pointer; white-space: nowrap;
-  }
-  #role-detail-overlay .appearance-style-row input[type="radio"] { margin: 0; }
+  /* 2026-12-24：造型的提示词风格已取消独立开关，跟随右下角 18禁总阀 */
   #role-detail-overlay .appearance-field { display: flex; flex-direction: column; gap: 4px; }
   #role-detail-overlay .appearance-label { color: var(--fg); font-size: 12px; white-space: nowrap; }
   /* 造型「随机」按钮：无边框、跟在 label 文字右边，平时次要色、hover 才明显 */
@@ -2163,10 +2158,15 @@
   .tm-number { width: 92px; }
   /* 2026-12-04：方向下拉跟后面两个控件同款样式，只保留自己的窄宽度 */
   .tm-direction { max-width: 76px; }
+  /* 2026-12-24：「当前剧情时间线」与「时间锁」上下两行并排 */
   .tm-anchor {
     align-self: center;
+    flex: 1 1 auto;
+    min-width: 0;
     font-size: 12px;
-    line-height: 1.3;
+    line-height: 1.4;
+  }
+  .tm-anchor > div {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -2183,12 +2183,12 @@
     color: var(--muted);
     margin: 6px 0 8px;
   }
-  /* 2026-12-20：注入旁白操作行（生成剧情 + 优化旁白·SFW + 优化旁白·NSFW）与优化提示 */
+  /* 2026-12-24：注入旁白操作行（生成剧情 + 优化旁白，模式由 18禁总阀决定）与优化提示 */
   .tm-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  /* 2026-12-20：两个「优化旁白」按钮改直角（与「生成剧情」同口径），保持灰底不变 */
-  #tm-optimize-sfw, #tm-optimize-nsfw { border-radius: 0 !important; }
-  /* 2026-12-20：无米之炊门禁——输入框没有超过 5 字的旁白时两按钮置灰禁用 */
-  #tm-optimize-sfw:disabled, #tm-optimize-nsfw:disabled {
+  /* 2026-12-24：「优化旁白」按钮改直角（与「生成剧情」同口径），保持灰底不变 */
+  #tm-optimize { border-radius: 0 !important; }
+  /* 无米之炊门禁——输入框没有超过 5 字的旁白时置灰禁用 */
+  #tm-optimize:disabled {
     opacity: .45 !important;
     cursor: not-allowed !important;
     pointer-events: none !important;
@@ -2347,7 +2347,7 @@
 
   .script-row .icon-btn { padding: 3px 2px; font-size: 11px; line-height: 1; white-space: nowrap; }
   /* 2026-12-07：台词行「上移/下移/删除」改成行内文字按钮（跟群员窗口 Bot 行按钮同款，
-     无边框、无底色），覆盖深色主题的 #3A3A3A !important 灰底 */
+     无边框、无底色），覆盖深色主题的 #3A3A3B !important 灰底 */
   .script-row-actions .icon-btn {
     background: transparent !important;
     border: 0 !important;
@@ -2651,18 +2651,18 @@
   /* ── 1. 主题变量：微信 PC 深色 ─────────────────────────────────── */
   :root {
     --bg: #1e1e1e;            /* 聊天区：近黑深灰 */
-    --surface: #2e2e2e;       /* 面板：略浅一级深灰 */
+    --surface: #2F2F30;       /* 面板：略浅一级深灰 */
     --fg: #d8d8d8;            /* 主文字：浅灰白 */
     --muted: #8a8a8a;         /* 次要说明：灰 */
-    --soft: #3a3a3a;          /* hover / 浅底 */
-    --border: #3a3a3a;        /* 极细暗分割线 */
+    --soft: #3A3A3B;          /* hover / 浅底 */
+    --border: #3A3A3B;        /* 极细暗分割线 */
     --primary: #0da869;       /* 微信绿：主按钮 / 选中态 / 角标 */
     --primary-fg: #ffffff;
     --danger: #fa5151;        /* 微信红 */
     --radius: 10px;           /* 柔和圆角 8–12px */
 
     /* 气泡专用（不覆盖原生 --soft，避免波及工具栏底色） */
-    --wx-bubble-peer: #3a3a3a;      /* 对方：中深灰气泡 */
+    --wx-bubble-peer: #3A3A3B;      /* 对方：中深灰气泡 */
     --wx-bubble-mine: #3eb575;      /* 我方：微信绿气泡（PC 深色） */
     --wx-bubble-narrator: #33301f;  /* 剧情旁白：深褐底 */
   }
@@ -2681,7 +2681,7 @@
   .msg-head .time, .voice-time { color: #6f6f6f; }
 
   /* 顶栏分段控件：深色胶囊 */
-  .viewtabs { background: #252525; border-color: #3a3a3a; }
+  .viewtabs { background: #252525; border-color: #3A3A3B; }
   .viewtab { color: #9a9a9a; }
   .viewtab.is-active { background: var(--primary); color: #fff; }
 
@@ -2716,7 +2716,7 @@
 
   /* ── 3. 按钮：微信绿主操作 / 深灰次操作 ─────────────────────────── */
   button.maibot-button, .maibot-button {
-    background: #3a3a3a;
+    background: #2F2F30;
     border-color: #4a4a4a;
     color: var(--fg);
     border-radius: 8px;
@@ -2837,7 +2837,7 @@
   /* 2026-12-15：这里再统一写一遍灰底白字，压住旧版遗留的绿/金彩色字规则 */
   .beat-jump,
   .beat-jump:not(.beat-fold),
-  .beat-jump.beat-fold { color: #fff; background: #3A3A3A; }
+  .beat-jump.beat-fold { color: #fff; background: #2F2F30; }
   .beat-jump:hover,
   .beat-jump.beat-fold:hover { color: #fff; background: #4a4a4a; border-color: #555; }
   .beat-divider .beat-skip { color: #c9a227; border-color: #4a4228; }
@@ -2851,17 +2851,17 @@
 
   /* ── 9. 浮层/弹窗：深灰卡片，无投影 ────────────────────────────── */
   .alert-pop, .proactive-pop, .confirm-card, .tm-panel, .truncate-confirm, .img-viewer-save {
-    background: #2e2e2e;
+    background: #2F2F30;
     border-color: #444;
     color: var(--fg);
     box-shadow: none;
   }
   .alert-pop { color: var(--fg); }
-  .alert-list li { border-top-color: #3a3a3a; }
+  .alert-list li { border-top-color: #3A3A3B; }
   .proactive-master { background: #5D3838; border-color: #6a3535; }
   .proactive-master.is-on { background: #0DA869; }
   .proactive-field select, .proactive-field input, .proactive-quiet-select { background: #252525; color: var(--fg); }
-  .voice-menu { background: #2e2e2e; border-color: #444; color: var(--fg); }
+  .voice-menu { background: #2F2F30; border-color: #444; color: var(--fg); }
 
   /* ── 10. 滚动条：细窄深灰，悬浮微亮 ────────────────────────────── */
   .panel, .composer { scrollbar-width: thin; scrollbar-color: #4a4a4a transparent; }
@@ -2936,7 +2936,7 @@
   /* ── 14. 下拉菜单：参考微信语言选择（2026-12-05 用户要求） ───────── */
   /* 原生 select 弹出层由浏览器绘制：能改 option 配色，圆角/间距做不到 */
   select option {
-    background: #2e2e2e;
+    background: #2F2F30;
     color: #d8d8d8;
   }
   select option:checked {
@@ -2945,7 +2945,7 @@
   }
   select option:disabled {
     color: #6f6f6f;
-    background: #2e2e2e;
+    background: #2F2F30;
   }
 
   /* ── 15. 房间名 hover 不再变绿（2026-12-05 用户要求） ───────────── */
@@ -2958,7 +2958,7 @@
      压住宿主注入样式与任何内联样式。 */
   button.maibot-button-primary,
   button.maibot-button.maibot-button-primary {
-    background: #3a3a3a !important;
+    background: #2F2F30 !important;
     border: 1px solid #4a4a4a !important;
     color: var(--fg) !important;
     box-shadow: none !important;
@@ -2979,7 +2979,7 @@
      压住宿主注入的 danger 配色；只作用于这三个按钮，不动「确认删除」「同步」。 */
   button.maibot-button-plain,
   button.maibot-button.maibot-button-plain {
-    background: #3a3a3a !important;
+    background: #2F2F30 !important;
     border: 1px solid #4a4a4a !important;
     color: var(--fg) !important;
     box-shadow: none !important;
@@ -3105,13 +3105,11 @@
     border-radius: 0 !important;
   }
   #time-machine-btn::before, #time-machine-private-btn::before { content: none !important; }
-  /* 2026-12-08：群聊剧情旁白头像用用户提供的图片。
-     插件页面由宿主代理提供，相对路径拿不到静态文件 ⇒ 内嵌 data URI。
-     🎬 字符由 ::before 覆盖，这里取消它，改用背景图。 */
+  /* 2026-12-24：剧情旁白头像改为三张随机图（按消息稳定标识哈希分配，
+     不同旁白可显示不同头像），删除原内嵌 JPEG 素材；悬浮不放大，群聊/私聊一致。 */
   #timeline .msg.kind-narrator .avatar,
   #private-timeline .msg.kind-narrator .avatar {
     font-size: 0 !important;
-    background-image: url("data:image/jpeg;base64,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");
     background-size: cover;
     background-position: center;
   }
@@ -3174,7 +3172,7 @@
     left: 0;
     min-width: 100%;
     z-index: 9999;
-    background: #2e2e2e;
+    background: #2F2F30;
     border: 1px solid #444;
     border-radius: 10px !important;
     padding: 6px;
@@ -3231,12 +3229,23 @@
   /* ── 27. 置灰幕折叠开关（2026-12-07：跟「回到此处」一样排在幕号右边） ── */
   .beat-divider .beat-jump.beat-fold { grid-row: 1; grid-column: 3; justify-self: end; }
 
-  /* ── 28. 折叠开关淡入淡出（2026-12-05） ────────────────────────── */
-  .beat-divider .beat-jump.beat-fold {
+  /* ── 28. 折叠开关 / 回到此处 / 消息窗展开按钮 淡入淡出（2026-12-24 扩展） ── */
+  /* 与「收起此处」同款：点击先加 .is-fading 淡出（150ms），切换/重绘后新态淡入，
+     不再硬切箭头文字造成「卡死前闪烁」。 */
+  .beat-divider .beat-jump,
+  .composer-toggle {
     transition: opacity .15s ease;
-    animation: fold-fade-in .28s ease;
   }
-  .beat-divider .beat-jump.beat-fold.is-fading { opacity: 0; }
+  /* 2026-12-24：入场淡入只给被点的那一个按钮（.is-entering），
+     renderScope 重建整条时间线时其余幕的按钮不再一起闪 */
+  .beat-divider .beat-jump.is-entering { animation: fold-fade-in .28s ease; }
+  .composer-toggle { animation: fold-fade-in .28s ease; }
+  /* 2026-12-24：展开按钮淡出 150ms 后切箭头，新态用 240ms 淡入，
+     与消息窗 280ms 行高过渡同步，肉眼可见且不再硬闪。 */
+  .composer-toggle { transition: opacity .24s ease; }
+  .composer-toggle.is-fading { transition: opacity .15s ease !important; }
+  .beat-divider .beat-jump.is-fading,
+  .composer-toggle.is-fading { opacity: 0; }
   @keyframes fold-fade-in { from { opacity: 0; } to { opacity: 1; } }
 
   /* ── 29. 新消息未读气泡（2026-12-05 v2，零新增请求） ───────────── */
@@ -3314,7 +3323,7 @@
   .timeline-pager.is-more:hover, .timeline-pager.is-error:hover {
     border-color: #666;
     color: #fff !important;
-    background: #3a3a3a;
+    background: #3A3A3B;
   }
   .timeline-pager.is-error { color: #ffb3b3 !important; }
   .timeline-pager.is-done { opacity: .72; }
@@ -3334,12 +3343,12 @@
     color: #fff !important;
   }
   #add-line:disabled, #submit-beat:disabled, #submit-private:disabled, #tm-generate:disabled, #suggest-beat:disabled, #suggest-private:disabled {
-    background: #3a3a3a !important;
+    background: #2F2F30 !important;
     border-color: #4a4a4a !important;
     color: #9a9a9a !important;
   }
-  /* 2026-12-20：纯我的角色「精简版替我想」= 灰底直角（仿「优化旁白」按钮） */
-  #suggest-sfw, #suggest-nsfw, #suggest-private-sfw, #suggest-private-nsfw {
+  /* 2026-12-24：纯我的角色「精简版替我想」= 单按钮灰底直角（仿「优化旁白」按钮） */
+  #suggest-simple, #suggest-private-simple {
     border-radius: 0 !important;
   }
 
@@ -3417,22 +3426,21 @@
   /* ── 37. 置灰幕折叠开关（2026-12-07：已并入 grid 布局，跟「回到此处」一样靠右） ── */
   /* 旧的 absolute:left:0 + 隐形 spacer 是 flex 时代的补丁，grid 下会覆盖靠右定位 ⇒ 删除。 */
 
-  /* ── 36. 所有灰色按钮统一背景 #3A3A3A（2026-12-05） ────────────── */
+  /* ── 36. 所有灰色按钮统一背景 #3A3A3B（2026-12-05） ────────────── */
   /* 包括次要按钮、危险按钮、文字小按钮（编辑/删除/上移/刷新/关闭…）、
      弹窗里的取消/关闭等；不碰绿色主按钮（maibot-button-primary）和红色危险字。 */
   button.maibot-button-secondary,
   button.maibot-button-danger,
   button.icon-btn {
-    background: #3A3A3A !important;
+    background: #2F2F30 !important;
   }
   button.icon-btn:disabled,
-  button.maibot-button-secondary:disabled { background: #3A3A3A !important; }
+  button.maibot-button-secondary:disabled { background: #2F2F30 !important; }
 
-  /* ── 35. 所有头像统一「方角无边框」（2026-12-05） ───────────────── */
-  /* 对齐「麦麦Bot」窗口头像：button.avatar 之前被恢复了 8px 圆角 + 1px 边框，
-     这里统一归零。div.avatar / .avatar-img 本来就近方，一并写死口径。 */
+  /* ── 35. 所有头像统一「6px 圆角无边框」（2026-12-24 改回圆角，对齐微信 PC 深色） ── */
+  /* 头像与消息气泡同属「软容器」，保留小圆角；按钮/拨片仍保持方角。 */
   .avatar, button.avatar, button.avatar.avatar-readonly, .avatar-img {
-    border-radius: 0 !important;
+    border-radius: 6px !important;
     border: 0 !important;
   }
   button.avatar:hover, button.avatar:disabled:hover,
@@ -3463,7 +3471,7 @@
 
   /* ── 33. 麦麦找你按钮背景（2026-12-05） ─────────────────────────── */
   #proactive-config-btn {
-    background: #3A3A3A !important;
+    background: #2F2F30 !important;
   }
 
   /* ── 32. 群员标题行的「剧情时间线不同」警告（2026-12-05） ──────── */
@@ -3625,15 +3633,15 @@
     z-index: 3;
   }
   /* 2026-12-11：标签式消息窗不再跟聊天区融为一体 —— 像输入框式那样留左右边距、
-     上深下浅两层配色（顶部台词区 #252525，底部操作栏 #3A3A3A） */
-  /* 2026-12-11：直接照抄私聊输入框式盒模型 —— 外框 #2E2E2E、内框 #252525、
+     上深下浅两层配色（顶部台词区 #252525，底部操作栏 #3A3A3B） */
+  /* 2026-12-11：直接照抄私聊输入框式盒模型 —— 外框 #2F2F30、内框 #252525、
      底栏透明露出外框色；margin:0、padding:0 6px，不再另造边距/双框 */
   #composer:not([hidden]):not(.is-single-role) {
     margin: 0 !important;
     padding: 0 6px !important;
     gap: 0 !important;
     height: 100% !important;
-    background: #2e2e2e !important;
+    background: #2F2F30 !important;
     border: 1px solid var(--border) !important;
     box-sizing: border-box;
   }
@@ -3725,13 +3733,11 @@
      左侧 .side / .panel 与所有消息气泡、按钮、选中态配色一律不动。 */
   .main > .stage,
   .main > .composer,
-  .main > .stage .panel-head,
   .main > .stage .timeline,
   .main > .stage .turnstate,
   .main > .composer .composer-head,
   .main > .composer .script-rows,
   .main > .composer .attach-strip,
-  .main > .composer .composer-foot,
   .main > #composer:not([hidden]):not(.is-single-role),
   .main > #composer:not([hidden]):not(.is-single-role) .script-rows,
   .main > #composer-private:not([hidden]):not(.is-single-role),
@@ -3745,3 +3751,227 @@
   .main > .composer .tm-plot {
     background: #1E1E1F !important;
   }
+  /* 私聊/群聊拨片（未选中态）底色 #2F2F30，方角无圆角 */
+  .side-tabs .viewtabs { background: #2F2F30 !important; border-radius: 0 !important; }
+  .side-tabs .viewtab, .side-tabs .viewtabs::before { border-radius: 0 !important; }
+  /* 聊天窗口顶部栏：#2F2F30，高度与私聊/群聊拨片（37px）对齐 */
+  .main > .stage .panel-head {
+    background: #2F2F30 !important;
+    height: 37px;
+    padding-top: 0;
+    padding-bottom: 0;
+    align-items: center;
+  }
+  /* 消息编辑窗底部放按钮的操作栏：保持 #2F2F30，不跟聊天区一起变 #1E1E1F */
+  .main > .composer .composer-foot { background: #2F2F30 !important; }
+
+  /* ── 2026-12-24 方案 A：按钮「无描边 + 明度分层」（仿微信深色客户端）
+     容器/底栏/顶部栏 #2F2F30 → 按钮常态 #3A3A3B → hover #454547，方角统一；
+     绿色主按钮、主动私聊总开关、禁用态、头像保持各自语义。 */
+  button:not(.avatar):not(.proactive-master):not(.is-active):not(:disabled),
+  button.maibot-button:not(.avatar):not(.proactive-master):not(:disabled),
+  button.icon-btn:not(.avatar):not(.proactive-master):not(:disabled),
+  button.maibot-button-secondary:not(.avatar):not(.proactive-master):not(:disabled),
+  button.maibot-button-danger:not(.avatar):not(.proactive-master):not(:disabled),
+  button.maibot-button-plain:not(.avatar):not(.proactive-master):not(:disabled),
+  .side-tabs .viewtab:not(.is-active):not(:disabled) {
+    background: #3A3A3B !important;
+    border-color: transparent !important;
+    border-radius: 0 !important;
+  }
+  button:not(.avatar):not(.proactive-master):not(.is-active):not(:disabled):hover,
+  .side-tabs .viewtab:not(.is-active):not(:disabled):hover {
+    background: #454547 !important;
+    border-color: transparent !important;
+  }
+  button.maibot-button:not(.avatar):not(.proactive-master):not(:disabled):hover,
+  button.maibot-button-secondary:not(.avatar):not(.proactive-master):not(:disabled):hover,
+  button.maibot-button-primary:not(.avatar):not(.proactive-master):not(:disabled):hover,
+  button.maibot-button-plain:not(.avatar):not(.proactive-master):not(:disabled):hover {
+    color: var(--fg) !important;
+  }
+  .icon-btn:not(:disabled):hover,
+  button.avatar:not(:disabled):hover,
+  button.avatar.avatar-readonly:hover {
+    border-color: transparent !important;
+  }
+  .proactive-master:not(:disabled):hover { filter: brightness(1.12) !important; }
+  .side-tabs .viewtab:not(.is-active):not(:disabled):hover { color: var(--fg) !important; }
+  /* 选中拨片保持绿色高亮，不被通用 hover 灰底盖住 */
+  .side-tabs .viewtab.is-active:hover { background: transparent !important; }
+
+  /* ── 2026-12-24：顶部栏「搜索聊天记录」——方角、与幕号输入框同档尺寸 */
+  .panel-head .chat-search-btn {
+    font-size: 12px !important;
+    padding: 3px 8px !important;
+    border-radius: 0 !important;
+    line-height: 1.4;
+  }
+  /* 2026-12-24：私聊窗口不要气泡上方的角色名/回复时间，时间统一看幕分隔符 */
+  #private-timeline .msg-head { display: none !important; }
+
+  /* ── 2026-12-24：列表行内按钮对齐「麦麦Bot」窗口（私聊角色行）
+     选中态：按钮融进 #0DA869 绿底；悬浮态：不加背景亮色，仅文字上浮一跳。 */
+  #my-roles li .member-actions .icon-btn,
+  #roomlist li > .icon-btn,
+  #members-user li .member-actions .icon-btn,
+  #members-bot li .member-actions .icon-btn,
+  #private-peers li .icon-btn {
+    background: transparent !important;
+    border-color: transparent !important;
+  }
+  /* 2026-12-24：有绿色滑块 .row-slide 的三个列表，行内按钮等滑块到位（285ms）
+     再由 JS 加 .is-btn-green 变绿，保证「li 先绿、button 后绿」。
+     另外两个列表（群员/群员Bot）没有滑块，按钮仍随 li 立即变绿。 */
+  #my-roles li.is-current .member-actions .icon-btn,
+  #roomlist li.is-current > .icon-btn,
+  #private-peers li.is-current .icon-btn {
+    background: transparent !important;
+  }
+  #my-roles li.is-current.is-btn-green .member-actions .icon-btn,
+  #roomlist li.is-current.is-btn-green > .icon-btn,
+  #private-peers li.is-current.is-btn-green .icon-btn,
+  #members-user li.is-current .member-actions .icon-btn,
+  #members-bot li.is-current .member-actions .icon-btn {
+    background: #0DA869 !important;
+  }
+  #my-roles li .member-actions .icon-btn:hover,
+  #roomlist li > .icon-btn:hover,
+  #members-user li .member-actions .icon-btn:hover,
+  #members-bot li .member-actions .icon-btn:hover,
+  #private-peers li .icon-btn:hover {
+    background: transparent !important;
+    transform: translateY(-2px);
+    font-weight: 600;
+  }
+  #my-roles li.is-current .member-actions .icon-btn:hover,
+  #roomlist li.is-current > .icon-btn:hover,
+  #members-user li.is-current .member-actions .icon-btn:hover,
+  #members-bot li.is-current .member-actions .icon-btn:hover,
+  #private-peers li.is-current .icon-btn:hover {
+    background: #0DA869 !important;
+  }
+  /* 两套窗口顶部「幕号」输入框压低到与「搜索聊天记录」同高 25px */
+  .main > .stage .panel-head .beat-nav input {
+    height: 25px !important;
+    box-sizing: border-box;
+    padding: 3px 5px !important;
+    line-height: 1.4 !important;
+  }
+  /* 2026-12-24：取消聊天窗口与消息窗之间的左右缝隙（#composer-private 左右 6px padding） */
+  .main > #composer-private,
+  .main > #composer {
+    padding-left: 0 !important;
+    padding-right: 0 !important;
+  }
+  /* ── 2026-12-24：语音播放条「灰白黑」克制款 + 软容器圆角分级 ────────── */
+  /* 分级：头像 6px、气泡 10px、语音条 8px、输入框/菜单 6px；按钮与拨片仍方角 */
+  .voice-bar {
+    width: clamp(200px, var(--voice-bar-width, 220px), 400px) !important;
+    height: 36px !important;
+    padding: 0 10px !important;
+    gap: 8px !important;
+    border: 0 !important;
+    border-radius: 8px !important;
+    background: #3A3A3B !important;
+    color: var(--fg) !important;
+  }
+  .voice-bar > button.voice-btn.voice-play-btn:not(:disabled):not(.is-active) {
+    width: 28px !important;
+    height: 28px !important;
+    border-radius: 50% !important;
+    background: #4A4A4B !important;
+    color: #F0F0F2 !important;
+    opacity: 1 !important;
+    transition: background 140ms ease;
+  }
+  .voice-bar > button.voice-btn.voice-play-btn:not(:disabled):not(.is-active):hover { background: #575759 !important; }
+  .voice-bar > button.voice-btn.voice-menu-btn:not(:disabled):not(.is-active) {
+    width: 24px !important;
+    height: 24px !important;
+    border-radius: 6px !important;
+    background: transparent !important;
+    color: #B8B8BA !important;
+    opacity: 1 !important;
+  }
+  .voice-bar > button.voice-btn.voice-menu-btn:not(:disabled):not(.is-active):hover { background: #4A4A4B !important; }
+  .voice-track-bar {
+    height: 6px !important;
+    border: 0 !important;
+    border-radius: 999px !important;
+    background: #575759 !important;
+  }
+  .voice-track-fill {
+    background: #E8E8EA !important;
+    opacity: 1 !important;
+    border-radius: 999px !important;
+  }
+  .voice-track-thumb {
+    width: 10px !important;
+    height: 10px !important;
+    margin-left: -5px !important;
+    background: #F5F5F7 !important;
+    border-radius: 50% !important;
+    opacity: 0;
+    transition: opacity 120ms ease;
+  }
+  .voice-time {
+    font-size: 12px !important;
+    color: #A8A8AA !important;
+  }
+  .voice-menu { border-radius: 6px !important; }
+  .voice-menu-item { border-radius: 4px !important; }
+  .main > .composer .script-big { border-radius: 6px !important; }
+
+  /* ── 2026-12-24：18禁总阀（SFW/NSFW 统一模式开关）
+     私聊/群聊底栏都放在右下角展开按钮的紧左边；关闭=绿底 SFW，开启=黄底 NSFW。
+     同时驱动「替我想」「优化旁白」与详情弹窗-人物造型的提示词风格。 */
+  #composer .composer-foot .nsfw-master-btn,
+  #composer-private .composer-foot .nsfw-master-btn {
+    order: 98 !important;
+    margin-left: auto !important;
+  }
+  #composer .composer-foot .composer-toggle,
+  #composer-private .composer-foot .composer-toggle {
+    order: 99 !important;
+    margin-left: 0 !important;
+  }
+  /* 收起态总阀被隐藏 ⇒ 展开按钮自己靠最右 */
+  #composer.is-collapsed .composer-foot .composer-toggle,
+  #composer-private.is-collapsed .composer-foot .composer-toggle {
+    margin-left: auto !important;
+  }
+  button.nsfw-master-btn:not(.avatar):not(.proactive-master):not(.is-active):not(:disabled),
+  button.nsfw-master-btn:not(.avatar):not(.proactive-master):not(.is-active):not(:disabled):hover {
+    background: #0DA869 !important;
+    border: 0 !important;
+    box-shadow: none !important;
+    border-radius: 0 !important;
+    color: #FFFFFF !important;
+    height: 28px !important;
+    min-width: 34px;
+    padding: 2px 6px !important;
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  button.nsfw-master-btn.is-nsfw:not(.avatar):not(.proactive-master):not(.is-active):not(:disabled),
+  button.nsfw-master-btn.is-nsfw:not(.avatar):not(.proactive-master):not(.is-active):not(:disabled):hover {
+    background: #e8b84b !important;
+    color: #FFFFFF !important;
+  }
+  /* 2026-12-24：收起态 44px 窄栏由 .composer-foot 整条填满，消除下方 #1E1E1F 黑条 */
+  #composer.is-collapsed > .composer-foot,
+  #composer-private.is-collapsed > .composer-foot {
+    height: 100% !important;
+    background: #2F2F30 !important;
+    align-items: center !important;
+    padding: 0 !important;
+  }
+  /* 2026-12-24：搜索弹窗紧凑版 —— 提示语紧跟「跳转到幕」，搜索按钮贴输入框右侧，无取消按钮 */
+  .confirm-card.search-card .cf-detail { margin-bottom: 0 !important; }
+  .confirm-card.search-card .beat-nav { margin: 0 !important; }
+  .confirm-card.search-card .chat-search-row { display: flex; align-items: stretch; gap: 6px; }
+  .confirm-card.search-card .chat-search-row .chat-search-input { flex: 1 1 auto; min-width: 0; }
+  .confirm-card.search-card .chat-search-row .maibot-button { flex: 0 0 auto; }

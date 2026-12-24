@@ -24,9 +24,11 @@ from urllib.parse import unquote, urlencode, urlsplit, urlunsplit
 
 import base64
 import io
+import ipaddress
 import json
 import os
 import random
+import socket
 import time
 import urllib.error
 import urllib.request
@@ -35,6 +37,28 @@ from PIL import Image
 
 from .base_client import BaseApiClient, NonRetryableError, logger
 from .client_context import DEFAULT_QUEUE_OWNER_ID
+
+_MAX_REMOTE_DOWNLOAD_BYTES = 64 * 1024 * 1024
+
+
+def _remote_download_url_safe(url: str) -> bool:
+    """仅允许公网 http/https 地址（拒绝私网/回环/链路本地/保留地址）。"""
+    try:
+        parsed = urlsplit(str(url or ""))
+        if parsed.scheme not in ("https", "http") or not parsed.hostname:
+            return False
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        infos = socket.getaddrinfo(parsed.hostname, port, proto=socket.IPPROTO_TCP)
+        if not infos:
+            return False
+        for info in infos:
+            ip = ipaddress.ip_address(info[4][0])
+            if (ip.is_private or ip.is_loopback or ip.is_link_local
+                    or ip.is_reserved or ip.is_multicast or ip.is_unspecified):
+                return False
+        return True
+    except Exception:  # noqa: BLE001
+        return False
 
 
 @dataclass(frozen=True)
@@ -588,7 +612,14 @@ class ComfyUIClient(BaseApiClient):
         with opener.open(urllib.request.Request(url, method="GET"), timeout=30) as response:
             if response.status != 200:
                 raise ValueError(f"产物下载 HTTP 状态: {response.status}")
-            return self._encode_output_image(response.read(), filename)
+            headers = getattr(response, "headers", None)
+            length = headers.get("Content-Length") if headers is not None else None
+            if length and str(length).isdigit() and int(length) > _MAX_REMOTE_DOWNLOAD_BYTES:
+                raise ValueError("产物下载响应过大（超过 64 MB 上限）")
+            raw = response.read(_MAX_REMOTE_DOWNLOAD_BYTES + 1)
+            if len(raw) > _MAX_REMOTE_DOWNLOAD_BYTES:
+                raise ValueError("产物下载响应过大（超过 64 MB 上限）")
+            return self._encode_output_image(raw, filename)
 
     @staticmethod
     def _runninghub_proxy(base_url: str) -> Optional[Tuple[str, str]]:
@@ -631,6 +662,8 @@ class ComfyUIClient(BaseApiClient):
             file_url = item["fileUrl"]
             parsed = urlsplit(file_url)
             if parsed.scheme not in {"https", "http"} or not parsed.netloc:
+                continue
+            if not _remote_download_url_safe(file_url):
                 continue
             file_type = str(item.get("fileType", "")).lower().lstrip(".")
             filename = unquote(parsed.path).rsplit("/", 1)[-1]

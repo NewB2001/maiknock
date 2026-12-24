@@ -517,8 +517,12 @@ class ReplyCollector:
         下一轮（2 秒后）再来 —— 反正消息还在宿主库里，丢不了。
         """
         self.rpc_idle.clear()
+        fetch_task = None
         try:
-            result = await asyncio.wait_for(
+            # 2026-12-24 修复：RPC 内层可能吞掉取消（见 plugin.py 8710-8716），
+            # 不能用 wait_for（可能永不返回，rpc_idle 永远不恢复）；改用
+            # 独立子任务 + asyncio.wait(timeout)，超时只放弃等待。
+            fetch_task = asyncio.create_task(
                 self._ctx.call_capability(
                     "message.get_recent",
                     chat_id=session_id,
@@ -528,14 +532,25 @@ class ReplyCollector:
                     # ⚠️ 表情包要带图片二进制（2026-11-28）：否则 processed_plain_text
                     #    只有「[表情包: 害羞,萌系]」这种情感标签，聊天室显示不出图。
                     include_binary_data=True,
-                ),
-                timeout=15.0,
+                )
             )
-        except asyncio.TimeoutError:
-            self._log.warning(
-                "[聊天室] 回读 %s：宿主 15 秒没响应，本轮放弃（下一轮再取）", session_id[:12]
-            )
-            return []
+            try:
+                done, _pending = await asyncio.wait({fetch_task}, timeout=15.0)
+            except asyncio.CancelledError:
+                fetch_task.cancel()
+                raise
+            if not done:
+                fetch_task.cancel()
+                fetch_task.add_done_callback(
+                    lambda t: t.exception() if not t.cancelled() else None
+                )
+                self._log.warning(
+                    "[聊天室] 回读 %s：宿主 15 秒没响应，本轮放弃（下一轮再取）", session_id[:12]
+                )
+                return []
+            result = fetch_task.result()
+        except asyncio.CancelledError:
+            raise
         except Exception as exc:  # noqa: BLE001
             self._log.warning("[聊天室] 回读失败（session=%s）：%r", session_id[:12], exc)
             return []
@@ -1066,21 +1081,19 @@ class ReplyCollector:
         except Exception as exc:  # noqa: BLE001
             self._log.warning("[聊天室] 查宽限期投递失败：%r", exc)
             grace = []
-        if not pending and not grace:
-            # 清掉已过期的「多盯」会话（voice_pending）。既没有待收投递、也没有
-            # 多盯会话 ⇒ 不读群流（省 RPC + 防串流的硬门槛）。
-            now = time.time()
-            self._voice_pending = {
-                sid: entry
-                for sid, entry in self._voice_pending.items()
-                if entry[1] > now
-            }
-            if not self._voice_pending:
-                # ⚠️ 2026-11-30 曾试图加「裸图后多盯 90 秒」，结果门槛一开就把
-                #    6 小时内的老消息全翻出来、错配到别的幕/别的聊天流 ⇒ 已回滚。
-                #    这里的 30 秒例外只盯「刚收下文本回复」的那条流，且 message_id
-                #    去重兜底，不会把老消息重写进账本。
-                return 0
+        # 2026-12-24 修复：每轮都回收过期多盯条目，不能只在 pending/grace 都为空时清理
+        now_vp = time.time()
+        self._voice_pending = {
+            sid: entry
+            for sid, entry in self._voice_pending.items()
+            if entry[1] > now_vp
+        }
+        if not pending and not grace and not self._voice_pending:
+            # ⚠️ 2026-11-30 曾试图加「裸图后多盯 90 秒」，结果门槛一开就把
+            #    6 小时内的老消息全翻出来、错配到别的幕/别的聊天流 ⇒ 已回滚。
+            #    这里的 30 秒例外只盯「刚收下文本回复」的那条流，且 message_id
+            #    去重兜底，不会把老消息重写进账本。
+            return 0
         # ⚠️ 活跃投递是本轮回读的最终依据：不能只依赖 room 表构造的 session map。
         #    私聊不建 room 表；群聊房间若被删/恢复滞后也可能暂时不在 map 中。
         #    两类都从待收投递直接派生 session，避免「Bot 已思考并回复、时间线却漏采」。

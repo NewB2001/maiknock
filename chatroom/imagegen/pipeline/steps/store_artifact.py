@@ -76,6 +76,10 @@ class StoreArtifact(BaseStep):
             return f"latent_{stamp}.latent"
         if not name.lower().endswith(".latent"):
             name = f"{name}.latent"
+        _stem = name.split(".", 1)[0].strip().upper()
+        if _stem in ({"CON", "PRN", "AUX", "NUL"}
+                     | {f"{p}{i}" for p in ("COM", "LPT") for i in range(1, 10)}):
+            name = "_" + name
         if len(name) > 120:
             name = f"{name[:100]}.latent"
         return name

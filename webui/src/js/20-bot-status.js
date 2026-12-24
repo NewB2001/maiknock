@@ -117,12 +117,9 @@
     return (names.mine || "我方角色") + "与" + (names.peer || "对方 Bot")
       + "的剧情时间不一致，所以无法展开私聊。";
   }
-  function privatePairKey() {
-    return String(state.currentPeerId || "") + "::" + String(state.privateSpeaker || "");
-  }
   function privateTimeConsistent() {
     // 没数据（还没拉取 / 拉取失败）⇒ 放行，绝不误禁。
-    var c = state.privateTimeConsistency[privatePairKey()];
+    var c = state.privateTimeConsistency[privatePairKey(state.currentPeerId, state.privateSpeaker)];
     return !c || c.consistent !== false;
   }
   async function refreshPrivateTimeConsistency() {
@@ -133,7 +130,7 @@
       var data = await enqueueQuery("private_timeline_consistent", {
         peer_member_id: peer, my_member_id: mine
       });
-      state.privateTimeConsistency[privatePairKey()] = {
+      state.privateTimeConsistency[privatePairKey(state.currentPeerId, state.privateSpeaker)] = {
         consistent: !!(data && data.consistent),
         compare: !!(data && data.compare),
         at: Date.now()

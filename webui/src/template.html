@@ -92,13 +92,9 @@
         <div class="panel-head">
           <span id="stage-room-name">—</span>
           <!-- 2026-12-08：时光机按钮已移到剧本窗底部操作栏（并改名「注入旁白」） -->
-          <!-- 2026-12-07：翻幕器 —— 输入第 N 幕，聊天窗滚到那一幕 -->
-          <span class="beat-nav" id="beat-nav" hidden>
-            <span class="beat-nav-label">跳转到幕</span>
-            <input type="text" inputmode="numeric" id="beat-nav-input" placeholder="幕号" aria-label="跳转到幕">
-          </span>
+          <!-- 2026-12-24：「跳转到幕」已移入「搜索聊天记录」弹窗，见 openChatSearch -->
           <button class="maibot-button chat-search-btn" type="button" id="chat-search-group"
-                  title="搜索当前房间的历史消息">搜索</button>
+                  title="搜索当前房间的历史消息">搜索聊天记录</button>
           <span class="head-notice" id="script-error" hidden></span>
           <button class="alert-bell" type="button" id="alert-bell-group" hidden
                   title="后台有故障（点击查看）"></button>
@@ -113,13 +109,9 @@
         <div class="panel-head">
           <span id="private-title">私聊</span>
           <!-- 2026-12-08：时光机按钮已移到消息编辑窗底部操作栏（并改名「注入旁白」） -->
-          <!-- 2026-12-07：私聊聊天窗的翻幕器（跟群聊同款） -->
-          <span class="beat-nav" id="beat-nav-private" hidden>
-            <span class="beat-nav-label">跳转到幕</span>
-            <input type="text" inputmode="numeric" id="beat-nav-private-input" placeholder="幕号" aria-label="跳转到幕">
-          </span>
+          <!-- 2026-12-24：「跳转到幕」已移入「搜索聊天记录」弹窗，见 openChatSearch -->
           <button class="maibot-button chat-search-btn" type="button" id="chat-search-private"
-                  title="搜索当前私聊的历史消息">搜索</button>
+                  title="搜索当前私聊的历史消息">搜索聊天记录</button>
           <span class="head-notice" id="private-script-error" hidden></span>
           <button class="alert-bell" type="button" id="alert-bell-private" hidden
                   title="后台有故障（点击查看）"></button>
@@ -147,9 +139,8 @@
           <button class="maibot-button maibot-button-primary" type="button" id="submit-beat">发送消息</button>
           <!-- 2026-12-12 傀儡Bot：「替我想」壳，当前角色是傀儡Bot 时显示（后端逻辑未接） -->
           <button class="maibot-button maibot-button-primary" type="button" id="suggest-beat" hidden>替我想</button>
-          <!-- 2026-12-20：纯我的角色「精简版替我想」—— 仿「优化旁白」，SFW / NSFW 两套模板 -->
-          <button class="maibot-button" type="button" id="suggest-sfw" hidden>替我想-SFW</button>
-          <button class="maibot-button" type="button" id="suggest-nsfw" hidden>替我想-NSFW</button>
+          <!-- 2026-12-24：纯我的角色「精简版替我想」合并为单按钮，模式由右下角 18禁总阀决定 -->
+          <button class="maibot-button" type="button" id="suggest-simple" hidden>替我想</button>
           <!-- 2026-12-08：停止本轮移到注入旁白左边；注入旁白隐藏时它自动往左一位 -->
           <button class="maibot-button maibot-button-plain stop-turn-btn" type="button" id="stop-turn" hidden>停止本轮</button>
           <button class="maibot-button maibot-button-secondary" type="button" id="time-machine-btn" disabled
@@ -171,6 +162,15 @@
               <circle cx="9" cy="9" r="2"></circle>
             </svg>
           </button>
+          <!-- 2026-12-24：18禁总阀（SFW/NSFW 统一模式，控制「替我想」「优化旁白」「人物造型」） -->
+          <button class="maibot-button nsfw-master-btn" type="button" id="nsfw-master-group"
+                  aria-pressed="false" title="合乎周礼">
+            <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+              <circle cx="12" cy="12" r="9.5" fill="none" stroke="currentColor" stroke-width="2.1"></circle>
+              <text x="12" y="15.9" text-anchor="middle" font-size="12.5" font-weight="900" fill="currentColor">18</text>
+              <line x1="4.6" y1="19.4" x2="19.4" y2="4.6" stroke="currentColor" stroke-width="2.3"></line>
+            </svg>
+          </button>
           <!-- 2026-12-09：消息窗展开/收起（放在操作栏最右，不悬浮不遮字） -->
           <button class="maibot-button maibot-button-secondary composer-toggle" type="button"
                   id="composer-toggle-group" aria-expanded="true">↓</button>
@@ -190,9 +190,8 @@
           <button class="maibot-button maibot-button-primary" type="button" id="submit-private">发送消息</button>
           <!-- 2026-12-12 傀儡Bot：「替我想」壳，当前角色是傀儡Bot 时显示（后端逻辑未接） -->
           <button class="maibot-button maibot-button-primary" type="button" id="suggest-private" hidden>替我想</button>
-          <!-- 2026-12-20：纯我的角色「精简版替我想」—— 仿「优化旁白」，SFW / NSFW 两套模板 -->
-          <button class="maibot-button" type="button" id="suggest-private-sfw" hidden>替我想-SFW</button>
-          <button class="maibot-button" type="button" id="suggest-private-nsfw" hidden>替我想-NSFW</button>
+          <!-- 2026-12-24：纯我的角色「精简版替我想」合并为单按钮，模式由右下角 18禁总阀决定 -->
+          <button class="maibot-button" type="button" id="suggest-private-simple" hidden>替我想</button>
           <!-- 2026-12-08：停止本轮移到注入旁白左边；注入旁白隐藏时它自动往左一位 -->
           <button class="maibot-button maibot-button-plain stop-turn-btn" type="button" id="stop-private-turn" hidden>停止本轮</button>
           <button class="maibot-button maibot-button-secondary" type="button" id="time-machine-private-btn"
@@ -206,6 +205,15 @@
               <path d="M21 11.5V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7.5"></path>
               <path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"></path>
               <circle cx="9" cy="9" r="2"></circle>
+            </svg>
+          </button>
+          <!-- 2026-12-24：18禁总阀（私聊同款，与群聊共享同一持久化状态） -->
+          <button class="maibot-button nsfw-master-btn" type="button" id="nsfw-master-private"
+                  aria-pressed="false" title="合乎周礼">
+            <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+              <circle cx="12" cy="12" r="9.5" fill="none" stroke="currentColor" stroke-width="2.1"></circle>
+              <text x="12" y="15.9" text-anchor="middle" font-size="12.5" font-weight="900" fill="currentColor">18</text>
+              <line x1="4.6" y1="19.4" x2="19.4" y2="4.6" stroke="currentColor" stroke-width="2.3"></line>
             </svg>
           </button>
           <button class="maibot-button maibot-button-secondary composer-toggle" type="button"
@@ -679,11 +687,6 @@
       <!-- 2026-12-20：人物造型窗口 —— 五个字段默认为空，有值就套用，留空则生图时自动生成。 -->
       <div class="role-detail-pane" id="role-detail-appearance-pane" hidden>
         <div class="appearance-form">
-          <div class="appearance-row appearance-style-row">
-            <span class="appearance-label">提示词风格</span>
-            <label><input type="radio" name="appearance-prompt-style" value="sfw" checked>SFW</label>
-            <label><input type="radio" name="appearance-prompt-style" value="nsfw">NSFW</label>
-          </div>
           <div class="appearance-row">
             <span class="appearance-label">性别</span>
             <select id="appearance-gender"></select>

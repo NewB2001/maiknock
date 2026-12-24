@@ -42,7 +42,15 @@
           }
         },
         "errors": {
-          "api": "shell_errors"
+          "api": "shell_errors",
+          "parameters": {
+            "limit": {
+              "type": "integer",
+              "required": false,
+              "minimum": 1,
+              "maximum": 500
+            }
+          }
         },
         "unread_get": {
           "api": "shell_unread_get"
@@ -1167,6 +1175,15 @@
             "trigger_proactive": {
               "type": "boolean",
               "required": false
+            },
+            "images": {
+              "type": "array",
+              "required": false,
+              "max_items": 20,
+              "items": {
+                "type": "string",
+                "max_length": 65536
+              }
             }
           }
         },
@@ -1204,6 +1221,15 @@
               "type": "string",
               "required": false,
               "max_length": 16
+            },
+            "images": {
+              "type": "array",
+              "required": false,
+              "max_items": 20,
+              "items": {
+                "type": "string",
+                "max_length": 65536
+              }
             }
           }
         },

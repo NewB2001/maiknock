@@ -125,6 +125,8 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         # 2026-12-01：标记「是否已从账本恢复」。未恢复前 _rooms 还是出厂假数据，
         # 若这时来写操作会把出厂假房间 persist 进真账本 ⇒ 必须先 restore 再写。
         self._state_restored = False
+        # 2026-12-24：上次 restore 时的成员 id 基线（save_state 只删基线内且本次移除的成员）
+        self._member_baseline: Optional[Set[str]] = None
         self._room_counter: int = len(self._rooms)
         # 预置时间线已经占掉第 1、2 幕，第一次提交要从第 3 幕开始，否则幕号会撞车。
         self._turn_counter: int = 2
@@ -185,6 +187,7 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         # job_id、后台跑原函数、页面轮询状态，不动宿主、不改原函数一行。
         self._llm_jobs: Dict[str, Dict[str, Any]] = {}
         self._llm_jobs_lock = threading.RLock()
+        self._llm_job_tasks: Dict[str, Any] = {}
 
     # ── 内置生图（2026-12-20 合并自画图插件）────────────────────
 
@@ -2656,6 +2659,7 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
                 )
                 self._rooms = kept
             self._members = {str(m.get("member_id")): dict(m) for m in (state.get("members") or [])}
+            self._member_baseline = set(self._members.keys())
             # ⚠️ 账号迁移（2026-11-27）：旧代码建的自建角色（如「井野」）没写
             #    platform/account，已持久化在账本里 ⇒ 重载后依然坏，发言报
             #    「平台身份缺失」。恢复时按 member_id 补账号（稳定，不裂名片），
@@ -2713,6 +2717,7 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
                     "peer_order_custom": self._peer_order_custom,
                 },
                 set(self.live_bot_ids()),  # 已删 Bot 不许被陈旧内存态写回
+                set(self._member_baseline) if self._member_baseline is not None else None,
             )
         except Exception:  # noqa: BLE001
             return
@@ -9597,7 +9602,18 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
                         "error": str(exc) or "生成失败", "created_at": now,
                     }
 
-        asyncio.create_task(_run(), name="maiknock:llmjob:%s" % job_id)
+        task = asyncio.create_task(_run(), name="maiknock:llmjob:%s" % job_id)
+        self._llm_job_tasks[job_id] = task
+
+        def _on_job_done(t: Any, jid: str = job_id) -> None:
+            self._llm_job_tasks.pop(jid, None)
+            if not t.cancelled():
+                try:
+                    t.exception()
+                except Exception:  # noqa: BLE001
+                    pass
+
+        task.add_done_callback(_on_job_done)
         return {"ok": True, "job_id": job_id}
 
     async def shell_llm_job_status(self, job_id: str = "") -> Dict[str, Any]:

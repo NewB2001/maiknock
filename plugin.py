@@ -1529,7 +1529,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             try:
                 import asyncio
                 loop = asyncio.get_running_loop()
-                loop.create_task(self._chatroom_clear_puppet_private_pauses())
+                self._chatroom_clear_puppet_task = loop.create_task(self._chatroom_clear_puppet_private_pauses())
             except Exception:  # noqa: BLE001
                 # 没有事件循环时（极少）同步兜底：直接调一次，内部自己起线程。
                 try:
@@ -2959,6 +2959,26 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         热重载 = 卸载 + 重建实例：未完成的回读任务若不取消会孤儿化
         （旧 task 继续跑并可能在错误时机发消息），这里统一取消。
         """
+        _extra_tasks = []
+        for _attr in ("_chatroom_boot_task", "_chatroom_private_guard_task",
+                      "_chatroom_profile_report_task", "_chatroom_clear_puppet_task"):
+            _t = getattr(self, _attr, None)
+            if _t is not None and not _t.done():
+                _t.cancel()
+                _extra_tasks.append(_t)
+        for _attr in ("_chatroom_valve_close_tasks", "_chatroom_heard_retry_tasks"):
+            for _t in list(getattr(self, _attr, None) or ()):
+                if not _t.done():
+                    _t.cancel()
+                    _extra_tasks.append(_t)
+            if hasattr(self, _attr):
+                setattr(self, _attr, set())
+        if _extra_tasks:
+            try:
+                await asyncio.gather(*_extra_tasks, return_exceptions=True)
+            except Exception:  # noqa: BLE001
+                pass
+            logger.info("[MaiKnock] 卸载时取消了 %d 个聊天室后台任务", len(_extra_tasks))
         cancelled = 0
         for task in list(self._readback_tasks):
             if not task.done():
@@ -3203,6 +3223,71 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         }
         return mk_chatroom.config_drift.compute(entries, defaults)
 
+    @staticmethod
+    def _write_text_atomic(path: Path, text: str) -> None:
+        """同目录唯一临时文件 + fsync + os.replace，避免写坏宿主配置留下半截文件。"""
+        path = Path(path)
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.{time.time_ns()}.tmp")
+        try:
+            with open(tmp, "w", encoding="utf-8", newline="") as fh:
+                fh.write(text)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, path)
+        finally:
+            try:
+                if tmp.exists():
+                    tmp.unlink()
+            except OSError:
+                pass
+
+    def _all_host_config_paths(self) -> List[Path]:
+        """本机所有在册 Bot 的 config/bot_config.toml（含当前实例）。"""
+        paths: List[Path] = []
+        if mk_chatroom is not None:
+            ws = self._console_workspace()
+            if ws is not None:
+                try:
+                    for b in mk_chatroom.hostinfo.read_bots(ws):
+                        work = mk_chatroom.hostinfo.bot_working_dir(ws, str(b.get("directory") or "."))
+                        p = Path(work) / "config" / "bot_config.toml"
+                        if p.is_file():
+                            paths.append(p)
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("[MaiKnock][宿主配置] 读 Bot 名单失败：%r", exc)
+        root = self._chatroom_instance_root()
+        if root is not None:
+            p = Path(root) / "config" / "bot_config.toml"
+            if p.is_file() and p not in paths:
+                paths.append(p)
+        return paths
+
+    def _apply_host_shortcut_values_to_file(
+        self, path: Path, values: List[Tuple[str, str, bool, bool]]
+    ) -> None:
+        """把一批宿主快捷开关值写回某个 Bot 的 bot_config.toml（原子写+备份）。"""
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError:
+            return
+        new_text = text
+        for host_section, host_key, val, as_bool in values:
+            token = ("true" if val else "false") if as_bool else str(int(val))
+            new_text, hit = self._replace_toml_value_in_section(
+                new_text, host_section, host_key, val, as_bool
+            )
+            if not hit:
+                new_text = self._set_toml_key(new_text, host_section, host_key, token)
+        if new_text == text:
+            return
+        try:
+            stamp = time.strftime("%Y%m%d_%H%M%S")
+            backup = path.with_name(path.name + f".bak-host-shortcuts-{stamp}")
+            backup.write_bytes(path.read_bytes())
+            self._write_text_atomic(path, new_text)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MaiKnock][宿主快捷开关] 写回 %s 失败：%r", path, exc)
+
     def _sync_host_shortcuts(self, cfg: Dict[str, Any]) -> None:
         """宿主开关快捷入口同步（2026-12-15 起以宿主为唯一真值源）。
 
@@ -3227,32 +3312,49 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
 
         new_host = host_text
         store_patch: Dict[str, Dict[str, Any]] = {}
+        other_values: List[Tuple[str, str, bool, bool]] = []
+        if echo_only:
+            _existing = self._console_store_sections()
+        else:
+            _existing = {}
         for section, field, host_section, host_key, as_bool, default in self._HOST_SHORTCUTS:
             host_val = self._host_shortcut_value(host_data, host_section, host_key, default)
             if echo_only:
                 val = host_val
+                cur_sec = _existing.get(section) if isinstance(_existing, dict) else None
+                if isinstance(cur_sec, dict) and field in cur_sec:
+                    # 共享存储已有全局值：启动回显不覆盖已保存的设置（D-24）
+                    continue
             else:
                 raw = (cfg.get(section) or {}).get(field) if isinstance(cfg, dict) else None
                 if raw is None:
                     val = host_val
                 else:
                     val = bool(raw)
-                    new_host, _ = self._replace_toml_value_in_section(
+                    token = ("true" if val else "false") if as_bool else str(int(val))
+                    new_host, hit = self._replace_toml_value_in_section(
                         new_host, host_section, host_key, val, as_bool)
+                    if not hit:
+                        new_host = self._set_toml_key(new_host, host_section, host_key, token)
             store_patch.setdefault(section, {})[field] = bool(val)
+            if not echo_only and raw is not None:
+                other_values.append((host_section, host_key, bool(val), bool(as_bool)))
 
         if new_host != host_text:
             stamp = time.strftime("%Y%m%d_%H%M%S")
             try:
                 backup = host_cfg.with_name(host_cfg.name + f".bak-host-shortcuts-{stamp}")
                 backup.write_bytes(host_cfg.read_bytes())
-                tmp = host_cfg.with_name(host_cfg.name + ".tmp")
-                tmp.write_text(new_host, encoding="utf-8")
-                os.replace(tmp, host_cfg)
+                self._write_text_atomic(host_cfg, new_host)
                 logger.info("[MaiKnock][宿主快捷开关] 已写回 %s（备份 %s）", host_cfg.name, backup.name)
             except Exception as exc:  # noqa: BLE001
                 logger.warning("[MaiKnock][宿主快捷开关] 写回 %s 失败：%r", host_cfg.name, exc)
-        self._console_store_patch(store_patch)
+        if not echo_only and other_values:
+            for _p in self._all_host_config_paths():
+                if _p != host_cfg:
+                    self._apply_host_shortcut_values_to_file(_p, other_values)
+        if store_patch:
+            self._console_store_patch(store_patch)
         self._config_cache = None
         self._chatroom_cfg_cache = None
         self._host_shortcut_sig = self._host_config_signature(host_cfg)
@@ -3416,8 +3518,12 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                     style = str(raw_val.get("prompt_style") or "").strip().lower()
                     lang = lang if lang in {"zh", "en"} else "en"
                     style = style if style in {"sfw", "nsfw"} else "sfw"
+                    multi = raw_val.get("multi_scene", True)
+                    if isinstance(multi, str):
+                        multi = multi.strip().lower() not in {"false", "0", "no", "off"}
                     prompts[bot_id.strip()] = {
                         "prompt_language": lang, "prompt_style": style,
+                        "multi_scene": bool(multi),
                     }
                 return json.dumps(prompts, ensure_ascii=False), None
             if key == "bot_routes_json":
@@ -4020,20 +4126,36 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             }
         })
 
-        # 宿主侧：本实例的 bot_config.toml（只替换目标行，写前备份）
-        new_host_text = host_text
-        for key, as_bool in self._MEMORY_CROSS_FIELDS:
-            new_host_text, _ = self._replace_toml_value(new_host_text, key, final[key], as_bool)
-        if new_host_text == host_text:
-            return
-        stamp = time.strftime("%Y%m%d_%H%M%S")
-        try:
-            backup = host_cfg.with_name(host_cfg.name + f".bak-memory-cross-{stamp}")
-            backup.write_bytes(host_cfg.read_bytes())
-            host_cfg.write_text(new_host_text, encoding="utf-8")
-            logger.info("[MaiKnock][跨流记忆] 已写回 %s（备份 %s）", host_cfg.name, backup.name)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("[MaiKnock][跨流记忆] 写回 %s 失败：%r", host_cfg.name, exc)
+        # 宿主侧：所有 Bot 的 bot_config.toml（只替换/补齐目标行，写前备份，原子替换）
+        def _apply_memory_cross(text: str) -> str:
+            out = text
+            for key, as_bool in self._MEMORY_CROSS_FIELDS:
+                token = ("true" if final[key] else "false") if as_bool else str(int(final[key]))
+                out, hit = self._replace_toml_value_in_section(
+                    out, "a_memorix.integration", key, final[key], as_bool
+                )
+                if not hit:
+                    out = self._set_toml_key(out, "a_memorix.integration", key, token)
+            return out
+
+        new_host_text = _apply_memory_cross(host_text)
+        targets = [host_cfg]
+        for _p in self._all_host_config_paths():
+            if _p != host_cfg and _p.is_file():
+                targets.append(_p)
+        for _p in targets:
+            try:
+                _old = host_text if _p == host_cfg else _p.read_text(encoding="utf-8")
+                _new = new_host_text if _p == host_cfg else _apply_memory_cross(_old)
+                if _new == _old:
+                    continue
+                stamp = time.strftime("%Y%m%d_%H%M%S")
+                backup = _p.with_name(_p.name + f".bak-memory-cross-{stamp}")
+                backup.write_bytes(_p.read_bytes())
+                self._write_text_atomic(_p, _new)
+                logger.info("[MaiKnock][跨流记忆] 已写回 %s（备份 %s）", _p.name, backup.name)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[MaiKnock][跨流记忆] 写回 %s 失败：%r", _p, exc)
         self._config_cache = None
 
     async def on_config_update(self, scope: str, config_data: Dict[str, Any], version: str) -> None:

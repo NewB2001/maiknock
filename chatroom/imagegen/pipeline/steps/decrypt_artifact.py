@@ -156,6 +156,10 @@ class DecryptArtifact(BaseStep):
         if not name:
             extension = DecryptArtifact._extension_for(data)
             return f"decrypted_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}{extension}"
+        _stem = name.split(".", 1)[0].strip().upper()
+        if _stem in ({"CON", "PRN", "AUX", "NUL"}
+                     | {f"{p}{i}" for p in ("COM", "LPT") for i in range(1, 10)}):
+            name = "_" + name
         if len(name) > 120:
             stem, dot, suffix = name.rpartition(".")
             name = f"{stem[:110]}.{suffix}" if dot and 0 < len(suffix) <= 10 else name[:120]

@@ -750,6 +750,11 @@ def _purge_ledger(
                         f"DELETE FROM {table} WHERE room_id IN ({ph_p})", private_rooms
                     )
                     counts[f"private.{table}"] = int(cur.rowcount or 0)
+            if _table_exists(conn, "turn_reply"):
+                cur = conn.execute(
+                    f"DELETE FROM turn_reply WHERE room_id IN ({ph_p})", private_rooms
+                )
+                counts["private.turn_reply"] = int(cur.rowcount or 0)
             # 2026-12-24 P1-4：整线程删除时一并清掉该会话的已读游标（防孤儿）。
             if _table_exists(conn, "read_state"):
                 cur = conn.execute(
@@ -775,6 +780,13 @@ def _purge_ledger(
                 f" AND speaker_member_id IN ({ph_m})", member_ids,
             )
             counts["group.messages"] = int(cur.rowcount or 0)
+            if _table_exists(conn, "turn_reply"):
+                cur = conn.execute(
+                    f"DELETE FROM turn_reply WHERE member_id IN ({ph_m})"
+                    f" OR (room_id NOT LIKE 'private_%' AND bot_id = ?)",
+                    list(member_ids) + [bot_id],
+                )
+                counts["group.turn_reply"] = int(cur.rowcount or 0)
 
         # ④ 投递任务（含私聊，上面可能已删掉私聊的，幂等）
         cur = conn.execute("DELETE FROM delivery WHERE target_bot_id=?", (bot_id,))

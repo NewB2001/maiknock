@@ -1475,6 +1475,19 @@ class ChatroomLedger(ReadStateMixin):
             )
             try:
                 conn.execute("VACUUM")
+                # 2026-12-24 修复：VACUUM 可能重排无显式 INTEGER PRIMARY KEY 的 message 表 rowid，
+                # 用 last_read_message_id 重新对齐未读游标（read_state 表不存在时跳过）。
+                try:
+                    conn.execute(
+                        "UPDATE read_state SET last_read_rowid = ("
+                        " SELECT m.rowid FROM message m"
+                        " WHERE m.message_id = read_state.last_read_message_id)"
+                        " WHERE last_read_message_id != '' AND EXISTS ("
+                        " SELECT 1 FROM message m"
+                        " WHERE m.message_id = read_state.last_read_message_id)"
+                    )
+                except sqlite3.Error as cur_exc:
+                    log.warning("[聊天室] VACUUM 后重建未读游标失败：%r", cur_exc)
             except sqlite3.Error as exc:
                 # ⚠️ 另一个 Bot 进程开着这个库时会失败 ⇒ 不当回事
                 log.warning("[聊天室] VACUUM 未能执行（可能有别的进程在用）：%r", exc)
@@ -1592,7 +1605,14 @@ class ChatroomLedger(ReadStateMixin):
                     # 但提交时回滚 ⇒ 账本文件一个字节不变，切回 real 看到原样。
                     conn.execute("ROLLBACK")
                 else:
-                    conn.execute("COMMIT")
+                    try:
+                        conn.execute("COMMIT")
+                    except sqlite3.Error:
+                        try:
+                            conn.execute("ROLLBACK")
+                        except sqlite3.Error:
+                            pass
+                        raise
                 tx_sec = time.perf_counter() - tx_started
                 if tx_sec >= 1.0:
                     logging.getLogger("plugin.maiknock.webui_companion").warning(
@@ -2265,6 +2285,7 @@ class ChatroomLedger(ReadStateMixin):
                     "DELETE FROM segment WHERE room_id = ?", (rid,)).rowcount or 0)
                 counts["deliveries"] += int(conn.execute(
                     "DELETE FROM delivery WHERE room_id = ?", (rid,)).rowcount or 0)
+                conn.execute("DELETE FROM turn_reply WHERE room_id = ?", (rid,))
                 conn.execute("DELETE FROM read_state WHERE room_id = ?", (rid,))
             for vid in voice_ids:
                 counts["voices"] += int(conn.execute(
@@ -2332,6 +2353,7 @@ class ChatroomLedger(ReadStateMixin):
             conn.execute("DELETE FROM message WHERE room_id = ?", (room_id,))
             conn.execute("DELETE FROM segment WHERE room_id = ?", (room_id,))
             conn.execute("DELETE FROM delivery WHERE room_id = ?", (room_id,))
+            conn.execute("DELETE FROM turn_reply WHERE room_id = ?", (room_id,))
             conn.execute("DELETE FROM read_state WHERE room_id = ?", (room_id,))
             for vid in voice_ids:
                 conn.execute(
@@ -2728,6 +2750,7 @@ class ChatroomLedger(ReadStateMixin):
             counts["segments"] = int(cur.rowcount or 0)
             cur = conn.execute("DELETE FROM turn WHERE room_id = ?", (room_id,))
             counts["turns"] = int(cur.rowcount or 0)
+            conn.execute("DELETE FROM turn_reply WHERE room_id = ?", (room_id,))
             cur = conn.execute(
                 "DELETE FROM delivery WHERE room_id = ?"
                 " AND NOT (sender_member_id = ? AND state IN (?, ?))",
@@ -3885,9 +3908,10 @@ class ChatroomLedger(ReadStateMixin):
             stale_rows = conn.execute(
                 "SELECT segment_id, room_id FROM delivery"
                 " WHERE group_id <> '' AND segment_id <> ''"
-                " AND target_bot_id = ? AND state IN (?, ?)"
-                " AND delivered_at <= ?",
-                (str(target_bot_id), DELIVERY_DELIVERED, DELIVERY_PENDING, cutoff_text),
+                " AND target_bot_id = ?"
+                " AND ((state = ? AND delivered_at != '' AND delivered_at <= ?)"
+                "      OR (delivered_at = '' AND created_at != '' AND created_at <= ?))",
+                (str(target_bot_id), DELIVERY_DELIVERED, cutoff_text, cutoff_text),
             ).fetchall()
             segments = sorted({str(r["segment_id"]) for r in stale_rows if r["segment_id"]})
             if not segments:
@@ -5718,7 +5742,10 @@ class ChatroomLedger(ReadStateMixin):
             )
         return {"ok": True, "marked": ids}
 
-    def save_state(self, state: Dict[str, Any], live_bot_ids: Optional[Any] = None) -> None:
+    def save_state(
+        self, state: Dict[str, Any], live_bot_ids: Optional[Any] = None,
+        baseline_member_ids: Optional[Any] = None,
+    ) -> None:
         """把聊天室的房间/群员/名单整体写进账本（覆盖式）。
 
         ⚠️ **被解散的房间不许被陈旧内存态写回来**（跨进程）：
@@ -5758,8 +5785,32 @@ class ChatroomLedger(ReadStateMixin):
                 tombstones = set(json.loads(str(row["value"] or ""))) if row else set()
             except (TypeError, ValueError):
                 tombstones = set()
+            # 2026-12-24 修复：不再整表 DELETE member；只删“基线里存在、本次快照已移除”的成员，
+            # 其他进程在基线之后新增的成员保留（避免跨进程丢成员/角色复活）。
+            snapshot_member_ids = {
+                str(m.get("member_id") or "") for m in members if str(m.get("member_id") or "")
+            }
+            existing_member_ids = {
+                str(r[0] or "") for r in conn.execute("SELECT member_id FROM member").fetchall()
+            }
+            preserved_list_rows = []
+            if baseline_member_ids is None:
+                delete_member_ids = existing_member_ids - snapshot_member_ids
+            else:
+                baseline = {str(x) for x in baseline_member_ids if str(x)}
+                delete_member_ids = (baseline & existing_member_ids) - snapshot_member_ids
+                preserved_ids = existing_member_ids - baseline - snapshot_member_ids
+                if preserved_ids:
+                    preserved_list_rows = [
+                        (str(r[0]), str(r[1]), int(r[2] or 0))
+                        for r in conn.execute(
+                            "SELECT list_id, member_id, sort_order FROM member_list"
+                        ).fetchall()
+                        if str(r[1]) in preserved_ids
+                    ]
+            for _mid in delete_member_ids:
+                conn.execute("DELETE FROM member WHERE member_id = ?", (_mid,))
             conn.execute("DELETE FROM member_list")
-            conn.execute("DELETE FROM member")
             for room in rooms:
                 if str(room.get("room_id") or "") in tombstones:
                     # 已解散的房间：陈旧内存态带来的复活请求，忽略。
@@ -5819,6 +5870,12 @@ class ChatroomLedger(ReadStateMixin):
                         " VALUES (?,?,?)",
                         (list_id, str(member_id), index),
                     )
+            for list_id, member_id, sort_order in preserved_list_rows:
+                conn.execute(
+                    "INSERT OR IGNORE INTO member_list(list_id, member_id, sort_order)"
+                    " VALUES (?,?,?)",
+                    (list_id, member_id, sort_order),
+                )
             for room in rooms:
                 for index, member_id in enumerate(room.get("member_ids") or []):
                     conn.execute(

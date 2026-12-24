@@ -166,8 +166,8 @@ def purge_ledger(ledger_path: Path, orphans: Set[str]) -> Dict[str, int]:
     marks = ",".join("?" for _ in values)
     try:
         conn = sqlite3.connect(_rw_uri(Path(ledger_path)), uri=True, timeout=10.0)
-    except sqlite3.Error:
-        return removed
+    except sqlite3.Error as exc:
+        raise RuntimeError(f"账本清理连接失败：{exc!r}") from exc
     try:
         tables = {
             str(r[0]) for r in conn.execute(
@@ -255,7 +255,7 @@ def purge_json_files(data_dir: Path, orphans: Set[str]) -> Dict[str, int]:
                 _atomic_write_json(tl_path, data)
                 removed["bot_timelines.json"] = len(doomed)
         except (OSError, ValueError) as exc:
-            removed["bot_timelines.json.error"] = repr(exc)
+            raise RuntimeError(f"清理 bot_timelines.json 失败：{exc!r}") from exc
 
     rt_path = root / "runtime_state.json"
     if rt_path.is_file():
@@ -279,7 +279,7 @@ def purge_json_files(data_dir: Path, orphans: Set[str]) -> Dict[str, int]:
                 _atomic_write_json(rt_path, data)
                 removed["runtime_state.json"] = n
         except (OSError, ValueError) as exc:
-            removed["runtime_state.json.error"] = repr(exc)
+            raise RuntimeError(f"清理 runtime_state.json 失败：{exc!r}") from exc
     return removed
 
 

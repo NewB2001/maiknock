@@ -17,11 +17,8 @@
 
   function appearanceField(field) { return $("appearance-" + field); }
 
-  // 2026-12-24：造型窗口自己的提示词风格（sfw / nsfw），只控制本角色造型随机尺度。
-  function appearancePromptStyle() {
-    var el = document.querySelector('#role-detail-overlay input[name="appearance-prompt-style"]:checked');
-    return el && el.value === "nsfw" ? "nsfw" : "sfw";
-  }
+  // 2026-12-24：造型的提示词风格随 18禁总阀走（不再由造型窗口单独设置）。
+  function appearancePromptStyle() { return masterNsfwStyle(); }
 
   function setAppearanceStatus(text, isError) {
     var status = $("appearance-status");
@@ -124,11 +121,6 @@
       APPEARANCE_TEXT_FIELDS.forEach(function (field) {
         var el = appearanceField(field);
         if (el) { el.value = String(data[field] || ""); }
-      });
-      // 2026-12-24：回填本角色自己的提示词风格（缺省 SFW）
-      var style = data.prompt_style === "nsfw" ? "nsfw" : "sfw";
-      Array.prototype.forEach.call(document.querySelectorAll('#role-detail-overlay input[name="appearance-prompt-style"]'), function (radio) {
-        radio.checked = radio.value === style;
       });
       setAppearanceStatus("", false);
     }).catch(function (error) {
@@ -258,12 +250,6 @@
     ["gender", "age"].forEach(function (field) {
       var el = appearanceField(field);
       if (el) { el.onchange = function () { saveAppearance(); }; }
-    });
-    // 2026-12-24：提示词风格切换即保存（SFW / NSFW 单选）
-    Array.prototype.forEach.call(document.querySelectorAll('#role-detail-overlay input[name="appearance-prompt-style"]'), function (radio) {
-      radio.onchange = function () {
-        if (radio.checked) { saveAppearance(); }
-      };
     });
     APPEARANCE_TEXT_FIELDS.forEach(function (field) {
       var el = appearanceField(field);
@@ -413,6 +399,7 @@
         var taskId = result.task_id;
         showCleanup("正在清理「" + displayName + "」…", "别急，正在收拾它的东西。", "正在动手…", null);
         var ticks = 0;
+        if (cleanupTimer) { clearInterval(cleanupTimer); }
         cleanupTimer = setInterval(function () {
           ticks += 1;
           enqueueQuery("cleanup_status", { task_id: taskId }).then(function (status) {
@@ -469,7 +456,7 @@
         hint: "回复中保留【内心想法】。" },
       { key: "动作环境", label: "动作描写", type: "bool", default: true,
         hint: "回复中保留（动作或环境描写）。" },
-      { key: "回复篇幅", label: "回复篇幅", type: "enum", default: "超短（50~110字）",
+      { key: "回复篇幅", label: "回复篇幅", type: "enum", default: "简短（90~150字）",
         options: ["超短（50~110字）", "简短（90~150字）", "适中（130~190字）", "详细（170~230字）", "自由"],
         hint: "选择回复字数档位。" }
     ],

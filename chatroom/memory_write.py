@@ -283,15 +283,22 @@ class MemoryWriteManager:
         try:
             data = json.loads(body)
         except (ValueError, TypeError):
-            data = {}
-        if data.get("success") is False:
-            report["reason"] = f"写入被拒：{str(data.get('error'))[:200]}"
+            report["reason"] = "写入响应不是合法 JSON"
+            _log.warning("[聊天室][写记忆] %s", report["reason"])
+            return report
+        if not isinstance(data, dict) or data.get("success") is not True:
+            err = data.get("error") if isinstance(data, dict) else ""
+            report["reason"] = f"写入被拒：{str(err)[:200]}"
             _log.warning("[聊天室][写记忆] %s", report["reason"])
             return report
         claim_id = str(
             data.get("claim_id") or data.get("id")
             or (data.get("data") or {}).get("claim_id") or ""
         )
+        if not claim_id:
+            report["reason"] = "写入响应缺少 claim_id"
+            _log.warning("[聊天室][写记忆] %s", report["reason"])
+            return report
         report["ok"] = True
         report["written"] = 1
         report["claim_id"] = claim_id
@@ -380,15 +387,22 @@ class MemoryWriteManager:
         try:
             data = json.loads(resp)
         except (ValueError, TypeError):
-            data = {}
-        if data.get("success") is False:
-            report["reason"] = f"写入被拒：{str(data.get('error'))[:200]}"
+            report["reason"] = "写入响应不是合法 JSON"
+            _log.warning("[聊天室][写记忆] 旁听补写 %s", report["reason"])
+            return report
+        if not isinstance(data, dict) or data.get("success") is not True:
+            err = data.get("error") if isinstance(data, dict) else ""
+            report["reason"] = f"写入被拒：{str(err)[:200]}"
             _log.warning("[聊天室][写记忆] 旁听补写 %s", report["reason"])
             return report
         claim_id = str(
             data.get("claim_id") or data.get("id")
             or (data.get("data") or {}).get("claim_id") or ""
         )
+        if not claim_id:
+            report["reason"] = "写入响应缺少 claim_id"
+            _log.warning("[聊天室][写记忆] 旁听补写 %s", report["reason"])
+            return report
         report["ok"] = True
         report["written"] = 1
         report["claim_id"] = claim_id
@@ -421,9 +435,11 @@ class MemoryWriteManager:
         try:
             data = json.loads(body)
         except (ValueError, TypeError):
-            data = {}
-        if data.get("success") is False:
-            report["reason"] = f"撤回被拒：{str(data.get('error'))[:200]}"
+            report["reason"] = "撤回响应不是合法 JSON"
+            return report
+        if not isinstance(data, dict) or data.get("success") is not True:
+            err = data.get("error") if isinstance(data, dict) else ""
+            report["reason"] = f"撤回被拒：{str(err)[:200]}"
             return report
         report["ok"] = True
         return report

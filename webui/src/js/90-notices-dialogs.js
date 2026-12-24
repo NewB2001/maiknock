@@ -580,6 +580,7 @@
   }
 
   function showCleanup(title, detail, body, onOk, okLabel, hideCancel) {
+    if (cleanupTimer) { clearInterval(cleanupTimer); cleanupTimer = null; }
     var overlay = $("cleanup-overlay");
     if (!overlay) { if (onOk) { onOk(); } return; }
     cleanupAction = onOk || null;

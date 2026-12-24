@@ -150,10 +150,9 @@
       var free = freeByKind[chosen] || [];
       kindSelect.disabled = !hasRoom || !anyFree;
       memberSelect.disabled = !hasRoom || !free.length;
-      // 2026-12-11：房间硬上限 6 个角色（我的角色 + 麦麦Bot）
-      var fullMembers = !!room && (room.member_ids || []).length >= 5;
-      addButton.disabled = !hasRoom || !free.length || fullMembers;
-      addButton.title = fullMembers ? "一个房间最多 5 个角色（我的角色+麦麦Bot）" : "";
+      // 2026-12-24：取消群员人数上限，只要上游还有可加角色就能继续添加；窗口自己出滚动条
+      addButton.disabled = !hasRoom || !free.length;
+      addButton.title = "";
       memberSelect.innerHTML = "";
       if (!hasRoom || !free.length) {
         var done = document.createElement("option");
@@ -1004,25 +1003,22 @@
       };
       actions.appendChild(rowSuggest);
     } else if (isPureMyRole(speakerMember)) {
-      [["sfw", "替我想-SFW"], ["nsfw", "替我想-NSFW"]].forEach(function (spec) {
-        var btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "maibot-button script-simple-suggest";
-        btn.dataset.style = spec[0];
-        btn.textContent = spec[1];
-        btn.title = "按" + spec[0].toUpperCase() + "模板帮「" + (speakerMember.display_name || "我的角色") + "」想一句台词";
-        // 先按当前幕状态/输入内容定初值；按钮始终显示（禁用置灰），不隐藏
-        var gateReady = simpleSuggestHasRef("group", index);
-        btn.hidden = false;
-        btn.disabled = !gateReady;
-        btn.dataset.gate = gateReady ? "1" : "0";
-        btn.onclick = function () {
-          simpleSuggestThink({ style: spec[0], rowIndex: index, memberId: row.member_id, btn: btn });
-        };
-        actions.appendChild(btn);
-        // 行重绘期间其它 UI 同步可能把 disabled 抹掉 ⇒ 下一帧再兜一次
-        if (!gateReady) { setTimeout(function () { btn.disabled = true; }, 0); }
-      });
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "maibot-button script-simple-suggest";
+      btn.textContent = "替我想";
+      btn.title = "帮「" + (speakerMember.display_name || "我的角色") + "」想一句台词（模式由右下角 18禁总阀决定）";
+      // 先按当前幕状态/输入内容定初值；按钮始终显示（禁用置灰），不隐藏
+      var gateReady = simpleSuggestHasRef("group", index);
+      btn.hidden = false;
+      btn.disabled = !gateReady;
+      btn.dataset.gate = gateReady ? "1" : "0";
+      btn.onclick = function () {
+        simpleSuggestThink({ rowIndex: index, memberId: row.member_id, btn: btn });
+      };
+      actions.appendChild(btn);
+      // 行重绘期间其它 UI 同步可能把 disabled 抹掉 ⇒ 下一帧再兜一次
+      if (!gateReady) { setTimeout(function () { btn.disabled = true; }, 0); }
     }
 
     var del = document.createElement("button");
@@ -1093,7 +1089,7 @@
 
   function moveRow(list, index, delta) {
     var at = index + delta;
-    if (at < 0 || at >= list.length) { return; }
+    if (at < 0 || at >= list.length || !list[index] || !list[at]) { return; }
     // 2026-12-08：FLIP 滑动特效（像私聊/群聊拨片的 280ms 平滑移动）——
     // 移动前记录每行位置，重绘后把新行先"拉回"旧位置，下一帧过渡到新位置。
     var box = $("script-rows");
@@ -1139,11 +1135,9 @@
     if (at < 0) { return; }
     state.scriptRows.splice(at, 1);
     // 2026-12-08：只摘掉这一行的 DOM，别整表重建（否则其他行的下拉框会抖）
-    var box = $("script-rows");
-    var el = box.querySelectorAll(".script-row")[at];
-    if (el && el.parentNode) { el.parentNode.removeChild(el); }
-    if (!state.scriptRows.length) { renderScriptRows(); }
-    else { refreshScriptRowChrome(); cacheScriptRowDom(); }
+    // 2026-12-24 修复：剩余行按钮的闭包捕获了创建时的旧 index，删行后必须全量重建
+    // （或逐行重绑），不能只更新禁用态/复用带旧 index 闭包的 DOM 节点。
+    renderScriptRows();
     syncComposerHeightForRows();   // ★ 2026-12-10：删行后按行数切回矮挡（如 4→3）
     updateSubmitButtons();
   }

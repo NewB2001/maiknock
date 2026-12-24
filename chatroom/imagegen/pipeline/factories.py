@@ -161,9 +161,8 @@ async def build_request_from_tool_kwargs(
     chat_id: str = stream_id
     log_prefix = _build_log_prefix(kwargs)
 
-    if not plugin.config.plugin.enabled:
-        logger.info(f"{log_prefix} 插件已禁用")
-        return None
+    # 2026-12-24 修复：聊天室内置生图不再受旧画图插件 plugin.enabled 开关影响
+    # （默认 False 会导致 @Tool draw_picture 总是返回「已跳过」）。
 
     # 提取参数（Tool 路径直接从 kwargs 取）
     description = str(_arg_get(kwargs, "description", "") or "").strip()
