@@ -189,13 +189,14 @@
     color: #fff !important;
     border-color: var(--primary) !important;
   }
-  /* 配置壳：左右 2:8，左侧假标签，右侧假内容 */
+  /* 2026-12-24：控制台视觉统一 —— 左栏压深建立主次，选中态改低饱和绿底 + 左侧绿条，
+     返回按钮降字重字号（底色仍随全局按钮规则），避免与导航抢视觉重量 */
   .settings-layout {
     flex: 1 1 auto;
     min-height: 0;
     display: grid;
     grid-template-columns: 2fr 8fr;
-    gap: 6px;
+    gap: 8px;
   }
   .settings-nav,
   .settings-content {
@@ -206,42 +207,68 @@
     overflow: auto;
   }
   .settings-nav {
-    padding: 12px;
+    position: relative;
+    background: var(--bg);
+    padding: 10px;
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 4px;
   }
+  /* 2026-12-24：跟聊天室角色栏同款 .row-slide 绿块，切换菜单时 280ms 滑到目标行 */
+  .settings-nav > .row-slide.settings-slide { left: 10px; right: 10px; }
   .settings-tab {
+    position: relative;
+    z-index: 1;
     width: 100%;
     text-align: left;
-    padding: 9px 12px;
+    padding: 10px 12px;
     border: 1px solid transparent;
     border-radius: 6px;
-    background: transparent;
+    background: transparent !important;
     color: var(--muted);
     cursor: pointer;
     font: inherit;
+    font-weight: 500;
+    transition: color .15s ease;
   }
-  .settings-tab:hover { background: rgba(127, 127, 127, .12); color: var(--fg); }
+  .settings-tab:not(.is-active):hover { background: rgba(127, 127, 127, .10) !important; color: var(--fg); }
+  /* 2026-12-24：整行实心绿由滑动绿块呈现，选中行文字白 */
   .settings-tab.is-active {
-    background: var(--primary) !important;
+    background: transparent !important;
     color: #fff !important;
-    border-color: var(--primary) !important;
+    border-color: transparent !important;
   }
-  .settings-back { margin-top: auto; width: 100%; }
-  /* 2026-12-20：ID 选择器压过后面的 button.maibot-button { font: inherit }，确保加粗 */
-  #settings-back { font-weight: 700 !important; }
-  .settings-content { padding: 18px; }
-  .settings-placeholder-title { font-size: 18px; font-weight: 600; margin-bottom: 8px; }
+  #settings-back {
+    position: relative; z-index: 1;
+    margin-top: auto; width: 100%;
+    color: var(--muted); font-size: 12px; font-weight: 500 !important;
+  }
+  .settings-content { padding: 20px 22px; }
+  .settings-placeholder-title { font-size: 18px; font-weight: 600; margin-bottom: 12px; }
   .settings-placeholder-hint { color: var(--muted); font-size: 13px; }
 
   /* ── 图片标签页（2026-12-20）：布局复刻麦麦绘卷，样式全用聊天室变量 ──
      仅前端骨架，不接后端 action；为后续「合体」留位置。 */
   #settings-image { padding-right: 6px; padding-bottom: 28px; }
+  /* 2026-12-24：图片页卡片留白与通用配置模块统一，控件焦点与复/单选统一绿色主色（圆角沿用全局方角） */
   #settings-image .img-card {
-    border: 1px solid var(--border); border-radius: var(--radius);
-    background: rgba(127, 127, 127, .05); padding: 18px; margin-bottom: 14px;
+    border: 1px solid var(--border);
+    background: rgba(127, 127, 127, .05); padding: 16px; margin-bottom: 12px;
   }
+  #settings-image input[type="checkbox"],
+  #settings-image input[type="radio"] { accent-color: var(--primary); cursor: pointer; }
+  #settings-image input[type="file"]::file-selector-button,
+  #settings-voice input[type="file"]::file-selector-button {
+    font: inherit; font-size: 12px; padding: 6px 10px; margin-right: 8px;
+    border: 1px solid var(--border); border-radius: 0;
+    background: #3A3A3B; color: var(--fg); cursor: pointer;
+  }
+  #settings-image input[type="file"]::file-selector-button:hover,
+  #settings-voice input[type="file"]::file-selector-button:hover { border-color: var(--fg); }
+  #settings-image .img-field input:focus,
+  #settings-image .img-field select:focus,
+  #settings-image .img-field textarea:focus,
+  #settings-image .img-bot-row select:focus { border-color: var(--primary); outline: none; }
   #settings-image .img-card-title { font-size: 16px; font-weight: 600; margin: 0 0 4px; }
   #settings-image .img-card-sub { color: var(--muted); font-size: 12px; margin: 0 0 14px; line-height: 1.5; }
   #settings-image .img-section-title {
@@ -328,7 +355,8 @@
   #settings-image #img-status.is-error { color: #e66; }
   /* 2026-12-20：动态添加的模型卡片（点「添加模型」生成） */
   #settings-image .img-model-head { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
-  #settings-image .img-model-no { color: var(--primary); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; font: 12px ui-monospace, monospace; }
+  /* 2026-12-24：序号加粗 700 并放大到 16px（等宽数字在 15px 下视觉仍矮于标题大写字母），与右侧 15px 标题视觉齐平 */
+  #settings-image .img-model-no { color: var(--primary); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; font: 700 16px ui-monospace, monospace; }
   #settings-image .img-model-name { font-weight: 600; font-size: 15px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #settings-image .img-model-del { margin-left: auto; }
   /* 2026-12-20：模型卡片六个字段一行三个、两行排完（其他 .img-grid 区域仍两列） */
@@ -407,10 +435,15 @@
   #settings-voice { padding-right: 6px; padding-bottom: 28px; }
   #settings-voice .voice-studio-title { font-size: 18px; font-weight: 600; margin: 2px 0 6px; }
   #settings-voice .voice-studio-sub { color: var(--muted); font-size: 13px; margin-bottom: 18px; }
+  /* 2026-12-24：语音页焦点/复选色向通用配置看齐（圆角沿用全局方角） */
   #settings-voice .voice-card {
-    border: 1px solid var(--border); border-radius: 6px;
+    border: 1px solid var(--border);
     background: rgba(127, 127, 127, .05); margin-bottom: 12px;
   }
+  #settings-voice input[type="checkbox"],
+  #settings-voice input[type="radio"] { accent-color: var(--primary); cursor: pointer; }
+  #settings-voice .voice-input:focus,
+  #settings-voice .voice-select:focus { border-color: var(--primary); outline: none; }
   #settings-voice .voice-card-head {
     padding: 12px 14px; border-bottom: 1px solid var(--border);
   }
@@ -473,41 +506,51 @@
     #settings-voice .voice-grid { grid-template-columns: 1fr; }
   }
 
-  /* 通用标签：四个配置模块（全局生效，不属于某一只 Bot）；语音是独立标签页 */
+  /* 2026-12-24：统一控制台配色语义 —— 黄色只留给 NSFW 与解密/工作流标题，
+     作用范围说明改中性字 + 绿竖条；模块加展开绿点与 hover 反馈；
+     config-fields 改 auto-fit 自适应，消除 2 字段时右侧永远空 1/3 */
   .settings-scope-note {
-    color: #ffd54a; font-size: 13px; line-height: 1.6;
-    padding: 8px 10px; margin-bottom: 14px;
+    color: var(--fg); font-size: 12px; line-height: 1.6;
+    padding: 9px 12px; margin-bottom: 16px;
     border-left: 3px solid var(--primary);
-    background: rgba(127, 127, 127, .08);
+    background: rgba(13, 168, 105, .08);
   }
   .config-module {
     border: 1px solid var(--border);
-    border-radius: 6px;
-    background: rgba(127, 127, 127, .05);
-    margin-bottom: 8px;
+    background: rgba(127, 127, 127, .04);
+    margin-bottom: 10px;
+    transition: border-color .15s ease;
   }
+  .config-module:hover { border-color: rgba(127, 127, 127, .26); }
   .config-module > summary {
     position: relative;
     list-style: none;
     cursor: pointer;
     padding: 12px 36px 12px 14px;
     display: flex; flex-direction: column; gap: 3px;
+    transition: background .15s ease;
   }
+  .config-module > summary:hover { background: rgba(127, 127, 127, .06); }
   .config-module > summary::-webkit-details-marker { display: none; }
   .config-module > summary::before {
     content: "›"; position: absolute; right: 14px; top: 11px;
-    font-size: 20px; line-height: 1; color: var(--muted);
+    font-size: 20px; line-height: 1; color: var(--fg); opacity: .75;
   }
   .config-module[open] > summary::before { content: "⌄"; }
-  .config-module-title { font-weight: 600; }
+  .config-module[open] > summary .config-module-title::before {
+    content: ''; display: inline-block; width: 6px; height: 6px;
+    border-radius: 50%; background: var(--primary);
+    margin-right: 8px; vertical-align: middle;
+  }
+  .config-module-title { font-size: 13px; font-weight: 600; }
   .config-module-desc { color: var(--muted); font-size: 12px; line-height: 1.5; }
-  .config-module-body { padding: 0 14px 12px; color: var(--muted); font-size: 12px; }
+  .config-module-body { padding: 2px 14px 14px; color: var(--muted); font-size: 12px; }
   .config-module-body ul { margin: 0; padding-left: 18px; }
   .config-module-body li { margin: 3px 0; }
   .config-fields {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 8px;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 10px;
     align-items: stretch;
   }
   /* 语音标签页只做两两配对，最多两个 config-field 一行 */
@@ -549,9 +592,10 @@
   #settings-voice #bot-voice-usage { margin-bottom: 12px; }
   #settings-voice #bot-voice-usage-title { font-size: 15px; font-weight: 600; margin: 0 0 8px; }
   /* 2026-12-22：与图片页对齐——名字按内容宽、整行靠左，操作区紧跟名字（原 1fr 撑满名字列，把下拉框顶到最右） */
-  #settings-voice .bot-voice-row { display: grid; grid-template-columns: auto minmax(0, 520px); justify-content: start; gap: 10px; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--border); }
+  /* 2026-12-24：模型下拉框比服务商/音色列加长 25%（1fr 1.25fr 1fr），整行由 520px 相应放宽到 563px 保持另外两列宽度不变 */
+  #settings-voice .bot-voice-row { display: grid; grid-template-columns: auto minmax(0, 563px); justify-content: start; gap: 10px; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--border); }
   #settings-voice .bot-voice-name { overflow-wrap: anywhere; }
-  #settings-voice .bot-voice-selects { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  #settings-voice .bot-voice-selects { display: grid; grid-template-columns: 1fr 1.25fr 1fr; gap: 6px; }
   #settings-voice .bot-voice-selects select { width: 100%; min-width: 0; }
   #settings-voice .bot-voice-empty { color: var(--muted); font-size: 12px; padding: 4px 0; }
   @media (max-width: 600px) {
@@ -562,26 +606,32 @@
     display: flex;
     flex-direction: column;
     gap: 8px;
-    padding: 8px 10px;
+    padding: 10px 12px;
     border: 1px solid rgba(127, 127, 127, .14);
-    border-radius: 4px;
     background: rgba(127, 127, 127, .04);
+    transition: border-color .15s ease;
   }
-  .config-field-label { color: var(--fg); font-size: 13px; line-height: 1.4; }
+  .config-field:hover { border-color: rgba(127, 127, 127, .28); }
+  .config-field-label { color: var(--fg); font-size: 13px; font-weight: 500; line-height: 1.4; }
   .config-field-hint { color: var(--muted); font-size: 11px; line-height: 1.45; margin-top: 2px; }
   .config-field-control { min-width: 0; }
   .config-field-control input[type="number"],
   .config-field-control select {
     width: 100%; box-sizing: border-box;
-    padding: 5px 8px;
+    padding: 6px 9px;
     border: 1px solid var(--border);
-    border-radius: 4px;
     background: var(--surface);
     color: var(--fg);
     font: inherit;
     font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    transition: border-color .15s ease;
   }
-  .config-field-control input[type="checkbox"] { width: 16px; height: 16px; }
+  .config-field-control input[type="number"]:focus,
+  .config-field-control select:focus { border-color: var(--primary); outline: none; }
+  .config-field-control input[type="checkbox"] {
+    width: 16px; height: 16px; accent-color: var(--primary); cursor: pointer;
+  }
   @media (max-width: 900px) {
     .config-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
@@ -589,7 +639,10 @@
     .config-fields { grid-template-columns: minmax(0, 1fr); }
     #settings-voice .config-fields { grid-template-columns: minmax(0, 1fr); }
   }
-  .config-save-bar { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
+  .config-save-bar {
+    display: flex; align-items: center; gap: 10px;
+    margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border);
+  }
   .config-save-status { color: var(--muted); font-size: 12px; line-height: 1.5; }
   .config-save-status.is-error { color: var(--danger); }
   /* 宿主配置在每个 Bot 各自独立：不一致的选项标红 + 悬浮列出脱轨 Bot */
@@ -18508,12 +18561,62 @@
   renderGeneralConfig({});
 
   /* ── 使用页 / 配置页整体切换（2026-12-17 壳子） ─────────── */
+  // 2026-12-24：菜单整行绿块滑动 —— 沿用聊天室角色栏 .row-slide 的 280ms 过渡
+  var settingsSlide = null;
+  function placeSettingsSlide(animate) {
+    var nav = document.querySelector(".settings-nav");
+    if (!nav) { return; }
+    if (!settingsSlide || settingsSlide.parentNode !== nav) {
+      settingsSlide = document.createElement("div");
+      settingsSlide.className = "row-slide settings-slide";
+      nav.insertBefore(settingsSlide, nav.firstChild);
+      animate = false;
+    }
+    var cur = nav.querySelector(".settings-tab.is-active");
+    if (!cur || !cur.clientHeight || nav.offsetParent === null) {
+      settingsSlide.style.opacity = "0";
+      return;
+    }
+    if (!animate) { settingsSlide.style.transition = "none"; }
+    settingsSlide.style.opacity = "1";
+    settingsSlide.style.height = cur.offsetHeight + "px";
+    settingsSlide.style.transform = "translateY(" + cur.offsetTop + "px)";
+    if (!animate) {
+      void settingsSlide.offsetHeight;
+      settingsSlide.style.transition = "";
+    }
+  }
+  window.addEventListener("resize", function () { placeSettingsSlide(false); });
+
   function switchPage(page) {
     var toSettings = page === "settings";
     $("usage-view").hidden = toSettings;
     $("settings-view").hidden = !toSettings;
+    if (toSettings) { placeSettingsSlide(false); }
+    // 2026-12-24：从控制台返回聊天室时重放三个列表的选中绿块 ——
+    // 控制台期间 #usage-view 隐藏，若此时 renderMyRoles() 等重渲染触发 place()，
+    // 绿块会因 clientHeight=0 被置 opacity=0，回来后「我的角色」选中行样式就没了。
+    else {
+      requestAnimationFrame(function () {
+        ["roomlist", "private-peers", "my-roles"].forEach(function (id) {
+          var list = $(id);
+          if (list && typeof list.__selectionSlidePlace === "function") { list.__selectionSlidePlace(); }
+        });
+      });
+    }
   }
+  // 设置页从隐藏变可见时立即定位绿块（不依赖入口函数，避免首次显示绿块停在 0）
+  (function watchSettingsViewShow() {
+    var v = $("settings-view");
+    if (!v || typeof MutationObserver === "undefined") { return; }
+    new MutationObserver(function () {
+      if (!v.hidden) { placeSettingsSlide(false); }
+    }).observe(v, { attributes: true, attributeFilter: ["hidden"] });
+  }());
 
+  // 2026-12-24：语音页只首次进入时拉配置（照搬聊天室「节点只建一次、切页只切 hidden」防抖），
+  // 避免每次切回来都 root.innerHTML="" 重建 select ⇒ 150ms 轮询重新包装 .wx-select 造成抖动。
+  var voiceTabLoaded = false;
   function selectSettingsTab(tab) {
     var all = document.querySelectorAll(".settings-tab[data-setting-tab]");
     for (var i = 0; i < all.length; i += 1) {
@@ -18531,9 +18634,11 @@
       $("settings-placeholder-title").textContent = tab.getAttribute("data-title") || "这里先占位，具体内容还没定。";
       $("settings-placeholder-hint").textContent = tab.getAttribute("data-hint") || "这个标签还没想好放什么。";
     }
-    if (isVoice && typeof loadVoiceStudio === "function") {
-      loadVoiceStudio();
-      loadBotVoiceRoutes();
+    placeSettingsSlide(true);
+    if (isVoice && !voiceTabLoaded) {
+      voiceTabLoaded = true;
+      if (typeof loadVoiceStudio === "function") { loadVoiceStudio(); }
+      if (typeof loadBotVoiceRoutes === "function") { loadBotVoiceRoutes(); }
     }
     // 2026-12-20：图片页首次进入时拉取模型配置/工作流/生图记录
     if (isImage && typeof window.__imgTabEnsureLoaded === "function") {
@@ -18844,57 +18949,84 @@
       if (typeof renderPrivatePeers === "function") { renderPrivatePeers(); }
       if (typeof renderMyRoles === "function") { renderMyRoles(); }
     }
+    // 2026-12-24：按 botId 复用行节点（尤其 <select>），只有选项/名字真变了才重建该行。
+    //   宿主 150ms 轮询会把新 <select> 包成 .wx-select；切页时重建节点 = 下拉框「先原生后变形」抖动。
+    function imgBotOptionsSignature(botOpts) {
+      return botOpts.map(function (p) { return encodeURIComponent(p[0]) + ":" + encodeURIComponent(p[1]); }).join(";");
+    }
     function imgRenderBotRoutes() {
       var root = $("img-bot-usage-rows");
       if (!root) { return; }
-      root.replaceChildren();
       var roster = (imgState.bots || []).filter(function (bot) {
         return bot && bot.bot_id && bot.selectable !== false;
       });
       if (!roster.length) {
+        root.replaceChildren();
         var empty = document.createElement("div");
         empty.className = "img-bot-empty";
         empty.textContent = "当前没有可配置的受管 Bot。";
         root.appendChild(empty);
         return;
       }
+      var existing = {};
+      Array.prototype.forEach.call(root.children, function (child) {
+        var bid = child.getAttribute && child.getAttribute("data-bot-id");
+        if (bid) { existing[bid] = child; } else { child.remove(); }
+      });
+      var decryptId = String((imgState.decrypt || {}).model_id || "");
+      var baseOptions = [["", "请选择生图模型"]];
+      imgState.items.forEach(function (item, index) {
+        // 2026-12-20：解密模型是寄生工作流，不能当生图模型用 —— 不出现在选项里
+        if (decryptId && item.id === decryptId) { return; }
+        baseOptions.push([item.id, imgModelTitle(item, index) + "（" + item.id + "）"]);
+      });
       roster.forEach(function (bot) {
         var botId = String(bot.bot_id);
-        var row = document.createElement("div");
-        row.className = "img-bot-row";
-        row.setAttribute("data-bot-id", botId);
+        var current = String((imgState.botRoutes || {})[botId] || "");
+        var botOpts = baseOptions.slice();
+        if (current && !imgState.items.some(function (it) { return it.id === current; })) {
+          botOpts.push([current, current + "（模型不存在，请重新选择）"]);
+        }
+        var sig = imgBotOptionsSignature(botOpts);
+        var label = formatBotUsageLabel(bot);
+        var row = existing[botId];
+        if (row && row.getAttribute("data-opts-sig") === sig && row.getAttribute("data-bot-label") === label) {
+          var sel = row.querySelector("select");
+          if (sel && sel.value !== current) { sel.value = current; }
+          var curLang = String(bot.prompt_language || "en");
+          var curStyle = String(bot.prompt_style || "sfw");
+          var curMulti = bot.multi_scene !== false;
+          Array.prototype.forEach.call(row.querySelectorAll("input[type=radio]"), function (ri) {
+            if (ri.name === "img-bot-lang-" + botId) { ri.checked = (ri.value === curLang); }
+            else if (ri.name === "img-bot-style-" + botId) { ri.checked = (ri.value === curStyle); }
+            else if (ri.name === "img-bot-multi-" + botId) { ri.checked = ((ri.value === "on") === curMulti); }
+          });
+          root.appendChild(row);
+          return;
+        }
+        var fresh = document.createElement("div");
+        fresh.className = "img-bot-row";
+        fresh.setAttribute("data-bot-id", botId);
+        fresh.setAttribute("data-opts-sig", sig);
+        fresh.setAttribute("data-bot-label", label);
         // 2026-12-21：与语音页同格式——纯文本名字，不要只读输入框的背景/边框
         var nameLabel = document.createElement("div");
         nameLabel.className = "img-bot-name";
-        nameLabel.textContent = formatBotUsageLabel(bot);
-        nameLabel.title = nameLabel.textContent;
+        nameLabel.textContent = label;
+        nameLabel.title = label;
         nameLabel.setAttribute("aria-label", "Bot 名字");
         var select = document.createElement("select");
-        select.setAttribute("aria-label", nameLabel.textContent + "生图模型");
-        var placeholder = document.createElement("option");
-        placeholder.value = "";
-        placeholder.textContent = "请选择生图模型";
-        select.appendChild(placeholder);
-        var decryptId = String((imgState.decrypt || {}).model_id || "");
-        imgState.items.forEach(function (item, index) {
-          // 2026-12-20：解密模型是寄生工作流，不能当生图模型用 —— 不出现在选项里
-          if (decryptId && item.id === decryptId) { return; }
+        select.setAttribute("aria-label", label + "生图模型");
+        botOpts.forEach(function (pair) {
           var opt = document.createElement("option");
-          opt.value = item.id;
-          opt.textContent = imgModelTitle(item, index) + "（" + item.id + "）";
+          opt.value = pair[0];
+          opt.textContent = pair[1];
           select.appendChild(opt);
         });
-        var current = String((imgState.botRoutes || {})[botId] || "");
-        if (current && !imgState.items.some(function (it) { return it.id === current; })) {
-          var missing = document.createElement("option");
-          missing.value = current;
-          missing.textContent = current + "（模型不存在，请重新选择）";
-          select.appendChild(missing);
-        }
         select.value = current;
         select.onchange = function () { imgSaveBotRoute(botId, select.value || ""); };
-        row.appendChild(nameLabel);
-        row.appendChild(select);
+        fresh.appendChild(nameLabel);
+        fresh.appendChild(select);
         // 2026-12-21：模型下拉框后两组单选框（最终提示词语言 / 提示词风格）。
         //   按 Bot 持久化：值来自 bot.prompt_language / bot.prompt_style（缺省 en/sfw），
         //   onchange 立即调 save_bot_image_prompt 写回 config.toml，刷新/切窗口不丢。
@@ -18904,9 +19036,7 @@
         var langSpan = document.createElement("span");
         langSpan.className = "img-language";
         langSpan.textContent = "最终提示词语言";
-        var curLang = String(bot.prompt_language || "en");
-        var langGroup = [["zh", "中文"], ["en", "英文"]];
-        langGroup.forEach(function (pair) {
+        [["zh", "中文"], ["en", "英文"]].forEach(function (pair) {
           var lb = document.createElement("label");
           var ri = document.createElement("input");
           ri.type = "radio";
@@ -18926,9 +19056,7 @@
         var styleLabel = document.createElement("span");
         styleLabel.className = "img-style-label";
         styleLabel.appendChild(document.createTextNode("提示词风格"));
-        var curStyle = String(bot.prompt_style || "sfw");
-        var styleGroup = [["sfw", "SFW"], ["nsfw", "NSFW"]];
-        styleGroup.forEach(function (pair) {
+        [["sfw", "SFW"], ["nsfw", "NSFW"]].forEach(function (pair) {
           var lb = document.createElement("label");
           var ri = document.createElement("input");
           ri.type = "radio";
@@ -18951,14 +19079,13 @@
         var multiLabel = document.createElement("span");
         multiLabel.className = "img-style-label";
         multiLabel.appendChild(document.createTextNode("多人场景优化"));
-        var curMulti = bot.multi_scene !== false;
         [["on", "开启", true], ["off", "关闭", false]].forEach(function (triple) {
           var lb = document.createElement("label");
           var ri = document.createElement("input");
           ri.type = "radio";
           ri.name = "img-bot-multi-" + botId;
           ri.value = triple[0];
-          ri.checked = (triple[2] === curMulti);
+          ri.checked = (triple[2] === (bot.multi_scene !== false));
           ri.onchange = function () {
             var cur = imgCurrentBotPrompt(botId);
             imgSaveBotPrompt(botId, cur.lang, cur.style, triple[2]);
@@ -18971,8 +19098,8 @@
         opts.appendChild(langSpan);
         opts.appendChild(styleSpan);
         opts.appendChild(multiSpan);
-        row.appendChild(opts);
-        root.appendChild(row);
+        fresh.appendChild(opts);
+        if (row) { row.replaceWith(fresh); } else { root.appendChild(fresh); }
       });
     }
     function imgSaveBotRoute(botId, modelId) {
@@ -19839,9 +19966,11 @@
     var copyFinalBtn = $("img-final-prompt-copy");
     if (copyFinalBtn) { copyFinalBtn.onclick = function () { imgCopyPrompt("img-final-prompt", copyFinalBtn); }; }
 
+    // 2026-12-24：与语音页 voiceTabLoaded 对齐——首次进入拉配置，之后切页只静默刷历史，
+    // 不再 imgLoadBotRoutes() 重建「Bot 的生图模型使用情况」下拉框（宿主轮询重新包装 .wx-select 会抖）。
     window.__imgTabEnsureLoaded = function () {
       if (!imgState.loaded && !imgState.busy) { imgLoad(); return; }
-      if (imgState.loaded) { imgRefreshHistory(false, true); imgLoadBotRoutes(); }
+      if (imgState.loaded) { imgRefreshHistory(false, true); }
     };
     imgSyncTrialControls();
   }());
@@ -20750,6 +20879,7 @@
     for (var i = 0; i < tabs.length; i += 1) {
       tabs[i].addEventListener("click", function () { selectSettingsTab(this); });
     }
+    placeSettingsSlide(false);
   }());
 
   /* ── 视图切换 ─────────────────────────────────────────── */
@@ -21482,7 +21612,9 @@
         obs.observe(list, { childList: true, attributes: true, subtree: false, attributeFilter: ["class"] });
       }
       var cur = list.querySelector(":scope > li.is-current");
-      if (!cur || !cur.clientHeight) { slide.style.opacity = "0"; return; }
+      // 列表只是被隐藏（如进控制台）时不要强行把绿块打成 opacity=0，
+      // 否则重新可见且未重放 place() 时选中态会丢；等可见时再定位/显示。
+      if (!cur || !cur.clientHeight) { return; }
       slide.style.opacity = "1";
       slide.style.height = cur.offsetHeight + "px";
       slide.style.transform = "translateY(" + cur.offsetTop + "px)";
