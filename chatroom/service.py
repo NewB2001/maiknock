@@ -5682,6 +5682,21 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
             return {"ok": False, "notice": None}
         return {"ok": True, "notice": medianotice_mod.loads(raw)}
 
+    async def _refresh_media_cache_best_effort(self) -> None:
+        """用户改开关 / 发送新幕后立刻刷一次插件媒体快照缓存（失败不影响主流程）。
+
+        冻结快照本身已写进账本；这里只消掉后台 1 秒轮询的空窗，避免紧接着的
+        回复读到上一幕的旧快照。
+        """
+        plugin = getattr(self, "_plugin", None)
+        fn = getattr(plugin, "_chatroom_refresh_media_cache", None)
+        if not callable(fn):
+            return
+        try:
+            await fn()
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[聊天室][媒体开关] 立即刷新快照缓存失败（不影响主流程）：%r", exc)
+
     async def shell_set_media_pref(
         self, scope_id: str, bot_id: str,
         image_on: Any = 0, voice_on: Any = 0,
@@ -5733,6 +5748,7 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
             )
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": f"写开关失败：{exc}"}
+        await self._refresh_media_cache_best_effort()
         return {
             "ok": True,
             "scope_id": str(scope_id or ""),
@@ -9003,6 +9019,8 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
             expected_bots=[str(x) for x in plan.speakers], segment_id=segment_id,
             wave_count=_wave_count,
         )
+        # 发送形成新幕 → 立刻把本幕冻结的媒体开关快照刷进插件缓存。
+        await self._refresh_media_cache_best_effort()
         return {
             "ok": True,
             "stage": "real",
@@ -11033,6 +11051,8 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         if not result.get("ok"):
             return result
         queued = int(result.get("queued") or 0)
+        # 发送形成新幕 → 立刻把本幕冻结的媒体开关快照刷进插件缓存。
+        await self._refresh_media_cache_best_effort()
         return {
             "ok": True,
             "stage": "real",

@@ -6858,9 +6858,18 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         bot_id = str(getattr(self, "_chatroom_bot_id", "") or "")
         if not session_id or not bot_id:
             return {"action": "continue"}
-        scene = self._chatroom_scene_id(session_id)
+        # ★ 2026-12-25：回复启动前先把「发送瞬间冻结的幕快照」刷进缓存 ——
+        #   用户刚改开关就发送（<1 秒）时旧缓存可能还停在上一幕，不能拿上一幕的值。
+        if self._chatroom_session_maybe_media_target(session_id):
+            try:
+                await asyncio.wait_for(self._chatroom_refresh_media_cache(), timeout=2.0)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "[MaiKnock][媒体开关] 回复启动前刷新快照失败（沿用现有缓存）：%r", exc
+                )
         key = f"{session_id}::{bot_id}"
         pref = self._chatroom_media_pref(session_id, bot_id)
+        scene = str(pref.get("scene_id") or "") or self._chatroom_scene_id(session_id)
         # Hook 覆盖整个宿主：插件外的宿主私聊/群聊没有媒体目标快照，必须放行且不留快照。
         if not pref.get("scope_id"):
             return {"action": "continue"}
@@ -6897,6 +6906,19 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         pref = self._chatroom_media_pref(session_id, bot_id)
         pref["snapshot"] = False
         return pref
+
+    def _chatroom_session_maybe_media_target(self, session_id: str) -> bool:
+        """这条会话是否可能属于聊天室（用于回复前只对聊天室刷媒体快照）。"""
+        sid = str(session_id or "")
+        if not sid:
+            return False
+        if sid in (getattr(self, "_chatroom_sessions_cache", None) or {}):
+            return True
+        if sid in (getattr(self, "_chatroom_private_session_ids", None) or []):
+            return True
+        cache = getattr(self, "_chatroom_media_cache", None) or {}
+        prefix = f"{sid}::"
+        return any(str(k).startswith(prefix) for k in cache)
 
     def _is_chatroom_media_session(self, session_id: str, bot_id: str = "") -> bool:
         """来源硬门槛：这条会话是不是**麦麦聊天室**自己的会话。
@@ -7462,7 +7484,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             return float(default)
 
     def _chatroom_media_pref(
-        self, session_id: str, bot_id: str, scene_at_override: str = ""
+        self, session_id: str, bot_id: str, scene_at_override: str = "",
     ) -> Dict[str, Any]:
         """读「这条聊天流 × 这个 Bot」**本幕开始时**的媒体开关（只读缓存）。
 
@@ -7473,6 +7495,8 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         不是「这一幕正在回复的要求」。账本里的 stream_pref.updated_at 若晚于
         本幕第一条消息（segment.created_at），说明开关是本幕开始后才打开的，
         必须留到下一幕生效，不能把已经跑起来的这一轮改成语音/配图。
+
+
         """
         if not session_id or not bot_id:
             return {}
@@ -7481,34 +7505,43 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         if not isinstance(item, dict):
             return {}
         pref = dict(item)
-        updated_at = str(pref.get("updated_at") or "")
-        scene_at = str(scene_at_override or pref.get("scene_at") or "")
-        changed_after_scene = False
-        if updated_at and scene_at:
-            try:
-                updated_dt = time.strptime(updated_at[:19], "%Y-%m-%d %H:%M:%S")
-                scene_dt = time.strptime(scene_at[:19], "%Y-%m-%d %H:%M:%S")
-                changed_after_scene = updated_dt > scene_dt
-            except (TypeError, ValueError):
-                # 时间戳格式未知时按“尚未判定延后”处理，兼容旧缓存。
-                changed_after_scene = False
-        if changed_after_scene:
-            logger.info(
-                "[MaiKnock][媒体开关] 开关晚于本幕开始 ⇒ 留到下一次回复（session=%s 幕起=%s 开关改=%s）",
-                session_id[:12], scene_at, updated_at,
-            )
-            # ★ 2026-12-17：概率闸门不改变这条语义 —— 行内按钮仍是「下一次回复的建议」，
-            #   本幕新开的开关（含概率 1）也不回头影响已经跑起来的这一轮。
-            return {
-                "scope_id": str(pref.get("scope_id") or ""),
-                "image_on": False, "voice_on": False, "deferred": True,
-            }
+        if pref.get("has_frozen_snapshot"):
+            # 2026-12-25：本幕冻结快照优先 —— 发送消息那一刻是开就一直携带到本轮结束，
+            #   途中关闭不改本轮；发送时是关则本轮不因途中打开而追认。
+            pref["image_on"] = pref.get("frozen_image_on", pref.get("image_on", 0))
+            pref["voice_on"] = pref.get("frozen_voice_on", pref.get("voice_on", 0))
+        else:
+            updated_at = str(pref.get("updated_at") or "")
+            scene_at = str(scene_at_override or pref.get("scene_at") or "")
+            changed_after_scene = False
+            if updated_at and scene_at:
+                try:
+                    updated_dt = time.strptime(updated_at[:19], "%Y-%m-%d %H:%M:%S")
+                    scene_dt = time.strptime(scene_at[:19], "%Y-%m-%d %H:%M:%S")
+                    changed_after_scene = updated_dt > scene_dt
+                except (TypeError, ValueError):
+                    # 时间戳格式未知时按“尚未判定延后”处理，兼容旧缓存。
+                    changed_after_scene = False
+            if changed_after_scene:
+                logger.info(
+                    "[MaiKnock][媒体开关] 开关晚于本幕开始 ⇒ 留到下一次回复（session=%s 幕起=%s 开关改=%s）",
+                    session_id[:12], scene_at, updated_at,
+                )
+                # ★ 2026-12-17：概率闸门不改变这条语义 —— 行内按钮仍是「下一次回复的建议」，
+                #   本幕新开的开关（含概率 1）也不回头影响已经跑起来的这一轮。
+                return {
+                    "scope_id": str(pref.get("scope_id") or ""),
+                    "image_on": False, "voice_on": False, "deferred": True,
+                }
 
         # ★ 2026-12-22：行内三挡 0=默认(按概率抽样) / 1=开启(必生成) / 2=关闭(永不生成)。
         #   全局 p=1 强制开（覆盖单 Bot 关闭）、p=0 强制关；中间档按三挡生效（本幕固定随机数）。
         mp = getattr(mk_chatroom, "media_probability", None) if mk_chatroom is not None else None
         if mp is not None:
-            scene = self._chatroom_scene_id(session_id) or session_id
+            scene = (
+                str(pref.get("scene_id") or "")
+                or self._chatroom_scene_id(session_id) or session_id
+            )
             roll_key = f"{session_id}::{scene}::{bot_id}"
             rolls = getattr(self, "_chatroom_media_prob_rolls", None) or {}
             entry = rolls.get(roll_key)
@@ -8013,14 +8046,23 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         #    ⚠️ 先读幕起点再读开关：万一在这两次读之间用户点了按钮，宁可判成
         #       「下一幕生效」，也不能把正在跑的这一轮改成语音/配图。
         scene_at: Dict[str, str] = {}
+        scene_ids: Dict[str, str] = {}
+        scene_snapshots: Dict[str, Dict[str, Dict[str, int]]] = {}
         try:
             latest = await ledger.run(ledger.latest_segments) or {}
             scene_at = {
                 str(k): str((v or {}).get("created_at") or "")
                 for k, v in latest.items()
             }
+            scene_ids = {
+                str(k): str((v or {}).get("segment_id") or "")
+                for k, v in latest.items()
+            }
+            snap_fn = getattr(ledger, "latest_scene_media_snapshots", None)
+            if callable(snap_fn):
+                scene_snapshots = await ledger.run(snap_fn, latest) or {}
         except Exception as exc:  # noqa: BLE001
-            logger.warning("[MaiKnock][媒体开关] 读幕起点失败（按旧行为处理）：%r", exc)
+            logger.warning("[MaiKnock][媒体开关] 读幕起点/开关快照失败（按旧行为处理）：%r", exc)
         try:
             prefs = await ledger.run(ledger.list_stream_prefs)
         except Exception as exc:  # noqa: BLE001
@@ -8044,15 +8086,25 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             _mp = getattr(mk_chatroom, "media_probability", None) if mk_chatroom is not None else None
             _norm = (lambda v: _mp.normalize_state(v)) if _mp is not None else (
                 lambda v: (1 if v is True else (0 if v is False else int(v or 0))))
-            cache[f"{session_id}::{bot_id}"] = {
-                "scope_id": str(item.get("scope_id") or ""),
+            scope_id = str(item.get("scope_id") or "")
+            frozen = ((scene_snapshots.get(scope_id) or {}).get(bot_id))
+            entry = {
+                "scope_id": scope_id,
                 "image_on": _norm(rec.get("image_on")),
                 "voice_on": _norm(rec.get("voice_on")),
-                # ★ 2026-12-16：带上开关改动时刻 + 本幕起点，钩子据此判
-                #   「本幕开始后才开的开关留到下一幕」。
+                # ★ 2026-12-16：带上开关改动时刻 + 本幕起点（无冻结快照时的兜底）。
                 "updated_at": str(rec.get("updated_at") or ""),
-                "scene_at": scene_at.get(str(item.get("scope_id") or ""), ""),
+                "scene_at": scene_at.get(scope_id, ""),
+                # ★ 2026-12-25：本幕 id —— 回复快照按它判定是否同一幕。
+                "scene_id": scene_ids.get(scope_id, ""),
             }
+            if isinstance(frozen, dict):
+                # 2026-12-25：本幕创建瞬间已冻结开关快照 —— 本轮只看这份值，
+                #   回复途中关闭/打开都不改本轮，下一次新幕才重新快照。
+                entry["frozen_image_on"] = _norm(frozen.get("image_on"))
+                entry["frozen_voice_on"] = _norm(frozen.get("voice_on"))
+                entry["has_frozen_snapshot"] = True
+            cache[f"{session_id}::{bot_id}"] = entry
         try:
             self._chatroom_voice_configured = {
                 str(bot_id): bool(configured)

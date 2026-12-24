@@ -73,7 +73,7 @@ ERROR_NOTICE_OVERFLOW_ID = "__error_notice_overflow__"
 NARRATOR_MEMBER_ID = str(NARRATOR["member_id"])
 
 #: 账本结构版本（2026-12-24 P2-2）：每次改表/索引/迁移递增并写进 meta 记录迁移历史。
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 #: 「人物造型窗口」的五个字段（2026-12-20，顺序即需求文档里的顺序）。
 #: ⚠️ 这张表是**按 Bot** 的：同一只 Bot 跨房间 / 跨聊天流共用一份。
@@ -416,6 +416,22 @@ SCHEMA: Tuple[str, ...] = (
         PRIMARY KEY (scope_id, bot_id)
     )
     """,
+    # 2026-12-25：每一幕创建瞬间冻结的媒体开关快照。
+    #   用户按下「发送消息」形成新一幕时写入；该幕回复期间只读这份冻结值，
+    #   后续再改 stream_pref 不会倒灌本轮（发送时开 → 途中关仍携带；
+    #   发送时关 → 途中开仍不携带）。
+    """
+    CREATE TABLE IF NOT EXISTS scene_media_snapshot (
+        scene_id   TEXT NOT NULL,
+        scope_id   TEXT NOT NULL,
+        bot_id     TEXT NOT NULL,
+        image_on   INTEGER NOT NULL DEFAULT 0,
+        voice_on   INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY (scene_id, bot_id)
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_scene_media_scope_scene ON scene_media_snapshot(scope_id, scene_id)",
     # ── 段（时间线的分段单位）────────────────────────────────────────────
     """
     CREATE TABLE IF NOT EXISTS segment (
@@ -2660,6 +2676,42 @@ class ChatroomLedger(ReadStateMixin):
             "voice_on": mp.normalize_state(row["voice_on"]),
         }
 
+    def latest_scene_media_snapshots(
+        self, latest_segments: Optional[Dict[str, Dict[str, Any]]] = None
+    ) -> Dict[str, Dict[str, Dict[str, int]]]:
+        """读取每个聊天流**当前最新一幕**冻结的媒体开关快照（只读）。
+
+        返回 ``{scope_id: {bot_id: {"image_on": int, "voice_on": int}}}``；
+        该幕没有快照记录（老数据 / 该 Bot 当时没有开关行）时对应键缺席。
+        """
+        latest = latest_segments
+        if latest is None:
+            latest = self.latest_segments()
+        out: Dict[str, Dict[str, Dict[str, int]]] = {}
+        if not isinstance(latest, dict) or not latest:
+            return out
+        with self.read() as conn:
+            for scope_id, info in latest.items():
+                scope = str(scope_id or "")
+                scene_id = str((info or {}).get("segment_id") or "")
+                if not scope or not scene_id:
+                    continue
+                rows = conn.execute(
+                    "SELECT bot_id, image_on, voice_on FROM scene_media_snapshot"
+                    " WHERE scope_id = ? AND scene_id = ?",
+                    (scope, scene_id),
+                ).fetchall()
+                if not rows:
+                    continue
+                out[scope] = {
+                    str(row["bot_id"] or ""): {
+                        "image_on": int(row["image_on"] or 0),
+                        "voice_on": int(row["voice_on"] or 0),
+                    }
+                    for row in rows if str(row["bot_id"] or "")
+                }
+        return out
+
     def list_stream_prefs(self) -> List[Dict[str, Any]]:
         """所有开关记录（只读，页面渲染 + 运行时缓存用）。"""
         with self.read() as conn:
@@ -3034,6 +3086,26 @@ class ChatroomLedger(ReadStateMixin):
                         info[0] if info else "",
                         str(msg.get("voice_id") or ""),
                         str(msg.get("created_at") or created),
+                    ),
+                )
+            # 2026-12-25：新幕创建即冻结此刻该聊天流各 Bot 的媒体开关。
+            #   scope_id 与 stream_pref 同口径（群聊=room_id；私聊=thread_id）。
+            pref_rows = conn.execute(
+                "SELECT bot_id, image_on, voice_on FROM stream_pref WHERE scope_id = ?",
+                (room_id,),
+            ).fetchall()
+            for pref_row in pref_rows:
+                conn.execute(
+                    "INSERT OR REPLACE INTO scene_media_snapshot"
+                    "(scene_id, scope_id, bot_id, image_on, voice_on, created_at)"
+                    " VALUES (?,?,?,?,?,?)",
+                    (
+                        segment_id,
+                        room_id,
+                        str(pref_row["bot_id"] or ""),
+                        int(pref_row["image_on"] or 0),
+                        int(pref_row["voice_on"] or 0),
+                        created,
                     ),
                 )
         segment = self.get_segment(segment_id)
