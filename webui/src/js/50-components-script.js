@@ -915,6 +915,7 @@
     var input = document.createElement("input");
     input.type = "text";
     input.className = "script-text";
+    input.__scriptRow = row;   // 2026-12-26：Ctrl+V 粘贴图片时定位所属行（纯内存引用，同 line-editor 的 __suggestRow）
     input.value = row.text;
     input.placeholder = "台词…";
     input.oninput = function () { row.text = input.value; updateSubmitButtons(); if (typeof syncSuggestExclusive === "function") { syncSuggestExclusive(); } };

@@ -8459,6 +8459,7 @@
     var input = document.createElement("input");
     input.type = "text";
     input.className = "script-text";
+    input.__scriptRow = row;   // 2026-12-26：Ctrl+V 粘贴图片时定位所属行（纯内存引用，同 line-editor 的 __suggestRow）
     input.value = row.text;
     input.placeholder = "台词…";
     input.oninput = function () { row.text = input.value; updateSubmitButtons(); if (typeof syncSuggestExclusive === "function") { syncSuggestExclusive(); } };
@@ -16126,6 +16127,108 @@
     });
   }
 
+  // 2026-12-26：Ctrl+V 把剪贴板里的图片贴进附件区 —— 覆盖三处输入框：
+  //   ①私聊 #private-text → state.privateAttach
+  //   ②群聊单角色 #group-simple-text → state.groupSimpleAttach
+  //   ③群聊标签式 .script-text → 该行 row.images
+  //   绑在 document 上做委托：标签式行重绘重建输入框也不会丢监听。
+  //   只有剪贴板带图片文件才 preventDefault；纯文本粘贴原样走原生逻辑。
+  //   上传通道完全复用「选择图片」（FileReader → pushUpload 分片 → upload_id 入数组）。
+  function bindComposerPasteImages() {
+    function collectImages(cd) {
+      var out = [];
+      if (!cd || !cd.items) { return out; }
+      for (var i = 0; i < cd.items.length; i += 1) {
+        var it = cd.items[i];
+        if (it && it.kind === "file" && /^image\//.test(it.type || "")) {
+          var f = it.getAsFile();
+          if (f) { out.push(f); }
+        }
+      }
+      return out;
+    }
+    function readDataUri(file) {
+      return new Promise(function (resolve, reject) {
+        var reader = new FileReader();
+        reader.onload = function () { resolve(String(reader.result || "")); };
+        reader.onerror = function () { reject(new Error("读文件失败")); };
+        reader.readAsDataURL(file);
+      });
+    }
+    document.addEventListener("paste", async function (e) {
+      var t = e.target;
+      if (!t || !t.tagName) { return; }
+      var mode = "";
+      var row = null;
+      var err = showError;
+      if (t.id === "private-text") { mode = "private"; err = showPrivateError; }
+      else if (t.id === "group-simple-text") { mode = "group"; }
+      else if (t.classList && t.classList.contains("script-text") && t.__scriptRow) {
+        mode = "row"; row = t.__scriptRow;
+      } else {
+        return;   // 搜索框/配置框/其它弹窗不受影响
+      }
+      var files = collectImages(e.clipboardData);
+      if (!files.length) { return; }   // 无图片 ⇒ 原生文本粘贴
+      e.preventDefault();
+      e.stopPropagation();
+
+      function currentList() {
+        if (mode === "private") { return state.privateAttach; }
+        if (mode === "group") { return state.groupSimpleAttach; }
+        row.images = row.images || [];
+        return row.images;
+      }
+      var overLimitReported = false;
+      for (var f = 0; f < files.length; f += 1) {
+        var file = files[f];
+        if (currentList().length >= MAX_ATTACH) {
+          if (!overLimitReported) {
+            err(mode === "row" ? "一行最多带 " + MAX_ATTACH + " 张图。" : "一条消息最多带 " + MAX_ATTACH + " 张图。");
+            overLimitReported = true;
+          }
+          break;
+        }
+        try {
+          // 上传完一张再下一张，保序（同 bindAttachPicker）
+          var dataUri = await readDataUri(file);
+          var uid = "up_" + Date.now() + "_" + Math.random().toString(36).slice(2, 8);
+          await pushUpload(uid, dataUri);
+          // 上传期间该行被删除 ⇒ 不挂到孤儿行上
+          if (mode === "row" && state.scriptRows.indexOf(row) < 0) { break; }
+          state.localUploads[uid] = dataUri;
+          currentList().push({ upload_id: uid, dataUri: dataUri, name: file.name || "粘贴图片.png" });
+        } catch (error) {
+          err("图片上传失败：" + (error && error.message ? error.message : String(error)));
+        }
+      }
+      trimLocalUploads();
+      if (mode === "row") {
+        var hadFocus = document.activeElement === t;
+        renderScriptRows();
+        updateSubmitButtons();
+        // renderScriptRows 重建节点会弄丢焦点；仅在焦点是被这次重建弄丢时归还原行
+        if (hadFocus) {
+          var active = document.activeElement;
+          if (!active || active === document.body || !document.contains(active)) {
+            var idx = state.scriptRows.indexOf(row);
+            var rowEls = $("script-rows") ? $("script-rows").querySelectorAll(".script-row") : [];
+            var target = null;
+            for (var k = 0; k < rowEls.length; k += 1) {
+              if (rowEls[k].dataset && String(rowEls[k].dataset.suggestIndex) === String(idx)) { target = rowEls[k]; break; }
+            }
+            if (!target && rowEls[idx]) { target = rowEls[idx]; }
+            var box = target ? target.querySelector(".script-text") : null;
+            if (box) { box.focus(); try { box.setSelectionRange(box.value.length, box.value.length); } catch (_) {} }
+          }
+        }
+      } else {
+        renderAttachStrip(mode === "group" ? "group" : undefined);
+        updateSubmitButtons();
+      }
+    });
+  }
+
   async function submitPrivate() {
     if (busyPrivate()) {
       showPrivateError("这一对正在等对方回复，换个角色或换个对象可以继续发。");
@@ -22743,6 +22846,7 @@
     bindAttachPicker();        // 私聊：「发送图片」按钮 + 多选文件
     bindAttachPicker("group"); // 2026-12-08：群聊单角色样式同款图片按钮
     bindScriptAttachPicker();   // 剧行发图（2026-11-29）：行「插入图片」图标按钮
+    bindComposerPasteImages();  // 2026-12-26：Ctrl+V 粘贴剪贴板图片到附件区（私聊/群聊单角色/标签式行）
     $("stop-turn").onclick = stopTurn;
     // 2026-12-09：消息窗展开/收起
     $("composer-toggle-group").onclick = function () {

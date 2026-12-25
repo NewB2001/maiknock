@@ -410,6 +410,7 @@
     bindAttachPicker();        // 私聊：「发送图片」按钮 + 多选文件
     bindAttachPicker("group"); // 2026-12-08：群聊单角色样式同款图片按钮
     bindScriptAttachPicker();   // 剧行发图（2026-11-29）：行「插入图片」图标按钮
+    bindComposerPasteImages();  // 2026-12-26：Ctrl+V 粘贴剪贴板图片到附件区（私聊/群聊单角色/标签式行）
     $("stop-turn").onclick = stopTurn;
     // 2026-12-09：消息窗展开/收起
     $("composer-toggle-group").onclick = function () {
