@@ -619,9 +619,9 @@
       return d.name + (d.is_self ? "（当前 Bot）" : "") + "：" + d.value
         + (d.reason ? "（" + d.reason + "）" : "");
     });
-    return "宿主配置脱轨：" + f.label + " 插件默认「" + f.default + "」，"
-      + "但以下 Bot 不一致：\n" + lines.join("\n")
-      + "\n宿主配置属于各自 Bot，请在它们的宿主页面调整后重新读取。";
+    return f.label + " 插件默认「" + f.default + "」，以下 Bot 不一致：\n"
+      + lines.join("\n")
+      + "\n去各 Bot 的宿主页面改好后重新读取。";
   }
 
   function applyGeneralConfigDrift(drift) {
@@ -947,7 +947,7 @@
           // 2026-12-22：必须 >=0（0=无限制），负数/非整数不写入，失焦回正
           waitInput.min = "0"; waitInput.max = "600";
           waitInput.value = item.wait_seconds == null ? "120" : String(item.wait_seconds);
-          waitInput.title = "0=无限制，其余 0–600 秒";
+          waitInput.title = "0 不限时，范围 0–600 秒";
           waitInput.oninput = function () {
             var parsed = imgParseWaitSeconds(waitInput.value);
             if (parsed.empty || parsed.value === null) {
@@ -969,7 +969,7 @@
           // 2026-12-20：被选为解密模型的卡片 → 出图等待上限置灰（解密是寄生工作流，不单独计时）
           if (item.id && imgState.decrypt.model_id === item.id) {
             waitInput.disabled = true;
-            waitInput.title = "解密模型不单独计时，耗时计入主工作流";
+            waitInput.title = "解密不单独计时，算在主工作流里";
             wrap.classList.add("is-disabled");
             var decryptHint = document.createElement("p");
             decryptHint.className = "img-field-hint";
@@ -1345,7 +1345,7 @@
         var isDecrypt = !!item.id && imgState.decrypt.model_id === item.id;
         if (input) {
           input.disabled = isDecrypt;
-          if (isDecrypt) { input.title = "解密模型不单独计时，耗时计入主工作流"; }
+          if (isDecrypt) { input.title = "解密不单独计时，算在主工作流里"; }
           else { input.removeAttribute("title"); }
         }
         field.classList.toggle("is-disabled", isDecrypt);
@@ -2036,8 +2036,8 @@
           option.value = item.job_id;
           option.textContent = date + " · " + prompt;
           option.title = date + " · " + raw
-            + " · 来源Bot：" + imgHistoryBotName(item)
-            + " · 来源聊天：" + imgHistoryChatName(item);
+            + " · 来自 " + imgHistoryBotName(item)
+            + " / " + imgHistoryChatName(item);
           sel.append(option);
         });
         var preferId = imgTrial.previewJobId || imgTrial.jobId;

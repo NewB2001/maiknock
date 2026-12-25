@@ -172,6 +172,26 @@ PROACTIVE_CONFIG_KEY = "proactive_chatroom_config"
 #: 只能落账本 meta 才能跨窗口切换和重启保留。
 VOIDED_FOLD_KEY = "voided_fold_chatroom"
 
+#: 2026-12-25：18禁总阀（与前端右下角开关同源，存在上面这份 meta 里）。
+MASTER_NSFW_META_KEY = "__nsfw_master__"
+MASTER_NSFW_SENTENCE = (
+    "本次对话必须按色情化展开：大胆、直接、带性张力，"
+    "主动把语气、用词和身体感受往更色、更羞耻、更露骨的方向强化；"
+)
+
+
+def master_nsfw_enabled(ledger: Any) -> bool:
+    """读 18禁总阀：开=True，关/读不到=False。与前端 setMasterNsfw 同源。"""
+    if ledger is None:
+        return False
+    try:
+        raw = ledger.get_meta(VOIDED_FOLD_KEY) or ""
+        data = json.loads(raw)
+        flag = data.get(MASTER_NSFW_META_KEY) if isinstance(data, dict) else None
+        return isinstance(flag, list) and bool(flag) and str(flag[0]) == "1"
+    except Exception:  # noqa: BLE001
+        return False
+
 # ---------------------------------------------------------------------------
 # 「麦麦找你」聊天室私聊配置（纯函数：默认值 / 解析 / 序列化，无 IO 可离线单测）
 #

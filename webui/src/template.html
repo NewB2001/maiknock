@@ -61,11 +61,11 @@
 
       <!-- 私聊：没有「房间」这回事，直接列宿主的受管 Bot（默认全部展示，无需增删）-->
       <section class="panel" id="panel-private">
-        <div class="panel-head" title="这里的 Bot 角色来自麦麦的「机器人管理 → 受管 Bot」名单。想添加或删除 Bot 角色，请到那里操作。">
+        <div class="panel-head" title="Bot 名单来自宿主「机器人管理 → 受管 Bot」，增删请去那边">
           <span>麦麦Bot</span>
           <span class="muted" id="private-peer-count"></span>
           <button class="icon-btn refresh-peers-btn" type="button" id="refresh-peers-btn"
-                  title="重新拉取宿主的受管 Bot 名单（当前为一次性加载，不自动刷新）">刷新</button>
+                  title="重新读取 Bot 名单（不会自动刷新）">刷新</button>
         </div>
         <ul class="memberlist" id="private-peers"></ul>
       </section>
@@ -94,10 +94,10 @@
           <!-- 2026-12-08：时光机按钮已移到剧本窗底部操作栏（并改名「注入旁白」） -->
           <!-- 2026-12-24：「跳转到幕」已移入「搜索聊天记录」弹窗，见 openChatSearch -->
           <button class="maibot-button chat-search-btn" type="button" id="chat-search-group"
-                  title="搜索当前房间的历史消息">搜索聊天记录</button>
+                  title="搜索本房间聊天记录">搜索聊天记录</button>
           <span class="head-notice" id="script-error" hidden></span>
           <button class="alert-bell" type="button" id="alert-bell-group" hidden
-                  title="后台有故障（点击查看）"></button>
+                  title="后台有故障，点开看看"></button>
         </div>
         <div id="tm-slot-group"></div>
         <div class="timeline" id="timeline"></div>
@@ -111,10 +111,10 @@
           <!-- 2026-12-08：时光机按钮已移到消息编辑窗底部操作栏（并改名「注入旁白」） -->
           <!-- 2026-12-24：「跳转到幕」已移入「搜索聊天记录」弹窗，见 openChatSearch -->
           <button class="maibot-button chat-search-btn" type="button" id="chat-search-private"
-                  title="搜索当前私聊的历史消息">搜索聊天记录</button>
+                  title="搜索这段私聊记录">搜索聊天记录</button>
           <span class="head-notice" id="private-script-error" hidden></span>
           <button class="alert-bell" type="button" id="alert-bell-private" hidden
-                  title="后台有故障（点击查看）"></button>
+                  title="后台有故障，点开看看"></button>
         </div>
         <div id="tm-slot-private"></div>
         <div class="timeline" id="private-timeline"></div>
@@ -144,7 +144,7 @@
           <!-- 2026-12-08：停止本轮移到注入旁白左边；注入旁白隐藏时它自动往左一位 -->
           <button class="maibot-button maibot-button-plain stop-turn-btn" type="button" id="stop-turn" hidden>停止本轮</button>
           <button class="maibot-button maibot-button-secondary" type="button" id="time-machine-btn" disabled
-                  title="用旁白推动剧情，可指定时间。">注入旁白</button>
+                  title="写一段旁白推进剧情，可指定时间">注入旁白</button>
           <div id="speaker-checks-wrap">
             <!-- 2026-12-11：恢复提示词，跟多选框同一行，不撑高底部栏 -->
             <span class="field-title" id="speaker-hint-title">不勾选=随机接话</span>
@@ -196,7 +196,7 @@
           <!-- 2026-12-08：停止本轮移到注入旁白左边；注入旁白隐藏时它自动往左一位 -->
           <button class="maibot-button maibot-button-plain stop-turn-btn" type="button" id="stop-private-turn" hidden>停止本轮</button>
           <button class="maibot-button maibot-button-secondary" type="button" id="time-machine-private-btn"
-                  title="用旁白推动剧情，可指定时间。">注入旁白</button>
+                  title="写一段旁白推进剧情，可指定时间">注入旁白</button>
           <!-- 2026-12-08：跟群聊输入框式消息窗统一——图片按钮固定跟在「注入旁白」右边，不再靠右 -->
           <button class="maibot-button maibot-button-secondary" type="button" id="attach-images">
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor"
@@ -226,7 +226,7 @@
     </main>
   </div>
     <button class="settings-gear" type="button" id="settings-entry"
-            aria-label="聊天室设置" title="打开配置">
+            aria-label="聊天室设置" title="打开设置">
       <!-- 2026-12-20：原字符 ⚙ 太细像小太阳/主题切换键 ⇒ 换成实心粗齿齿轮 -->
       <svg viewBox="0 0 24 24" width="19" height="19" fill="currentColor" fill-rule="evenodd" aria-hidden="true">
         <path d="M19.4 13a7.8 7.8 0 0 0 0-2l2.1-1.7a.5.5 0 0 0 .1-.6l-2-3.4a.5.5 0 0 0-.6-.2l-2.5 1a7.6 7.6 0 0 0-1.7-1L14.5 2.4a.5.5 0 0 0-.5-.4h-4a.5.5 0 0 0-.5.4L9.2 5.1a7.6 7.6 0 0 0-1.7 1l-2.5-1a.5.5 0 0 0-.6.2l-2 3.4a.5.5 0 0 0 .1.6L4.6 11a7.8 7.8 0 0 0 0 2l-2.1 1.7a.5.5 0 0 0-.1.6l2 3.4a.5.5 0 0 0 .6.2l2.5-1a7.6 7.6 0 0 0 1.7 1l.3 2.7a.5.5 0 0 0 .5.4h4a.5.5 0 0 0 .5-.4l.3-2.7a7.6 7.6 0 0 0 1.7-1l2.5 1a.5.5 0 0 0 .6-.2l2-3.4a.5.5 0 0 0-.1-.6L19.4 13zM12 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z"/>
@@ -491,7 +491,7 @@
                 <!-- 2026-12-22：控制台专用出图等待上限（优先级高于模型卡片；留空=跟随模型卡片；0=无限制） -->
                 <div class="img-field img-console-wait-field">
                   <label for="img-console-wait" id="img-label-console-wait">出图等待上限（秒）</label>
-                  <input id="img-console-wait" type="number" min="0" max="600" step="1" placeholder="跟随模型卡片" title="留空=跟随模型卡片；0=无限制">
+                  <input id="img-console-wait" type="number" min="0" max="600" step="1" placeholder="跟随模型卡片" title="留空按模型卡片，0 不限时">
                 </div>
               </div>
               <div class="img-defaults-line">
@@ -526,8 +526,8 @@
               <div class="img-actions-buttons" id="img-actions-buttons">
                 <button class="maibot-button" type="button" id="img-start">开始绘图</button>
                 <button class="maibot-button" type="button" id="img-cancel-remake" hidden>取消重制</button>
-                <button class="maibot-button" type="button" id="img-random-prompt" title="先从词表随机取人物五要素，再交给 LLM 润色">随机生成提示词</button>
-                <button class="maibot-button" type="button" id="img-optimize-prompt" title="把输入框里的提示词交给 LLM 润色（不生图）">提示词优化</button>
+                <button class="maibot-button" type="button" id="img-random-prompt" title="随机抽人物五要素，再让 LLM 润色">随机生成提示词</button>
+                <button class="maibot-button" type="button" id="img-optimize-prompt" title="只润色提示词，不出图">提示词优化</button>
               </div>
               <div class="img-actions-options" id="img-actions-options">
                 <span class="img-language" id="img-prompt-language-choice">
@@ -703,16 +703,16 @@
             <select id="appearance-age"></select>
           </div>
           <label class="appearance-field">
-            <span class="appearance-label">身材<button type="button" class="appearance-random-btn" data-random-field="body" title="从词表随机取一个">随机</button></span>
-            <textarea id="appearance-body" rows="2" placeholder="生图时自动生成" title="双击查看详情"></textarea>
+            <span class="appearance-label">身材<button type="button" class="appearance-random-btn" data-random-field="body" title="随机抽一个">随机</button></span>
+            <textarea id="appearance-body" rows="2" placeholder="生图时自动生成" title="双击展开编辑"></textarea>
           </label>
           <label class="appearance-field">
-            <span class="appearance-label">发型<button type="button" class="appearance-random-btn" data-random-field="hair" title="从词表随机取一个">随机</button></span>
-            <textarea id="appearance-hair" rows="2" placeholder="生图时自动生成" title="双击查看详情"></textarea>
+            <span class="appearance-label">发型<button type="button" class="appearance-random-btn" data-random-field="hair" title="随机抽一个">随机</button></span>
+            <textarea id="appearance-hair" rows="2" placeholder="生图时自动生成" title="双击展开编辑"></textarea>
           </label>
           <label class="appearance-field">
-            <span class="appearance-label">服装<button type="button" class="appearance-random-btn" data-random-field="clothing" title="从词表随机取一个">随机</button></span>
-            <textarea id="appearance-clothing" rows="2" placeholder="生图时自动生成" title="双击查看详情"></textarea>
+            <span class="appearance-label">服装<button type="button" class="appearance-random-btn" data-random-field="clothing" title="随机抽一个">随机</button></span>
+            <textarea id="appearance-clothing" rows="2" placeholder="生图时自动生成" title="双击展开编辑"></textarea>
           </label>
           <div class="appearance-status" id="appearance-status"></div>
         </div>
@@ -722,12 +722,12 @@
         <div class="basic-info-form">
           <div class="basic-info-row">
             <div class="basic-info-avatar-wrap">
-              <button type="button" class="avatar basic-info-avatar" id="role-detail-basic-avatar" title="点击更换头像"></button>
+              <button type="button" class="avatar basic-info-avatar" id="role-detail-basic-avatar" title="点开换头像"></button>
               <span class="basic-info-avatar-hint">点击更换头像</span>
             </div>
             <div class="basic-info-name-wrap">
               <span class="appearance-label">名字</span>
-              <input type="text" class="basic-info-name" id="role-detail-basic-name" readonly title="名字请在角色行里修改">
+              <input type="text" class="basic-info-name" id="role-detail-basic-name" readonly title="去角色行改名">
               <span class="basic-info-name-hint">名字请在角色行里修改</span>
             </div>
           </div>
@@ -754,9 +754,9 @@
     <div class="alert-pop-actions">
       <!-- 2026-12-19：复制这份故障清单（iframe 沙箱无 clipboard API，走 execCommand，同 copyTo） -->
       <button class="maibot-button maibot-button-secondary" type="button" id="alert-copy"
-              title="把当前这份故障清单复制到剪贴板">复制</button>
+              title="复制这份故障清单">复制</button>
       <button class="maibot-button maibot-button-secondary" type="button" id="alert-dismiss"
-              title="本页不再提示当前这批故障；刷新页面后会重新出现（故障本身仍记录在账本里）">忽略</button>
+              title="本页先忽略这批故障，刷新后还会出现">忽略</button>
     </div>
   </div>
 </div>

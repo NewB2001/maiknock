@@ -67,7 +67,8 @@ from .identity import (
 )
 from .puppet import can_speak_as, drop_ids, is_puppet_member, puppet_member_ids
 from .ledger import (
-    APPEARANCE_FIELDS, PROACTIVE_CONFIG_KEY, VOIDED_FOLD_KEY, default_proactive_config,
+    APPEARANCE_FIELDS, MASTER_NSFW_SENTENCE, PROACTIVE_CONFIG_KEY, VOIDED_FOLD_KEY,
+    default_proactive_config, master_nsfw_enabled,
     parse_proactive_config, serialize_proactive_config,
 )
 
@@ -10634,6 +10635,9 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
                 "要写成%s自己说出口的台词，绝不能理解成对方说的话或对别人那句话的回应。"
                 % (my_name, my_name, my_name)
             )
+        # 2026-12-25：18禁总阀波及「替我想」台词生成（生图提示词另有独立开关，不受影响）。
+        if master_nsfw_enabled(self._ledger()):
+            format_instruction += "\n" + MASTER_NSFW_SENTENCE
         # ⚠️ 2026-12-15 实机：组件调用**默认超时只有 30 秒** ⇒ 宿主直接抛
         #    「[E_TIMEOUT] 请求 cap.call 超时（30000ms）」，LLM 还没想完就被掐掉。
         #    这里显式拉长（150 秒 > 正常生成耗时，又小于前端 180 秒兜底，超时

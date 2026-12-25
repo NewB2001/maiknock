@@ -167,7 +167,7 @@
           exportButton.type = "button";
           exportButton.className = "icon-btn";
           exportButton.textContent = "导出";
-          exportButton.title = "导出这个房间的聊天记录";
+          exportButton.title = "导出本房间聊天记录";
           exportButton.onclick = function () { exportRoom(room); };
           li.appendChild(exportButton);
         }
@@ -179,7 +179,7 @@
           clockButton.className = "icon-btn room-clock-toggle";
           clockButton.textContent = "…";
           clockButton.disabled = true;
-          clockButton.title = "管理当前房间及共有 Bot 连通房间的集体剧情时间锁";
+          clockButton.title = "管理本房间及关联房间的剧情时间锁";
           clockButton.onclick = function (event) {
             if (event && event.stopPropagation) { event.stopPropagation(); }
             toggleRoomClock(room.room_id, clockButton);
@@ -218,7 +218,7 @@
       // F-32：刷新失败必须作废旧缓存，否则 toggle 会拿几十秒前的状态去改锁。
       delete roomClockStatusCache[roomId];
       button.textContent = "锁状态不可用";
-      button.title = "读取时间锁状态失败，点击重试：" + (error && error.message ? error.message : error);
+      button.title = "锁状态读取失败，点此重试：" + (error && error.message ? error.message : error);
       button.disabled = false;
     }
   }
@@ -231,7 +231,7 @@
       var noBot = clockError.indexOf("没有 Bot 成员") >= 0;
       button.textContent = noBot ? "无Bot" : "不可用";
       button.title = noBot
-        ? "这个房间还没有 Bot 成员，先添加一只 Bot 才能锁定剧情时间"
+        ? "房间还没有 Bot，先加一只才能锁时间"
         : clockError;
       button.disabled = true;
       return;
@@ -240,8 +240,8 @@
     // 只有「已锁」「未锁」两个形态，不再有「需同步」。忽略 consistent 字段。
     button.textContent = data.locked ? "已锁" : "未锁";
     button.classList.toggle("is-locked", !!data.locked);   // 已锁=黄色
-    button.title = (data.locked ? "已锁定" : "未锁定")
-      + Number(data.bot_count || 0) + "个Bot剧情时间线的自然增长";
+    button.title = (data.locked ? "已锁" : "未锁")
+      + " " + Number(data.bot_count || 0) + " 个 Bot 的剧情时间增长";
     button.setAttribute("aria-pressed", data.locked ? "true" : "false");
     button.disabled = false;
   }
@@ -1205,7 +1205,7 @@
       btn.classList.add("is-locked");
       btn.disabled = true;
       btn.setAttribute("aria-disabled", "true");
-      applyTitle("请先前往 设置-语音 为Bot配置音色");
+      applyTitle("去「设置-语音」配好音色");
       return btn;
     }
     // 2026-12-20：没配生图模型的 Bot 直接禁用图片按钮，生图概率固定为 0%
@@ -1213,15 +1213,14 @@
       btn.classList.add("is-locked");
       btn.disabled = true;
       btn.setAttribute("aria-disabled", "true");
-      applyTitle("请先前往 设置-图片 为Bot配置生图模型");
+      applyTitle("去「设置-图片」配好生图模型");
       return btn;
     }
     if (mode !== "custom") {
       var settingName = kind === "image" ? "生图片概率" : (kind === "voice" ? "生语音概率" : label);
       btn.classList.add("is-locked");
       btn.setAttribute("aria-disabled", "true");
-      applyTitle("已在设置-通用-聊天室参数-" + settingName
-        + (mode === "off" ? "禁用" : "启用（固定开启）"));
+      applyTitle("已在「设置-通用」里" + (mode === "off" ? "关掉" : "固定开启") + settingName);
       btn.onclick = function (event) { event.stopPropagation(); };
       return btn;
     }
@@ -1233,11 +1232,11 @@
     var pct = Math.round(prob * 1000) / 10;   // 0.15 ⇒ 15%，保留一位小数去掉浮点尾
     var prefTip;
     if (mstate === 2) {
-      prefTip = "已关闭此Bot的" + noun + "：不再生成，单击恢复默认";
+      prefTip = "下次回复不带" + noun;
     } else if (mstate === 1) {
-      prefTip = "下一次回复必带" + noun + "，当前的概率是" + pct + "%（单击关闭）";
+      prefTip = "下次回复必带" + noun;
     } else {
-      prefTip = "默认：下次回复按当前概率 " + pct + "% 生成" + noun + "（单击开启）";
+      prefTip = "下次回复" + pct + "% 概率携带" + noun;
     }
     // ★ 私聊开关按「对方 Bot × 我的角色」分 ⇒ 提示里带上这一对，免得看串（pairLabel 已是「伊伊 ⇄ 爸爸」）
     applyTitle(pairLabel ? (pairLabel + "：" + prefTip) : prefTip);
@@ -1282,13 +1281,13 @@
     var rowTip = "";
     if (isMuted) {
       li.classList.add("is-muted");
-      rowTip = "已禁言（永久静默者）：看得见、记得住，但绝不开口。";
+      rowTip = "已禁言，只看不回";
     } else if (unavailable) {
       // 2026-12-07：保留红底（用户要的视觉警示），但去掉禁止符 + 字色 !important
       // ——用独立的 is-unavailable-row（只管红底），不用旧的 is-unavailable（带禁止符/字色锁）。
       // 行内只留「删除」退群入口，删除 hover 能正常变红。
       li.classList.add("is-unavailable-row");
-      rowTip = "当前Bot不可用，请前往宿主侧检查它的状态。";
+      rowTip = "Bot 不可用，去宿主侧看看";
     } else if (isBot) {
       // 不可用 Bot 优先提示状态，其次才是人设简略
       rowTip = String(member.persona_label || "") + " · …";
@@ -1307,7 +1306,7 @@
       // ⚠️ 2026-11-28 用户拍板：群员窗口里我方角色**只读**——
       //    头像/名字的编辑入口只在「私聊 - 我的角色」面板，这里只给指路提示，
       //    不加 onclick（用 readonly class 消掉可点的视觉，但保留 hover title）。
-      avatar.title = "可前往 私聊 - 我的角色 设置";
+      avatar.title = "去「私聊 - 我的角色」改";
       avatar.classList.add("avatar-readonly");
     } else {
       // ⚠️ Bot 头像提示删除（2026-11-28 用户拍板）：不显示任何自己的 title
@@ -1331,7 +1330,7 @@
     name.className = "member-name";
     name.textContent = member.display_name;
     if (isMine) {
-      name.title = "可前往 私聊 - 我的角色 设置";
+      name.title = "去「私聊 - 我的角色」改";
     }
     // ⚠️ Bot 名字上不再挂 title（2026-11-28）：人设简略已挪到整行 li，
     //    名字再挂会抢走 li 的 tooltip，导致只有停名字才显示。
@@ -1379,7 +1378,7 @@
     replace.className = "icon-btn member-replace-btn";
     replace.textContent = "替换";
     // 2026-12-08：Bot 行加悬浮提示；「我的角色」行保持无提示
-    if (isBot) { replace.title = "用新Bot取代此Bot"; }
+    if (isBot) { replace.title = "换一只新 Bot"; }
     // 剧情时间线校验沿用后端（替换走 add_member 同款校验）
     replace.onclick = function (event) {
       event.stopPropagation();   // 别被「点替换区外收起」的全局监听当成外部点击
@@ -1395,7 +1394,7 @@
       muteBtn.className = "icon-btn" + (isMuted ? " is-muted-on" : "");
       muteBtn.setAttribute("data-mute-btn", "1");
       muteBtn.textContent = "禁言";
-      muteBtn.title = "让Bot保持沉默，只读不回。";
+      muteBtn.title = "禁言，只看不回";
       muteBtn.onclick = function (event) {
         event.stopPropagation();
         setRoomMute(member.member_id, !isMuted);
@@ -1417,7 +1416,7 @@
       if (gPuppetRoom) {
         var gPuppetImgScope = puppetImageScopeRoom(gPuppetRoom.room_id, member.member_id);
         actions.appendChild(mediaPrefButton(gPuppetImgScope, member.bot_id, "图片", "image",
-          (member.display_name || "这只傀儡Bot") + "：群聊替我想时带出图片"));
+          (member.display_name || "这只傀儡Bot") + "：群聊替我想时带图"));
       }
     }
     var remove = document.createElement("button");
@@ -1425,7 +1424,7 @@
     remove.className = "icon-btn is-danger";
     remove.textContent = "删除";
     // 2026-12-08：「我的角色」行删除按钮不带悬浮提示
-    if (isBot) { remove.title = "把Bot移出房间，不读不回。"; }
+    if (isBot) { remove.title = "移出房间，不读不回"; }
     else { remove.removeAttribute("title"); }
     remove.onclick = function () {
       askConfirm(

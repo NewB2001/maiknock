@@ -1077,7 +1077,7 @@
     //    放在单位右边，打开时光机时才拉（不去污染 bootstrap 体积）。
     var anchor = document.createElement("span");
     anchor.className = "tm-anchor muted";
-    anchor.title = "当前剧情时间线（剧情时间）。相对时间以此为起点。";
+    anchor.title = "当前剧情时间，相对时间从这里算起";
     anchor.textContent = "当前剧情时间线：读取中…";
     row.appendChild(anchor);
     panel.appendChild(row);
@@ -2382,7 +2382,7 @@
       jump.type = "button";
       jump.className = "beat-jump";
       jump.textContent = "↶ 回到此处";
-      jump.title = "让剧情回到这里，点击打开详情。";
+      jump.title = "点开详情，可把剧情拉回这里";
       bindJumpFade(jump, scope, index);
       div.appendChild(jump);
     }
@@ -2496,8 +2496,8 @@
       replay.style.opacity = ".45";
       replay.onclick = null;
     }
-    replay.title = replay.disabled ? "所有 Bot 都已禁言"
-      : "抹除剧情后，把这一幕的台词和旁白重新说一遍，让 Bot 重新接话";
+    replay.title = replay.disabled ? "所有 Bot 都禁言了"
+      : "抹掉这一幕，让 Bot 重说一遍";
     if (!_allMuted) { replay.onclick = function () {
       // ★ 2026-12-11 A+B：连点去重 + 点下即收起气泡。
       //   key 用 replay: 前缀，与内部 confirmTruncate 的 truncate: 分开，避免自锁。
@@ -3702,7 +3702,7 @@
       quoteBox.className = "msg-quote";
       // 单行省略交给 CSS（截到刚好换行的位置 + ...），全文放 title
       quoteBox.textContent = quote;
-      quoteBox.title = quote + "（双击定位到原文）";
+      quoteBox.title = quote + "（双击跳到原文）";
       quoteBox.ondblclick = function () { locateQuotedMessage(quote, this); };
       main.appendChild(quoteBox);
     }
@@ -3766,7 +3766,7 @@
       pic.__isMine = isMine;
       var promptRecord = imagePromptRecord(message.image_prompt);
       pic.__prompt = promptRecord ? (promptRecord.final || promptRecord.original) : "";
-      pic.title = pic.__prompt;
+      pic.title = pic.__prompt ? "提示词：" + pic.__prompt : "";
       if (sticker.indexOf("data:image/") === 0) {
         pic.src = sticker;
         pic.__fullUri = sticker;
@@ -4299,27 +4299,27 @@
       else if (s && String(s.label || "")) { segLabels.push(String(s.label)); }
     });
     if (segInstr.length) {
-      lines.push("语音语气：" + segInstr[0].slice(0, 40));
-      if (segInstr.length > 1) { lines.push("（逐句微调 " + segInstr.length + " 处）"); }
+      lines.push("语气：" + segInstr[0].slice(0, 40));
+      if (segInstr.length > 1) { lines.push("另有 " + segInstr.length + " 处微调"); }
     } else if (segLabels.length > 1) {
-      lines.push("语音情绪：" + segLabels.join(" → "));
+      lines.push("情绪：" + segLabels.join(" → "));
     } else if (rec.emotion) {
-      lines.push("语音情绪：" + (rec.label ? rec.label + "（" + rec.emotion + "）" : rec.emotion));
+      lines.push("情绪：" + (rec.label ? rec.label + "（" + rec.emotion + "）" : rec.emotion));
     } else if (rec.source === "unsupported") {
-      lines.push("语音情绪：自动（当前模型不支持情绪参数）");
+      lines.push("情绪：自动（模型不支持情绪参数）");
     } else if (rec.source === "disabled") {
-      lines.push("语音情绪：自动（情绪优化已关闭）");
+      lines.push("情绪：自动（情绪优化已关）");
     } else if (rec.source === "error") {
-      lines.push("语音情绪：自动（判定失败，模型自动匹配）");
+      lines.push("情绪：自动（判定失败，模型自定）");
     } else {
-      lines.push("语音情绪：自动（模型自动匹配）");
+      lines.push("情绪：自动（模型自定）");
     }
     var sourceNames = {
       rule: "词表规则", llm: "LLM 判定", auto: "未指定",
       disabled: "已关闭", unsupported: "模型不支持", error: "判定异常"
     };
     if (rec.source && sourceNames[rec.source] && rec.emotion && segLabels.length <= 1) {
-      lines.push("判定来源：" + sourceNames[rec.source]);
+      lines.push("来源：" + sourceNames[rec.source]);
     }
     var tail = [];
     if (rec.model) { tail.push("模型：" + rec.model); }
@@ -4626,7 +4626,7 @@
     if (el.textContent !== label) { el.textContent = label; }
     if (el.disabled !== !clickable) { el.disabled = !clickable; }
     if (clickable) {
-      el.title = stateName === "error" ? "重新加载更早的聊天记录" : "加载更早的聊天记录";
+      el.title = stateName === "error" ? "加载失败，点此重试" : "加载更早记录";
       el.onclick = function () { maybeLoadOlderTimeline(box, true); };
     } else {
       el.title = "";
@@ -4669,7 +4669,7 @@
       btn = document.createElement("button");
       btn.type = "button";
       btn.className = "bottom-float";   // 箭头由 CSS ::before 画，居中加粗
-      btn.title = "回到底部";
+      btn.title = "回到最新消息";
       btn.onclick = function () { scrollToBottom(activeBox); };
       host.appendChild(btn);
     } else if (!show && btn) {
@@ -5151,7 +5151,7 @@
       var isCurrent = peer.member_id === currentPeer;
       if (isCurrent) { li.classList.add("is-current"); }
       // 悬浮提示只对「点了真会切换」的行出现：已选中的行没有切换动作，别再提示
-      li.title = unavailable ? "当前Bot不可用，请前往宿主侧检查它的状态。" : (isCurrent ? "" : "点一下切到这个私聊");
+      li.title = unavailable ? "Bot 不可用，去宿主侧看看" : (isCurrent ? "" : "点一下选为私聊对象");
 
       // 2026-12-09：双击开「角色弹窗」只绑头像 —— 名字块留给单击切换 / 拖拽。
       var identity = document.createElement("div");
@@ -5162,7 +5162,7 @@
       avatar.className = "avatar is-bot";
       fillAvatar(avatar, peer.avatar, peer.display_name.slice(0, 1));
       // 2026-12-12：从双击改为单击打开详情，提示同步改成「点击打开详情」
-      avatar.title = "点击打开详情";
+      avatar.title = "点开看详情";
       avatar.onclick = function (event) {
         event.stopPropagation();
         openRoleDetail(peer.member_id, peer.display_name, peer.bot_name);
@@ -5199,7 +5199,7 @@
         var disabledHint = document.createElement("span");
         disabledHint.className = "peer-unavailable-hint";   // 2026-12-07：红色独立标签
         disabledHint.textContent = "不可用";
-        disabledHint.title = "当前Bot不可用，请前往宿主侧检查它的状态。";
+        disabledHint.title = "Bot 不可用，去宿主侧看看";
         // 2026-12-08：禁用行也用竖排容器 —— 红标签在上，下面留空占住按钮位
         statusStack = document.createElement("div");
         statusStack.className = "peer-actions-stack";
@@ -5218,7 +5218,7 @@
         var locked = document.createElement("span");
         locked.className = "peer-lock-hint";
         locked.textContent = "已入群";
-        locked.title = "已加入群聊：私聊侧不能单独改剧情时间；剧情时间与时间锁请到「房间」行统一管理。";
+        locked.title = "已入群，剧情时间由房间统一管理";
         // 竖排容器：状态在上，媒体开关在下（下方 append），名字块因此能占满中间宽度
         statusStack = document.createElement("div");
         statusStack.className = "peer-actions-stack";
@@ -5304,7 +5304,7 @@
           var badge = document.createElement("span");
           badge.className = "peer-waiting";
           badge.textContent = "回复中";
-          badge.title = "这个 Bot 正在回复，切过去能看到等待时长";
+          badge.title = "正在回复，切过去可看等待时长";
           // 2026-12-09：跟「已锁定」放进同一条横排状态容器，并排在媒体按钮上方
           var stack = li.querySelector(":scope > .peer-actions-stack");
           var badgeRow = stack && stack.querySelector(".peer-status-badges");
@@ -5343,7 +5343,7 @@
           var myBadge = document.createElement("span");
           myBadge.className = "peer-waiting";
           myBadge.textContent = "回复中";
-          myBadge.title = "这个角色正在替我想台词，完成后自动填到消息窗";
+          myBadge.title = "正在替你想台词，好了自动填进消息窗";
           var myStack = myLi.querySelector(":scope > .member-actions-stack");
           var myBadgeRow = myStack && myStack.querySelector(".role-status-badges");
           if (myBadgeRow) {

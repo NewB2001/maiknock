@@ -49,8 +49,8 @@
       // 只禁用弹窗里的时间调节组件（旁白本身照样能注入）
       btn.hidden = false;
       btn.title = locked
-        ? "该Bot已加入群聊，剧情时间由群聊统一控制（时间调节已禁用）"
-        : "用旁白推动剧情，可指定时间。";
+        ? "已入群，剧情时间由群聊统一控制"
+        : "写一段旁白推进剧情，可指定时间";
     }
     syncTimeMachineLock();
     updateBotEditSync();
@@ -69,7 +69,7 @@
       el.disabled = locked;
       // 2026-12-11：锁定原因改为悬浮提示（不再占弹窗空间）
       if (el.dataset.tmTitleBase === undefined) { el.dataset.tmTitleBase = el.title || ""; }
-      el.title = locked ? "退出群聊-房间才可操作" : el.dataset.tmTitleBase;
+      el.title = locked ? "退出群聊房间后才能改" : el.dataset.tmTitleBase;
     });
     return locked;
   }
@@ -114,8 +114,8 @@
   }
   function privateMismatchTitle() {
     var names = privatePairNames();
-    return (names.mine || "我方角色") + "与" + (names.peer || "对方 Bot")
-      + "的剧情时间不一致，所以无法展开私聊。";
+    return (names.mine || "我方角色") + "和" + (names.peer || "对方 Bot")
+      + "剧情时间对不上，先对齐再私聊";
   }
   function privateTimeConsistent() {
     // 没数据（还没拉取 / 拉取失败）⇒ 放行，绝不误禁。
@@ -196,7 +196,7 @@
       privateTimeMismatch: !!mismatchTip,
       privateMismatchTitle: mismatchTip,
       privateComposerDisabled: noPeer || noRole,
-      privateComposerTitle: mismatchTip || (noRole ? "先在左边「我的角色」里选择一个角色。" : ""),
+      privateComposerTitle: mismatchTip || (noRole ? "先在左边选一个「我的角色」" : ""),
       composerSingleRole: composerSimpleStyle()
     };
   }
@@ -212,7 +212,7 @@
       var mainBlocked = !inPrivateMode && s.groupBlocked;
       mainEl.classList.toggle("is-unavailable", mainBlocked);
       mainEl.title = !mainBlocked ? ""
-        : (!s.hasRoom ? "请先创建房间" : "请让房间内 我的角色 与 麦麦Bot 的数量同时>=1");
+        : (!s.hasRoom ? "先创建房间" : "房间里「我的角色」和「麦麦Bot」各至少 1 个");
     }
     ["private-view", "composer-private"].forEach(function (id) {
       var el = $(id);
@@ -239,8 +239,8 @@
     if (membersPanel) {
       membersPanel.classList.toggle("is-disabled", !s.hasRoom);
       membersPanel.title = !s.hasRoom
-        ? "请先创建房间"
-        : (freezeGroup() ? "这一轮还在等回复，停止后再操作群员。" : "");
+        ? "先创建房间"
+        : (freezeGroup() ? "等回复结束再操作群员" : "");
     }
     if (composerEl) { composerEl.classList.toggle("is-single-role", s.composerSingleRole); }
   }
@@ -394,8 +394,8 @@
     var allMuted = roomAllBotsMuted();
     Array.prototype.forEach.call(document.querySelectorAll("[data-tc-replay]"), function (btn) {
       btn.disabled = allMuted;
-      btn.title = allMuted ? "所有 Bot 都已禁言"
-        : "抹除剧情后，把这一幕的台词和旁白重新说一遍，让 Bot 重新接话";
+      btn.title = allMuted ? "所有 Bot 都禁言了"
+        : "抹掉这一幕，让 Bot 重说一遍";
     });
   }
 

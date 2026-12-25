@@ -801,7 +801,7 @@
     var selected = member.member_id === state.privateSpeaker;
     if (selected) { li.className += " is-current"; }
     // 悬浮提示只对「点了真会切换」的行出现：已选中行没有切换动作，别再提示
-    li.title = selected ? "" : "点一下切到这个私聊";
+    li.title = selected ? "" : "点一下选为私聊对象";
     li.onclick = function () {
       if (state.privateSpeaker === member.member_id) { return; }
       savePrivateDraft();      // 2026-12-08：先存「旧对方 × 旧角色」的草稿
@@ -838,7 +838,7 @@
     // 头像以解析后的成员池为准（跟麦麦Bot 行同口径），别用 my_roles 里那份过期的
     var fullMember = memberById(member.member_id) || {};
     fillAvatar(avatar, fullMember.avatar || member.avatar, member.display_name.slice(0, 1));
-    avatar.title = "点击打开详情";
+    avatar.title = "点开看详情";
     avatar.onclick = function (event) {
       event.stopPropagation();
       openRoleDetail(member.member_id, member.display_name, member.bot_name || fullMember.bot_name);
@@ -863,7 +863,7 @@
       var name = document.createElement("div");
       name.className = "member-name is-editable";
       name.textContent = member.display_name;
-      name.title = "双击改名字";
+      name.title = "双击改名";
       // 2026-11-30：单击留给「选中角色」，改名改双击（单击太容易误触）
       name.ondblclick = function (event) {
         event.stopPropagation();
@@ -896,7 +896,7 @@
       var roomBadge = document.createElement("span");
       roomBadge.className = "role-status-badge";
       roomBadge.textContent = "已入群";
-      roomBadge.title = "这只 Bot 还在房间里：请先到「房间」把她移出，再点「回到麦麦Bot」还原。所以本行暂时不显示「回到麦麦Bot」。";
+      roomBadge.title = "还在房间里，先在「房间」移出，才能点「回到麦麦Bot」";
       badgeRow.appendChild(roomBadge);
     } else {
       var placeholder = document.createElement("span");
@@ -952,7 +952,7 @@
       del.type = "button";
       del.className = "icon-btn is-danger";
       del.textContent = "删除";
-      del.title = "删掉这个角色（也会从所有房间里移除）";
+      del.title = "删除角色，同时从所有房间移出";
       del.onclick = function (event) {
         event.stopPropagation();   // 别触发「选中这个角色」
         // 2026-12-24：删除确认只保留 deleteMyRole 里那份详细说明，不再双重弹窗

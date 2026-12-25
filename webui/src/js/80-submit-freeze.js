@@ -71,12 +71,12 @@
         || state.groupSimpleAttach.length);
       var hasContent = single ? hasSimple : hasScript;
       beatButton.disabled = !hasContent || roomBusy;
-      beatButton.title = roomBusy ? "这个房间正在等 Bot 回复，切到别的房间可以继续写。" : "";
+      beatButton.title = roomBusy ? "等 Bot 回复中，去别的房间接着写" : "";
     }
     var simpleBox = $("group-simple-text");
     if (simpleBox) {
       simpleBox.readOnly = roomBusy;
-      simpleBox.title = roomBusy ? "这个房间正在等 Bot 回复，切到别的房间可以继续写。" : "";
+      simpleBox.title = roomBusy ? "等 Bot 回复中，去别的房间接着写" : "";
     }
     // 群聊：只读锁输入行，不锁整个窗口（切换入口始终可点）
     var rows = $("script-rows");
@@ -99,12 +99,12 @@
     var privateBusy = !!busyPrivate();
     if (text) {
       text.readOnly = privateBusy;
-      text.title = privateBusy ? "这一对正在等对方回复，换个角色或换个对象可以继续发。" : "";
+      text.title = privateBusy ? "等回复中，换个角色或对象接着发" : "";
     }
     if (sendButton) {
       // 有字**或**有待发图都能发（纯图消息不打字，2026-11-29）
       sendButton.disabled = ((!text || !text.value.trim()) && !state.privateAttach.length) || privateBusy;
-      sendButton.title = privateBusy ? "这一对正在等对方回复，换个角色或换个对象可以继续发。" : "";
+      sendButton.title = privateBusy ? "等回复中，换个角色或对象接着发" : "";
     }
     // 2026-12-14：台词/图片/替我想状态变了 ⇒ 重算两条新增的底栏显隐规则
     syncComposerExclusive();
@@ -1192,8 +1192,8 @@
       jumps[i].disabled = frozen;
       jumps[i].classList.toggle("is-frozen", frozen);
       jumps[i].title = frozen
-        ? "这一轮还在等回复，停止后再操作。"
-        : "让剧情回到这里，点击打开详情。";
+        ? "等回复结束再操作"
+        : "点开详情，可把剧情拉回这里";
     }
     // 「抹除剧情 / 重放剧情」是写入 ⇒ 冻；「取消」只收起气泡 ⇒ 不冻
     var acts = box.querySelectorAll(".tc-actions button:not([data-tc-safe])");
@@ -1256,18 +1256,18 @@
       tmGroup.disabled = groupFrozen || !currentRoom() || roomAllBotsMuted();
       tmGroup.classList.toggle("is-frozen", groupFrozen);
       tmGroup.title = groupFrozen
-        ? "这一轮还在等 Bot 回复，停止后再用注入旁白。"
-        : "用旁白推动剧情，可指定时间。";
+        ? "等回复结束再用"
+        : "写一段旁白推进剧情，可指定时间";
     }
     var tmPrivate = $("time-machine-private-btn");
     if (tmPrivate) {
       tmPrivate.disabled = privateFrozen;
       tmPrivate.classList.toggle("is-frozen", privateFrozen);
       tmPrivate.title = privateFrozen
-        ? "这一轮还在等对方回复，停止后再用注入旁白。"
+        ? "等回复结束再用"
         : (peerInGroup(state.currentPeerId)
-          ? "该Bot已加入群聊，剧情时间由群聊统一控制（时间调节已禁用）"
-          : "用旁白推动剧情，可指定时间。");
+          ? "已入群，剧情时间由群聊统一控制"
+          : "写一段旁白推进剧情，可指定时间");
     }
     if (state.tmOpen === "group" && groupFrozen) { closeTimeMachine(); }
     else if (state.tmOpen === "private" && privateFrozen) { closeTimeMachine(); }
@@ -1282,9 +1282,9 @@
       members.classList.toggle("is-frozen", groupFrozen);
       setFrozen(members.querySelectorAll("button, input, select, textarea"), groupFrozen);
       if (groupFrozen) {
-        members.title = "这一轮还在等回复，停止后再操作群员。";
+        members.title = "等回复结束再操作群员";
       } else if (!currentRoom()) {
-        members.title = "请先创建房间";
+        members.title = "先创建房间";
       } else {
         members.title = "";
       }

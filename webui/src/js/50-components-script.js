@@ -530,7 +530,7 @@
     if (addBtn) {
       var full = rows >= 6;
       addBtn.disabled = full;
-      addBtn.title = full ? "最多 6 条消息标签，先删掉一条再加。" : "";
+      addBtn.title = full ? "最多 6 条，先删再加" : "";
     }
 
     // 实测一行高度 ⇒ 写两挡 CSS 变量。窗口若还没渲染出行（0 个标签），
@@ -919,7 +919,7 @@
     input.placeholder = "台词…";
     input.oninput = function () { row.text = input.value; updateSubmitButtons(); if (typeof syncSuggestExclusive === "function") { syncSuggestExclusive(); } };
     input.ondblclick = function () { showLineEditor(input, row); };
-    input.title = "双击查看详情";
+    input.title = "双击展开编辑";
     // 2026-12-15 用户改口径：回车=发送消息，Shift+回车=添加消息（原来反过来）。
     // 走按钮 .click() 而非直接调函数：自动沿用按钮的禁用/冻结态与 6 条封顶口径。
     // 输入法选词的回车（isComposing / keyCode 229）一律忽略。
@@ -974,7 +974,7 @@
     up.className = "icon-btn";
     up.style.paddingRight = "7px";
     up.textContent = "左移";
-    up.title = "左移一行";
+    up.title = "把这一行往前挪";
     up.disabled = index === 0;
     up.onclick = function () { moveRow(list, index, -1); };
     actions.appendChild(up);
@@ -984,7 +984,7 @@
     down.className = "icon-btn";
     down.style.paddingRight = "7px";
     down.textContent = "右移";
-    down.title = "右移一行";
+    down.title = "把这一行往后挪";
     down.disabled = index === list.length - 1;
     down.onclick = function () { moveRow(list, index, 1); };
     actions.appendChild(down);
@@ -996,7 +996,7 @@
       rowSuggest.type = "button";
       rowSuggest.className = "maibot-button script-suggest";
       rowSuggest.textContent = "替我想";
-      rowSuggest.title = "让这个傀儡 Bot 替我想一句台词";
+      rowSuggest.title = "让这只傀儡 Bot 替你想台词";
       rowSuggest.disabled = !simpleSuggestHasRef("group", index);
       rowSuggest.onclick = function () {
         suggestThink({ rowIndex: index, memberId: row.member_id, btn: rowSuggest, rowEl: el });
@@ -1007,7 +1007,7 @@
       btn.type = "button";
       btn.className = "maibot-button script-simple-suggest";
       btn.textContent = "替我想";
-      btn.title = "帮「" + (speakerMember.display_name || "我的角色") + "」想一句台词（模式由右下角 18禁总阀决定）";
+      btn.title = "替「" + (speakerMember.display_name || "我的角色") + "」想台词，尺度看右下角总阀";
       // 先按当前幕状态/输入内容定初值；按钮始终显示（禁用置灰），不隐藏
       var gateReady = simpleSuggestHasRef("group", index);
       btn.hidden = false;
@@ -1041,7 +1041,7 @@
       giveUp.type = "button";
       giveUp.className = "icon-btn is-danger script-give-up";
       giveUp.textContent = "放弃想";
-      giveUp.title = "停止这次替我想";
+      giveUp.title = "停止替我想";
       giveUp.onclick = function () { stopSuggest(); };
       giveUp.hidden = !rowThinking;
       actions.appendChild(giveUp);

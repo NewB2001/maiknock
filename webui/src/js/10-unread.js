@@ -385,7 +385,7 @@
     button.type = "button";
     button.className = "unread-float";
     button.textContent = unreadLabel(count);
-    button.title = count + " 条新消息，点此回到最新";
+    button.title = count + " 条新消息，点一下回到底部";
     button.onclick = function () {
       clearUnread(kind, key);
       scrollToBottom($(isPrivate ? "private-timeline" : "timeline"));

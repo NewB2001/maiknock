@@ -221,7 +221,7 @@
   function updateProactiveAddBtn() { /* 2026-12-24：旧入口已删，保留空函数兼容调用 */ }
 
   // 「麦麦找你」入口按钮：没有可用 Bot 或没有我的角色时禁用（tooltip 说明原因）
-  var PROACTIVE_ENTRY_TITLE = "配置「麦麦找你」：哪个 Bot 在聊天室私聊里主动找哪个角色";
+  var PROACTIVE_ENTRY_TITLE = "设置哪个 Bot 主动找哪个角色";
 
   function updateProactiveEntryBtn() { /* 2026-12-24：旧入口已删，保留空函数兼容调用 */ }
 
@@ -293,7 +293,7 @@
     del.type = "button";
     del.className = "icon-btn";
     del.textContent = "删除";
-    del.title = "删除该时段";
+    del.title = "删除这个时段";
     row.appendChild(del);
     return { row: row, start: start, end: end, del: del };
   }
@@ -328,7 +328,7 @@
     // 滚轮切换仍保留（showProactivePair 会同步这里的选中值）。
     var title = document.createElement("select");
     title.className = "proactive-pair-index";
-    title.title = "切换配对栏（也可以滚轮切换）";
+    title.title = "切换配对栏，滚轮也行";
     var pairTotal = proactivePairsForBot(proactiveCurrentBotId()).length;
     for (var pi = 0; pi < pairTotal; pi += 1) {
       var opt = document.createElement("option");
@@ -460,7 +460,7 @@
     function updateQuietAdd() {
       var n = quietBox.querySelectorAll(".proactive-quiet-row").length;
       quietAdd.disabled = n >= 3;
-      quietAdd.title = n >= 3 ? "最多添加三个免打扰时段" : "";
+      quietAdd.title = n >= 3 ? "最多加 3 个免打扰时段" : "";
     }
     function syncQuiet() {
       var spans = [];

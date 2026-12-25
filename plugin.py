@@ -9396,6 +9396,75 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         return {"action": "continue", "modified_kwargs": new_kwargs}
 
     # ------------------------------------------------------------------
+    # 18禁总阀波及正常 Bot 回复（2026-12-25）
+    #   总阀状态在共享账本 meta（与前端右下角开关同源）：
+    #   开 → 往插件聊天室的 before_model_request items 末尾注入一句尺度契约；
+    #   关 → 清掉已注入的旧契约，避免切档残留。仅作用于聊天室会话，
+    #   不动宿主原生 QQ 流，也不碰生图提示词开关。
+    # ------------------------------------------------------------------
+    _NSFW_CONTRACT_ITEM_ID = "maiknock-nsfw-master-contract"
+
+    def _chatroom_known_session_ids(self) -> set:
+        """聊天室已知会话集合（虚拟群 + 成员私聊流），5 秒缓存避免每次 hook 查库。"""
+        stamp = int(time.time() // 5)
+        cached = getattr(self, "_nsfw_sids_cache", None)
+        if cached and cached[0] == stamp:
+            return cached[1]
+        sids: set = set()
+        ledger = getattr(self, "_chatroom_ledger", None)
+        if mk_chatroom is not None and ledger is not None:
+            ident = mk_chatroom.identity
+            try:
+                for r in ledger.list_rooms() or []:
+                    rid = str(r.get("room_id") or "")
+                    if rid:
+                        sids.add(ident.session_id_for_group(ident.virtual_group_id(rid)))
+                for m in ledger.list_members() or []:
+                    acc = str(m.get("account") or "")
+                    if acc:
+                        sids.add(ident.session_id_for_private(
+                            acc, str(m.get("platform") or ident.DEFAULT_PLATFORM)
+                        ))
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[MaiKnock] 读取聊天室会话清单失败：%r", exc)
+        self._nsfw_sids_cache = (stamp, sids)
+        return sids
+
+    @HookHandler(
+        "maisaka.replyer.before_model_request",
+        name="maiknock_nsfw_master_contract",
+        mode=HookMode.BLOCKING,
+        order=HookOrder.NORMAL,
+    )
+    async def _hook_nsfw_master_contract(self, **kwargs):
+        """18禁总阀开 → 聊天室回复请求注入一句尺度契约；关 → 清残留。"""
+        items = kwargs.get("items")
+        if not isinstance(items, list) or not items or mk_chatroom is None or mk_style_guard is None:
+            return {"action": "continue"}
+        item_id = self._NSFW_CONTRACT_ITEM_ID
+
+        def _is_ours(it):
+            return isinstance(it, dict) and isinstance(it.get("meta"), dict) and it["meta"].get("item_id") == item_id
+
+        on = mk_chatroom.ledger.master_nsfw_enabled(getattr(self, "_chatroom_ledger", None))
+        if not on:
+            if not any(_is_ours(it) for it in items):
+                return {"action": "continue"}
+            new_kwargs = dict(kwargs)
+            new_kwargs["items"] = [it for it in items if not _is_ours(it)]
+            return {"action": "continue", "modified_kwargs": new_kwargs}
+        if str(kwargs.get("session_id") or "") not in self._chatroom_known_session_ids():
+            return {"action": "continue"}
+        base = [it for it in items if not _is_ours(it)]
+        base.append(mk_style_guard.build_contract_item(
+            mk_chatroom.ledger.MASTER_NSFW_SENTENCE,
+            item_id=item_id, timestamp=self._f2_now_iso(),
+        ))
+        new_kwargs = dict(kwargs)
+        new_kwargs["items"] = base
+        return {"action": "continue", "modified_kwargs": new_kwargs}
+
+    # ------------------------------------------------------------------
     # 麦麦聊天室 · 分段守卫（S7）
     #
     # ⚠️ **这个 hook 跟上面几个不是一类**：

@@ -152,7 +152,7 @@
       } else {
         bell.hidden = false;
         bell.textContent = String(errs.length);
-        bell.title = "后台故障 " + errs.length + " 条（点击查看）";
+        bell.title = "后台故障 " + errs.length + " 条，点开看看";
       }
     });
     // 清单开着就跟着刷新（故障可能新增/过期）
@@ -281,9 +281,9 @@
     });
     var text = "⚠️ 宿主配置脱轨：" + summaries.slice(0, 2).join("；")
       + (summaries.length > 2 ? " 等 " + summaries.length + " 项" : "");
-    var full = "宿主配置属于每个 Bot 自己，以下选项有 Bot 偏离插件默认值：\n"
+    var full = "以下 Bot 的宿主配置和插件默认不一致（每个 Bot 各自独立）：\n"
       + summaries.join("\n")
-      + "\n请在脱轨 Bot 的宿主页面调整后，回到聊天室点「重新读取」。";
+      + "\n去对应 Bot 的宿主页面改好后，回来点「重新读取」。";
     boxes.forEach(function (box) {
       if (!box) { return; }
       if (box.dataset && box.dataset.noticeSource === "config-drift" && box.title === full) { return; }
@@ -673,14 +673,14 @@
       if (blocked) {
         clockBtn.disabled = true;
         clockBtn.title = replying && !inGroup
-          ? "这个 Bot 正在回复中，等回复完成后再改时间锁"
-          : "退出群聊-房间才可操作";
+          ? "等它回完再改时间锁"
+          : "退出群聊房间后才能改";
       } else {
         // 回复结束 ⇒ 恢复可点（状态文案/title 由 applyPrivateClockStatus 管）
         clockBtn.disabled = false;
         var lockOn = clockBtn.dataset.locked === "true";
         clockBtn.title = lockOn
-          ? "点击解锁（只有 Bot 回复耗时会计入剧情时间）" : "点击锁定剧情时间";
+          ? "点一下解锁，只有回复耗时会推进剧情时间" : "点一下锁住剧情时间";
       }
     }
   }
@@ -700,7 +700,7 @@
         ? ("时间锁：" + (data.locked ? "已锁" : "未锁") + "（请移步房间窗口操作）")
         : "时间锁：由房间行统一管理";
       button.disabled = true;
-      button.title = "该 Bot 已加入房间，请到「房间」窗口对应房间行的锁开关操作";
+      button.title = "已入群，去「房间」对应行的锁开关操作";
       return;
     }
     if (!data || !data.ok || typeof data.locked !== "boolean") {
@@ -716,7 +716,7 @@
     button.disabled = uiBlocked;
     button.title = uiBlocked
       ? (button.title || "当前不可操作")
-      : (data.locked ? "点击解锁（只有 Bot 回复耗时会计入剧情时间）" : "点击锁定剧情时间");
+      : (data.locked ? "点一下解锁，只有回复耗时会推进剧情时间" : "点一下锁住剧情时间");
   }
 
   async function togglePrivateClock() {
