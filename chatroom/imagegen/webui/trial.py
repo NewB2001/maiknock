@@ -294,6 +294,17 @@ class TrialManager:
             for name, definition in additions.items():
                 if name not in columns:
                     conn.execute(f"ALTER TABLE trial_history ADD COLUMN {name} {definition}")
+            # 2026-12-26：history() 按 created_at 倒序取最近 N 条、并按来源去重，
+            #   而本表原先只有 job_id 主键 ⇒ 每次调用要全表扫描 + 排序（图片 BLOB
+            #   与行同行，库已 60MB+）。补两条索引只改查询计划，不改任何结果。
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_trial_history_created"
+                " ON trial_history(created_at DESC)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_trial_history_source"
+                " ON trial_history(source_bot, source_chat)"
+            )
             # 2026-12-25：清理旧代号与历史遗留表默认值的脏行（不再依赖列 DEFAULT）。
             #   控制台行来源聊天留空（来源聊天的下拉不放「控制台」，只由来源 Bot='控制台' 区分）；
             #   聊天行旧代号归「伊伊-麦麦一号」/「爸爸」。已标好的真实名字一律不动。
@@ -579,22 +590,25 @@ class TrialManager:
                 f"FROM trial_history {where} ORDER BY created_at DESC LIMIT ?",
                 (*params, limit),
             ).fetchall()
-            # 筛选项始终取全表去重值，避免筛选后下拉框把可选项清空
-            bots = [r[0] for r in conn.execute(
-                "SELECT DISTINCT source_bot FROM trial_history WHERE source_bot <> '' ORDER BY source_bot"
-            )]
-            chats = [r[0] for r in conn.execute(
-                "SELECT DISTINCT source_chat FROM trial_history "
-                "WHERE source_chat <> '' AND source_chat <> '控制台' ORDER BY source_chat"
-            )]
+            # 筛选项始终取全表去重值，避免筛选后下拉框把可选项清空。
+            # 2026-12-26：原来是 3 条 DISTINCT / GROUP BY 各扫一遍全表；改成 1 条
+            #   DISTINCT(source_bot, source_chat) 后在 Python 里拆出三份结果。
+            #   值域与排序口径逐项对照原 SQL 保持不变（空值与「控制台」照旧排除）。
+            pairs = [
+                (str(r[0] or ""), str(r[1] or ""))
+                for r in conn.execute(
+                    "SELECT DISTINCT source_bot, source_chat FROM trial_history"
+                ).fetchall()
+            ]
+            bots = sorted({b for b, _c in pairs if b})
+            chats = sorted({c for _b, c in pairs if c and c != "控制台"})
             # 2026-12-25：来源 Bot → 该 Bot 真实聊过的目标列表（联动筛选，杜绝「自己和自己聊」的选项）
             by_bot: dict = {}
-            for bot_v, chat_v in conn.execute(
-                "SELECT source_bot, source_chat FROM trial_history "
-                "WHERE source_bot <> '' AND source_chat <> '' AND source_chat <> '控制台' "
-                "GROUP BY source_bot, source_chat ORDER BY source_chat"
-            ).fetchall():
-                by_bot.setdefault(str(bot_v), []).append(str(chat_v))
+            for bot_v, chat_v in sorted(
+                {(b, c) for b, c in pairs if b and c and c != "控制台"},
+                key=lambda item: item[1],
+            ):
+                by_bot.setdefault(bot_v, []).append(chat_v)
         # 后端兜底去重（防历史脏值在显示名映射后重复）
         bots = list(dict.fromkeys("伊伊-麦麦一号" if b in ("Bot1", "") else b for b in bots))
         chats = list(dict.fromkeys("爸爸" if (not c or c == "Bot1与爸爸的聊天流" or " ⇄ " in c) else c for c in chats))

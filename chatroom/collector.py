@@ -602,19 +602,22 @@ class ReplyCollector:
             #    被上一轮的同文消息整条剥空 ⇒ 消息彻底丢失）。原样保留。
         return text, ""
 
-    def _member_id_for(self, account: str) -> str:
+    async def _member_id_for(self, account: str) -> str:
         """发言人的成员 id（要能与成员登记表对上，页面才能认出人）。
 
         - ``self`` ⇒ 是**本 Bot** ⇒ 用它在登记表里的 member_id
         - ``bot.<bot_id>`` ⇒ 按 bot_id 反查
         - 查不到 ⇒ 退回 ``bot_<bot_id>`` 形式（不至于认不出人）
+
+        2026-12-26：原先是同步账本读（每条新消息一次，抢 ledger._lock）；
+        改成走 ``ledger.run`` 专属线程（同文件其它账本访问都如此）。
         """
         if account == HOST_SELF_ACCOUNT:
-            found = self._ledger.find_member_by_bot_id(self._bot_id)
+            found = await self._ledger.run(self._ledger.find_member_by_bot_id, self._bot_id)
             return found or f"bot_{self._bot_id}"
         if "." in account:
             bot_id = account.split(".", 1)[-1]
-            found = self._ledger.find_member_by_bot_id(bot_id)
+            found = await self._ledger.run(self._ledger.find_member_by_bot_id, bot_id)
             return found or f"bot_{bot_id}"
         return account
 
@@ -801,7 +804,7 @@ class ReplyCollector:
             room = None
         group_id = str((room or {}).get("group_id") or "") or virtual_group_id(room_id)
         group_name = str((room or {}).get("name") or "")
-        my_member_id = self._member_id_for(HOST_SELF_ACCOUNT)
+        my_member_id = await self._member_id_for(HOST_SELF_ACCOUNT)
         queued = 0
         for target_bot_id in targets:
             did = f"see_{turn_id}_{message_id}_{target_bot_id}"
@@ -1343,7 +1346,7 @@ class ReplyCollector:
                     segment_id = await self._ledger.run(
                         self._ledger.ensure_open_segment, room_id, _offset
                     )
-                member_id = self._member_id_for(account)
+                member_id = await self._member_id_for(account)
                 # ── 「引用图片」不回显（2026-12-13 用户要求把概念整个删掉）────────
                 # 症状：我发一张图 → 她「引用」我那条消息回话 → 宿主把被引那张图的
                 #   image 段（hash 指向**我的原图**）原样塞进她的回复，正文给成

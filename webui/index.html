@@ -5335,17 +5335,22 @@
       box.addEventListener("scroll", function () {
         var kind = pair[1];
         var atBottom = (box.scrollHeight - box.scrollTop - box.clientHeight) <= 80;
+        // 2026-12-26：滚动事件一拍能来好几回，原先每回都整份重建徽标 + 拨片气泡 + 回底箭头。
+        // 重绘结果只取决于「是否贴底」和未读表，两者都没变时重绘纯属白做；
+        // 其余改未读的路径（syncUnread / clearUnread / 服务端校准 / 切视图）自己都会重绘。
+        var flipped = unreadAtBottom[kind] !== atBottom;
+        var cleared = false;
         unreadAtBottom[kind] = atBottom;
         if (atBottom) {
           var key = kind === "peer"
             ? peerPairKey(state.currentPeerId, state.privateSpeaker)
             : state.currentRoomId;
           if (key) {
-            if (unread[kind] && unread[kind][key]) { delete unread[kind][key]; }
+            if (unread[kind] && unread[kind][key]) { delete unread[kind][key]; cleared = true; }
             markRead(kind, key);
           }
         }
-        refreshUnreadBadges();
+        if (flipped || cleared) { refreshUnreadBadges(); }
       }, { passive: true });
     });
   }
@@ -9856,6 +9861,22 @@
 
   /* ── 时间线 ───────────────────────────────────────────── */
 
+  // 2026-12-26（阶段二补漏 #11）：段渲染签名改「对象引用 + 逐段修订号」。
+  // 原先每次渲染都对整幕 JSON.stringify；merge 已保证未变幕复用原对象引用，
+  // 只有下面登记过的「原地改写」（作废置灰、本地乐观追加消息、重制图分片替换）
+  // 才提升修订号，让该幕重建。
+  var segRenderRevs = (typeof WeakMap === "function") ? new WeakMap() : null;
+  var segRenderRevSeq = 0;
+  function bumpSegRender(seg) {
+    if (!seg || typeof seg !== "object") { return; }
+    segRenderRevSeq += 1;
+    if (segRenderRevs) { segRenderRevs.set(seg, segRenderRevSeq); }
+  }
+  function segRenderRevOf(seg) {
+    if (!seg || typeof seg !== "object" || !segRenderRevs) { return 0; }
+    return Number(segRenderRevs.get(seg) || 0);
+  }
+
 
   /* ── 段（segment）的基础操作 ──────────────────────────────
      一段 = 我方一次提交的多条台词 + 紧随其后的一轮 Bot 回复。
@@ -9933,6 +9954,22 @@
   }
 
   function mergeTimelineSegments(existing, incoming) {
+    // 2026-12-26：增量轮询没带回新段（incoming 为空）时，不必再重建 key 表 + Object.keys + sort。
+    // 现有数组本身就是上一轮合并的产物（每项都有效、seq 为有限数且严格递增 ⇒ 无重复、无需重排）时
+    // 直接浅拷贝返回；任一条件不满足仍走下面原路径，结果与改前逐字节一致。
+    if (!incoming || !incoming.length) {
+      var list = existing || [];
+      var prevSeq = 0;
+      var alreadyOrdered = true;
+      for (var n = 0; n < list.length; n += 1) {
+        var cur = list[n];
+        if (!cur) { alreadyOrdered = false; break; }
+        var num = Number(cur.seq);
+        if (!isFinite(num) || num <= prevSeq) { alreadyOrdered = false; break; }
+        prevSeq = num;
+      }
+      if (alreadyOrdered) { return list.slice(); }
+    }
     var byKey = {};
     var order = 0;
     function keyOf(seg, fallback) {
@@ -10543,7 +10580,7 @@
         ? (state.timeline[snapRoomId] || [])
         : (state.privateTimeline[snapPair] || []);
       for (var ti = 0; ti < cachedSegs.length; ti += 1) {
-        if (Number(cachedSegs[ti].seq) >= Number(seq)) { cachedSegs[ti].voided = true; }
+        if (Number(cachedSegs[ti].seq) >= Number(seq)) { cachedSegs[ti].voided = true; bumpSegRender(cachedSegs[ti]); }
       }
       var stillSameConv = scope === "group"
         ? (String(state.currentRoomId || "") === snapRoomId)
@@ -10556,7 +10593,7 @@
       if (scope === "group") { await loadRoomTimeline(snapRoomId); }
       else { await loadPrivateThreads(); }
     } else {
-      for (var i = index; i < segments.length; i += 1) { segments[i].voided = true; }
+      for (var i = index; i < segments.length; i += 1) { segments[i].voided = true; bumpSegRender(segments[i]); }
       state.truncateTarget = null;
     }
     // ⚠️ 点「回到此处」= 用户主动重试入口 ⇒ 清掉对应窗口的异常/超时锁定
@@ -11596,9 +11633,14 @@
       if (segment && segment.voided && isVoidedRunStart(segments, index)) {
         foldSig = isVoidedFolded(scope, segment) ? "F1" : "F0";
       }
-      var sig = ctxSig + "|" + String(offset) + "|" + foldSig + "|" + JSON.stringify(segment);
+      // 2026-12-26（阶段二补漏 #11）：不再对整幕 JSON.stringify ——
+      // 新对象 ⇒ 引用不同 ⇒ 重建；同对象被原地改写 ⇒ bumpSegRender 提升修订号 ⇒ 重建；
+      // 消息条数也入签名（本地乐观追加消息即使漏了 bump 也能触发重建）。
+      var msgCount = (segment && segment.messages && segment.messages.length) || 0;
+      var sig = ctxSig + "|" + String(offset) + "|" + foldSig
+        + "|" + String(msgCount) + "|" + String(segRenderRevOf(segment));
       var el = reuse ? oldNodes[key] : null;
-      if (el && el.__segSig === sig && el.getAttribute("data-seg-key") === key) {
+      if (el && el.__segSig === sig && el.__segRef === segment && el.getAttribute("data-seg-key") === key) {
         el.classList.remove("is-folded");
         el.classList.remove("is-fold-hidden");
         el.classList.remove("is-search-hit");
@@ -11608,6 +11650,7 @@
         el = segmentElement(segment, index, scope);
         el.setAttribute("data-seg-key", key);
         el.__segSig = sig;
+        el.__segRef = segment;
       }
       applyVoidedFold(el, segments, index, scope);
       box.appendChild(el);
@@ -12740,7 +12783,7 @@
       if (!Array.isArray(list)) { return; }
       list.forEach(function (seg) {
         ((seg && seg.messages) || []).forEach(function (m) {
-          if (m && String(m.message_id || "") === messageId) { m.emoji_chunks = chunks; }
+          if (m && String(m.message_id || "") === messageId) { m.emoji_chunks = chunks; bumpSegRender(seg); }
         });
       });
     }
@@ -13780,7 +13823,9 @@
       bar.appendChild(menuBtn);
       bar.appendChild(audio);   // 藏在条里：播放用，播一条暂停其他语音时扫得到
 
-      var voiceCache = window.__maiknockVoiceCache || (window.__maiknockVoiceCache = {});
+      // 2026-12-26：语音 data URI 改走已有的媒体 LRU（mediaCacheGet / mediaCacheSet，
+      // 默认约 64M 字符上限），不再用 window.__maiknockVoiceCache 这个只增不减的裸对象——
+      // 长会话里语音越攒越多会把页面内存撑住；被淘汰的条目下次播放时按原有重试路径重新取回。
       var voiceLoading = false;
       var voiceRetryTimer = null;
       var showVoiceFail = function () {
@@ -13795,8 +13840,10 @@
         if (old) { old.remove(); }
       };
       var loadVoice = function (autoplay) {
-        var cacheKey = voiceId || voiceRef;
-        var cached = voiceCache[cacheKey];
+        // 2026-12-26：有 voice_ref 时直接复用 resolveMedia 已经写进 LRU 的那一把键（ref 本身），
+        // 不再额外存第二份；只有走 voice_id 查账本的路径才另起 "voice:" 前缀键（与图片/缩略图键不撞）。
+        var cacheKey = voiceRef ? voiceRef : ("voice:" + voiceId);
+        var cached = mediaCacheGet(cacheKey);
         if (cached) {
           if (!audio.src) { audio.src = cached; }
           if (autoplay) { audio.play().catch(function () {}); }
@@ -13823,7 +13870,7 @@
           if (uri) {
             clearVoiceFail();
             audio.__voiceRetries = 0;
-            voiceCache[cacheKey] = uri;
+            mediaCacheSet(cacheKey, uri);
             audio.src = uri;
             if (autoplay) { audio.play().catch(function () {}); }
           } else {
@@ -15507,7 +15554,7 @@
           content: line.text,
           time: nowClock()
         };
-        segment.messages.push(message);
+        segment.messages.push(message); bumpSegRender(segment);
         if (wrap && wrap.isConnected) { appendMessageRow(wrap, message); }
       }
       (line.images || []).forEach(function (im) {
@@ -15525,7 +15572,7 @@
           emoji_kind: "image",   // 160px + 点图放大（表情包才 100px 不放大）
           time: nowClock()
         };
-        segment.messages.push(pic);
+        segment.messages.push(pic); bumpSegRender(segment);
         if (wrap && wrap.isConnected) { appendMessageRow(wrap, pic); }
       });
     });
@@ -15549,6 +15596,9 @@
     state.turn = turn;
     syncStopTurnButton();
     renderTurnState();
+    // 2026-12-26：起轮前先清掉上一轮遗留的计时器（与 98-tail.js / 60-suggest.js 同款写法），
+    // 避免异常收尾路径下没人 clear 而叠出多个 250ms 计时器。
+    if (state.elapsedTimer) { clearInterval(state.elapsedTimer); }
     state.elapsedTimer = setInterval(updateElapsed, 250);
     updateSubmitButtons();   // 起轮即锁住这个房间（无论是否等图）
 
@@ -15591,7 +15641,7 @@
             voice_chunks: line.voice_chunks || 0,
             time: nowClock()
           };
-          segment.messages.push(message);
+          segment.messages.push(message); bumpSegRender(segment);
           if (wrap && wrap.isConnected) { appendMessageRow(wrap, message); }
         });
       }
@@ -15625,6 +15675,8 @@
     };
     syncStopTurnButton();
     renderTurnState();   // 不传 note：常驻的「已递话…」已按用户要求撤掉，只留策略+已等待
+    // 2026-12-26：同上，先清掉上一轮遗留的计时器再起新的。
+    if (state.elapsedTimer) { clearInterval(state.elapsedTimer); }
     state.elapsedTimer = setInterval(updateElapsed, 250);
     updateSubmitButtons();   // 开始等 ⇒ 锁住这个房间的剧本
     // ⚠️ **本轮该回的 Bot**（2026-11-27 收尾提示）：
@@ -16174,7 +16226,7 @@
         content: line.text,
         time: nowClock()
       };
-      segment.messages.push(message);
+      segment.messages.push(message); bumpSegRender(segment);
       if (wrap && wrap.isConnected) { appendMessageRow(wrap, message); }
     });
     // 用户发图（2026-11-29）：按「图1、图2…」顺序一图一行（emoji_kind=image
@@ -16195,7 +16247,7 @@
         emoji_kind: "image",
         time: nowClock()
       };
-      segment.messages.push(message);
+      segment.messages.push(message); bumpSegRender(segment);
       if (wrap && wrap.isConnected) { appendMessageRow(wrap, message); }
     });
     scrollToBottom(box);
@@ -16245,7 +16297,7 @@
           voice_chunks: line.voice_chunks || 0,
           time: nowClock()
         };
-        segment.messages.push(message);
+        segment.messages.push(message); bumpSegRender(segment);
         if (wrap && wrap.isConnected) { appendMessageRow(wrap, message); }
       });
       renderPrivateTurnState();
@@ -18898,7 +18950,7 @@
       bots: [], botRoutes: {},
       timer: null
     };
-    var imgTrial = { jobId: "", running: false, cancelling: false, pollTimer: null, imageUrl: "", previewJobId: "", historySig: "", remakeJobId: "", remakeBackupPrompt: null, remakeBackupModel: "" };
+    var imgTrial = { jobId: "", running: false, cancelling: false, pollTimer: null, imageUrl: "", previewJobId: "", historySig: "", sourcesSig: "", historyInflight: false, remakeJobId: "", remakeBackupPrompt: null, remakeBackupModel: "" };
     // D-14 / D-16 / D-26：统一退出重制模式（清目标、清备份；提示词由调用方决定是否还原）
     function imgClearRemakeState() {
       imgTrial.remakeJobId = "";
@@ -20170,9 +20222,26 @@
         chatEl.disabled = (curBot === "控制台");
       }
     }
+    // 2026-12-26：来源下拉框（Bot / 聊天）只在来源集合真的变了才重建——
+    // 之前 4s 静默轮询每拍都 replaceChildren 一遍，用户正展开的下拉框会被冲掉。
+    function imgHistorySourcesSig(result) {
+      var sources = (result && result.sources) || {};
+      var parts = [];
+      (Array.isArray(sources.bots) ? sources.bots : []).forEach(function (v) { parts.push("b:" + String(v)); });
+      (Array.isArray(sources.chats) ? sources.chats : []).forEach(function (v) { parts.push("c:" + String(v)); });
+      var byBot = sources.by_bot && typeof sources.by_bot === "object" ? sources.by_bot : {};
+      Object.keys(byBot).sort().forEach(function (k) {
+        parts.push("B:" + k + "=" + (Array.isArray(byBot[k]) ? byBot[k].join(",") : ""));
+      });
+      return parts.join("|");
+    }
     async function imgRefreshHistory(preferCurrent, silent) {
       var sel = $("img-history-select");
       if (!sel) { return; }
+      // 2026-12-26：静默轮询期间上一次查询还没回来就直接跳过，
+      // 避免慢接口（生图历史库 65MB）叠出多个在途请求互相挤占串行队列。
+      if (silent && imgTrial.historyInflight) { return; }
+      imgTrial.historyInflight = true;
       var botSel = $("img-history-bot");
       var chatSel = $("img-history-chat");
       var sourceBot = botSel ? botSel.value : "";
@@ -20187,7 +20256,13 @@
         if (!result || !result.success || !Array.isArray(result.items)) {
           throw new Error((result && result.error) || "历史记录读取失败");
         }
-        imgSyncHistoryFilters(result);
+        // 2026-12-26：非静默（用户切筛选 / 产出图片后）照旧无条件重建来源下拉框；
+        // 静默轮询只在来源集合指纹变了才重建，其余拍直接跳过 DOM 重建。
+        var srcSig = imgHistorySourcesSig(result);
+        if (!silent || srcSig !== imgTrial.sourcesSig) {
+          imgSyncHistoryFilters(result);
+          imgTrial.sourcesSig = srcSig;
+        }
         var items = result.items;
         // 2026-12-20：自动刷新（无「刷新记录」按钮）——轮询时记录列表没变就不重建下拉框
         var sig = sourceBot + "|" + sourceChat + "|" + items.map(function (it) { return it.job_id; }).join("|");
@@ -20239,6 +20314,9 @@
         failed.value = "";
         failed.textContent = "读取失败：" + (error && error.message ? error.message : error);
         sel.append(failed);
+      } finally {
+        // 2026-12-26：无论成功 / 失败 / 提前 return 都放行下一拍轮询
+        imgTrial.historyInflight = false;
       }
     }
     // 2026-12-25：切来源 Bot 时来源聊天重置为「全部」再查；切来源聊天时保留已选来源 Bot 条件
@@ -21437,8 +21515,7 @@
     if (isPrivate) {
       renderPrivate();
       renderPrivatePeers();
-      renderMyRoles();
-      renderMyRoles();
+      renderMyRoles();   // 2026-12-26：原来连着调了两次（函数内部先清空再重建，等价于白跑一遍），去掉重复
       renderPrivateTurnState();
     }
     syncComposerMode();   // 2026-12-08：切视图后按新归属重算群聊消息窗样式
@@ -23555,6 +23632,9 @@
 
   /* 用轮询而非 MutationObserver：避免自定义菜单重建 DOM 让观察者自触发死循环 */
   setInterval(function () {
+    // 2026-12-26：页面不可见（切到别的宿主页面 / 浏览器标签在后台）时直接跳过，
+    // 省掉每 150ms 一次的全文档 select 扫描；回到前台后下一拍自然补上。
+    if (document.hidden) { return; }
     var fresh = document.querySelectorAll("select:not([" + FLAG + "])");
     Array.prototype.forEach.call(fresh, enhance);
     var all = document.querySelectorAll("select[" + FLAG + "]");

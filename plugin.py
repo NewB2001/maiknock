@@ -2394,6 +2394,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             logger.warning("[MaiKnock][聊天室] 同步提及触发配置失败：%r", exc)
         # ★ 2026-12-08：顺带刷新「session × Bot → 媒体开关」缓存。
         #    Hook 是同步的、不能在里面读账本 ⇒ 靠这条后台循环刷快照。
+        # 2026-12-26（用户拍板）：保持每秒刷，不做降频 —— 媒体开关必须即时生效。
         try:
             await self._chatroom_refresh_media_cache()
         except Exception as exc:  # noqa: BLE001
@@ -2506,7 +2507,11 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                         logger.warning("[聊天室] 清理过期故障摘要失败：%r", exc)
                     last_prune = now
                 session_ids = self._chatroom_session_ids()
-                written = watcher.poll(ledger, session_ids=session_ids or None) or []
+                # 2026-12-26：poll 是同步函数（rglob 全目录枚举 + 同步账本写），
+                #   放在事件循环上会整段卡住插件；挪到线程里跑（返回值与语义不变）。
+                written = await asyncio.to_thread(
+                    watcher.poll, ledger, session_ids=session_ids or None
+                ) or []
                 await self._chatroom_send_text_failure_bubbles(written, session_ids)
             except asyncio.CancelledError:
                 return
@@ -2774,18 +2779,22 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 logger.debug("[MaiKnock][聊天室] 配置签名跳过：%r", exc)
         return sig_avatar, sig_cfg
 
-    def _chatroom_on_heartbeat(self) -> None:
+    async def _chatroom_on_heartbeat(self) -> None:
         """网关心跳成功 ⇒ 打卡 + 检查本 Bot 资料有没有变。
 
         页面据此判活：某 Bot 太久没打卡 ⇒ 即使账本还写着 ready、registry 也写着
         running，也当成「失联/进程崩了」⇒ 回显禁用。这是「中途停止运行」的兜底。
         另外：头像/配置签名变化时异步重写状态行（不阻塞保活循环）。
+
+        2026-12-26：打卡原本是**同步**账本写（抢 ledger._lock + 跨进程写锁重试），
+        撞锁时会把事件循环整段卡住；改成走 ``ledger.run``（专属线程）。
+        网关的 ``_notify_heartbeat`` 支持协程回调（自己起 task，不阻塞心跳）。
         """
         ledger = self._chatroom_ledger
         if ledger is None or not self._chatroom_bot_id:
             return
         try:
-            ledger.touch_bot_status(self._chatroom_bot_id)
+            await ledger.run(ledger.touch_bot_status, self._chatroom_bot_id)
         except Exception as exc:  # noqa: BLE001
             logger.debug("[MaiKnock][聊天室] 心跳打卡失败（忽略）：%r", exc)
         if self._chatroom_profile_sig is None:
@@ -2862,7 +2871,9 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             except Exception:  # noqa: BLE001
                 pass
         try:
-            ledger.set_bot_status(
+            # 2026-12-26：账本写一律走 ledger.run（专属线程），不在事件循环上抢锁。
+            await ledger.run(
+                ledger.set_bot_status,
                 self._chatroom_bot_id,
                 status,
                 name=self._chatroom_bot_name,

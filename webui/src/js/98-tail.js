@@ -1302,6 +1302,9 @@
 
   /* 用轮询而非 MutationObserver：避免自定义菜单重建 DOM 让观察者自触发死循环 */
   setInterval(function () {
+    // 2026-12-26：页面不可见（切到别的宿主页面 / 浏览器标签在后台）时直接跳过，
+    // 省掉每 150ms 一次的全文档 select 扫描；回到前台后下一拍自然补上。
+    if (document.hidden) { return; }
     var fresh = document.querySelectorAll("select:not([" + FLAG + "])");
     Array.prototype.forEach.call(fresh, enhance);
     var all = document.querySelectorAll("select[" + FLAG + "]");

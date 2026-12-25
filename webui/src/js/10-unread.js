@@ -288,17 +288,22 @@
       box.addEventListener("scroll", function () {
         var kind = pair[1];
         var atBottom = (box.scrollHeight - box.scrollTop - box.clientHeight) <= 80;
+        // 2026-12-26：滚动事件一拍能来好几回，原先每回都整份重建徽标 + 拨片气泡 + 回底箭头。
+        // 重绘结果只取决于「是否贴底」和未读表，两者都没变时重绘纯属白做；
+        // 其余改未读的路径（syncUnread / clearUnread / 服务端校准 / 切视图）自己都会重绘。
+        var flipped = unreadAtBottom[kind] !== atBottom;
+        var cleared = false;
         unreadAtBottom[kind] = atBottom;
         if (atBottom) {
           var key = kind === "peer"
             ? peerPairKey(state.currentPeerId, state.privateSpeaker)
             : state.currentRoomId;
           if (key) {
-            if (unread[kind] && unread[kind][key]) { delete unread[kind][key]; }
+            if (unread[kind] && unread[kind][key]) { delete unread[kind][key]; cleared = true; }
             markRead(kind, key);
           }
         }
-        refreshUnreadBadges();
+        if (flipped || cleared) { refreshUnreadBadges(); }
       }, { passive: true });
     });
   }

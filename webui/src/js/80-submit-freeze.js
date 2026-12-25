@@ -245,7 +245,7 @@
           content: line.text,
           time: nowClock()
         };
-        segment.messages.push(message);
+        segment.messages.push(message); bumpSegRender(segment);
         if (wrap && wrap.isConnected) { appendMessageRow(wrap, message); }
       }
       (line.images || []).forEach(function (im) {
@@ -263,7 +263,7 @@
           emoji_kind: "image",   // 160px + 点图放大（表情包才 100px 不放大）
           time: nowClock()
         };
-        segment.messages.push(pic);
+        segment.messages.push(pic); bumpSegRender(segment);
         if (wrap && wrap.isConnected) { appendMessageRow(wrap, pic); }
       });
     });
@@ -287,6 +287,9 @@
     state.turn = turn;
     syncStopTurnButton();
     renderTurnState();
+    // 2026-12-26：起轮前先清掉上一轮遗留的计时器（与 98-tail.js / 60-suggest.js 同款写法），
+    // 避免异常收尾路径下没人 clear 而叠出多个 250ms 计时器。
+    if (state.elapsedTimer) { clearInterval(state.elapsedTimer); }
     state.elapsedTimer = setInterval(updateElapsed, 250);
     updateSubmitButtons();   // 起轮即锁住这个房间（无论是否等图）
 
@@ -329,7 +332,7 @@
             voice_chunks: line.voice_chunks || 0,
             time: nowClock()
           };
-          segment.messages.push(message);
+          segment.messages.push(message); bumpSegRender(segment);
           if (wrap && wrap.isConnected) { appendMessageRow(wrap, message); }
         });
       }
@@ -363,6 +366,8 @@
     };
     syncStopTurnButton();
     renderTurnState();   // 不传 note：常驻的「已递话…」已按用户要求撤掉，只留策略+已等待
+    // 2026-12-26：同上，先清掉上一轮遗留的计时器再起新的。
+    if (state.elapsedTimer) { clearInterval(state.elapsedTimer); }
     state.elapsedTimer = setInterval(updateElapsed, 250);
     updateSubmitButtons();   // 开始等 ⇒ 锁住这个房间的剧本
     // ⚠️ **本轮该回的 Bot**（2026-11-27 收尾提示）：
@@ -912,7 +917,7 @@
         content: line.text,
         time: nowClock()
       };
-      segment.messages.push(message);
+      segment.messages.push(message); bumpSegRender(segment);
       if (wrap && wrap.isConnected) { appendMessageRow(wrap, message); }
     });
     // 用户发图（2026-11-29）：按「图1、图2…」顺序一图一行（emoji_kind=image
@@ -933,7 +938,7 @@
         emoji_kind: "image",
         time: nowClock()
       };
-      segment.messages.push(message);
+      segment.messages.push(message); bumpSegRender(segment);
       if (wrap && wrap.isConnected) { appendMessageRow(wrap, message); }
     });
     scrollToBottom(box);
@@ -983,7 +988,7 @@
           voice_chunks: line.voice_chunks || 0,
           time: nowClock()
         };
-        segment.messages.push(message);
+        segment.messages.push(message); bumpSegRender(segment);
         if (wrap && wrap.isConnected) { appendMessageRow(wrap, message); }
       });
       renderPrivateTurnState();

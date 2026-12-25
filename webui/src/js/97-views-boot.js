@@ -66,8 +66,7 @@
     if (isPrivate) {
       renderPrivate();
       renderPrivatePeers();
-      renderMyRoles();
-      renderMyRoles();
+      renderMyRoles();   // 2026-12-26：原来连着调了两次（函数内部先清空再重建，等价于白跑一遍），去掉重复
       renderPrivateTurnState();
     }
     syncComposerMode();   // 2026-12-08：切视图后按新归属重算群聊消息窗样式

@@ -490,7 +490,9 @@ class DeliveryWorker:
         绝不让她「没看到就先答」。
         """
         try:
-            sees = self._ledger.pending_see_deliveries(self._bot_id, room_id)
+            sees = await self._ledger.run(
+                self._ledger.pending_see_deliveries, self._bot_id, room_id
+            )
         except Exception as exc:  # noqa: BLE001
             self._log.warning("[聊天室] 查先看单失败（Bot %s）：%r", self._bot_id[:12], exc)
             return True     # 查不到就照常递台词（别把她卡住）
@@ -543,7 +545,11 @@ class DeliveryWorker:
         后面已经轮到的台词不该被一起卡住（实测踩过「一直思考中」的死锁）。
         """
         try:
-            pendings = self._ledger.pending_deliveries(self._bot_id, limit=_SCAN_LIMIT)
+            # 2026-12-26：同步账本读要抢 ledger._lock，写事务 1s 期间会卡住事件循环；
+            #   同文件其它账本访问都走 ledger.run，这里补齐（返回值不变）。
+            pendings = await self._ledger.run(
+                self._ledger.pending_deliveries, self._bot_id, limit=_SCAN_LIMIT
+            )
         except Exception as exc:  # noqa: BLE001
             self._log.warning("[聊天室] 领单失败（Bot %s）：%r", self._bot_id[:12], exc)
             return 0

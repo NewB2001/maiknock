@@ -794,7 +794,7 @@
       bots: [], botRoutes: {},
       timer: null
     };
-    var imgTrial = { jobId: "", running: false, cancelling: false, pollTimer: null, imageUrl: "", previewJobId: "", historySig: "", remakeJobId: "", remakeBackupPrompt: null, remakeBackupModel: "" };
+    var imgTrial = { jobId: "", running: false, cancelling: false, pollTimer: null, imageUrl: "", previewJobId: "", historySig: "", sourcesSig: "", historyInflight: false, remakeJobId: "", remakeBackupPrompt: null, remakeBackupModel: "" };
     // D-14 / D-16 / D-26：统一退出重制模式（清目标、清备份；提示词由调用方决定是否还原）
     function imgClearRemakeState() {
       imgTrial.remakeJobId = "";
@@ -2066,9 +2066,26 @@
         chatEl.disabled = (curBot === "控制台");
       }
     }
+    // 2026-12-26：来源下拉框（Bot / 聊天）只在来源集合真的变了才重建——
+    // 之前 4s 静默轮询每拍都 replaceChildren 一遍，用户正展开的下拉框会被冲掉。
+    function imgHistorySourcesSig(result) {
+      var sources = (result && result.sources) || {};
+      var parts = [];
+      (Array.isArray(sources.bots) ? sources.bots : []).forEach(function (v) { parts.push("b:" + String(v)); });
+      (Array.isArray(sources.chats) ? sources.chats : []).forEach(function (v) { parts.push("c:" + String(v)); });
+      var byBot = sources.by_bot && typeof sources.by_bot === "object" ? sources.by_bot : {};
+      Object.keys(byBot).sort().forEach(function (k) {
+        parts.push("B:" + k + "=" + (Array.isArray(byBot[k]) ? byBot[k].join(",") : ""));
+      });
+      return parts.join("|");
+    }
     async function imgRefreshHistory(preferCurrent, silent) {
       var sel = $("img-history-select");
       if (!sel) { return; }
+      // 2026-12-26：静默轮询期间上一次查询还没回来就直接跳过，
+      // 避免慢接口（生图历史库 65MB）叠出多个在途请求互相挤占串行队列。
+      if (silent && imgTrial.historyInflight) { return; }
+      imgTrial.historyInflight = true;
       var botSel = $("img-history-bot");
       var chatSel = $("img-history-chat");
       var sourceBot = botSel ? botSel.value : "";
@@ -2083,7 +2100,13 @@
         if (!result || !result.success || !Array.isArray(result.items)) {
           throw new Error((result && result.error) || "历史记录读取失败");
         }
-        imgSyncHistoryFilters(result);
+        // 2026-12-26：非静默（用户切筛选 / 产出图片后）照旧无条件重建来源下拉框；
+        // 静默轮询只在来源集合指纹变了才重建，其余拍直接跳过 DOM 重建。
+        var srcSig = imgHistorySourcesSig(result);
+        if (!silent || srcSig !== imgTrial.sourcesSig) {
+          imgSyncHistoryFilters(result);
+          imgTrial.sourcesSig = srcSig;
+        }
         var items = result.items;
         // 2026-12-20：自动刷新（无「刷新记录」按钮）——轮询时记录列表没变就不重建下拉框
         var sig = sourceBot + "|" + sourceChat + "|" + items.map(function (it) { return it.job_id; }).join("|");
@@ -2135,6 +2158,9 @@
         failed.value = "";
         failed.textContent = "读取失败：" + (error && error.message ? error.message : error);
         sel.append(failed);
+      } finally {
+        // 2026-12-26：无论成功 / 失败 / 提前 return 都放行下一拍轮询
+        imgTrial.historyInflight = false;
       }
     }
     // 2026-12-25：切来源 Bot 时来源聊天重置为「全部」再查；切来源聊天时保留已选来源 Bot 条件

@@ -34,6 +34,7 @@ import sqlite3
 import threading
 import time
 import uuid
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
@@ -42,7 +43,9 @@ from .mediaref import media_chunk_count, pack_media
 from .mediastore import (
     MediaStore,
     THUMB_MIMES,
+    apply_gc_blobs,
     build_data_uri,
+    collect_gc_candidates,
     data_uri_chunk_count,
     ext_for_mime,
     gc_unreferenced_media,
@@ -564,6 +567,9 @@ SCHEMA: Tuple[str, ...] = (
     "CREATE INDEX IF NOT EXISTS idx_message_room ON message(room_id)",
     # 2026-12-24 P2-2：按房间 + 指定幕批量取消息（时间线/导出/搜索）走复合索引。
     "CREATE INDEX IF NOT EXISTS idx_message_room_segment ON message(room_id, segment_id)",
+    # 2026-12-26：成员同步里的孤儿 Bot 扫描按 speaker_member_id 过滤
+    #   （service._find_orphan_bots），原先无索引 ⇒ 每次都全表扫 message。
+    "CREATE INDEX IF NOT EXISTS idx_message_speaker ON message(speaker_member_id)",
     """
     CREATE TABLE IF NOT EXISTS image_prompt_record (
         image_hash  TEXT PRIMARY KEY,
@@ -640,6 +646,12 @@ SCHEMA: Tuple[str, ...] = (
     )
     """,
     "CREATE INDEX IF NOT EXISTS idx_delivery_target ON delivery(target_bot_id, state)",
+    # 2026-12-26：原先只有 target+state 一条索引，而高频查询按 turn_id / segment_id /
+    #   seq 过滤（波次门控、整幕收口、MAX(seq) 取号）⇒ 全部退化成全表扫。
+    #   只加单表已存在列的索引（不碰迁移列），CREATE INDEX IF NOT EXISTS 可重复执行。
+    "CREATE INDEX IF NOT EXISTS idx_delivery_turn_state ON delivery(turn_id, state)",
+    "CREATE INDEX IF NOT EXISTS idx_delivery_segment_state ON delivery(segment_id, state)",
+    "CREATE INDEX IF NOT EXISTS idx_delivery_seq ON delivery(seq)",
     # ── 各 Bot 自报的接入状态（接入校验的握手层 / 风格层）──────────────
     # ⚠️ **每个实例只写自己那一行** —— 别的 Bot 的 api_key 不在本进程里，
     #    也就没法替别人测握手；中控把各行合起来算四态。
@@ -693,6 +705,8 @@ SCHEMA: Tuple[str, ...] = (
     )
     """,
     "CREATE INDEX IF NOT EXISTS idx_turn_room ON turn(room_id, created_at)",
+    # 2026-12-26：_save_turn_in_tx 等按 state='open' 扫全部在途轮次（state 无索引）。
+    "CREATE INDEX IF NOT EXISTS idx_turn_state ON turn(state)",
     # ── 本轮发言记录（2026-12-06「先看后答 / 静默者看全」的唯一依据）──────
     # ⚠️ 为什么要有这张表：后答的 Bot 要「先看」前面波次说了什么，静默者要
     #    「等大家说完再看全轮」—— 都必须**精确知道「本轮某一波某人说了什么」**。
@@ -1088,6 +1102,12 @@ class ChatroomLedger(ReadStateMixin):
             if self._path else ""
         )
         self._media_store_obj: Optional[MediaStore] = None
+        # 2026-12-26（阶段二补漏 #6）：媒体 data URI 的小型 LRU（按 media_id 索引）。
+        # 媒体按 sha256 内容寻址 ⇒ 同一 media_id 的 data URI 不会变；分片取图时
+        # 每片都要整串 base64，缓存后同一条媒体只需读盘 + 编码一次。按字符总量封顶。
+        self._uri_cache: "OrderedDict[str, str]" = OrderedDict()
+        self._uri_cache_chars = 0
+        self._uri_cache_lock = threading.Lock()
         # ⚠️⚠️ **专属单线程 executor** —— 账本的所有读写都在这**一个**线程里串行做。
         #    为什么不直接用 asyncio.to_thread：那是**默认线程池**
         #    （max_workers = min(32, cpu+4)）⇒ 回读一轮 14 条消息 × 2 次账本操作
@@ -1140,6 +1160,53 @@ class ChatroomLedger(ReadStateMixin):
         if self._media_store_obj is None:
             self._media_store_obj = MediaStore(self._media_root)
         return self._media_store_obj
+
+    # ── 媒体 data URI 缓存（2026-12-26 阶段二补漏 #6）───────────────────
+    #: 缓存总量上限（字符数）与单条上限：媒体按 sha256 寻址，不可变 ⇒ 无需按时间失效。
+    _URI_CACHE_MAX_CHARS = 24_000_000
+    _URI_CACHE_MAX_ITEM = 4_000_000
+
+    def _uri_cache_get(self, media_id: str) -> str:
+        key = str(media_id or "")
+        lock = getattr(self, "_uri_cache_lock", None)
+        if not key or lock is None:
+            return ""
+        with lock:
+            val = self._uri_cache.get(key)
+            if val is None:
+                return ""
+            try:
+                self._uri_cache.move_to_end(key)
+            except Exception:  # noqa: BLE001
+                pass
+            return val
+
+    def _uri_cache_put(self, media_id: str, uri: str) -> None:
+        key = str(media_id or "")
+        lock = getattr(self, "_uri_cache_lock", None)
+        if not key or not uri or lock is None:
+            return
+        if len(uri) > int(self._URI_CACHE_MAX_ITEM):
+            return
+        with lock:
+            old = self._uri_cache.pop(key, None)
+            if old is not None:
+                self._uri_cache_chars -= len(old)
+            self._uri_cache[key] = uri
+            self._uri_cache_chars += len(uri)
+            while self._uri_cache_chars > int(self._URI_CACHE_MAX_CHARS) and self._uri_cache:
+                _key, _val = self._uri_cache.popitem(last=False)
+                self._uri_cache_chars -= len(_val)
+
+    def _drop_uri_cache(self, media_id: str) -> None:
+        key = str(media_id or "")
+        lock = getattr(self, "_uri_cache_lock", None)
+        if not key or lock is None:
+            return
+        with lock:
+            old = self._uri_cache.pop(key, None)
+            if old is not None:
+                self._uri_cache_chars -= len(old)
 
     def _store_data_uri(self, data_uri: str) -> Optional[Tuple[str, str, str, int]]:
         """把一份 data URI 写入外置仓库；非法/写盘失败返回 None。"""
@@ -1316,16 +1383,60 @@ class ChatroomLedger(ReadStateMixin):
             )
 
     def _gc_media_store(self, min_age_sec: float = 0.0) -> Dict[str, Any]:
-        """回收无引用媒体（DB 行 + 磁盘文件）；只读模式跳过。"""
+        """回收无引用媒体（DB 行 + 磁盘文件）；只读模式跳过。
+
+        2026-12-26（阶段二补漏 #5）：把重活挪出写事务 ——
+        ① 只读连接上预扫候选（无候选直接返回，不开写事务）；
+        ② 短写事务内按最新引用重检、只删 ``media_blob`` 行；
+        ③ 提交后再删磁盘文件与空目录。
+        """
         if self._readonly or not self._media_root:
             return {}
+        stats: Dict[str, Any] = {"blobs": 0, "files": 0, "bytes": 0}
         try:
-            with self.write() as conn:
-                return gc_unreferenced_media(
-                    conn, self._media_root, min_age_sec=min_age_sec
-                )
+            with self.read() as conn:
+                plan = collect_gc_candidates(conn, self._media_root, min_age_sec=min_age_sec)
         except Exception:  # noqa: BLE001 - 回收失败不影响主流程
             return {}
+        blob_cands = list(plan.get("blobs") or [])
+        file_cands = list(plan.get("files") or [])
+        if not blob_cands and not file_cands:
+            return {}
+        dead: List[Tuple[str, str]] = []
+        if blob_cands:
+            try:
+                with self.write() as conn:
+                    dead = apply_gc_blobs(conn, blob_cands, min_age_sec=min_age_sec)
+            except Exception:  # noqa: BLE001 - 回收失败不影响主流程
+                dead = []
+        stats["blobs"] = len(dead)
+        store = self._media_store()
+        for media_id, ext in dead:
+            self._drop_uri_cache(media_id)
+            try:
+                if store.delete(media_id, ext):
+                    stats["files"] += 1
+            except Exception:  # noqa: BLE001
+                pass
+        for raw_path, size in file_cands:
+            try:
+                os.unlink(str(raw_path))
+                stats["files"] += 1
+                stats["bytes"] += int(size or 0)
+            except OSError:
+                pass
+        try:
+            if os.path.isdir(self._media_root):
+                for name in os.listdir(self._media_root):
+                    sub = os.path.join(self._media_root, name)
+                    if os.path.isdir(sub):
+                        try:
+                            os.rmdir(sub)
+                        except OSError:
+                            pass
+        except OSError:
+            pass
+        return stats
 
     # ── 连接 ────────────────────────────────────────────────────────────
 
@@ -2949,6 +3060,16 @@ class ChatroomLedger(ReadStateMixin):
         ⚠️ 私聊投递的 room_id 是 ``private_*``，不在 room 表里 —— **必须排除**，
         否则正常私聊任务会被误删。
         """
+        with self.read() as conn:
+            probe = conn.execute(
+                "SELECT 1 FROM delivery WHERE state IN (?, ?, ?)"
+                " AND room_id NOT LIKE 'private_%'"
+                " AND room_id NOT IN (SELECT room_id FROM room) LIMIT 1",
+                (DELIVERY_COLLECTED, DELIVERY_TIMEOUT, DELIVERY_CANCELLED),
+            ).fetchone()
+        if not probe:
+            # 2026-12-26：没有可清的行 ⇒ 不进写事务（省掉一次跨进程 BEGIN IMMEDIATE）。
+            return 0
         with self.write() as conn:
             cur = conn.execute(
                 "DELETE FROM delivery WHERE state IN (?, ?, ?)"
@@ -4090,16 +4211,23 @@ class ChatroomLedger(ReadStateMixin):
         except (TypeError, ValueError):
             seconds = 180.0
         cutoff_text = _now_minus(seconds)
+        stale_sql = (
+            "SELECT segment_id, room_id FROM delivery"
+            " WHERE group_id <> '' AND segment_id <> ''"
+            " AND target_bot_id = ?"
+            " AND ((state = ? AND delivered_at != '' AND delivered_at <= ?)"
+            "      OR (delivered_at = '' AND created_at != '' AND created_at <= ?))"
+        )
+        stale_params = (str(target_bot_id), DELIVERY_DELIVERED, cutoff_text, cutoff_text)
+        # 2026-12-26：先只读预检 —— 没有超时的单就别白拿一次**跨进程写锁**；
+        #   有候选再进写事务并按同一条件重查（预检与写入之间的竞态由重查兜住）。
+        with self.read() as conn:
+            probe = conn.execute(stale_sql + " LIMIT 1", stale_params).fetchone()
+        if not probe:
+            return []
         with self.write() as conn:
             # 1) 本 Bot 递出超时的群聊单 → 命中的幕
-            stale_rows = conn.execute(
-                "SELECT segment_id, room_id FROM delivery"
-                " WHERE group_id <> '' AND segment_id <> ''"
-                " AND target_bot_id = ?"
-                " AND ((state = ? AND delivered_at != '' AND delivered_at <= ?)"
-                "      OR (delivered_at = '' AND created_at != '' AND created_at <= ?))",
-                (str(target_bot_id), DELIVERY_DELIVERED, cutoff_text, cutoff_text),
-            ).fetchall()
+            stale_rows = conn.execute(stale_sql, stale_params).fetchall()
             segments = sorted({str(r["segment_id"]) for r in stale_rows if r["segment_id"]})
             if not segments:
                 return []
@@ -5145,11 +5273,16 @@ class ChatroomLedger(ReadStateMixin):
         return raw, mime, ext
 
     def _media_uri_by_id(self, media_id: str) -> str:
+        cached = self._uri_cache_get(media_id)
+        if cached:
+            return cached
         resolved = self._media_bytes_by_id(media_id)
         if not resolved:
             return ""
         raw, mime, _ext = resolved
-        return build_data_uri(mime, raw)
+        uri = build_data_uri(mime, raw)
+        self._uri_cache_put(media_id, uri)
+        return uri
 
     def get_voice_media(self, voice_id: str) -> Optional[Tuple[bytes, str, str]]:
         """按 voice_id 取语音原始字节 → ``(bytes, mime, ext)``（导出用，不绕 base64）。"""

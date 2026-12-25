@@ -40,6 +40,10 @@ CONFIG_FAILURE_BUBBLES = {
     "config_credential": "生图模型配置有误：模型缺少 API 密钥或请求地址，请到控制台「图片」补全",
     "config_model": "生图模型配置有误：这个 Bot 没有可用的生图模型，请到控制台「图片」配置",
     "config_connect": "连不上绘图服务：请确认 ComfyUI 已启动且模型里的地址端口正确",
+    # ★ 2026-12-26：解密预检失败单独归类 —— 连不上的是**本地解密模型（ComfyUI）**，
+    #   线上生图模型（RunningHub）没有报错、也没被调用；不能混进上面的「连不上绘图服务」。
+    "decrypt_local": "本地解密模型（ComfyUI）没连上：线上生图模型没有报错、这次也还没被调用；请先启动本地 ComfyUI",
+    "decrypt_other": "本地解密模型配置不完整：请到控制台「图片 → 解密模型」检查配置",
 }
 
 #: 作用域：私聊线程 / 虚拟群房间
@@ -122,6 +126,14 @@ def _classify_failure(error: Any) -> str:
         return "timeout"
     if "提示词优化失败" in raw:
         return "optimizer"
+    # ★ 2026-12-26：解密预检失败（加密工作流在调用线上模型前先探测本地解密 ComfyUI）
+    #   必须与「线上 / 绘图服务连不上」分开 —— 否则文案看着像线上模型不可用。
+    if "解密环节失败" in raw:
+        if ("无法连接绘图服务" in raw or "本地 ComfyUI 响应异常" in raw
+                or "Connection refused" in raw or "ConnectionRefusedError" in raw
+                or "URLError" in raw):
+            return "decrypt_local"
+        return "decrypt_other"
     # ★ 2026-12-23：环境/配置类失败（生图模型配错）——必须说人话并指出去哪儿改，
     #   不能让用户对着「生图失败：绘图失败:…」猜，更不能静默。
     if "不是 API 格式" in raw or "class_type" in raw:
@@ -198,6 +210,18 @@ def describe_image_failure(error: Any) -> str:
             "生图模型配置有误：这个 Bot 没有可用的生图模型（还没配置，或配置的模型卡片已删除）。"
             "请到控制台「图片 → 生图模型使用情况」为它选择模型"
         )
+    if kind == "decrypt_local":
+        return (
+            "解密预检失败：本次用的是加密工作流，插件在调用线上生图模型之前先连接"
+            "本地解密模型（本地 ComfyUI）做解密预检，现在连不上本地服务，所以这次没走到"
+            "线上生成。线上 RunningHub 生图模型可用、没有报错。请先启动本地 ComfyUI，"
+            "或在控制台「图片 → 解密模型」检查请求地址和端口"
+        )
+    if kind == "decrypt_other":
+        return (
+            "解密预检失败：" + raw[:160] +
+            "。请到控制台「图片 → 解密模型」检查配置（线上生图模型没有报错）"
+        )
     if kind == "config_connect":
         return (
             "连不上绘图服务：请确认本地 ComfyUI 已启动、模型里填的请求地址和端口正确"
@@ -239,6 +263,10 @@ def describe_image_failure_brief(error: Any) -> str:
         return "生图配置有误：模型缺少 API 密钥或请求地址"
     if kind == "config_model":
         return "生图配置有误：该 Bot 没有可用的生图模型"
+    if kind == "decrypt_local":
+        return "本地解密模型没连上（线上生图模型未调用），请先启动本地 ComfyUI"
+    if kind == "decrypt_other":
+        return "解密模型配置不完整，请检查「图片 → 解密模型」"
     if kind == "config_connect":
         return "连不上绘图服务：请确认 ComfyUI 已启动且地址正确"
     if kind == "audit":

@@ -386,7 +386,11 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         return await self._imagegen().trial_cancel(job_id)
 
     async def img_trial_history(self, limit: int = 100, source_bot: str = "", source_chat: str = "") -> Dict[str, Any]:
-        return self._imagegen().trial_history(limit, source_bot, source_chat)
+        # 2026-12-26：trial_history 是同步 SQLite（60MB+ 库、多条全表查询），
+        #   直接在事件循环上跑会把整个插件卡住（同文件其它 TrialManager 调用都走 to_thread）。
+        return await asyncio.to_thread(
+            self._imagegen().trial_history, limit, source_bot, source_chat
+        )
 
     async def img_trial_history_item(self, job_id: str = "") -> Dict[str, Any]:
         return self._imagegen().trial_history_item(job_id)
@@ -4460,27 +4464,29 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
             }
 
             def _find_orphan_bots() -> List[Tuple[str, str]]:
-                """扫账本：发言还在、但 Bot 已不在真实名单的孤儿 (member_id, bot_id)。"""
+                """扫账本：发言还在、但 Bot 已不在真实名单的孤儿 (member_id, bot_id)。
+
+                2026-12-26（阶段二补漏 #9）：原先是「先 DISTINCT 扫全部 speaker，再逐人
+                SELECT member」的 N+1；现改单条 LEFT JOIN 一次取回，连接超时对齐 1.5s。
+                """
                 import sqlite3 as _sq
                 found: List[Tuple[str, str]] = []
                 if not ledger_path.is_file():
                     return found
-                conn = _sq.connect(str(ledger_path))
+                conn = _sq.connect(str(ledger_path), timeout=1.5)
                 try:
                     rows = conn.execute(
-                        "SELECT DISTINCT speaker_member_id FROM message "
-                        "WHERE speaker_member_id LIKE 'bot_%'"
+                        "SELECT DISTINCT m.speaker_member_id, b.bot_id"
+                        " FROM message m LEFT JOIN member b"
+                        "   ON b.member_id = m.speaker_member_id AND b.kind = 'bot'"
+                        " WHERE m.speaker_member_id LIKE 'bot_%'"
                     ).fetchall()
-                    for (raw,) in rows:
+                    for raw, bot_id in rows:
                         mid = str(raw or "")
                         if not mid or mid in live_bot_mids:
                             continue
                         # bot_id 优先取账本 member 表；member 行没了就从 member_id 推
-                        row = conn.execute(
-                            "SELECT bot_id FROM member WHERE member_id=? AND kind='bot'",
-                            (mid,),
-                        ).fetchone()
-                        bid = str(row[0] or "") if row else mid[len("bot_"):]
+                        bid = str(bot_id or "") or mid[len("bot_"):]
                         found.append((mid, bid))
                 finally:
                     conn.close()
@@ -8587,7 +8593,9 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         # 2026-12-20：点过「忽略」的故障指纹永久不再提示。
         # 故障复发只推 last_seen、指纹不变 ⇒ 按指纹过滤，杜绝红点反复冒。
         try:
-            dismissed = ledger.list_dismissed_errors()
+            # 2026-12-26：同步账本读要抢 ledger._lock，写事务 1s 期间会把事件循环整段卡住；
+            #   同函数其它读都走 _alread，这里补齐（返回集合不变）。
+            dismissed = await self._alread(ledger.list_dismissed_errors)
         except Exception:  # noqa: BLE001
             dismissed = set()
         out: List[Dict[str, Any]] = []

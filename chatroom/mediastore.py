@@ -302,6 +302,105 @@ def gc_unreferenced_media(
     return staff
 
 
+def collect_gc_candidates(
+    conn: Any,
+    media_root: str | Path,
+    min_age_sec: float = 300.0,
+) -> dict:
+    """只读预扫：列出可回收的 ``media_blob`` 行候选与磁盘文件候选（不写任何数据）。
+
+    2026-12-26（阶段二补漏 #5）：口径与 :func:`gc_unreferenced_media` 一致 ——
+    只收「无引用且足够旧」的。返回 ``{"blobs": [(media_id, ext), ...],
+    "files": [(路径, 字节数), ...]}``；真正的删除由 :func:`apply_gc_blobs`
+    （写事务内重检后删行）与调用方（提交后删文件）完成。
+    """
+    root = Path(media_root)
+    now = time.time()
+    cutoff = now - max(0.0, float(min_age_sec or 0.0))
+    plan: dict = {"blobs": [], "files": []}
+    if not root.is_dir() and not _table_exists(conn, "media_blob"):
+        return plan
+    refs = _referenced_media_ids(conn)
+    # 1) 无引用的 media_blob 行候选（按 created_at 年龄保护）
+    existing_meta: Set[str] = set()
+    if _table_exists(conn, "media_blob"):
+        try:
+            blob_rows = list(conn.execute(
+                "SELECT media_id, ext, created_at FROM media_blob"
+            ))
+        except Exception:  # noqa: BLE001
+            blob_rows = []
+        for row in blob_rows:
+            mid = str(row[0] or "")
+            if not mid:
+                continue
+            existing_meta.add(mid)
+            if mid in refs:
+                continue
+            try:
+                created = float(row[2] or 0)
+            except (TypeError, ValueError):
+                created = 0.0
+            if created and created > cutoff:
+                continue
+            plan["blobs"].append((mid, str(row[1] or "bin")))
+    # 2) 目录里的候选文件（无引用、不在 media_blob 里、足够旧）
+    if root.is_dir():
+        for path in list(root.rglob("*")):
+            if not path.is_file():
+                continue
+            name = path.name
+            if name.endswith(".tmp"):
+                media_id = ""
+            else:
+                media_id = name.split(".", 1)[0]
+            if media_id and (media_id in refs or media_id in existing_meta):
+                continue
+            try:
+                stat = path.stat()
+            except OSError:
+                continue
+            if stat.st_mtime > cutoff:
+                continue
+            plan["files"].append((str(path), int(stat.st_size or 0)))
+    return plan
+
+
+def apply_gc_blobs(
+    conn: Any,
+    blob_candidates: Iterable[Tuple[str, str]],
+    min_age_sec: float = 300.0,
+) -> list:
+    """写事务内按**最新**引用重检候选行并删除；返回实际删掉的 ``[(media_id, ext), ...]``。"""
+    refs = _referenced_media_ids(conn)
+    cutoff = time.time() - max(0.0, float(min_age_sec or 0.0))
+    dead: list = []
+    for mid, ext in list(blob_candidates or []):
+        mid = str(mid or "")
+        if not mid or mid in refs:
+            continue
+        try:
+            row = conn.execute(
+                "SELECT created_at FROM media_blob WHERE media_id = ?", (mid,)
+            ).fetchone()
+        except Exception:  # noqa: BLE001
+            continue
+        if not row:
+            continue
+        try:
+            created = float(row[0] or 0)
+        except (TypeError, ValueError):
+            created = 0.0
+        if created and created > cutoff:
+            continue
+        try:
+            conn.execute("DELETE FROM media_blob WHERE media_id = ?", (mid,))
+        except Exception:  # noqa: BLE001
+            continue
+        dead.append((mid, str(ext or "bin")))
+    return dead
+
+
 def _table_exists(conn: Any, name: str) -> bool:
     try:
         row = conn.execute(
