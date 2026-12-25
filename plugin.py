@@ -238,6 +238,22 @@ from pydantic import ValidationError
 #    会 NameError: logger，把「插件照常启动」的降级设计整个打穿）。
 logger = logging.getLogger("plugin.maiknock.webui_companion")
 
+
+def _file_content_stamp(path: Any) -> Optional[Tuple[int, bytes]]:
+    """文件**内容**指纹 ``(长度, blake2b 摘要)``；读不到返回 ``None``。
+
+    ★ 2026-12-26（控制台即时生效）：配置新旧判断一律改用内容指纹。原来用
+    ``(mtime_ns, size)``，**同长度改动**（换 API key、改数字、等长布尔/字符串）
+    落在同一个时钟 tick 内就判不出变化 ⇒ 控制台保存完仍读旧值，必须重启才生效。
+    内容指纹没有这个盲区；被读的只是几 KB 的小文件，开销可忽略。
+    """
+    try:
+        raw = Path(path).read_bytes()
+    except OSError:
+        return None
+    return (len(raw), hashlib.blake2b(raw, digest_size=16).digest())
+
+
 # 表情包「被动技能」回复扩展：按文件绝对路径加载（宿主 sys.path 不含插件目录，
 # 裸 import 会 ImportError —— 踩坑 66 同款；2026-11-30 实机踩过一次）。
 
@@ -2773,8 +2789,10 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                     cfg = mk_chatroom.hostinfo.bot_config_path(
                         self._chatroom_workspace, self._chatroom_self_directory
                     )
-                    st = cfg.stat()
-                    sig_cfg = (str(cfg), st.st_mtime_ns, st.st_size)
+                    # ★ 2026-12-26：配置签名改内容指纹（控制台写 bot_config.toml 后立刻识别）
+                    cfg_stamp = _file_content_stamp(cfg)
+                    if cfg_stamp is not None:
+                        sig_cfg = (str(cfg), cfg_stamp[0], cfg_stamp[1])
             except Exception as exc:  # noqa: BLE001
                 logger.debug("[MaiKnock][聊天室] 配置签名跳过：%r", exc)
         return sig_avatar, sig_cfg
@@ -3175,12 +3193,14 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
 
     @staticmethod
     def _host_config_signature(host_cfg: Path) -> Optional[tuple]:
-        """宿主 bot_config.toml 的文件签名 (路径, mtime_ns, size)。"""
-        try:
-            st = host_cfg.stat()
-            return (str(host_cfg), st.st_mtime_ns, st.st_size)
-        except OSError:
+        """宿主 bot_config.toml 的签名 (路径, 内容长度, 内容摘要)。
+
+        ★ 2026-12-26：由 (mtime_ns, size) 改为内容指纹，同长度改动也能立刻识别。
+        """
+        stamp = _file_content_stamp(host_cfg)
+        if stamp is None:
             return None
+        return (str(host_cfg), stamp[0], stamp[1])
 
     def host_shortcut_drift(self) -> Dict[str, Any]:
         """比较本机所有 Bot 的宿主快捷开关，找出偏离插件默认值的 Bot。
@@ -3635,17 +3655,14 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             return None
 
     @staticmethod
-    def _console_store_stamp(path: Optional[Path]) -> Optional[Tuple[int, int]]:
+    def _console_store_stamp(path: Optional[Path]) -> Optional[Tuple[int, bytes]]:
+        """共享存储 console.json 的内容指纹（★ 2026-12-26：不再用 mtime+size）。"""
         if path is None:
             return None
-        try:
-            st = Path(path).stat()
-            return (st.st_mtime_ns, st.st_size)
-        except OSError:
-            return None
+        return _file_content_stamp(path)
 
     def _console_store_read_raw(self, path: Optional[Path] = None) -> Dict[str, Any]:
-        """同步读共享存储原始 JSON（按 (mtime_ns, size) 缓存；缺失/损坏返回 {}）。"""
+        """同步读共享存储原始 JSON（★ 2026-12-26 起按**内容指纹**缓存；缺失/损坏返回 {}）。"""
         p = path if path is not None else self._console_store_path()
         stamp = self._console_store_stamp(p)
         cached = getattr(self, "_console_store_cache", None)
@@ -5172,13 +5189,12 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         self._validate_config_self(value)
         return self._config_cache
 
-    def _local_config_file_stamp(self) -> Optional[Tuple[int, int]]:
-        """本实例 config.toml 的 (mtime_ns, size)；读不到返回 None（此时不清缓存）。"""
-        try:
-            st = (Path(__file__).resolve().parent / "config.toml").stat()
-            return (st.st_mtime_ns, st.st_size)
-        except OSError:
-            return None
+    def _local_config_file_stamp(self) -> Optional[Tuple[int, bytes]]:
+        """本实例 config.toml 的内容指纹；读不到返回 None（此时不清缓存）。
+
+        ★ 2026-12-26：改内容指纹（同长度改动也能立刻识别）。
+        """
+        return _file_content_stamp(Path(__file__).resolve().parent / "config.toml")
 
     def _validate_config_self(self, raw: Dict[str, Any]) -> None:
         """C-2（16:50 审计）：插件侧自校验配置。
@@ -7287,11 +7303,10 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         走不通、症状与「宿主缓存陈旧」一模一样，**一律 error 级喊出来**（F-14），
         不允许静默回退宿主段。
         """
-        try:
-            path = Path(__file__).parent / "config.toml"
-            st = path.stat()
-            mtime = (st.st_mtime_ns, st.st_size)
-        except OSError:
+        path = Path(__file__).parent / "config.toml"
+        # ★ 2026-12-26：由 (mtime_ns, size) 改为内容指纹，同长度改动也能立刻识别。
+        mtime = _file_content_stamp(path)
+        if mtime is None:
             self._f4_raw_cache = None
             return None
         # 2026-12-23：控制台字段（reply_format 白名单键）以共享存储为准；
@@ -7478,17 +7493,18 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             pass
         path = Path(__file__).resolve().parent / "config.toml"
         try:
-            mtime = path.stat().st_mtime_ns
+            # ★ 2026-12-26：由 mtime 改为内容指纹，同长度改动也能立刻识别。
+            stamp = _file_content_stamp(path)
             cache = getattr(self, "_media_probability_cache", None) or {}
             hit = cache.get(key)
-            if isinstance(hit, tuple) and hit[0] == mtime:
+            if stamp is not None and isinstance(hit, tuple) and hit[0] == stamp:
                 return float(hit[1])
             with path.open("rb") as fp:
                 raw_cfg = tomllib.load(fp)
             section = raw_cfg.get("chatroom") if isinstance(raw_cfg, dict) else None
             raw = (section or {}).get(key, default)
             value = float(raw)
-            cache[key] = (mtime, value)
+            cache[key] = (stamp, value)
             self._media_probability_cache = cache
             return value
         except Exception:  # noqa: BLE001

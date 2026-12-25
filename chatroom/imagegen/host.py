@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional
 
@@ -63,6 +64,9 @@ class ImageGenHost:
         self._plugin = plugin
         self._data_dir = Path(data_dir)
         self._config: Optional[MaisArtConfig] = None
+        # ★ 2026-12-26：缓存的是「上一次解析时看到的文件原文」，用来判断磁盘是否变了。
+        self._config_raw: Optional[bytes] = None
+        self._config_lock = threading.RLock()
         self._pipeline = None
         self._trial_manager = TrialManager(self)
         # 人物造型窗口（2026-12-20）：按 Bot 存在共享账本里，这里不缓存 ——
@@ -92,25 +96,81 @@ class ImageGenHost:
 
     @property
     def config(self) -> MaisArtConfig:
-        if self._config is None:
-            self._config = self._load_config()
-        return self._config
+        """当前生效的生图配置 —— **每次读取都核对磁盘，改完立刻生效**。
 
-    def _load_config(self) -> MaisArtConfig:
-        path = self._data_dir / "config.toml"
-        raw: Dict[str, Any] = {}
-        if path.exists():
+        ★ 2026-12-26（缺陷修复）：原来只在首次访问时加载并**永久缓存**，全代码只有
+        「图片标签页保存」一条路径会清缓存，而且只清**保存时那个 Bot 实例**的缓存
+        ⇒ 控制台改完 API 密钥 / 模型 / 等待上限后，别的 Bot、别的进程继续用旧值，
+        必须重启才生效（实测：换完 key 仍报同一个错）。现在改成按**文件内容**比对：
+        任何写入路径（面板保存、手改 config.toml、别的实例保存）之后的第一次读取
+        就会重新解析，没有生效延迟，也不需要重启。
+
+        代价只有每次读一个 2KB 小文件（可忽略）；内容没变就不重新解析、不重建对象。
+        """
+        with self._config_lock:
+            raw = self._read_config_bytes()
+            if raw is not None and raw != self._config_raw:
+                parsed = self._parse_config(raw)
+                # 解析失败也记下 raw：内容没变就不再重试（避免每次读取都刷日志），
+                # 文件修好后 raw 变化会自然重新解析。
+                self._config_raw = raw
+                if parsed is not None:
+                    self._config = parsed
+            if self._config is None:
+                self._config = self._default_config()
+            return self._config
+
+    def _config_path(self) -> Path:
+        return self._data_dir / "config.toml"
+
+    def _read_config_bytes(self) -> Optional[bytes]:
+        """读 config.toml 原文。
+
+        - 文件不存在 ⇒ ``b""``（按默认配置处理，与旧行为一致）
+        - 读失败（IO 错 / 被占用）⇒ ``None``，调用方**沿用上一次生效的配置**，
+          绝不因为一次读失败就把正在跑的配置换成默认值。
+        """
+        try:
+            return self._config_path().read_bytes()
+        except FileNotFoundError:
+            return b""
+        except OSError as exc:
+            logger.warning("读取内置生图配置失败（%s），沿用上一次生效的配置", exc)
+            return None
+
+    def _parse_config(self, raw: bytes) -> Optional[MaisArtConfig]:
+        """解析 + 校验；失败返回 ``None``（调用方沿用旧值 / 兜默认值）。"""
+        data: Dict[str, Any] = {}
+        if raw:
             try:
-                raw = tomlkit.parse(path.read_text(encoding="utf-8-sig")).unwrap()
+                data = tomlkit.parse(raw.decode("utf-8-sig")).unwrap()
             except Exception:  # noqa: BLE001
-                logger.exception("读取内置生图配置失败，改用默认配置")
-                raw = {}
-        normalized, _ = normalize_config_for_upgrade(raw)
+                logger.exception("解析内置生图配置失败，本次沿用上一次生效的配置")
+                return None
+        try:
+            normalized, _ = normalize_config_for_upgrade(data)
+            return MaisArtConfig.model_validate(normalized)
+        except Exception:  # noqa: BLE001
+            logger.exception("校验内置生图配置失败，本次沿用上一次生效的配置")
+            return None
+
+    @staticmethod
+    def _default_config() -> MaisArtConfig:
+        """没有任何可用配置时的兜底（与旧版「读不到就默认」一致）。"""
+        normalized, _ = normalize_config_for_upgrade({})
         return MaisArtConfig.model_validate(normalized)
 
+    def _load_config(self) -> MaisArtConfig:
+        """（兼容旧调用）强制从磁盘重新解析一次并返回。"""
+        raw = self._read_config_bytes()
+        parsed = self._parse_config(raw if raw is not None else b"")
+        return parsed if parsed is not None else self._default_config()
+
     def reload_config(self) -> None:
-        """配置文件在磁盘上被改写（控制台保存）后调用，下次读取重新加载。"""
-        self._config = None
+        """强制下次读取重新解析（内容比对之外的显式失效；保留给控制台保存调用）。"""
+        with self._config_lock:
+            self._config = None
+            self._config_raw = None
 
     def get_config(self, key: str, default: Any = None) -> Any:
         current: Any = self.config

@@ -1117,13 +1117,16 @@
         }
         var sig = imgBotOptionsSignature(botOpts);
         var label = formatBotUsageLabel(bot);
+        // ★ 2026-12-26 缺陷修复：这三个值原先只在「复用旧行」分支里用 var 声明（JS 函数级提升），
+        //   新建行时它们是 undefined ⇒ 语言 / 风格单选框一个都不选中（看着像「空白」），
+        //   必须切一次菜单回来走复用分支才正常显示。提到分支外按 bot 取值，两条路径共用。
+        var curLang = String(bot.prompt_language || "en");
+        var curStyle = String(bot.prompt_style || "sfw");
+        var curMulti = bot.multi_scene !== false;
         var row = existing[botId];
         if (row && row.getAttribute("data-opts-sig") === sig && row.getAttribute("data-bot-label") === label) {
           var sel = row.querySelector("select");
           if (sel && sel.value !== current) { sel.value = current; }
-          var curLang = String(bot.prompt_language || "en");
-          var curStyle = String(bot.prompt_style || "sfw");
-          var curMulti = bot.multi_scene !== false;
           Array.prototype.forEach.call(row.querySelectorAll("input[type=radio]"), function (ri) {
             if (ri.name === "img-bot-lang-" + botId) { ri.checked = (ri.value === curLang); }
             else if (ri.name === "img-bot-style-" + botId) { ri.checked = (ri.value === curStyle); }
@@ -1213,7 +1216,7 @@
           ri.type = "radio";
           ri.name = "img-bot-multi-" + botId;
           ri.value = triple[0];
-          ri.checked = (triple[2] === (bot.multi_scene !== false));
+          ri.checked = (triple[2] === curMulti);
           ri.onchange = function () {
             var cur = imgCurrentBotPrompt(botId);
             imgSaveBotPrompt(botId, cur.lang, cur.style, triple[2]);
