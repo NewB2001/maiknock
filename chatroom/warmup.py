@@ -35,6 +35,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any, Awaitable, Callable, Dict, Optional
 
@@ -121,6 +122,7 @@ async def warm_stream(
     already_warmed: bool = False,
     text: str = WARMUP_TEXT,
     log: Optional[logging.Logger] = None,
+    is_private: bool = False,
 ) -> Dict[str, Any]:
     """把一条流的运行实例**预热出来**，并立刻把阀门关上并核实。
 
@@ -177,18 +179,29 @@ async def warm_stream(
     out["warmed"] = True
 
     # ② 新实例默认乘数 1.0（开）⇒ 立刻关阀并**回读核实**
-    try:
-        await call(CAP_FREQUENCY_SET, chat_id=sid, value=0.0)
-        actual = _as_float(await call(CAP_FREQUENCY_GET, chat_id=sid))
-    except Exception as exc:  # noqa: BLE001
-        actual = None
-        lg.warning("[聊天室][预热] 关阀异常（session=%s）：%r", sid[:12], exc)
-    if actual is not None and abs(actual - 0.0) < 1e-9:
-        out["valve_closed"] = True
-        lg.info("[聊天室][预热] 已建好运行实例并关阀核实（session=%s）", sid[:12])
-    else:
+    # 2026-12-25 D-09：宿主心流实例异步建立，首次 set 可能空转、get 恒读 1.0 ⇒ 最多重试 3 次（每次隔 3s）。
+    actual = None
+    # 私聊宿主 get_adjust 恒回 1.0，只试一次不多等
+    max_attempts = 1 if is_private else 3
+    for attempt in range(max_attempts):
+        try:
+            await call(CAP_FREQUENCY_SET, chat_id=sid, value=0.0)
+            actual = _as_float(await call(CAP_FREQUENCY_GET, chat_id=sid))
+        except Exception as exc:  # noqa: BLE001
+            actual = None
+            lg.warning("[聊天室][预热] 关阀异常（session=%s）：%r", sid[:12], exc)
+        if actual is not None and abs(actual - 0.0) < 1e-9:
+            out["valve_closed"] = True
+            lg.info("[聊天室][预热] 已建好运行实例并关阀核实（session=%s，第%d次）", sid[:12], attempt + 1)
+            break
+        if attempt < max_attempts - 1:
+            try:
+                await asyncio.sleep(3.0)
+            except Exception:  # noqa: BLE001
+                break
+    if not out["valve_closed"]:
         lg.warning(
-            "[聊天室][预热] 实例已建好，但关阀未核实（读回=%s，session=%s）",
+            "[聊天室][预热] 实例已建好，3 次关阀均未核实（读回=%s，session=%s）",
             actual, sid[:12],
         )
     return out

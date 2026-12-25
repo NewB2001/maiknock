@@ -748,10 +748,18 @@
       $("settings-placeholder-hint").textContent = tab.getAttribute("data-hint") || "这个标签还没想好放什么。";
     }
     // 绿块滑动由 installSelectionSlide 的 MutationObserver 异步触发（与角色行同一套 280ms 手感）
-    if (isVoice && !voiceTabLoaded) {
-      voiceTabLoaded = true;
-      if (typeof loadVoiceStudio === "function") { loadVoiceStudio(); }
-      if (typeof loadBotVoiceRoutes === "function") { loadBotVoiceRoutes(); }
+    if (isVoice) {
+      // 2026-12-25 D-11：首次未成功时切回自动重试（修首次超时后永久空白）；
+      // 成功后不重建主表单（避免覆盖正在编辑的内容与 .wx-select 抖动），只静默刷新 Bot 音色分流。
+      if (!voiceTabLoaded) {
+        voiceTabLoaded = true;
+        if (typeof loadVoiceStudio === "function") {
+          loadVoiceStudio(function (ok) { if (!ok) { voiceTabLoaded = false; } });
+        } else {
+          voiceTabLoaded = false;
+        }
+      }
+      if (voiceTabLoaded && typeof loadBotVoiceRoutes === "function") { loadBotVoiceRoutes(); }
     }
     // 2026-12-20：图片页首次进入时拉取模型配置/工作流/生图记录
     if (isImage && typeof window.__imgTabEnsureLoaded === "function") {
@@ -786,7 +794,14 @@
       bots: [], botRoutes: {},
       timer: null
     };
-    var imgTrial = { jobId: "", running: false, cancelling: false, pollTimer: null, imageUrl: "", previewJobId: "", historySig: "", remakeJobId: "" };
+    var imgTrial = { jobId: "", running: false, cancelling: false, pollTimer: null, imageUrl: "", previewJobId: "", historySig: "", remakeJobId: "", remakeBackupPrompt: null, remakeBackupModel: "" };
+    // D-14 / D-16 / D-26：统一退出重制模式（清目标、清备份；提示词由调用方决定是否还原）
+    function imgClearRemakeState() {
+      imgTrial.remakeJobId = "";
+      imgTrial.remakeBackupPrompt = null;
+      imgTrial.remakeBackupModel = "";
+      if (typeof imgSyncTrialControls === "function") { imgSyncTrialControls(); }
+    }
 
     function imgMessage(text, isError) {
       var el = $("img-status");
@@ -1213,6 +1228,14 @@
         opts.appendChild(multiSpan);
         fresh.appendChild(opts);
         if (row) { row.replaceWith(fresh); } else { root.appendChild(fresh); }
+      });
+      // D-27：名单里已经不在（被删/不可选）的旧 Bot 行一并移除，不再残留
+      var keepIds = {};
+      (roster || []).forEach(function (bot) { keepIds[String(bot.bot_id)] = true; });
+      Object.keys(existing).forEach(function (bid) {
+        if (!keepIds[bid] && existing[bid] && existing[bid].parentNode === root) {
+          existing[bid].remove();
+        }
       });
     }
     function imgSaveBotRoute(botId, modelId) {
@@ -1664,6 +1687,12 @@
       var rawEl = $("img-original-prompt");
       var finalEl = $("img-final-prompt");
       if (!box || !rawEl || !finalEl) { return; }
+      // D-22：标签上带本次 seed（老记录没有 seed 则只显示原标题）
+      var lbl = $("img-label-original-prompt");
+      if (lbl) {
+        var seedVal = record && record.seed !== undefined && record.seed !== null ? String(record.seed) : "";
+        lbl.textContent = seedVal ? ("原始提示词 · seed " + seedVal) : "原始提示词";
+      }
       var original = record && record.original_prompt ? String(record.original_prompt) : "";
       if (!original) {
         box.hidden = true;
@@ -1748,6 +1777,8 @@
             && typeof window.__maiknockInvalidateMessageMedia === "function") {
           window.__maiknockInvalidateMessageMedia(job.replaced_message_ids);
         }
+        // D-14：重制成功即退出重制模式（下次点绘图走普通新增，不继续覆盖同一条记录）
+        if (imgTrial.remakeJobId) { imgClearRemakeState(); }
         imgMessage("生成完成。");
         imgRefreshHistory(true);   // 2026-12-20：产出图片后自动刷新生图记录并选中这条
       } catch (error) {
@@ -1831,8 +1862,13 @@
         imgAcceptJob(result.job || {});
       } catch (error) {
         imgTrial.running = false; imgTrial.jobId = "";
+        var errText = String((error && error.message) || error || "");
+        // D-16：重制目标已被删除 → 退出重制模式，不卡在「开始重制」反复报同一错
+        if (imgTrial.remakeJobId && (errText.indexOf("不存在") >= 0 || errText.indexOf("重新选择图片") >= 0)) {
+          imgClearRemakeState();
+        }
         imgSyncTrialControls();
-        imgMessage("启动绘图失败：" + (error && error.message ? error.message : error), true);
+        imgMessage("启动绘图失败：" + errText, true);
       }
     }
     async function imgCancelTrial() {
@@ -1966,38 +2002,69 @@
       }
       return id;
     }
+    // 2026-12-25：来源聊天里的 Bot 展示与来源 Bot 同格式（「名字-实例」，如 伊伊-麦麦一号），用户角色名保持原样
+    function imgHistoryChatLabel(rawChat, botNames) {
+      var c = String(rawChat || "").trim();
+      if (!c) { return ""; }
+      var names = botNames || [];
+      for (var i = 0; i < names.length; i += 1) {
+        var bn = names[i];
+        if (bn && bn !== "控制台" && bn.indexOf("-") > 0 && bn.split("-")[0] === c) { return bn; }
+      }
+      return c;
+    }
     function imgSyncHistoryFilters(result) {
       var sources = (result && result.sources) || {};
       var bots = (Array.isArray(sources.bots) ? sources.bots : []).map(function (v) {
         return imgHistoryBotName({ source_bot: v });
-      });
-      var chats = (Array.isArray(sources.chats) ? sources.chats : []).map(function (v) {
-        return imgHistoryChatName({ source_chat: v });
-      });
-      // 兼容尚未重载的旧后端：返回的记录没有来源列时按真实显示名兜底
-      (result && result.items ? result.items : []).forEach(function (it) {
-        var b = imgHistoryBotName(it);
-        var c = imgHistoryChatName(it);
-        if (bots.indexOf(b) < 0) { bots.push(b); }
-        if (chats.indexOf(c) < 0) { chats.push(c); }
-      });
-      [["img-history-bot", bots], ["img-history-chat", chats]].forEach(function (pair) {
-        var el = $(pair[0]);
-        if (!el) { return; }
-        var prev = el.value;
-        el.replaceChildren();
-        var all = document.createElement("option");
-        all.value = "";
-        all.textContent = "全部";
-        el.append(all);
-        (pair[1] || []).forEach(function (val) {
+      }).filter(function (v, i, arr) { return v && arr.indexOf(v) === i; });
+      var botEl = $("img-history-bot");
+      var chatEl = $("img-history-chat");
+      if (botEl) {
+        var prevBot = botEl.value;
+        botEl.replaceChildren();
+        var allBot = document.createElement("option");
+        allBot.value = ""; allBot.textContent = "全部"; botEl.append(allBot);
+        bots.forEach(function (val) {
+          var opt = document.createElement("option");
+          opt.value = val; opt.textContent = val; botEl.append(opt);
+        });
+        botEl.value = Array.prototype.some.call(botEl.options, function (o) { return o.value === prevBot; }) ? prevBot : "";
+      }
+      if (chatEl) {
+        var curBot = botEl ? botEl.value : "";
+        var prevChat = chatEl.value;
+        var rawChats = [];
+        if (curBot !== "控制台") {
+          // 选了具体来源 Bot 时，只列该 Bot 真实聊过的目标（不把别的 Bot 的对象或它自己塞进来）
+          var allRaw = (Array.isArray(sources.chats) ? sources.chats : []).map(function (v) {
+            return String(v || "").trim();
+          }).filter(function (v) { return v && v !== "控制台"; });
+          if (curBot) {
+            if (sources.by_bot && Array.isArray(sources.by_bot[curBot])) {
+              rawChats = sources.by_bot[curBot];
+            } else {
+              var roleName = curBot.indexOf("-") > 0 ? curBot.split("-")[0] : "";
+              rawChats = allRaw.filter(function (c) { return c !== curBot && c !== roleName; });
+            }
+          } else {
+            rawChats = allRaw;
+          }
+          rawChats = rawChats.filter(function (v, i, arr) { return v && arr.indexOf(v) === i; });
+        }
+        chatEl.replaceChildren();
+        var allChat = document.createElement("option");
+        allChat.value = ""; allChat.textContent = "全部"; chatEl.append(allChat);
+        rawChats.forEach(function (val) {
           var opt = document.createElement("option");
           opt.value = val;
-          opt.textContent = val;
-          el.append(opt);
+          opt.textContent = imgHistoryChatLabel(val, bots);
+          chatEl.append(opt);
         });
-        el.value = Array.prototype.some.call(el.options, function (o) { return o.value === prev; }) ? prev : "";
-      });
+        chatEl.value = (curBot !== "控制台" && Array.prototype.some.call(chatEl.options, function (o) { return o.value === prevChat; })) ? prevChat : "";
+        // 来源 Bot 选「控制台」→ 来源聊天自动回「全部」并置灰（控制台图不属于任何聊天流）
+        chatEl.disabled = (curBot === "控制台");
+      }
     }
     async function imgRefreshHistory(preferCurrent, silent) {
       var sel = $("img-history-select");
@@ -2005,19 +2072,19 @@
       var botSel = $("img-history-bot");
       var chatSel = $("img-history-chat");
       var sourceBot = botSel ? botSel.value : "";
-      var sourceChat = chatSel ? chatSel.value : "";
+      var sourceChat = sourceBot === "控制台" ? "" : (chatSel ? chatSel.value : "");
       try {
-        // 只传宿主已声明的 limit：来源筛选在前端做，无需等宿主重载 webui.json
-        var result = await enqueueQuery("img_trial_history", { limit: 100 });
+        // 2026-12-25 D-03：来源筛选直接交给后端 SQL 全表过滤（不再只筛前端拿到的 100 条）；
+        // 只选来源 Bot 时不传 source_chat（无条件）、只选来源聊天时不传 source_bot（互斥无条件）。
+        var qArgs = { limit: 200 };
+        if (sourceBot) { qArgs.source_bot = sourceBot; }
+        if (sourceChat) { qArgs.source_chat = sourceChat; }
+        var result = await enqueueQuery("img_trial_history", qArgs);
         if (!result || !result.success || !Array.isArray(result.items)) {
           throw new Error((result && result.error) || "历史记录读取失败");
         }
         imgSyncHistoryFilters(result);
-        var items = result.items.filter(function (it) {
-          if (sourceBot && imgHistoryBotName(it) !== sourceBot) { return false; }
-          if (sourceChat && imgHistoryChatName(it) !== sourceChat) { return false; }
-          return true;
-        });
+        var items = result.items;
         // 2026-12-20：自动刷新（无「刷新记录」按钮）——轮询时记录列表没变就不重建下拉框
         var sig = sourceBot + "|" + sourceChat + "|" + items.map(function (it) { return it.job_id; }).join("|");
         if (silent && sig === imgTrial.historySig) { return; }
@@ -2070,10 +2137,18 @@
         sel.append(failed);
       }
     }
-    ["img-history-bot", "img-history-chat"].forEach(function (id) {
-      var el = $(id);
-      if (el) { el.onchange = function () { imgRefreshHistory(false, false); }; }
-    });
+    // 2026-12-25：切来源 Bot 时来源聊天重置为「全部」再查；切来源聊天时保留已选来源 Bot 条件
+    var botFilterEl = $("img-history-bot");
+    var chatFilterEl = $("img-history-chat");
+    if (botFilterEl) {
+      botFilterEl.onchange = function () {
+        if (chatFilterEl) { chatFilterEl.value = ""; }
+        imgRefreshHistory(false, false);
+      };
+    }
+    if (chatFilterEl) {
+      chatFilterEl.onchange = function () { imgRefreshHistory(false, false); };
+    }
     var historySel = $("img-history-select");
     if (historySel) {
       historySel.onchange = async function () {
@@ -2193,6 +2268,16 @@
       }
       if (!finalPrompt) { imgMessage("这张图片没有最终提示词，无法重制。", true); return; }
       if (imgTrial.previewJobId !== jobId) { return; }   // 等待期间预览已切换
+      var promptEl = $("img-prompt");
+      // D-26：首次进入重制前备份用户原提示词；重复换图重制不覆盖最初草稿
+      if (!imgTrial.remakeJobId) {
+        imgTrial.remakeBackupPrompt = promptEl ? String(promptEl.value || "") : "";
+        imgTrial.remakeBackupModel = imgState.defaults ? String(imgState.defaults.default_txt2img_model || "") : "";
+      }
+      if (finalPrompt.length > 8000) {
+        finalPrompt = finalPrompt.slice(0, 8000);
+        imgMessage("提示词超过 8000 字，已截到前 8000 字用于重制。", true);
+      }
       imgTrial.remakeJobId = jobId;
       // 2026-12-25：重制时把「使用模型（主模型）」切回这张图原来使用的模型
       var modelSwitched = false;
@@ -2213,7 +2298,6 @@
           modelMissing = "原图模型（" + recordModelId + "）已不在模型列表中，保持当前模型。";
         }
       }
-      var promptEl = $("img-prompt");
       if (promptEl) {
         promptEl.value = finalPrompt;
         if (promptEl.scrollIntoView) { promptEl.scrollIntoView({ behavior: "smooth", block: "center" }); }
@@ -2221,14 +2305,28 @@
       }
       imgSyncTrialControls();
       var modelTip = modelSwitched ? ("模型已切换为「" + imgModelDisplayName(recordModelId) + "」") : modelMissing;
-      imgMessage("已进入重制模式" + (modelTip ? "：" + modelTip : "") + "；修改提示词后点击「开始重制」，新图会覆盖原图。");
+      imgMessage("已进入重制模式" + (modelTip ? "：" + modelTip : "") + "；修改提示词后点击「开始重制」，新图会覆盖原图（点取消会还原你原来的提示词和模型）。");
     }
     function imgCancelRemake() {
-      imgTrial.remakeJobId = "";
+      var bakPrompt = imgTrial.remakeBackupPrompt;
+      var bakModel = imgTrial.remakeBackupModel;
+      imgClearRemakeState();
       var promptEl = $("img-prompt");
-      if (promptEl) { promptEl.value = ""; }
+      if (promptEl) { promptEl.value = bakPrompt != null ? bakPrompt : ""; }
+      // D-15：取消重制还原进入重制前的默认模型（并保存还原，避免下次绘图仍用错模型）
+      var defaultModelEl = $("img-default-model");
+      if (bakModel && defaultModelEl && imgState.defaults) {
+        var exists = Array.prototype.some.call(defaultModelEl.options, function (opt) {
+          return opt.value === bakModel;
+        });
+        if (exists && imgState.defaults.default_txt2img_model !== bakModel) {
+          defaultModelEl.value = bakModel;
+          imgState.defaults.default_txt2img_model = bakModel;
+          imgChanged();
+        }
+      }
       imgSyncTrialControls();
-      imgMessage("已取消重制。");
+      imgMessage("已取消重制" + (bakPrompt != null ? "，已还原你原来的提示词" : "") + "。");
     }
     var saveImgBtn = $("trial-image-save");
     if (saveImgBtn) { saveImgBtn.onclick = function () { imgSavePreviewImage(); }; }
@@ -2252,7 +2350,8 @@
     // 不再 imgLoadBotRoutes() 重建「Bot 的生图模型使用情况」下拉框（宿主轮询重新包装 .wx-select 会抖）。
     window.__imgTabEnsureLoaded = function () {
       if (!imgState.loaded && !imgState.busy) { imgLoad(); return; }
-      if (imgState.loaded) { imgRefreshHistory(false, true); }
+      // 2026-12-25 D-11：imgLoadBotRoutes 内部按 data-opts-sig 复用行，不重建 DOM，可安全每次进入刷新
+      if (imgState.loaded) { imgLoadBotRoutes(); imgRefreshHistory(false, true); }
     };
     imgSyncTrialControls();
   }());
@@ -2809,7 +2908,7 @@
     };
   }
 
-  function loadVoiceStudio() {
+  function loadVoiceStudio(onDone) {
     if (voiceStudioLoading) { return; }
     voiceStudioLoading = true;
     voiceStudioStatus("读取中…");
@@ -2817,8 +2916,10 @@
       if (!res || !res.ok) { throw new Error((res && res.error) || "读取失败"); }
       voiceStudioFill((res.config || {}).voice || {});
       voiceStudioStatus("配置已读取。");
+      if (typeof onDone === "function") { onDone(true); }
     }).catch(function (err) {
       voiceStudioStatus(err && err.message ? err.message : "读取失败", true);
+      if (typeof onDone === "function") { onDone(false); }
     }).then(function () { voiceStudioLoading = false; });
   }
 

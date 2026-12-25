@@ -53,6 +53,10 @@ class CallApi(BaseStep):
             req.artifact_kind = str(artifact.get("kind") or "image")
             req.artifact_filename = str(artifact.get("filename") or "")
             req.artifact_mime = str(artifact.get("mime") or "")
+        # 2026-12-25 D-22：把本次随机 seed 带出给 trial_history 入账，供复现/展示
+        last_seed = getattr(client, "last_seed", None)
+        if last_seed is not None:
+            req.extras["seed"] = last_seed
 
         req.raw_api_result = result
         return None

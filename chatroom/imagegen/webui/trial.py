@@ -142,7 +142,8 @@ def _ask_save_path(default_name: str, extension: str) -> str:
 class TrialRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
 
-    prompt: str = Field(min_length=1, max_length=2000, pattern=r"\S")
+    # 2026-12-25 D-24：优化后的最终提示词常超 2000 字（max_tokens=2048），放宽到 8000 避免重制被拦
+    prompt: str = Field(min_length=1, max_length=8000, pattern=r"\S")
     model_id: str = Field(default="", max_length=100)
     size: str = Field(default="", max_length=30, pattern=r"^(?:[1-9][0-9]{1,4}x[1-9][0-9]{1,4})?$")
     optimize_prompt: bool = False
@@ -187,6 +188,11 @@ class TrialJob:
     history_job_id: str = ""
     # 2026-12-25：重制成功后，聊天账本里同步切到新图的 message_id 列表（前端清缓存重绘用）
     replaced_message_ids: list[str] = field(default_factory=list)
+    # 2026-12-25 D-22：本次随机 seed 入账（便于复刻）
+    seed: Optional[int] = None
+    # 2026-12-25：来源显式入账；控制台手动试画默认「控制台」，聊天出图随后由会话回填覆盖
+    source_bot: str = ""
+    source_chat: str = ""
 
     def snapshot(self) -> Dict[str, Any]:
         return {
@@ -207,6 +213,9 @@ class TrialJob:
             "replace_job_id": self.replace_job_id,
             "history_job_id": self.history_job_id,
             "replaced_message_ids": list(self.replaced_message_ids),
+            "seed": self.seed,
+            "source_bot": self.source_bot or "控制台",
+            "source_chat": self.source_chat or "",
             "request": self.request.model_dump(),
         }
 
@@ -269,7 +278,7 @@ class TrialManager:
                 "output_path TEXT NOT NULL, error TEXT NOT NULL, image_data BLOB NOT NULL DEFAULT X'', "
                 "image_mime TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL DEFAULT 'image', "
                 "source_bot TEXT NOT NULL DEFAULT '伊伊-麦麦一号', "
-                "source_chat TEXT NOT NULL DEFAULT '爸爸')"
+                "source_chat TEXT NOT NULL DEFAULT '爸爸', seed INTEGER)"
             )
             columns = {row[1] for row in conn.execute("PRAGMA table_info(trial_history)")}
             additions = {
@@ -280,19 +289,28 @@ class TrialManager:
                 "prompt_optimized": "INTEGER NOT NULL DEFAULT 0",
                 "source_bot": "TEXT NOT NULL DEFAULT '伊伊-麦麦一号'",
                 "source_chat": "TEXT NOT NULL DEFAULT '爸爸'",
+                "seed": "INTEGER",
             }
             for name, definition in additions.items():
                 if name not in columns:
                     conn.execute(f"ALTER TABLE trial_history ADD COLUMN {name} {definition}")
-            # 2026-12-24：来源聊天只存纯目标名；空值/旧代号归「爸爸」，已设好的纯目标名不覆盖。
+            # 2026-12-25：清理旧代号与历史遗留表默认值的脏行（不再依赖列 DEFAULT）。
+            #   控制台行来源聊天留空（来源聊天的下拉不放「控制台」，只由来源 Bot='控制台' 区分）；
+            #   聊天行旧代号归「伊伊-麦麦一号」/「爸爸」。已标好的真实名字一律不动。
+            conn.execute(
+                "UPDATE trial_history SET source_bot = '控制台', source_chat = '' "
+                "WHERE source_bot = '控制台' OR (job_id NOT LIKE 'api-%' AND "
+                "(source_bot = 'Bot1' OR source_bot IS NULL OR source_bot = ''))"
+            )
             conn.execute(
                 "UPDATE trial_history SET source_bot = '伊伊-麦麦一号' "
                 "WHERE source_bot IS NULL OR source_bot = '' OR source_bot = 'Bot1'"
             )
             conn.execute(
                 "UPDATE trial_history SET source_chat = '爸爸' "
-                "WHERE source_chat IS NULL OR source_chat = '' "
-                "OR source_chat = 'Bot1与爸爸的聊天流' OR source_chat LIKE '% ⇄ %'"
+                "WHERE (source_chat IS NULL OR source_chat = '' "
+                "OR source_chat = 'Bot1与爸爸的聊天流' OR source_chat LIKE '% ⇄ %') "
+                "AND source_bot <> '控制台'"
             )
             # 2026-12-20：只保留「拿到了图片」的成品记录。旧版本失败时也会入账
             # （只有提示词、没有图片），这种半残数据没有任何意义 ⇒ 启动时顺手清掉。
@@ -305,20 +323,171 @@ class TrialManager:
         with sqlite3.connect(self.history_path, timeout=5) as conn:
             conn.execute(
                 "INSERT INTO trial_history(job_id, created_at, state, original_prompt, final_prompt, "
-                "prompt_context, prompt_language, prompt_optimized, model_id, size, output_sha256, output_path, error, image_data, image_mime, kind) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "prompt_context, prompt_language, prompt_optimized, model_id, size, output_sha256, output_path, error, image_data, image_mime, kind, seed, source_bot, source_chat) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT(job_id) DO UPDATE SET state=excluded.state, original_prompt=excluded.original_prompt, "
                 "final_prompt=excluded.final_prompt, prompt_context=excluded.prompt_context, "
                 "prompt_language=excluded.prompt_language, prompt_optimized=excluded.prompt_optimized, "
                 "model_id=excluded.model_id, size=excluded.size, output_sha256=excluded.output_sha256, "
                 "output_path=excluded.output_path, error=excluded.error, image_data=excluded.image_data, "
-                "image_mime=excluded.image_mime, kind=excluded.kind",
+                "image_mime=excluded.image_mime, kind=excluded.kind, seed=excluded.seed, "
+                "source_bot=excluded.source_bot, source_chat=excluded.source_chat",
                 (job.id, time.time(), job.state, job.original_prompt, job.final_prompt, job.prompt_context,
                  job.prompt_language, int(job.prompt_optimized), job.model_id, job.size, job.output_sha256,
                  job.output_path, job.error,
                  base64.b64decode(job.image_base64, validate=True) if job.image_base64 else b"",
-                 job.mime, job.kind),
+                 job.mime, job.kind, job.seed,
+                 job.source_bot or "控制台", job.source_chat or ""),
             )
+
+    def update_history_source(
+        self, job_id: str, source_bot: str = "", source_chat: str = ""
+    ) -> bool:
+        """按真实会话回填一条历史记录的来源（只更新非空字段）。"""
+        self._ensure_history()
+        source_bot = str(source_bot or "").strip()
+        source_chat = str(source_chat or "").strip()
+        sets: list[str] = []
+        params: list = []
+        if source_bot:
+            sets.append("source_bot = ?")
+            params.append(source_bot)
+        if source_chat:
+            sets.append("source_chat = ?")
+            params.append(source_chat)
+        if not sets or not job_id:
+            return False
+        params.append(str(job_id))
+        with sqlite3.connect(self.history_path, timeout=5) as conn:
+            cur = conn.execute(
+                f"UPDATE trial_history SET {', '.join(sets)} WHERE job_id = ?",
+                tuple(params),
+            )
+            conn.commit()
+            return bool(cur.rowcount)
+
+    # ── 傀儡「替我想」配图草稿暂存（2026-12-25）────────────────────────────
+    # 未点「发送消息」前图片只存这里，绝不留在 trial_history 正式生图历史里；
+    # 用户真点发送消息发出该图时，按 SHA-256 匹配转正写回 trial_history 并删暂存。
+    def _draft_dir(self) -> Path:
+        self._ensure_history()
+        d = Path(self.history_path).resolve().parent / "pending_puppet_images"
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def shelve_to_draft(self, job_id: str, source_bot: str = "", source_chat: str = "") -> bool:
+        job_id = str(job_id or "").strip()
+        if not job_id or not all(c in "abcdefghijklmnopqrstuvwxyz0123456789-" for c in job_id):
+            return False
+        with sqlite3.connect(self.history_path, timeout=5) as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute("SELECT * FROM trial_history WHERE job_id = ?", (job_id,)).fetchone()
+            if row is None:
+                return False
+            data = dict(row)
+            raw = bytes(data.pop("image_data") or b"")
+            if not raw:
+                return False
+            d = self._draft_dir()
+            data["source_bot"] = source_bot or str(data.get("source_bot") or "控制台")
+            data["source_chat"] = source_chat if source_chat is not None else str(data.get("source_chat") or "")
+            (d / f"{job_id}.img").write_bytes(raw)
+            (d / f"{job_id}.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+            conn.execute("DELETE FROM trial_history WHERE job_id = ?", (job_id,))
+            conn.commit()
+        # 顺手清理超过 24 小时仍未发送的草稿文件，避免磁盘悄悄膨胀
+        try:
+            cutoff = time.time() - 24 * 3600
+            for f in d.glob("*.json"):
+                if f.stat().st_mtime < cutoff:
+                    stem = f.with_suffix("")
+                    for ext in (".json", ".img"):
+                        p = Path(str(stem) + ext)
+                        if p.exists():
+                            p.unlink()
+        except Exception:  # noqa: BLE001
+            pass
+        return True
+
+    def draft_image_info(self, job_id: str) -> Optional[Dict[str, Any]]:
+        job_id = str(job_id or "").strip()
+        if not job_id or any(c not in "abcdefghijklmnopqrstuvwxyz0123456789-" for c in job_id):
+            return None
+        d = self._draft_dir()
+        jf = d / f"{job_id}.json"
+        imf = d / f"{job_id}.img"
+        if not jf.is_file() or not imf.is_file():
+            return None
+        try:
+            meta = json.loads(jf.read_text(encoding="utf-8"))
+            size = imf.stat().st_size
+            if size <= 0:
+                return None
+            return {"size": size, "mime": str(meta.get("image_mime") or "image/png")}
+        except Exception:  # noqa: BLE001
+            return None
+
+    def draft_image_chunk(self, job_id: str, index: int) -> Optional[str]:
+        info = self.draft_image_info(job_id)
+        if not info:
+            return None
+        raw = (self._draft_dir() / f"{str(job_id).strip()}.img").read_bytes()
+        raw_size = len(raw)
+        chunk_bytes = CHUNK_SIZE // 4 * 3
+        start = index * chunk_bytes
+        if start >= raw_size:
+            return None
+        end = min(start + chunk_bytes, raw_size)
+        if end < raw_size:
+            end -= (end - start) % 3
+        if index == math.ceil(raw_size / chunk_bytes) - 1:
+            end = raw_size
+        return base64.b64encode(raw[start:end]).decode("ascii")
+
+    def has_any_draft(self) -> bool:
+        try:
+            return any(self._draft_dir().glob("*.json"))
+        except Exception:  # noqa: BLE001
+            return False
+
+    def commit_draft_by_sha256(self, sha256_hex: str) -> bool:
+        target = str(sha256_hex or "").strip().lower()
+        if len(target) != 64:
+            return False
+        d = self._draft_dir()
+        for jf in d.glob("*.json"):
+            try:
+                meta = json.loads(jf.read_text(encoding="utf-8"))
+                if str(meta.get("output_sha256") or "").lower() != target:
+                    continue
+                imf = jf.with_suffix(".img")
+                raw = imf.read_bytes()
+                job_id = jf.stem
+                with sqlite3.connect(self.history_path, timeout=5) as conn:
+                    conn.execute(
+                        "INSERT INTO trial_history(job_id, created_at, state, original_prompt, final_prompt, "
+                        "prompt_context, prompt_language, prompt_optimized, model_id, size, output_sha256, output_path, error, "
+                        "image_data, image_mime, kind, seed, source_bot, source_chat) "
+                        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (job_id, time.time(), "ready",
+                         str(meta.get("original_prompt") or ""), str(meta.get("final_prompt") or ""),
+                         str(meta.get("prompt_context") or "roleplay"),
+                         str(meta.get("prompt_language") or "en"), int(meta.get("prompt_optimized") or 0),
+                         str(meta.get("model_id") or ""), str(meta.get("size") or ""),
+                         target, str(meta.get("output_path") or ""), "",
+                         raw, str(meta.get("image_mime") or "image/png"),
+                         str(meta.get("kind") or "image"),
+                         meta.get("seed"),
+                         str(meta.get("source_bot") or "控制台"), str(meta.get("source_chat") or "")),
+                    )
+                    conn.commit()
+                jf.unlink(missing_ok=True)
+                imf.unlink(missing_ok=True)
+                logger.info("傀儡替我想配图已随消息发送，正式写入生图历史 job_id=%s", job_id)
+                return True
+            except Exception:  # noqa: BLE001
+                logger.exception("转正替我想草稿图片失败：%s", jf)
+        return False
 
     def _replace_history(self, target_job_id: str, job: TrialJob) -> tuple[bool, str]:
         """重制：用新图与本次生成信息覆盖旧记录（保留旧 job_id / 创建时间 / 来源）。
@@ -338,11 +507,11 @@ class TrialManager:
             cursor = conn.execute(
                 "UPDATE trial_history SET state=?, original_prompt=?, final_prompt=?, prompt_context=?, "
                 "prompt_language=?, prompt_optimized=?, model_id=?, size=?, output_sha256=?, output_path=?, "
-                "error=?, image_data=?, image_mime=?, kind=? WHERE job_id=?",
+                "error=?, image_data=?, image_mime=?, kind=?, seed=? WHERE job_id=?",
                 (job.state, job.original_prompt, job.final_prompt, job.prompt_context,
                  job.prompt_language, int(job.prompt_optimized), job.model_id, job.size,
                  job.output_sha256, job.output_path, job.error, raw, job.mime, job.kind,
-                 target_job_id),
+                 job.seed, target_job_id),
             )
             return cursor.rowcount > 0, old_sha
 
@@ -359,7 +528,7 @@ class TrialManager:
         original = str(result.get("original_prompt") or prompt)
         final = str(result.get("final_prompt") or original)
         job = TrialJob(
-            job_id, TrialRequest(prompt=prompt), state="ready",
+            job_id, TrialRequest(prompt=str(prompt)[:8000]), state="ready",
             original_prompt=original, final_prompt=final,
             prompt_context=str(result.get("prompt_context") or "roleplay"),
             prompt_language=str(result.get("prompt_language") or "en"),
@@ -370,6 +539,7 @@ class TrialManager:
             filename=str(result.get("filename") or ""), saved_path=str(result.get("saved_path") or ""),
             output_path=str(result.get("saved_path") or ""),
             error="", finished_at=time.monotonic(),
+            seed=(int(result["seed"]) if result.get("seed") is not None else None),
         )
         try:
             raw_bytes = base64.b64decode(image_base64, validate=True)
@@ -386,7 +556,7 @@ class TrialManager:
     def history(self, limit: int = 100, source_bot: str = "", source_chat: str = "") -> Dict[str, Any]:
         self._ensure_history()
         try:
-            limit = max(1, min(int(limit), 200))
+            limit = max(1, min(int(limit), 500))
         except (TypeError, ValueError):
             limit = 100
         source_bot = str(source_bot or "").strip()
@@ -404,7 +574,7 @@ class TrialManager:
             rows = conn.execute(
                 "SELECT job_id, created_at, state, original_prompt, final_prompt, prompt_context, "
                 "model_id, size, output_sha256, output_path, error, image_mime, kind, "
-                "prompt_language, prompt_optimized, source_bot, source_chat, "
+                "prompt_language, prompt_optimized, source_bot, source_chat, seed, "
                 "length(image_data) AS image_size "
                 f"FROM trial_history {where} ORDER BY created_at DESC LIMIT ?",
                 (*params, limit),
@@ -414,10 +584,22 @@ class TrialManager:
                 "SELECT DISTINCT source_bot FROM trial_history WHERE source_bot <> '' ORDER BY source_bot"
             )]
             chats = [r[0] for r in conn.execute(
-                "SELECT DISTINCT source_chat FROM trial_history WHERE source_chat <> '' ORDER BY source_chat"
+                "SELECT DISTINCT source_chat FROM trial_history "
+                "WHERE source_chat <> '' AND source_chat <> '控制台' ORDER BY source_chat"
             )]
+            # 2026-12-25：来源 Bot → 该 Bot 真实聊过的目标列表（联动筛选，杜绝「自己和自己聊」的选项）
+            by_bot: dict = {}
+            for bot_v, chat_v in conn.execute(
+                "SELECT source_bot, source_chat FROM trial_history "
+                "WHERE source_bot <> '' AND source_chat <> '' AND source_chat <> '控制台' "
+                "GROUP BY source_bot, source_chat ORDER BY source_chat"
+            ).fetchall():
+                by_bot.setdefault(str(bot_v), []).append(str(chat_v))
+        # 后端兜底去重（防历史脏值在显示名映射后重复）
+        bots = list(dict.fromkeys("伊伊-麦麦一号" if b in ("Bot1", "") else b for b in bots))
+        chats = list(dict.fromkeys("爸爸" if (not c or c == "Bot1与爸爸的聊天流" or " ⇄ " in c) else c for c in chats))
         return {"success": True, "items": [dict(row) for row in rows],
-                "sources": {"bots": bots, "chats": chats}}
+                "sources": {"bots": bots, "chats": chats, "by_bot": by_bot}}
 
     def start(self, payload: str, request_id: str) -> Dict[str, Any]:
         if self.closed:
@@ -503,6 +685,7 @@ class TrialManager:
                 job.prompt_language = str(result.get("prompt_language") or "en")
                 job.prompt_style = str(result.get("prompt_style") or job.prompt_style)
                 job.prompt_optimized = bool(result.get("prompt_optimized"))
+                job.seed = int(result["seed"]) if result.get("seed") is not None else None
                 kind = str(result.get("artifact_type") or "image")
                 job.image_base64, job.mime, job.size_bytes = await asyncio.to_thread(
                     _prepare_result, result["image_base64"], kind
@@ -735,7 +918,7 @@ class TrialManager:
             row = conn.execute(
                 "SELECT job_id, created_at, state, original_prompt, final_prompt, prompt_context, "
                 "model_id, size, output_sha256, output_path, error, image_mime, kind, "
-                "prompt_language, prompt_optimized, source_bot, source_chat, "
+                "prompt_language, prompt_optimized, source_bot, source_chat, seed, "
                 "length(image_data) AS image_size "
                 "FROM trial_history WHERE job_id = ?", (job_id,)
             ).fetchone()

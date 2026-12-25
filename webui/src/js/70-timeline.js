@@ -2070,10 +2070,23 @@
   var foldSaveChain = Promise.resolve();
 
   function saveVoidedFolded() {
-    // 串行化：快速连点时不能让旧快照后到、覆盖掉新状态
-    var snapshot = JSON.stringify(voidedFolded);
+    // 2026-12-25 D-04：串行「读最新 → 只替换折叠键（保留服务端最新总阀）→ 写回」，
+    // 甲窗口折叠时不会拿自己的旧总阀快照覆盖乙窗口刚拨的总阀。
+    var foldOnly = {};
+    for (var fk in voidedFolded) {
+      if (Object.prototype.hasOwnProperty.call(voidedFolded, fk) && fk !== MASTER_NSFW_META_KEY) {
+        foldOnly[fk] = voidedFolded[fk];
+      }
+    }
     foldSaveChain = foldSaveChain.catch(function () {}).then(function () {
-      return enqueueAction("save_voided_fold", { state_json: snapshot });
+      return enqueueQuery("voided_fold_get").then(function (latest) {
+        var merged = (latest && latest.folded && typeof latest.folded === "object") ? latest.folded : {};
+        Object.keys(merged).forEach(function (k) {
+          if (k !== MASTER_NSFW_META_KEY) { delete merged[k]; }
+        });
+        Object.keys(foldOnly).forEach(function (k) { merged[k] = foldOnly[k]; });
+        return enqueueAction("save_voided_fold", { state_json: JSON.stringify(merged) });
+      });
     }).catch(function () { /* 存失败不影响当前折叠交互 */ });
   }
 
@@ -2693,11 +2706,17 @@
     var entry = maibotQueue.shift();
     var attempt = 0;
     function once() {
-      var bridge = window.maibot;
-      var call = entry.kind === "action"
-        ? bridge.action(entry.name, entry.args)
-        : bridge.query(entry.name, entry.args);
-      return call.then(function (result) {
+      // D-23：把 bridge 同步调用包进 Promise.then，同步抛错也转成 rejected promise，
+      // 确保外层失败分支复位 maibotRunning=false，不会让整个前端请求队列永久卡死。
+      return Promise.resolve().then(function () {
+        var bridge = window.maibot;
+        if (!bridge || typeof bridge.action !== "function" || typeof bridge.query !== "function") {
+          throw new Error("宿主桥尚未就绪，请稍后重试");
+        }
+        return entry.kind === "action"
+          ? bridge.action(entry.name, entry.args)
+          : bridge.query(entry.name, entry.args);
+      }).then(function (result) {
         // 2026-12-24 P0-1：后端响应体积守卫拦下大响应 ⇒ 当请求失败处理，
         // 让调用方保留旧数据并显示友好提示（不再让宿主序列化后直接 502）。
         if (result && result.ok === false && result.code === "response_too_large") {
@@ -3579,11 +3598,13 @@
   var NARRATOR_AVATARS = [];
   var narratorAvatarSig = "";
   function applyNarratorAvatars() {
+    // D-25：排除合并消息的空位占位头像 .is-ghost，不给空位贴图
     var nodes = document.querySelectorAll(
-      "#timeline .msg.kind-narrator .avatar, #private-timeline .msg.kind-narrator .avatar"
+      "#timeline .msg.kind-narrator .avatar:not(.is-ghost), #private-timeline .msg.kind-narrator .avatar:not(.is-ghost)"
     );
     for (var i = 0; i < nodes.length; i += 1) {
       var idx = Number(nodes[i].getAttribute("data-nav-idx") || 0);
+      if (!isFinite(idx) || idx < 0) { idx = 0; }
       if (NARRATOR_AVATARS.length) {
         nodes[i].style.backgroundImage = 'url("' + NARRATOR_AVATARS[idx % NARRATOR_AVATARS.length] + '")';
       } else {
@@ -3600,13 +3621,22 @@
       narratorAvatarSig = sig;
       NARRATOR_AVATARS = data.avatars;
       applyNarratorAvatars();
-    } catch (e) {}
+    } catch (e) { /* 拉取失败静默跳过，下个 10 秒轮询再试，不影响其他请求 */ }
   }
-  loadNarratorAvatars();
-  setInterval(function () {
+  // D-23：首次拉取等宿主桥 ready 之后再发，不在桥就绪前顶层直接调 query
+  if (window.maibot && window.maibot.ready && typeof window.maibot.ready.then === "function") {
+    window.maibot.ready.then(function () { loadNarratorAvatars(); }).catch(function () {});
+  } else {
+    setTimeout(function () { loadNarratorAvatars(); }, 1500);
+  }
+  // D-17：定时器句柄挂到 window 并防重复注册，重复执行这段代码不会叠加定时器
+  if (window.__maiknockNarratorAvatarTimer) { clearInterval(window.__maiknockNarratorAvatarTimer); }
+  window.__maiknockNarratorAvatarTimer = setInterval(function () {
     if (!document.hidden) { loadNarratorAvatars(); }
   }, 10000);
   function narratorAvatarIndex(message) {
+    // D-07：头像未就绪时返回 0，绝不把 NaN 写进 data-nav-idx
+    if (!NARRATOR_AVATARS.length) { return 0; }
     var key = String((message && (message.message_id || message.id)) || "")
       + "|" + String((message && (message.created_at || message.timestamp)) || "")
       + "|" + String((message && message.content) || "");

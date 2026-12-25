@@ -11,7 +11,7 @@ import logging
 import os
 import tempfile
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 from .config.model_editor import load_editor, save_editor
 from .config.model_registry import list_models, resolve_txt2img_model
@@ -155,6 +155,28 @@ class ImageGenService:
 
     def trial_history_item(self, job_id: str) -> Dict[str, Any]:
         return self.host.trial_manager.history_item(job_id)
+
+    def trial_update_source(
+        self, job_id: str = "", source_bot: str = "", source_chat: str = ""
+    ) -> bool:
+        return self.host.trial_manager.update_history_source(
+            job_id, source_bot=source_bot, source_chat=source_chat
+        )
+
+    def trial_shelve_draft(self, job_id: str = "", source_bot: str = "", source_chat: str = "") -> bool:
+        return self.host.trial_manager.shelve_to_draft(job_id, source_bot=source_bot, source_chat=source_chat)
+
+    def trial_draft_image_info(self, job_id: str = "") -> Optional[Dict[str, Any]]:
+        return self.host.trial_manager.draft_image_info(job_id)
+
+    def trial_draft_image_chunk(self, job_id: str = "", index: int = 0) -> Optional[str]:
+        return self.host.trial_manager.draft_image_chunk(job_id, index)
+
+    def trial_has_draft(self) -> bool:
+        return self.host.trial_manager.has_any_draft()
+
+    def trial_commit_draft_by_sha(self, sha256_hex: str = "") -> bool:
+        return self.host.trial_manager.commit_draft_by_sha256(sha256_hex)
 
     def trial_history_result(self, job_id: str, index: int) -> Dict[str, Any]:
         return self.host.trial_manager.history_result(job_id, index)

@@ -259,6 +259,7 @@ class ComfyUIClient(BaseApiClient):
         """通过 ComfyUI 工作流生成图片"""
         del size  # 绘图尺寸由工作流 JSON 决定，插件不插手
         self.last_artifact = None
+        self.last_seed = None
         base_url = self._base_url_from_config(
             model_config.get("source", "runninghub-intl"),
             model_config.get("api_key", ""),
@@ -337,7 +338,8 @@ class ComfyUIClient(BaseApiClient):
         for node in workflow.values():
             if not isinstance(node, dict):
                 continue
-            if str(node.get("class_type") or "") not in ("KSampler", "KSamplerAdvanced"):
+            # 2026-12-25 D-22：RandomNoise 覆盖 SamplerCustom 系工作流的 noise_seed
+            if str(node.get("class_type") or "") not in ("KSampler", "KSamplerAdvanced", "RandomNoise"):
                 continue
             inputs = node.get("inputs")
             if not isinstance(inputs, dict):
@@ -359,6 +361,7 @@ class ComfyUIClient(BaseApiClient):
                     node["inputs"]["latent"] = latent_value
 
         # ---- 5. 提交任务 ----
+        self.last_seed = int(seed)
         logger.info(f"{self.log_prefix} (ComfyUI) 提交任务, seed={seed}, prompt={prompt[:60]}...")
         prompt_id, submit_error = self._queue_prompt_sync(base_url, workflow, opener)
         if not prompt_id:

@@ -8716,7 +8716,14 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             return {"action": "continue"}
         # A single reply scene may be retried by the host after post-processing. Keep
         # the guard keyed to the scene rather than prompt text: retries can rewrite it.
-        marker = f"{session_id}::scene::{scene}" if scene else f"{session_id}::prompt::{hash(prompt)}"
+        # 2026-12-25 D-06：去重标记与概率 roll 键同口径（线程级 scene_id + bot_id），
+        # 不再用 session 级最新幕（同一角色同时和两个 Bot 私聊时不再互相顶掉补图）。
+        pref_scope = str(pref.get("scope_id") or "") or session_id
+        pref_scene = str(pref.get("scene_id") or "") or scene
+        marker = (
+            f"{pref_scope}::scene::{pref_scene}::{bot_id}" if pref_scene
+            else f"{pref_scope}::prompt::{hash(prompt)}::{bot_id}"
+        )
         seen = getattr(self, "_chatroom_image_seen", None) or {}
         now = time.time()
         existing = float(seen.get(marker) or 0.0)
@@ -9000,6 +9007,41 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             )
             return False
 
+    def _chatroom_resolve_image_source(self, session_id: str, bot_id: str) -> tuple[str, str]:
+        """同步计算某会话出图的（来源 Bot, 来源聊天），供生成后或暂存时调用。"""
+        ledger = getattr(self, "_chatroom_ledger", None)
+        if ledger is None or mk_chatroom is None:
+            return "", ""
+        inst_names: Dict[str, str] = {}
+        ws = getattr(self, "_chatroom_workspace", None)
+        if ws is not None:
+            for b in mk_chatroom.hostinfo.read_bots(ws) or []:
+                inst_names[str(b.get("bot_id") or "")] = str(b.get("name") or "")
+        return mk_chatroom.ledger.resolve_image_source(ledger, session_id, bot_id, inst_names)
+
+    async def _chatroom_record_image_source(
+        self, session_id: str, history_job_id: str, bot_id: str
+    ) -> None:
+        """把刚入账的 trial_history 记录回填真实来源（来源 Bot / 来源聊天），失败不影响出图。"""
+        ledger = getattr(self, "_chatroom_ledger", None)
+        if ledger is None or not history_job_id:
+            return
+
+        def _write() -> None:
+            try:
+                sbot, schat = self._chatroom_resolve_image_source(session_id, bot_id)
+                chat_svc = getattr(self, "_chatroom", None)
+                img_svc = getattr(chat_svc, "_imagegen_service", None) if chat_svc is not None else None
+                if img_svc is not None and (sbot or schat):
+                    img_svc.trial_update_source(history_job_id, sbot, schat)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[MaiKnock][生图] 回填来源失败：%r", exc)
+
+        try:
+            await ledger.run(_write)
+        except Exception:  # noqa: BLE001
+            pass
+
     async def _chatroom_image_task_guard(
         self, session_id: str, prompt: str, scene: str = ""
     ) -> None:
@@ -9161,6 +9203,8 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             logger.error("[MaiKnock][媒体开关] 生图接口未返回绘图历史编号，停止发送未入总账的图片")
             await self._chatroom_send_media_failure(session_id, "图片", "绘图历史记录缺失，已取消发图")
             return
+        # 2026-12-25 D-02：自动按真实聊天对象记录本图来源（来源 Bot / 来源聊天）
+        await self._chatroom_record_image_source(session_id, history_job_id, bot_id)
         image_api = _sys.modules.get("maichat_chatroom.imageapi")
         if image_api is None:
             await self._chatroom_send_media_failure(session_id, "图片", "聊天室生图接口未加载")
@@ -9404,8 +9448,11 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
     # ------------------------------------------------------------------
     _NSFW_CONTRACT_ITEM_ID = "maiknock-nsfw-master-contract"
 
-    def _chatroom_known_session_ids(self) -> set:
-        """聊天室已知会话集合（虚拟群 + 成员私聊流），5 秒缓存避免每次 hook 查库。"""
+    async def _chatroom_known_session_ids(self) -> set:
+        """聊天室已知会话集合（虚拟群 + 成员私聊流），5 秒缓存避免每次 hook 查库。
+
+        2026-12-25 D-01：账本读一律走 ``ledger.run``（专属线程），不在事件循环上同步抢锁。
+        """
         stamp = int(time.time() // 5)
         cached = getattr(self, "_nsfw_sids_cache", None)
         if cached and cached[0] == stamp:
@@ -9415,11 +9462,14 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         if mk_chatroom is not None and ledger is not None:
             ident = mk_chatroom.identity
             try:
-                for r in ledger.list_rooms() or []:
+                rooms = await ledger.run(ledger.list_rooms)
+                members = await ledger.run(ledger.list_members)
+                for r in rooms or []:
                     rid = str(r.get("room_id") or "")
                     if rid:
-                        sids.add(ident.session_id_for_group(ident.virtual_group_id(rid)))
-                for m in ledger.list_members() or []:
+                        gid = str(r.get("group_id") or "") or ident.virtual_group_id(rid)
+                        sids.add(ident.session_id_for_group(gid))
+                for m in members or []:
                     acc = str(m.get("account") or "")
                     if acc:
                         sids.add(ident.session_id_for_private(
@@ -9446,18 +9496,28 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         def _is_ours(it):
             return isinstance(it, dict) and isinstance(it.get("meta"), dict) and it["meta"].get("item_id") == item_id
 
-        on = mk_chatroom.ledger.master_nsfw_enabled(getattr(self, "_chatroom_ledger", None))
-        if not on:
+        # D-01：先做会话判定（走缓存），原生 QQ 流无残留时直接放行，不读总阀、不碰账本锁。
+        sid = str(kwargs.get("session_id") or "")
+        in_room = sid in await self._chatroom_known_session_ids()
+        if not in_room:
             if not any(_is_ours(it) for it in items):
                 return {"action": "continue"}
             new_kwargs = dict(kwargs)
             new_kwargs["items"] = [it for it in items if not _is_ours(it)]
             return {"action": "continue", "modified_kwargs": new_kwargs}
-        if str(kwargs.get("session_id") or "") not in self._chatroom_known_session_ids():
-            return {"action": "continue"}
+        ledger = getattr(self, "_chatroom_ledger", None)
+        if ledger is None:
+            on = False
+        else:
+            on = await ledger.run(mk_chatroom.ledger.master_nsfw_enabled, ledger)
+        # D-12（用户拍板）：开=色情化强化句；关=温和 SFW 约束句（同一 item_id 覆盖，切档不残留）
+        sentence = (
+            mk_chatroom.ledger.MASTER_NSFW_SENTENCE if on
+            else mk_chatroom.ledger.MASTER_SFW_SENTENCE
+        )
         base = [it for it in items if not _is_ours(it)]
         base.append(mk_style_guard.build_contract_item(
-            mk_chatroom.ledger.MASTER_NSFW_SENTENCE,
+            sentence,
             item_id=item_id, timestamp=self._f2_now_iso(),
         ))
         new_kwargs = dict(kwargs)

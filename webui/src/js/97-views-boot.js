@@ -733,7 +733,9 @@
       var cur = list.querySelector(curSelector);
       // 列表只是被隐藏（如进控制台）时不要强行把绿块打成 opacity=0，
       // 否则重新可见且未重放 place() 时选中态会丢；等可见时再定位/显示。
-      if (!cur || !cur.clientHeight) { return; }
+      // 2026-12-25 D-10：无选中项（如删光最后一个角色）时隐藏绿块；仅「有选中但不可见」时保留现状
+      if (!cur) { slide.style.opacity = "0"; return; }
+      if (!cur.clientHeight) { return; }
       if (instant) { slide.style.transition = "none"; }
       slide.style.opacity = "1";
       slide.style.height = cur.offsetHeight + "px";
@@ -751,7 +753,12 @@
         }
       }
     }
-    obs = new MutationObserver(function () { setTimeout(place, 0); });
+    // 2026-12-25 D-28：16ms 节流合并，子树批量 class 变化不再每次都强制重排
+    var placeTimer = null;
+    obs = new MutationObserver(function () {
+      if (placeTimer) { return; }
+      placeTimer = setTimeout(function () { placeTimer = null; place(); }, 16);
+    });
     obs.observe(list, { childList: true, attributes: true, subtree: true, attributeFilter: ["class"] });
     // 2026-12-20：列表隐藏时渲染的绿块是 opacity=0；切到可见视图后要能手动重放
     list.__selectionSlidePlace = place;

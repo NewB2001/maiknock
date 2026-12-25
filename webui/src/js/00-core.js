@@ -24,11 +24,17 @@
   function setMasterNsfw(on) {
     masterNsfwState = !!on;
     syncMasterNsfwUi();
-    // 值用单元素数组，兼容后端 _parse_voided_fold 的「只收 list」校验
+    var flag = [masterNsfwState ? "1" : "0"];
     if (typeof voidedFolded === "object" && voidedFolded) {
-      voidedFolded[MASTER_NSFW_META_KEY] = [masterNsfwState ? "1" : "0"];
-      if (typeof saveVoidedFolded === "function") { saveVoidedFolded(); }
+      voidedFolded[MASTER_NSFW_META_KEY] = flag;
     }
+    // 2026-12-25 D-04：写前先读最新再合并写回，避免拿本地旧快照把其他 Bot 刚拨的总阀或折叠态覆盖掉。
+    enqueueQuery("voided_fold_get").then(function (latest) {
+      var merged = (latest && latest.folded && typeof latest.folded === "object") ? latest.folded : {};
+      merged[MASTER_NSFW_META_KEY] = flag;
+      voidedFolded[MASTER_NSFW_META_KEY] = flag;
+      return enqueueAction("save_voided_fold", { state_json: JSON.stringify(merged) });
+    }).catch(function () {});
   }
 
   (function assignStableDomIds() {

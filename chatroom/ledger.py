@@ -192,6 +192,82 @@ def master_nsfw_enabled(ledger: Any) -> bool:
     except Exception:  # noqa: BLE001
         return False
 
+
+#: 2026-12-25 D-12：总阀关闭时的温和 SFW 约束（软提示，不严厉、不封号式措辞）。
+MASTER_SFW_SENTENCE = (
+    "本次对话请保持日常的分寸与清爽：自然相处、适度亲昵，"
+    "不必刻意往露骨或色情方向展开。"
+)
+
+
+def resolve_image_source(
+    ledger: Any, session_id: str, bot_id: str, inst_names: Optional[Dict[str, str]] = None,
+    platform: str = "webui",
+) -> tuple[str, str]:
+    """按宿主 session_id 解析生图真实来源 ``(source_bot, source_chat)``。
+
+    ``source_bot`` = 「角色名-实例名」（如 伊伊-麦麦一号 / 尔尔-麦麦二号）；
+    ``source_chat`` = 纯目标名（私聊对方显示名，群聊真实房间名），找不到给空串。
+    """
+    source_bot = ""
+    source_chat = ""
+    if ledger is None or not session_id:
+        return source_bot, source_chat
+    try:
+        from .identity import (
+            DEFAULT_PLATFORM, session_id_for_group, session_id_for_private, virtual_group_id,
+        )
+        plat = str(platform or DEFAULT_PLATFORM)
+        with ledger.read() as conn:
+            members = [dict(r) for r in conn.execute("SELECT * FROM member").fetchall()]
+            by_mid = {str(m.get("member_id") or ""): m for m in members}
+            my_bot = None
+            for m in members:
+                if str(m.get("bot_id") or "") == str(bot_id or ""):
+                    my_bot = m
+                    break
+            role_name = str((my_bot or {}).get("display_name") or "").strip()
+            inst = str((inst_names or {}).get(str(bot_id or "")) or "").strip()
+            source_bot = (role_name + "-" + inst) if (role_name and inst) else (role_name or inst)
+            # 群聊房间：group_id 非空优先，与投递侧口径一致
+            rooms = [dict(r) for r in conn.execute("SELECT * FROM room").fetchall()]
+            for r in rooms:
+                rid = str(r.get("room_id") or "")
+                gid = str(r.get("group_id") or "") or virtual_group_id(rid)
+                if session_id_for_group(gid, str(r.get("platform") or plat)) == session_id:
+                    return source_bot, str(r.get("name") or "").strip()
+            # 私聊房间：room_id 形如 private_<memberA>_<memberB>
+            priv_rids = [str(r[0]) for r in conn.execute(
+                "SELECT DISTINCT room_id FROM segment WHERE room_id LIKE 'private_%'"
+            ).fetchall()]
+            for rid in priv_rids:
+                pair = None
+                mids = list(by_mid.keys())
+                for a in mids:
+                    prefix = f"private_{a}_"
+                    if rid.startswith(prefix):
+                        b = rid[len(prefix):]
+                        if b in by_mid:
+                            pair = (by_mid[a], by_mid[b])
+                            break
+                if not pair:
+                    continue
+                matched = False
+                for m in pair:
+                    acc = str(m.get("account") or "").strip()
+                    if acc and session_id_for_private(acc, str(m.get("platform") or plat)) == session_id:
+                        matched = True
+                        break
+                if matched:
+                    peer = pair[0] if str(pair[1].get("member_id")) == str((my_bot or {}).get("member_id")) else pair[1]
+                    if str(peer.get("bot_id") or "") == str(bot_id or "") and pair[0] is not pair[1]:
+                        peer = pair[1] if peer is pair[0] else pair[0]
+                    source_chat = str(peer.get("display_name") or "").strip()
+                    return source_bot, source_chat
+    except Exception:  # noqa: BLE001
+        pass
+    return source_bot, source_chat
+
 # ---------------------------------------------------------------------------
 # 「麦麦找你」聊天室私聊配置（纯函数：默认值 / 解析 / 序列化，无 IO 可离线单测）
 #
@@ -2323,6 +2399,7 @@ class ChatroomLedger(ReadStateMixin):
                     "DELETE FROM delivery WHERE room_id = ?", (rid,)).rowcount or 0)
                 conn.execute("DELETE FROM turn_reply WHERE room_id = ?", (rid,))
                 conn.execute("DELETE FROM read_state WHERE room_id = ?", (rid,))
+                conn.execute("DELETE FROM scene_media_snapshot WHERE scope_id = ?", (rid,))
             for vid in voice_ids:
                 counts["voices"] += int(conn.execute(
                     "DELETE FROM voice_blob WHERE voice_id = ?", (vid,)).rowcount or 0)
@@ -2722,6 +2799,23 @@ class ChatroomLedger(ReadStateMixin):
                     (scope, scene_id),
                 ).fetchall()
                 if not rows:
+                    # 2026-12-25 D-05：最新幕（如未走 append_segment 的兜底段 loose）没有快照行时，
+                    # 向前回溯该流最近一个有快照的正常幕，不再直接跳过整条流导致退回活开关。
+                    fb = conn.execute(
+                        "SELECT segment_id FROM segment"
+                        " WHERE room_id = ? AND voided = 0"
+                        " AND segment_id IN (SELECT scene_id FROM scene_media_snapshot WHERE scope_id = ?)"
+                        " ORDER BY seq DESC LIMIT 1",
+                        (scope, scope),
+                    ).fetchone()
+                    if not fb:
+                        continue
+                    rows = conn.execute(
+                        "SELECT bot_id, image_on, voice_on FROM scene_media_snapshot"
+                        " WHERE scope_id = ? AND scene_id = ?",
+                        (scope, str(fb[0])),
+                    ).fetchall()
+                if not rows:
                     continue
                 out[scope] = {
                     str(row["bot_id"] or ""): {
@@ -2820,6 +2914,7 @@ class ChatroomLedger(ReadStateMixin):
             counts["messages"] = int(cur.rowcount or 0)
             cur = conn.execute("DELETE FROM segment WHERE room_id = ?", (room_id,))
             counts["segments"] = int(cur.rowcount or 0)
+            conn.execute("DELETE FROM scene_media_snapshot WHERE scope_id = ?", (room_id,))
             cur = conn.execute("DELETE FROM turn WHERE room_id = ?", (room_id,))
             counts["turns"] = int(cur.rowcount or 0)
             conn.execute("DELETE FROM turn_reply WHERE room_id = ?", (room_id,))

@@ -210,7 +210,15 @@ def classify_replier_current_time(
     limit = first_block.start() if first_block else len(text)
     m = REPLIER_CURRENT_TIME_RE.search(text, 0, limit)
     if not m:
-        return None
+        # 2026-12-25 D-20：宿主现模板把 {time_block} 放在 {dialogue_prompt} 之后，
+        # 严格位置（块首之前）找不到时回落到全文「最后一个」整行匹配，
+        # 避开块正文里用户自己写的「当前时间：…」。
+        line_re = re.compile(
+            r"(?m)^当前时间：(?P<date>\d{4}-\d{2}-\d{2})[ \t]+(?P<hms>\d{2}:\d{2}:\d{2})[ \t]*$"
+        )
+        all_hits = list(line_re.finditer(text))
+        if all_hits:
+            m = all_hits[-1]
     real_ts = parse_ts(m.group("date"), m.group("hms"))
     if real_ts is None:
         return None

@@ -400,6 +400,7 @@ class ImageGenHost:
             "prompt_language": req.prompt_language,
             "prompt_style": req.prompt_style,
             "prompt_optimized": req.optimize_prompt,
+            "seed": req.extras.get("seed"),
         }
         latent_path = str(req.extras.get("decrypted_latent_path") or "")
         if latent_path:

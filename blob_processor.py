@@ -174,11 +174,7 @@ def process_blob(
         # 若先做块首 relabel，它可能被误当成块首处理。
         if relabel_current_time:
             text, current_time_done = _relabel_current_time(text, offset_sec)
-            if not current_time_done:
-                warnings.append(
-                    "未找到「当前时间：」提示行（relabel 漏掉当前时间）—— "
-                    "兜底判据是代码级常量，不依赖模板占位符"
-                )
+            # 2026-12-25 D-20：首次失败不告警（第 5 步还会再试），两次都失败才告警一次
         deleted_heads = [b.head_line for b in to_delete]  # noqa: F841（日志排障用）
         text, relabeled = _relabel_block_heads(
             text, blocks, matched, {b.index for b in to_delete}, offset_sec)

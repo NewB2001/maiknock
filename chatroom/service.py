@@ -2118,6 +2118,7 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
                         else warmup_mod.WARMUP_TEXT
                     ),
                     log=_log,
+                    is_private=is_private,
                 )
             except Exception as exc:  # noqa: BLE001
                 warm = {"warmed": False, "skipped": False, "failed": True,
@@ -3357,26 +3358,41 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
             ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
             ".png": "image/png", ".webp": "image/webp", ".gif": "image/gif",
         }
-        files = []
-        if avatars_dir.is_dir():
-            for entry in sorted(avatars_dir.iterdir(), key=lambda p: p.name):
-                if entry.is_file() and entry.suffix.lower() in mime_by_ext:
-                    files.append(entry)
+        entries: List[Any] = []
+        try:
+            if avatars_dir.is_dir():
+                for entry in sorted(avatars_dir.iterdir(), key=lambda p: p.name):
+                    if not (entry.is_file() and entry.suffix.lower() in mime_by_ext):
+                        continue
+                    try:
+                        entries.append((entry, entry.stat()))
+                    except OSError:
+                        continue
+        except OSError:
+            entries = []
+        # D-08：先算签名（纳秒 mtime，同秒换图也能识别），未变化直接回缓存，不再重复编码。
+        sig = "|".join("%s:%d:%d" % (e.name, st.st_size, st.st_mtime_ns) for e, st in entries)
+        cache = getattr(self, "_narrator_avatars_cache", None)
+        if isinstance(cache, dict) and cache.get("v") == sig:
+            return {"success": True, "avatars": cache["avatars"], "v": sig}
+        # D-08：单文件 ≤256KB、原始总量 ≤300KB（base64 后约 400KB，低于宿主响应体积守卫）、最多 8 个。
         avatars: List[str] = []
-        stamps: List[str] = []
-        for entry in files:
+        used = 0
+        for entry, st in entries[:8]:
+            if st.st_size <= 0 or st.st_size > 256 * 1024 or used + st.st_size > 300 * 1024:
+                continue
             try:
                 raw = entry.read_bytes()
                 if not raw:
                     continue
-                st = entry.stat()
+                used += len(raw)
                 avatars.append("data:%s;base64,%s" % (
                     mime_by_ext[entry.suffix.lower()], base64.b64encode(raw).decode("ascii")
                 ))
-                stamps.append("%s:%d:%d" % (entry.name, st.st_size, int(st.st_mtime)))
             except OSError:
                 continue
-        return {"success": True, "avatars": avatars, "v": "|".join(stamps)}
+        self._narrator_avatars_cache = {"v": sig, "avatars": avatars}
+        return {"success": True, "avatars": avatars, "v": sig}
 
     async def shell_bootstrap(self) -> Dict[str, Any]:
         """一次性拉取页面需要的全部初始数据。"""
@@ -8089,6 +8105,20 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
             out.append((uid, str(entry["data"])))
         for uid, _ in out:
             store.pop(uid, None)
+        # 2026-12-25（用户拍板）：用户真点「发送消息」把图发出时，若命中「替我想」草稿暂存，
+        # 此时才正式写入 trial_history 生图历史库；未发送的草稿永不进生图记录。
+        try:
+            if out:
+                local_img = self._imagegen()
+                if local_img.trial_has_draft():
+                    for _uid, _uri in out:
+                        raw_b64 = str(_uri or "").split(",", 1)[-1]
+                        raw_bytes = base64.b64decode(raw_b64, validate=False)
+                        if raw_bytes:
+                            sha = hashlib.sha256(raw_bytes).hexdigest()
+                            local_img.trial_commit_draft_by_sha(sha)
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[聊天室] 发送图片时转正替我想草稿失败（不影响发图）：%r", exc)
         return out
 
     async def shell_media_chunk(self, media_id: str, index: int = 0) -> Dict[str, Any]:
@@ -10388,6 +10418,16 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
             return {"ok": False, "error": "绘图历史图片编号为空"}
         try:
             local = self._imagegen()
+            # 2026-12-25：未发送的替我想配图优先从草稿暂存读取（不在正式历史里）
+            draft_info = await asyncio.to_thread(local.trial_draft_image_info, job_id)
+            if draft_info and int(draft_info.get("size") or 0) > 0:
+                size = int(draft_info["size"])
+                chunk_bytes = CHUNK_SIZE // 4 * 3
+                return {
+                    "ok": True,
+                    "chunks": max(1, math.ceil(size / chunk_bytes)),
+                    "mime": str(draft_info.get("mime") or "image/png"),
+                }
             meta = await asyncio.to_thread(local.trial_history_item, job_id)
         except Exception as exc:  # noqa: BLE001
             _log.warning("[聊天室] 本地读取生图历史元数据失败：%r", exc)
@@ -10437,6 +10477,13 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         # 本地历史账本优先（与 shell_puppet_image_info 同口径），旧外部 API 回退
         try:
             local = self._imagegen()
+            # 未发送草稿优先从草稿暂存读分片
+            draft_b64 = await asyncio.to_thread(local.trial_draft_image_chunk, job_id, index)
+            if draft_b64 is not None:
+                data = draft_b64
+                if index == 0:
+                    data = f"data:{info['mime']};base64," + data
+                return {"ok": True, "data": data, "chunks": info["chunks"]}
             part = await asyncio.to_thread(local.trial_history_result, job_id, index)
         except Exception as exc:  # noqa: BLE001
             _log.warning("[聊天室] 本地分片读取生图历史失败：%r", exc)
@@ -10746,6 +10793,21 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
                 if data_uri:
                     history_job_id = str(data_uri["history_job_id"])
                     task["__image_history_id"] = history_job_id
+                    # 2026-12-25（用户拍板）：傀儡「替我想」配图未点「发送消息」前不入生图历史库——
+                    # 生成后立刻把图片与提示词挪进草稿暂存（记录真实来源），只有用户真正发送这张图时才正式写入 trial_history。
+                    try:
+                        resolve_src = getattr(plugin, "_chatroom_resolve_image_source", None)
+                        sbot, schat = await asyncio.to_thread(
+                            resolve_src, str(stream_id or ""), str(bot_id or "")
+                        ) if callable(resolve_src) else ("", "")
+                        local_img = self._imagegen()
+                        shelved = await asyncio.to_thread(
+                            local_img.trial_shelve_draft, history_job_id, sbot, schat
+                        )
+                        if shelved:
+                            _log.info("[替我想] 配图已暂存为草稿（未发送不入库）：job=%s 来源=%s/%s", history_job_id, sbot, schat)
+                    except Exception as exc:  # noqa: BLE001
+                        _log.warning("[替我想] 草稿暂存失败（保留原记录不影响出图）：%r", exc)
                     # ★ 2026-12-23：替我想生成的图也必须享受正常 Bot 的待遇 ——
                     #   按图片 SHA-256 落一条提示词留档（与正常 Bot 补图链路同口径）
                     #   ⇒ 图片进消息窗口后，鼠标悬浮能看生图提示词、放大窗能复制提示词。
