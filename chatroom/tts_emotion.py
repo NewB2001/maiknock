@@ -7,7 +7,7 @@
   真正念出来的仍然只是台词（由 plugin._voice_text_from_reply 剥离）。
 - 正则先跑：命中词表（chatroom/prompts/tts_emotion/templates/tts_emotion_keywords.toml，
   可随时编辑热加载）直接采用；没命中才问一次小 LLM；LLM 也拿不准或失败 ⇒ 不传 emotion。
-- LLM 提示词模板与词表同目录（tts_emotion.md），只有一份，改完即生效，不写死在代码里
+- LLM 提示词模板与词表同目录（tts_emotion.txt），只有一份，改完即生效，不写死在代码里
   （付费功能，用户随时看得见、改得动）。目录位置与旁白/替我想/生图三处 LLM 模板一致，
   都在各自的 chatroom/prompts/<功能>/templates/ 下。
 - 词表与能力检查都在调用方完成；本模块只负责「文本 → 情绪值」，不关心服务商。
@@ -28,10 +28,10 @@ logger = logging.getLogger("plugin.maiknock.tts_emotion")
 # 两者都按 mtime 热加载，改完即生效；提示词只有一份，不分单次/批量。
 _PROMPTS_DIR = Path(__file__).resolve().parent / "prompts" / "tts_emotion" / "templates"
 _KEYWORDS_PATH = _PROMPTS_DIR / "tts_emotion_keywords.toml"
-_PROMPT_PATH = _PROMPTS_DIR / "tts_emotion.md"
+_PROMPT_PATH = _PROMPTS_DIR / "tts_emotion.txt"
 # 2026-12-22：Qwen 是「表演指令」体系（23 标签 + 自然语言 instruction），
 # 不适合正则词表；走独立的 instruction 导演模板，纯 LLM 判定。
-_INSTRUCTION_PROMPT_PATH = _PROMPTS_DIR / "tts_emotion_instruction.md"
+_INSTRUCTION_PROMPT_PATH = _PROMPTS_DIR / "tts_emotion_instruction.txt"
 
 # 情绪优先级（同分时靠前者胜出）。
 # 前 9 个是 MiniMax 全集，后 23 个是 Qwen-Audio-TTS 行内标签。
