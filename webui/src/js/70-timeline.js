@@ -4095,18 +4095,23 @@
         if (mime === "ogg" || mime === "vorbis") { return ".ogg"; }
         return ".audio";
       };
-      var openMenu = null;
+      // 2026-12-25：菜单改为全局单例 —— 原来每条语音条各自持有一个 openMenu，
+      // 点第二条 ⋯ 时 e.stopPropagation() 会吞掉第一条的 onDocClick，导致多个菜单同时钉在页面。
       var closeMenu = function () {
-        if (openMenu) {
-          openMenu.menu.remove();
-          document.removeEventListener("click", openMenu.onDocClick);
-          document.removeEventListener("keydown", openMenu.onEsc);
-          openMenu = null;
-        }
+        var st = window.__maiknockVoiceMenu;
+        if (!st) { return; }
+        st.menu.remove();
+        document.removeEventListener("click", st.onDocClick);
+        document.removeEventListener("keydown", st.onEsc);
+        window.removeEventListener("scroll", st.onDismiss, true);
+        window.removeEventListener("resize", st.onDismiss);
+        window.__maiknockVoiceMenu = null;
       };
       menuBtn.addEventListener("click", function (e) {
         e.stopPropagation();
-        if (openMenu) { closeMenu(); return; }
+        var wasOpen = !!(window.__maiknockVoiceMenu && window.__maiknockVoiceMenu.owner === menuBtn);
+        closeMenu();   // 切到别的语音条时先关掉上一条的菜单
+        if (wasOpen) { return; }
         var menu = document.createElement("div");
         menu.className = "voice-menu";
         // 2026-12-22：复制「情绪标签 + 自然口语」到剪贴板（在下载上面）。
@@ -4215,12 +4220,17 @@
         menu.style.top = top + "px";
         var onDocClick = function () { closeMenu(); };
         var onEsc = function (ev) { if (ev.key === "Escape") { closeMenu(); } };
-        openMenu = { menu: menu, onDocClick: onDocClick, onEsc: onEsc };
+        window.__maiknockVoiceMenu = {
+          menu: menu, onDocClick: onDocClick, onEsc: onEsc,
+          onDismiss: closeMenu, owner: menuBtn
+        };
         // 延一拍再挂文档监听：本次 click 冒泡到 body 不会立刻把菜单关掉
         setTimeout(function () {
-          if (!openMenu) { return; }
+          if (!window.__maiknockVoiceMenu || window.__maiknockVoiceMenu.menu !== menu) { return; }
           document.addEventListener("click", onDocClick);
           document.addEventListener("keydown", onEsc);
+          window.addEventListener("scroll", closeMenu, true);
+          window.addEventListener("resize", closeMenu);
         }, 0);
       });
 

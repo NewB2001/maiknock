@@ -1727,36 +1727,48 @@
     font-variant-numeric: tabular-nums;
     letter-spacing: 0.02em;
   }
-  /* ⋯ 菜单：position:fixed 挂 body，避免被滚动容器/气泡裁掉（同旧补丁策略） */
+  /* ⋯ 菜单：position:fixed 挂 body，避免被滚动容器/气泡裁掉（同旧补丁策略）
+     2026-12-25：回归主流竖向单列菜单（复制/下载 → 细线 → 播放速度三挡），选中项主题绿 */
   .voice-menu {
     position: fixed;
     z-index: 60;
-    min-width: 120px;
-    padding: 4px;
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    background: var(--soft, #2a2a2a);
-    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+    min-width: 128px;
+    width: 136px;
+    padding: 5px;
+    border: 1px solid #454547;
+    border-radius: 8px;
+    background: #3A3A3B;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
     color: var(--fg);
     font-size: 12px;
   }
   .voice-menu-item {
     display: block;
     width: 100%;
-    padding: 5px 10px;
+    box-sizing: border-box;
+    padding: 6px 10px;
     border: 0;
-    border-radius: 4px;
+    border-radius: 6px;
     background: transparent;
     color: inherit;
+    font: inherit;
     text-align: left;
     text-decoration: none;
+    white-space: nowrap;
     cursor: pointer;
   }
-  .voice-menu-item:hover { background: rgba(128, 128, 128, 0.18); }
-  .voice-menu-item.is-active { color: var(--accent, #6d5bb5); font-weight: 600; }
+  .voice-menu-item:hover { background: #4A4A4B; }
+  .voice-menu-item.is-active {
+    background: rgba(13, 168, 105, 0.18);
+    color: #0DA869;
+    font-weight: 600;
+  }
+  .voice-menu-item.is-active:hover { background: rgba(13, 168, 105, 0.26); }
   .voice-menu-label {
-    padding: 4px 10px 2px;
-    color: var(--muted);
+    margin: 4px 0 2px;
+    padding: 5px 10px 2px;
+    border-top: 1px solid #4A4A4B;
+    color: #A8A8AA;
     font-size: 11px;
   }
 
@@ -2939,7 +2951,7 @@
   .proactive-master { background: #5D3838; border-color: #6a3535; }
   .proactive-master.is-on { background: #0DA869; }
   .proactive-field select, .proactive-field input, .proactive-quiet-select { background: #252525; color: var(--fg); }
-  .voice-menu { background: #2F2F30; border-color: #444; color: var(--fg); }
+  .voice-menu { background: #3A3A3B; border-color: #454547; color: var(--fg); }
 
   /* ── 10. 滚动条：细窄深灰，悬浮微亮 ────────────────────────────── */
   .panel, .composer { scrollbar-width: thin; scrollbar-color: #4a4a4a transparent; }
@@ -4006,8 +4018,12 @@
     font-size: 12px !important;
     color: #A8A8AA !important;
   }
-  .voice-menu { border-radius: 6px !important; }
-  .voice-menu-item { border-radius: 4px !important; }
+  .voice-menu { border-radius: 8px !important; }
+  /* 3866 行的 button:not(...) 把圆角强制归零，用同特异性 + 靠后位置豁免语音菜单项 */
+  button.voice-menu-item:not(.avatar):not(.proactive-master):not(:disabled),
+  button.voice-menu-item:not(.avatar):not(.proactive-master):not(:disabled):hover {
+    border-radius: 6px !important;
+  }
   .main > .composer .script-big { border-radius: 6px !important; }
 
   /* ── 2026-12-24：18禁总阀（SFW/NSFW 统一模式开关）
@@ -13927,18 +13943,23 @@
         if (mime === "ogg" || mime === "vorbis") { return ".ogg"; }
         return ".audio";
       };
-      var openMenu = null;
+      // 2026-12-25：菜单改为全局单例 —— 原来每条语音条各自持有一个 openMenu，
+      // 点第二条 ⋯ 时 e.stopPropagation() 会吞掉第一条的 onDocClick，导致多个菜单同时钉在页面。
       var closeMenu = function () {
-        if (openMenu) {
-          openMenu.menu.remove();
-          document.removeEventListener("click", openMenu.onDocClick);
-          document.removeEventListener("keydown", openMenu.onEsc);
-          openMenu = null;
-        }
+        var st = window.__maiknockVoiceMenu;
+        if (!st) { return; }
+        st.menu.remove();
+        document.removeEventListener("click", st.onDocClick);
+        document.removeEventListener("keydown", st.onEsc);
+        window.removeEventListener("scroll", st.onDismiss, true);
+        window.removeEventListener("resize", st.onDismiss);
+        window.__maiknockVoiceMenu = null;
       };
       menuBtn.addEventListener("click", function (e) {
         e.stopPropagation();
-        if (openMenu) { closeMenu(); return; }
+        var wasOpen = !!(window.__maiknockVoiceMenu && window.__maiknockVoiceMenu.owner === menuBtn);
+        closeMenu();   // 切到别的语音条时先关掉上一条的菜单
+        if (wasOpen) { return; }
         var menu = document.createElement("div");
         menu.className = "voice-menu";
         // 2026-12-22：复制「情绪标签 + 自然口语」到剪贴板（在下载上面）。
@@ -14047,12 +14068,17 @@
         menu.style.top = top + "px";
         var onDocClick = function () { closeMenu(); };
         var onEsc = function (ev) { if (ev.key === "Escape") { closeMenu(); } };
-        openMenu = { menu: menu, onDocClick: onDocClick, onEsc: onEsc };
+        window.__maiknockVoiceMenu = {
+          menu: menu, onDocClick: onDocClick, onEsc: onEsc,
+          onDismiss: closeMenu, owner: menuBtn
+        };
         // 延一拍再挂文档监听：本次 click 冒泡到 body 不会立刻把菜单关掉
         setTimeout(function () {
-          if (!openMenu) { return; }
+          if (!window.__maiknockVoiceMenu || window.__maiknockVoiceMenu.menu !== menu) { return; }
           document.addEventListener("click", onDocClick);
           document.addEventListener("keydown", onEsc);
+          window.addEventListener("scroll", closeMenu, true);
+          window.addEventListener("resize", closeMenu);
         }, 0);
       });
 
