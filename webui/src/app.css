@@ -202,7 +202,9 @@
   }
   .settings-nav {
     position: relative;
-    background: var(--bg);
+    /* 2026-12-25：菜单栏不再压深为 #1E1E1E，与内容区统一到 #2F2F30（var(--surface)），
+       靠 1px #3A3A3B 边框与 #3A3A3B 按钮块区分层次 */
+    background: var(--surface);
     padding: 10px;
     display: flex;
     flex-direction: column;

@@ -2076,7 +2076,7 @@
       try {
         // 2026-12-25 D-03：来源筛选直接交给后端 SQL 全表过滤（不再只筛前端拿到的 100 条）；
         // 只选来源 Bot 时不传 source_chat（无条件）、只选来源聊天时不传 source_bot（互斥无条件）。
-        var qArgs = { limit: 200 };
+        var qArgs = { limit: 500 };
         if (sourceBot) { qArgs.source_bot = sourceBot; }
         if (sourceChat) { qArgs.source_chat = sourceChat; }
         var result = await enqueueQuery("img_trial_history", qArgs);

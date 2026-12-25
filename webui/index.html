@@ -209,7 +209,9 @@
   }
   .settings-nav {
     position: relative;
-    background: var(--bg);
+    /* 2026-12-25：菜单栏不再压深为 #1E1E1E，与内容区统一到 #2F2F30（var(--surface)），
+       靠 1px #3A3A3B 边框与 #3A3A3B 按钮块区分层次 */
+    background: var(--surface);
     padding: 10px;
     display: flex;
     flex-direction: column;
@@ -20178,7 +20180,7 @@
       try {
         // 2026-12-25 D-03：来源筛选直接交给后端 SQL 全表过滤（不再只筛前端拿到的 100 条）；
         // 只选来源 Bot 时不传 source_chat（无条件）、只选来源聊天时不传 source_bot（互斥无条件）。
-        var qArgs = { limit: 200 };
+        var qArgs = { limit: 500 };
         if (sourceBot) { qArgs.source_bot = sourceBot; }
         if (sourceChat) { qArgs.source_chat = sourceChat; }
         var result = await enqueueQuery("img_trial_history", qArgs);
