@@ -9209,15 +9209,17 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         payload = _unwrap_api_result(result)
         if not isinstance(payload, dict) or not payload.get("success"):
             err_text = str((payload or {}).get("error") or payload or "")[:300]
-            # ★ 2026-12-10（用户拍板）：「排队中 / QUEUED」是下游的正常等待状态，
-            #   不是失败 —— 绘卷会把排队的图随后发出去（实测 15:27/15:29 误报后图照出）。
-            #   ⇒ 不弹红字、不结束本幕（否则补图链被误掐断），安静返回即可。
-            #   ⚠️ 只认明确的排队措辞；真正的失败（超时/提示词优化失败）照旧走下面。
+            # ★ 2026-12-27（用户拍板）：内置生图下「排队超时 / QUEUED」不会再补发 ——
+            #   旧注释说的「绘卷随后会把图发出来」只适用于已废弃的外置绘卷链路；
+            #   内置管线在 ComfyUI 被占用、解密/主任务排不上队时，会删掉滞留任务并返回 QUEUED。
+            #   ⇒ 不能再静默 return：必须发一条友好气泡（+ 顶部通知）说明本次没图，
+            #   文字回复照常保留，稍后再发一句即可重试。
             if _chatroom_is_image_queued(err_text):
                 logger.info(
-                    "[MaiKnock][媒体开关] 生图排队中（非失败），不结束本幕（幕=%s）：%s",
+                    "[MaiKnock][媒体开关] 生图排队超时（未出图，发气泡提示；幕=%s）：%s",
                     scene or "?", err_text[:120],
                 )
+                await self._chatroom_send_media_failure(session_id, "图片", err_text)
                 return
             # 2026-12-14 文档4.5：生成失败 ⇒ 发 1 条文字气泡提示异常终止（不静默、不封幕）。
             logger.warning(

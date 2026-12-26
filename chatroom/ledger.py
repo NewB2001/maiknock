@@ -5736,12 +5736,16 @@ class ChatroomLedger(ReadStateMixin):
             if cur.rowcount:
                 return True
             # 已收过 ⇒ 更新归属（自愈）+ 补写 quote / emoji 引用 / voice_emotion（后加的字段）
+            # ★ 2026-12-27（重制图被回读盖回旧图）：emoji_media_id / image_prompt **只在原来为空时补写**。
+            #   宿主历史里那条消息存的还是旧图，回读每轮都会把最后 25 条重新 append 一遍；
+            #   若这里无条件用回读值覆盖，控制台重制后刚换上的新图引用几秒内就被旧图盖回去
+            #   （前端清缓存重绘也白搭）。已有图片引用必须保留，只在空位补写。
             conn.execute(
                 "UPDATE message SET segment_id = ?, room_id = ?,"
                 " quote = CASE WHEN ? != '' THEN ? ELSE quote END,"
-                " emoji_media_id = CASE WHEN ? != '' THEN ? ELSE emoji_media_id END,"
-                " emoji_data = CASE WHEN ? != '' THEN '' ELSE emoji_data END,"
-                " image_prompt = CASE WHEN ? != '' THEN ? ELSE image_prompt END,"
+                " emoji_media_id = CASE WHEN (emoji_media_id IS NULL OR emoji_media_id = '') AND ? != '' THEN ? ELSE emoji_media_id END,"
+                " emoji_data = CASE WHEN (emoji_media_id IS NULL OR emoji_media_id = '') AND ? != '' THEN '' ELSE emoji_data END,"
+                " image_prompt = CASE WHEN (image_prompt IS NULL OR image_prompt = '') AND ? != '' THEN ? ELSE image_prompt END,"
                 " voice_emotion = CASE WHEN ? != '' THEN ? ELSE voice_emotion END"
                 " WHERE message_id = ?",
                 (segment_id, room_id,

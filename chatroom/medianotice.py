@@ -116,7 +116,9 @@ def _classify_failure(error: Any) -> str:
     raw = str(error or "").strip()
     if not raw:
         return "empty"
-    # ★ 2026-12-10：排队不是失败（绘卷随后会产出图）⇒ 单独归类，文案不给「失败」前缀。
+    # ★ 2026-12-10：排队不是失败（旧版绘卷随后会产出图）⇒ 单独归类，文案不给「失败」前缀。
+    # ★ 2026-12-27：内置生图下排队超时不会补发（滞留任务会被删掉）⇒ 文案改为如实说「没排上队、未生成」，
+    #   由上层发气泡告知用户，不再静默。
     upper = raw.upper()
     if ("[QUEUED]" in upper
             or ("QUEUED" in upper and ("排队" in raw or "队列" in raw))
@@ -178,7 +180,10 @@ def describe_image_failure(error: Any) -> str:
     if kind == "empty":
         return "生图失败：下游生图插件没有给出原因"
     if kind == "queued":
-        return "生图排队中：已有画图任务在处理，图片稍后会到，不用重试"
+        return (
+            "生图排队超时：绘图队列正忙，本次在出图等待上限内没排上队，图片没有生成。"
+            "文字回复已照常发出；稍后再发一句消息即可重试"
+        )
     if kind == "timeout":
         return (
             "生图失败：下游生图插件的辅助 LLM（提示词优化）超时"
@@ -250,7 +255,7 @@ def describe_image_failure_brief(error: Any) -> str:
     if kind == "empty":
         return "生图失败：下游生图插件没有给出原因"
     if kind == "queued":
-        return "生图排队中，图片稍后到"
+        return "绘图队列正忙，排队超时（图片未生成）"
     if kind == "timeout":
         return "生图失败：辅助 LLM 超时，已取消本次生图（可调大 basic.llm_timeout_seconds）"
     if kind == "optimizer":
@@ -293,6 +298,10 @@ def describe_image_failure_bubble(error: Any) -> str:
     kind = _classify_failure(error)
     if kind in CONFIG_FAILURE_BUBBLES:
         return CONFIG_FAILURE_BUBBLES[kind]
+    if kind == "queued":
+        # 2026-12-27：内置生图下排队超时不会补发，文案必须说清「这次没排上队」，
+        # 不能再沿用旧版「稍后到」的说法误导用户干等。
+        return "绘图队列正忙，等到时限也没排上队"
     brief = describe_image_failure_brief(error)
     prefix = "生图失败："
     return brief[len(prefix):] if brief.startswith(prefix) else brief
