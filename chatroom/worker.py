@@ -21,6 +21,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import re
@@ -31,6 +32,21 @@ from .identity import session_id_for_group
 from .puppet import puppet_bot_ids
 
 _log = logging.getLogger("plugin.maiknock.webui_companion")
+
+
+def delivery_message_id(delivery_id: str) -> str:
+    """同一条投递单重投时**沿用同一个 msg_id**（2026-12-27 回执重投用）。
+
+    ⚠️ 宿主按 msg_id 去重（maim_message ``server_ws_api._processed_messages``）：
+    第一次其实送到了、只是回执没等到 ⇒ 重投时会被宿主当重复消息忽略，不会回两遍。
+    格式与 ``identity.new_message_id`` 一致：``msg_<12位hex>_<epoch>``；
+    hex 取投递单 id 的摘要、epoch 取投递单里的毫秒时间戳（没有就 0）。
+    """
+    key = str(delivery_id or "")
+    hex12 = hashlib.sha1(key.encode("utf-8")).hexdigest()[:12]
+    m = re.search(r"(\d{13})", key)
+    epoch = int(m.group(1)) // 1000 if m else 0
+    return f"msg_{hex12}_{epoch}"
 
 #: 「只进流、不接话」的单（2026-12-06「一条通道」改造后只有两类）：
 #: 1. ``see_<turn_id>_<message_id>_<bot_id>`` —— **先看单 / 看全单**：
@@ -421,6 +437,8 @@ class DeliveryWorker:
         if not await self._ledger.run(self._ledger.claim_delivery, delivery_id, self._bot_id):
             return False
         send_started = time.monotonic()
+        # 同一条投递单重投沿用同一个 msg_id（宿主按 msg_id 去重，不重复回话）
+        message_id = delivery_message_id(delivery_id)
         try:
             if segments:
                 ok = await self._gateway.send_segments(
@@ -430,6 +448,7 @@ class DeliveryWorker:
                     user_nickname=str(task.get("sender_nickname") or ""),
                     group_id=send_group_id,
                     group_name=str(task.get("group_name") or ""),
+                    message_id=message_id,
                 )
             else:
                 ok = await self._gateway.send_text(
@@ -439,6 +458,7 @@ class DeliveryWorker:
                     user_nickname=str(task.get("sender_nickname") or ""),
                     group_id=send_group_id,
                     group_name=str(task.get("group_name") or ""),
+                    message_id=message_id,
                 )
         except asyncio.CancelledError:
             # 发送被取消：把已 claim 的单退回待办，避免残留 delivered 直到超时
