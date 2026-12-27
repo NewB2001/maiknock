@@ -76,7 +76,7 @@ ERROR_NOTICE_OVERFLOW_ID = "__error_notice_overflow__"
 NARRATOR_MEMBER_ID = str(NARRATOR["member_id"])
 
 #: 账本结构版本（2026-12-24 P2-2）：每次改表/索引/迁移递增并写进 meta 记录迁移历史。
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 #: 「人物造型窗口」的五个字段（2026-12-20，顺序即需求文档里的顺序）。
 #: ⚠️ 这张表是**按 Bot** 的：同一只 Bot 跨房间 / 跨聊天流共用一份。
@@ -586,6 +586,27 @@ SCHEMA: Tuple[str, ...] = (
         created_at   REAL NOT NULL DEFAULT 0
     )
     """,
+    # 2026-12-28：语音档案（与生图 trial_history 平级，只存引用与文本/情绪/音色，不存音频本体）。
+    # audio_hash = 音频 SHA-256，与宿主 data/voices/<sha>.wav、外置 media_id 同一引用口径。
+    """
+    CREATE TABLE IF NOT EXISTS voice_archive (
+        audio_hash    TEXT PRIMARY KEY,
+        created_at    REAL NOT NULL DEFAULT 0,
+        bot_id        TEXT NOT NULL DEFAULT '',
+        source_bot    TEXT NOT NULL DEFAULT '伊伊-麦麦一号',
+        source_chat   TEXT NOT NULL DEFAULT '爸爸',
+        emotion       TEXT NOT NULL DEFAULT '',
+        emotion_label TEXT NOT NULL DEFAULT '',
+        copy_text     TEXT NOT NULL DEFAULT '',
+        tts_provider  TEXT NOT NULL DEFAULT '',
+        tts_model     TEXT NOT NULL DEFAULT '',
+        tts_voice     TEXT NOT NULL DEFAULT '',
+        voice_id      TEXT NOT NULL DEFAULT '',
+        message_id    TEXT NOT NULL DEFAULT '',
+        room_id       TEXT NOT NULL DEFAULT ''
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_voice_archive_source ON voice_archive(source_bot, source_chat)",
     # ── 投递任务（跨 Bot 的工作单）───────────────────────────────────────
     """
     CREATE TABLE IF NOT EXISTS voice_blob (
@@ -930,6 +951,10 @@ MIGRATIONS: Dict[str, Dict[str, str]] = {
     "segment": {
         # 旁白幕 = 拨表针之后；普通幕 = 当时；NULL = 老数据没存 ⇒ 前端退回现算。
         "story_offset_sec": "REAL",
+    },
+    "voice_archive": {
+        # 2026-12-28：不可变归属 ID（昵称可改可重名，媒体归属一律认 bot_id）
+        "bot_id": "TEXT NOT NULL DEFAULT ''",
     },
 }
 
@@ -5367,6 +5392,108 @@ class ChatroomLedger(ReadStateMixin):
                 (digest,),
             ).fetchone()
         return str(row["emotion_json"] or "") if row else ""
+
+    def save_voice_archive(
+        self, audio_hash: str, emotion_meta: Dict[str, Any],
+        source_bot: str = "", source_chat: str = "", bot_id: str = "",
+    ) -> bool:
+        """语音档案：只存引用（音频 sha256）与文本/情绪/音色，不存音频本体。
+
+        copy_text 与前端「更多-复制」(70-timeline.js:voiceCopyText) 同规则：
+        逐句 [instruction] 或 [tags] 或 [label] + 台词，空格相连；
+        无逐句时用 [label] + spoken。
+        """
+        digest = str(audio_hash or "").strip().lower()
+        if len(digest) != 64:
+            return False
+        meta = emotion_meta if isinstance(emotion_meta, dict) else {}
+        parts: List[str] = []
+        segs = meta.get("segments")
+        if isinstance(segs, list):
+            for seg in segs:
+                if not isinstance(seg, dict):
+                    continue
+                text = str(seg.get("text") or "").strip()
+                if not text:
+                    continue
+                instr = str(seg.get("instruction") or "").strip()
+                tags = seg.get("tags")
+                if instr:
+                    prefix = f"[{instr}]"
+                elif isinstance(tags, list) and any(str(t or "").strip() for t in tags):
+                    prefix = "".join(
+                        f"[{str(t).strip()}]" for t in tags if str(t or "").strip()
+                    )
+                else:
+                    label = str(seg.get("label") or "").strip()
+                    prefix = f"[{label}]" if label else ""
+                parts.append(prefix + text)
+        copy_text = " ".join(parts) if parts else (
+            (f"[{str(meta.get('label') or '').strip()}]"
+             if str(meta.get("label") or "").strip() else "")
+            + str(meta.get("spoken") or "")
+        )
+        with self.write() as conn:
+            conn.execute(
+                "INSERT INTO voice_archive(audio_hash, created_at, bot_id, source_bot, source_chat,"
+                " emotion, emotion_label, copy_text, tts_provider, tts_model, tts_voice)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?) "
+                "ON CONFLICT(audio_hash) DO UPDATE SET"
+                " emotion=excluded.emotion, emotion_label=excluded.emotion_label,"
+                " copy_text=excluded.copy_text, tts_provider=excluded.tts_provider,"
+                " tts_model=excluded.tts_model, tts_voice=excluded.tts_voice,"
+                " bot_id=CASE WHEN excluded.bot_id != '' THEN excluded.bot_id ELSE voice_archive.bot_id END",
+                (
+                    digest, time.time(), str(bot_id or ""),
+                    str(source_bot or "伊伊-麦麦一号"), str(source_chat or "爸爸"),
+                    str(meta.get("emotion") or ""), str(meta.get("label") or ""),
+                    copy_text,
+                    str(meta.get("provider") or ""), str(meta.get("model") or ""),
+                    str(meta.get("voice") or ""),
+                ),
+            )
+        return True
+
+    def update_voice_archive_source(
+        self, audio_hash: str, room_id: str = "", message_id: str = "",
+        voice_id: str = "", source_bot: str = "", bot_id: str = "",
+    ) -> bool:
+        """collector 回读挂接时补来源Bot/来源聊天/消息ID；source_chat 按 room_id 解析。"""
+        digest = str(audio_hash or "").strip().lower()
+        if len(digest) != 64:
+            return False
+        source_chat = ""
+        rid = str(room_id or "")
+        if rid:
+            with self.read() as conn:
+                row = conn.execute(
+                    "SELECT display_name FROM member WHERE member_id != ''"
+                    " AND ? LIKE '%' || member_id || '%'"
+                    " ORDER BY length(member_id) DESC LIMIT 1",
+                    (rid,),
+                ).fetchone()
+                if row:
+                    source_chat = str(row["display_name"] or "")
+        with self.write() as conn:
+            cur = conn.execute(
+                "UPDATE voice_archive SET"
+                " bot_id = CASE WHEN ? != '' THEN ? ELSE bot_id END,"
+                " source_bot = CASE WHEN ? != '' THEN ? ELSE source_bot END,"
+                " source_chat = CASE WHEN ? != '' THEN ? ELSE source_chat END,"
+                " message_id = CASE WHEN ? != '' THEN ? ELSE message_id END,"
+                " voice_id = CASE WHEN ? != '' THEN ? ELSE voice_id END,"
+                " room_id = CASE WHEN ? != '' THEN ? ELSE room_id END"
+                " WHERE audio_hash = ?",
+                (
+                    str(bot_id or ""), str(bot_id or ""),
+                    str(source_bot or ""), str(source_bot or ""),
+                    source_chat, source_chat,
+                    str(message_id or ""), str(message_id or ""),
+                    str(voice_id or ""), str(voice_id or ""),
+                    rid, rid, digest,
+                ),
+            )
+        return bool(cur.rowcount)
 
     def get_message(self, message_id: str) -> Optional[Dict[str, Any]]:
         """按 message_id 取一条消息（不含大媒体列；媒体走专用 getter）。"""

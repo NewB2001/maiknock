@@ -193,6 +193,8 @@ class TrialJob:
     # 2026-12-25：来源显式入账；控制台手动试画默认「控制台」，聊天出图随后由会话回填覆盖
     source_bot: str = ""
     source_chat: str = ""
+    # 2026-12-28：不可变归属 ID（昵称可改可重名，媒体归属一律认 bot_id）
+    bot_id: str = ""
 
     def snapshot(self) -> Dict[str, Any]:
         return {
@@ -264,6 +266,58 @@ class TrialManager:
         if self.history_path is None:
             self._init_history()
 
+    # ── 图片本体外置（2026-12-28 架构纠正）──────────────────────────────
+    # 共享目录与 trial_history.sqlite3 同在 workspace 级 maichat/artjournal_data 下，
+    # 跨 Bot 唯一一份图片本体；SQL 只存内容寻址文件名（image_ref），不再存 BLOB。
+    def _image_store_dir(self) -> Path:
+        self._ensure_history()
+        d = Path(self.history_path).resolve().parent / "images"
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def _store_image(self, raw: bytes, mime: str = "") -> str:
+        if not raw:
+            return ""
+        ext = _sniff_image_extension(raw, mime) or ".png"
+        name = f"{hashlib.sha256(raw).hexdigest()}{ext}"
+        path = self._image_store_dir() / name
+        if not (path.is_file() and path.stat().st_size == len(raw)):
+            path.write_bytes(raw)
+        return name
+
+    def _load_image(self, image_ref: Any, legacy_blob: Any = None) -> bytes:
+        ref = str(image_ref or "").strip()
+        if ref and "/" not in ref and "\\" not in ref and ".." not in ref:
+            path = self._image_store_dir() / ref
+            return path.read_bytes() if path.is_file() else b""
+        return bytes(legacy_blob or b"")
+
+    def _image_ref_size(self, image_ref: Any, legacy_blob: Any = None) -> int:
+        ref = str(image_ref or "").strip()
+        if ref and "/" not in ref and "\\" not in ref and ".." not in ref:
+            path = Path(self.history_path).resolve().parent / "images" / ref
+            return path.stat().st_size if path.is_file() else 0
+        return len(bytes(legacy_blob or b""))
+
+    def _unlink_image_ref(self, image_ref: Any) -> None:
+        """删记录时回收文件；内容寻址文件若仍被其它记录引用则保留。"""
+        ref = str(image_ref or "").strip()
+        if not ref or "/" in ref or "\\" in ref or ".." in ref:
+            return
+        path = Path(self.history_path).resolve().parent / "images" / ref
+        try:
+            conn = sqlite3.connect(self.history_path, timeout=5)
+            try:
+                still = conn.execute(
+                    "SELECT 1 FROM trial_history WHERE image_ref = ? LIMIT 1", (ref,)
+                ).fetchone()
+            finally:
+                conn.close()
+            if still is None:
+                path.unlink(missing_ok=True)
+        except (sqlite3.Error, OSError):
+            logger.exception("回收外置图片失败：%s", path)
+
     def _init_history(self) -> None:
         if self.history_path is None:
             self.history_path = Path(self.plugin.data_dir) / "trial_history.sqlite3"
@@ -283,12 +337,14 @@ class TrialManager:
             columns = {row[1] for row in conn.execute("PRAGMA table_info(trial_history)")}
             additions = {
                 "image_data": "BLOB NOT NULL DEFAULT X''",
+                "image_ref": "TEXT NOT NULL DEFAULT ''",
                 "image_mime": "TEXT NOT NULL DEFAULT ''",
                 "kind": "TEXT NOT NULL DEFAULT 'image'",
                 "prompt_language": "TEXT NOT NULL DEFAULT 'en'",
                 "prompt_optimized": "INTEGER NOT NULL DEFAULT 0",
                 "source_bot": "TEXT NOT NULL DEFAULT '伊伊-麦麦一号'",
                 "source_chat": "TEXT NOT NULL DEFAULT '爸爸'",
+                "bot_id": "TEXT NOT NULL DEFAULT ''",
                 "seed": "INTEGER",
             }
             for name, definition in additions.items():
@@ -326,38 +382,41 @@ class TrialManager:
             # 2026-12-20：只保留「拿到了图片」的成品记录。旧版本失败时也会入账
             # （只有提示词、没有图片），这种半残数据没有任何意义 ⇒ 启动时顺手清掉。
             conn.execute(
-                "DELETE FROM trial_history WHERE length(image_data) = 0 OR state <> 'ready'"
+                "DELETE FROM trial_history WHERE state <> 'ready' OR "
+                "(length(image_ref) = 0 AND length(image_data) = 0)"
             )
 
     def _save_history(self, job: TrialJob) -> None:
         self._ensure_history()
+        raw = base64.b64decode(job.image_base64, validate=True) if job.image_base64 else b""
+        image_ref = self._store_image(raw, job.mime)
         with sqlite3.connect(self.history_path, timeout=5) as conn:
             conn.execute(
                 "INSERT INTO trial_history(job_id, created_at, state, original_prompt, final_prompt, "
-                "prompt_context, prompt_language, prompt_optimized, model_id, size, output_sha256, output_path, error, image_data, image_mime, kind, seed, source_bot, source_chat) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "prompt_context, prompt_language, prompt_optimized, model_id, size, output_sha256, output_path, error, image_data, image_ref, image_mime, kind, seed, source_bot, source_chat, bot_id) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT(job_id) DO UPDATE SET state=excluded.state, original_prompt=excluded.original_prompt, "
                 "final_prompt=excluded.final_prompt, prompt_context=excluded.prompt_context, "
                 "prompt_language=excluded.prompt_language, prompt_optimized=excluded.prompt_optimized, "
                 "model_id=excluded.model_id, size=excluded.size, output_sha256=excluded.output_sha256, "
                 "output_path=excluded.output_path, error=excluded.error, image_data=excluded.image_data, "
-                "image_mime=excluded.image_mime, kind=excluded.kind, seed=excluded.seed, "
-                "source_bot=excluded.source_bot, source_chat=excluded.source_chat",
+                "image_ref=excluded.image_ref, image_mime=excluded.image_mime, kind=excluded.kind, seed=excluded.seed, "
+                "source_bot=excluded.source_bot, source_chat=excluded.source_chat, bot_id=excluded.bot_id",
                 (job.id, time.time(), job.state, job.original_prompt, job.final_prompt, job.prompt_context,
                  job.prompt_language, int(job.prompt_optimized), job.model_id, job.size, job.output_sha256,
-                 job.output_path, job.error,
-                 base64.b64decode(job.image_base64, validate=True) if job.image_base64 else b"",
+                 job.output_path, job.error, b"", image_ref,
                  job.mime, job.kind, job.seed,
-                 job.source_bot or "控制台", job.source_chat or ""),
+                 job.source_bot or "控制台", job.source_chat or "", str(job.bot_id or "")),
             )
 
     def update_history_source(
-        self, job_id: str, source_bot: str = "", source_chat: str = ""
+        self, job_id: str, source_bot: str = "", source_chat: str = "", bot_id: str = ""
     ) -> bool:
         """按真实会话回填一条历史记录的来源（只更新非空字段）。"""
         self._ensure_history()
         source_bot = str(source_bot or "").strip()
         source_chat = str(source_chat or "").strip()
+        bot_id = str(bot_id or "").strip()
         sets: list[str] = []
         params: list = []
         if source_bot:
@@ -366,6 +425,9 @@ class TrialManager:
         if source_chat:
             sets.append("source_chat = ?")
             params.append(source_chat)
+        if bot_id:
+            sets.append("bot_id = ?")
+            params.append(bot_id)
         if not sets or not job_id:
             return False
         params.append(str(job_id))
@@ -386,7 +448,9 @@ class TrialManager:
         d.mkdir(parents=True, exist_ok=True)
         return d
 
-    def shelve_to_draft(self, job_id: str, source_bot: str = "", source_chat: str = "") -> bool:
+    def shelve_to_draft(
+        self, job_id: str, source_bot: str = "", source_chat: str = "", bot_id: str = ""
+    ) -> bool:
         job_id = str(job_id or "").strip()
         if not job_id or not all(c in "abcdefghijklmnopqrstuvwxyz0123456789-" for c in job_id):
             return False
@@ -396,12 +460,14 @@ class TrialManager:
             if row is None:
                 return False
             data = dict(row)
-            raw = bytes(data.pop("image_data") or b"")
+            raw = self._load_image(data.pop("image_ref", ""), data.pop("image_data", b""))
             if not raw:
                 return False
             d = self._draft_dir()
             data["source_bot"] = source_bot or str(data.get("source_bot") or "控制台")
             data["source_chat"] = source_chat if source_chat is not None else str(data.get("source_chat") or "")
+            if bot_id:
+                data["bot_id"] = str(bot_id)
             (d / f"{job_id}.img").write_bytes(raw)
             (d / f"{job_id}.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
             conn.execute("DELETE FROM trial_history WHERE job_id = ?", (job_id,))
@@ -474,22 +540,25 @@ class TrialManager:
                 imf = jf.with_suffix(".img")
                 raw = imf.read_bytes()
                 job_id = jf.stem
+                mime = str(meta.get("image_mime") or "image/png")
+                image_ref = self._store_image(raw, mime)
                 with sqlite3.connect(self.history_path, timeout=5) as conn:
                     conn.execute(
                         "INSERT INTO trial_history(job_id, created_at, state, original_prompt, final_prompt, "
                         "prompt_context, prompt_language, prompt_optimized, model_id, size, output_sha256, output_path, error, "
-                        "image_data, image_mime, kind, seed, source_bot, source_chat) "
-                        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        "image_data, image_ref, image_mime, kind, seed, source_bot, source_chat, bot_id) "
+                        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (job_id, time.time(), "ready",
                          str(meta.get("original_prompt") or ""), str(meta.get("final_prompt") or ""),
                          str(meta.get("prompt_context") or "roleplay"),
                          str(meta.get("prompt_language") or "en"), int(meta.get("prompt_optimized") or 0),
                          str(meta.get("model_id") or ""), str(meta.get("size") or ""),
                          target, str(meta.get("output_path") or ""), "",
-                         raw, str(meta.get("image_mime") or "image/png"),
+                         b"", image_ref, mime,
                          str(meta.get("kind") or "image"),
                          meta.get("seed"),
-                         str(meta.get("source_bot") or "控制台"), str(meta.get("source_chat") or "")),
+                         str(meta.get("source_bot") or "控制台"), str(meta.get("source_chat") or ""),
+                         str(meta.get("bot_id") or "")),
                     )
                     conn.commit()
                 jf.unlink(missing_ok=True)
@@ -507,24 +576,30 @@ class TrialManager:
         """
         self._ensure_history()
         raw = base64.b64decode(job.image_base64, validate=True) if job.image_base64 else b""
+        image_ref = self._store_image(raw, job.mime)
         with sqlite3.connect(self.history_path, timeout=5) as conn:
             old_row = conn.execute(
-                "SELECT output_sha256, image_data FROM trial_history WHERE job_id = ?",
+                "SELECT output_sha256, image_ref, image_data FROM trial_history WHERE job_id = ?",
                 (target_job_id,),
             ).fetchone()
             old_sha = str(old_row[0] or "").strip().lower() if old_row else ""
-            if old_row and len(old_sha) != 64 and old_row[1]:
-                old_sha = hashlib.sha256(bytes(old_row[1])).hexdigest()
+            old_ref = str(old_row[1] or "") if old_row else ""
+            if old_row and len(old_sha) != 64:
+                legacy = self._load_image(old_ref, old_row[2])
+                if legacy:
+                    old_sha = hashlib.sha256(legacy).hexdigest()
             cursor = conn.execute(
                 "UPDATE trial_history SET state=?, original_prompt=?, final_prompt=?, prompt_context=?, "
                 "prompt_language=?, prompt_optimized=?, model_id=?, size=?, output_sha256=?, output_path=?, "
-                "error=?, image_data=?, image_mime=?, kind=?, seed=? WHERE job_id=?",
+                "error=?, image_data=?, image_ref=?, image_mime=?, kind=?, seed=? WHERE job_id=?",
                 (job.state, job.original_prompt, job.final_prompt, job.prompt_context,
                  job.prompt_language, int(job.prompt_optimized), job.model_id, job.size,
-                 job.output_sha256, job.output_path, job.error, raw, job.mime, job.kind,
+                 job.output_sha256, job.output_path, job.error, b"", image_ref, job.mime, job.kind,
                  job.seed, target_job_id),
             )
-            return cursor.rowcount > 0, old_sha
+        if cursor.rowcount > 0 and old_ref and old_ref != image_ref:
+            self._unlink_image_ref(old_ref)
+        return cursor.rowcount > 0, old_sha
 
     def record_api_result(self, result: Dict[str, Any], prompt: str) -> str:
         """聊天室生图结果入总账；**只有拿到图片的成功结果才入账**。
@@ -572,7 +647,7 @@ class TrialManager:
             limit = 100
         source_bot = str(source_bot or "").strip()
         source_chat = str(source_chat or "").strip()
-        where = "WHERE state = 'ready' AND length(image_data) > 0"
+        where = "WHERE state = 'ready' AND (length(image_ref) > 0 OR length(image_data) > 0)"
         params: list = []
         if source_bot:
             where += " AND source_bot = ?"
@@ -586,7 +661,7 @@ class TrialManager:
                 "SELECT job_id, created_at, state, original_prompt, final_prompt, prompt_context, "
                 "model_id, size, output_sha256, output_path, error, image_mime, kind, "
                 "prompt_language, prompt_optimized, source_bot, source_chat, seed, "
-                "length(image_data) AS image_size "
+                "image_ref, length(image_data) AS legacy_size "
                 f"FROM trial_history {where} ORDER BY created_at DESC LIMIT ?",
                 (*params, limit),
             ).fetchall()
@@ -612,7 +687,14 @@ class TrialManager:
         # 后端兜底去重（防历史脏值在显示名映射后重复）
         bots = list(dict.fromkeys("伊伊-麦麦一号" if b in ("Bot1", "") else b for b in bots))
         chats = list(dict.fromkeys("爸爸" if (not c or c == "Bot1与爸爸的聊天流" or " ⇄ " in c) else c for c in chats))
-        return {"success": True, "items": [dict(row) for row in rows],
+        items = []
+        for row in rows:
+            item = dict(row)
+            item["image_size"] = self._image_ref_size(
+                item.pop("image_ref", ""), item.pop("legacy_size", 0)
+            )
+            items.append(item)
+        return {"success": True, "items": items,
                 "sources": {"bots": bots, "chats": chats, "by_bot": by_bot}}
 
     def start(self, payload: str, request_id: str) -> Dict[str, Any]:
@@ -635,7 +717,8 @@ class TrialManager:
             if request.replace_job_id:
                 with sqlite3.connect(self.history_path, timeout=5) as conn:
                     target = conn.execute(
-                        "SELECT 1 FROM trial_history WHERE job_id = ? AND length(image_data) > 0",
+                        "SELECT 1 FROM trial_history WHERE job_id = ? "
+                        "AND (length(image_ref) > 0 OR length(image_data) > 0)",
                         (request.replace_job_id,),
                     ).fetchone()
                 if target is None:
@@ -817,14 +900,16 @@ class TrialManager:
         self._ensure_history()
         with sqlite3.connect(self.history_path, timeout=5) as conn:
             row = conn.execute(
-                "SELECT image_data, image_mime, kind FROM trial_history WHERE job_id = ?", (job_id,)
+                "SELECT image_ref, image_data, image_mime, kind FROM trial_history WHERE job_id = ?", (job_id,)
             ).fetchone()
-        if row is None or not row[0]:
+        if row is None:
             return {"success": False, "error": "这条记录没有可保存的图片。"}
-        if str(row[2] or "image") != "image":
+        if str(row[3] or "image") != "image":
             return {"success": False, "error": "当前产物不是可保存的图片。"}
-        raw = bytes(row[0])
-        extension = _sniff_image_extension(raw, str(row[1] or ""))
+        raw = self._load_image(row[0], row[1])
+        if not raw:
+            return {"success": False, "error": "这条记录没有可保存的图片。"}
+        extension = _sniff_image_extension(raw, str(row[2] or ""))
         if not extension:
             return {"success": False, "error": "图片格式不支持保存。"}
         if choose_path:
@@ -908,15 +993,14 @@ class TrialManager:
         self._ensure_history()
         with sqlite3.connect(self.history_path, timeout=5) as conn:
             row = conn.execute(
-                "SELECT 1 FROM trial_history WHERE job_id = ? AND length(image_data) > 0",
+                "SELECT image_ref FROM trial_history WHERE job_id = ? "
+                "AND (length(image_ref) > 0 OR length(image_data) > 0)",
                 (job_id,),
             ).fetchone()
             if row is None:
                 return {"success": False, "error": "这条记录没有可删除的图片。"}
-            conn.execute(
-                "DELETE FROM trial_history WHERE job_id = ? AND length(image_data) > 0",
-                (job_id,),
-            )
+            conn.execute("DELETE FROM trial_history WHERE job_id = ?", (job_id,))
+        self._unlink_image_ref(row[0])
         if self.job and (self.job.id == job_id or self.job.history_job_id == job_id):
             self.job.image_base64 = ""
             self.job.mime = ""
@@ -933,23 +1017,29 @@ class TrialManager:
                 "SELECT job_id, created_at, state, original_prompt, final_prompt, prompt_context, "
                 "model_id, size, output_sha256, output_path, error, image_mime, kind, "
                 "prompt_language, prompt_optimized, source_bot, source_chat, seed, "
-                "length(image_data) AS image_size "
+                "image_ref, length(image_data) AS legacy_size "
                 "FROM trial_history WHERE job_id = ?", (job_id,)
             ).fetchone()
         if row is None:
             return {"success": False, "error": "绘图历史记录不存在。"}
-        return {"success": True, "item": dict(row)}
+        item = dict(row)
+        item["image_size"] = self._image_ref_size(
+            item.pop("image_ref", ""), item.pop("legacy_size", 0)
+        )
+        return {"success": True, "item": item}
 
     def history_result(self, job_id: str, index: int) -> Dict[str, Any]:
         if not isinstance(index, int) or isinstance(index, bool) or index < 0:
             return {"success": False, "error": "图片分片编号无效。"}
         self._ensure_history()
         with sqlite3.connect(self.history_path, timeout=5) as conn:
-            row = conn.execute("SELECT image_data, length(image_data) FROM trial_history WHERE job_id = ?", (job_id,)).fetchone()
+            row = conn.execute(
+                "SELECT image_ref, image_data FROM trial_history WHERE job_id = ?", (job_id,)
+            ).fetchone()
         if row is None:
             return {"success": False, "error": "绘图历史记录不存在。"}
-        raw = row[0] or b""
-        raw_size = int(row[1] or 0)
+        raw = self._load_image(row[0], row[1])
+        raw_size = len(raw)
         chunk_bytes = CHUNK_SIZE // 4 * 3
         start = index * chunk_bytes
         if start >= raw_size:

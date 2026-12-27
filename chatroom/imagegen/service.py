@@ -157,14 +157,18 @@ class ImageGenService:
         return self.host.trial_manager.history_item(job_id)
 
     def trial_update_source(
-        self, job_id: str = "", source_bot: str = "", source_chat: str = ""
+        self, job_id: str = "", source_bot: str = "", source_chat: str = "", bot_id: str = ""
     ) -> bool:
         return self.host.trial_manager.update_history_source(
-            job_id, source_bot=source_bot, source_chat=source_chat
+            job_id, source_bot=source_bot, source_chat=source_chat, bot_id=bot_id
         )
 
-    def trial_shelve_draft(self, job_id: str = "", source_bot: str = "", source_chat: str = "") -> bool:
-        return self.host.trial_manager.shelve_to_draft(job_id, source_bot=source_bot, source_chat=source_chat)
+    def trial_shelve_draft(
+        self, job_id: str = "", source_bot: str = "", source_chat: str = "", bot_id: str = ""
+    ) -> bool:
+        return self.host.trial_manager.shelve_to_draft(
+            job_id, source_bot=source_bot, source_chat=source_chat, bot_id=bot_id
+        )
 
     def trial_draft_image_info(self, job_id: str = "") -> Optional[Dict[str, Any]]:
         return self.host.trial_manager.draft_image_info(job_id)

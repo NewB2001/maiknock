@@ -1314,6 +1314,12 @@ class ReplyCollector:
                             await self._ledger.run(
                                 self._ledger.attach_voice, existing_id, voice_id, voice_emotion
                             )
+                            if voice_hash:
+                                await self._ledger.run(
+                                    self._ledger.update_voice_archive_source,
+                                    voice_hash, room_id, existing_id, voice_id,
+                                    bot_id=self._bot_id,
+                                )
                             self._log.info(
                                 "[聊天室] 语音补到同文回复（message=%s），未新建重复气泡",
                                 existing_id[:24],
@@ -1556,6 +1562,13 @@ class ReplyCollector:
                     await self._ledger.run(
                         self._ledger.attach_voice, message_id, voice_id, voice_emotion
                     )
+                    # 2026-12-28：语音档案补来源Bot/来源聊天与消息关联
+                    if voice_hash:
+                        await self._ledger.run(
+                            self._ledger.update_voice_archive_source,
+                            voice_hash, room_id, message_id, voice_id,
+                            bot_id=self._bot_id,
+                        )
                 elif text:
                     # ⚠️ 文本回复（还没带语音）写好后，多盯 30 秒别停读
                     #    （2026-12-01 实测）：TTS 语音与文本是同一条回复拆成的

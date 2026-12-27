@@ -4720,7 +4720,7 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
 
         try:
             slot["progress"] = "备份数据库"
-            backup_dir = cleanup_mod.make_backup_dir(workspace)
+            backup_dir = cleanup_mod.make_backup_dir(workspace, bot_id, bot_name)
 
             def _resolve_and_preview() -> Dict[str, Any]:
                 target = cleanup_mod.resolve_target(ledger_path, bot_id, str(member_id))
@@ -11114,7 +11114,7 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
                         ) if callable(resolve_src) else ("", "")
                         local_img = self._imagegen()
                         shelved = await asyncio.to_thread(
-                            local_img.trial_shelve_draft, history_job_id, sbot, schat
+                            local_img.trial_shelve_draft, history_job_id, sbot, schat, str(bot_id or "")
                         )
                         if shelved:
                             _log.info("[替我想] 配图已暂存为草稿（未发送不入库）：job=%s 来源=%s/%s", history_job_id, sbot, schat)

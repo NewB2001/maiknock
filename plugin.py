@@ -8727,10 +8727,16 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                     emotion_meta["voice"] = str(route_for_tts.get("voice") or "")
                     ledger = getattr(self, "_chatroom_ledger", None)
                     if ledger is not None:
+                        audio_sha = hashlib.sha256(audio).hexdigest()
                         await ledger.run(
                             ledger.save_voice_emotion,
-                            hashlib.sha256(audio).hexdigest(),
+                            audio_sha,
                             json.dumps(emotion_meta, ensure_ascii=False),
+                        )
+                        # 2026-12-28：语音档案（只存引用/文本/情绪/音色，不存音频本体）
+                        await ledger.run(
+                            ledger.save_voice_archive, audio_sha, emotion_meta,
+                            bot_id=str(getattr(self, "_chatroom_bot_id", "") or ""),
                         )
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("[MaiKnock][语音情绪] 留档失败（不影响发声）：%r", exc)
@@ -9167,8 +9173,8 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 sbot, schat = self._chatroom_resolve_image_source(session_id, bot_id)
                 chat_svc = getattr(self, "_chatroom", None)
                 img_svc = getattr(chat_svc, "_imagegen_service", None) if chat_svc is not None else None
-                if img_svc is not None and (sbot or schat):
-                    img_svc.trial_update_source(history_job_id, sbot, schat)
+                if img_svc is not None and (sbot or schat or bot_id):
+                    img_svc.trial_update_source(history_job_id, sbot, schat, bot_id)
             except Exception as exc:  # noqa: BLE001
                 logger.warning("[MaiKnock][生图] 回填来源失败：%r", exc)
 

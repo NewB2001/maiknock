@@ -659,35 +659,188 @@ def preview_cleanup(
 # 备份（用在线 backup API，WAL 下拷文件会拿到半截库）
 # ---------------------------------------------------------------------------
 
-def backup_databases(
-    *, backup_dir: Path, ledger_path: Path, main_db: Path, memory_db: Path
+def _backup_db_online(src: Path, dst: Path) -> None:
+    """用 sqlite backup API 在线备份（WAL 下直接拷文件会拿到半截库）。"""
+    source = _connect(src, readonly=True)
+    target = sqlite3.connect(str(dst))
+    try:
+        source.backup(target)
+    finally:
+        target.close()
+        source.close()
+    if not dst.is_file() or dst.stat().st_size == 0:
+        raise RuntimeError("备份文件为空")
+
+
+def backup_reset_snapshot(
+    *,
+    workspace: Path,
+    backup_dir: Path,
+    ledger_path: Path,
+    main_db: Path,
+    memory_db: Path,
+    bot_work_dir: Path,
 ) -> Dict[str, Any]:
-    """三个库全部备份成功才算成功；返回 {ok, paths, errors}。"""
-    out: Dict[str, Any] = {"ok": True, "paths": [], "errors": []}
-    backup_dir.mkdir(parents=True, exist_ok=True)
-    sources = {
+    """重置插件数据前的**全量快照**：清空固定备份目录后再写入，失败即中止重置。
+
+    2026-12-28 用户拍板：备份不只是文字消息，图片/语音/表情全部带上；
+    老备份目录先清空再备份（每份都是干净的全量快照，不堆积历史）。
+    覆盖：
+    - 数据库：chatroom.db / MaiBot.db / metadata.db / trial_history.sqlite3（在线备份）
+    - 媒体：artjournal_images（生图）、media（聊天图片/表情/语音）、voices（宿主 TTS 缓存）
+    - 状态：schedules（桌宠日程）、timelines（剧情时间线）
+    - 配置：console.json / console_self.json / config.toml（仅作备份，不参与清理；
+      Bot 专属音色/生图模型与人物造型均保留不动）
+    """
+    out: Dict[str, Any] = {
+        "ok": True, "dir": str(backup_dir), "paths": [], "counts": {}, "errors": [],
+    }
+    try:
+        if backup_dir.exists():
+            shutil.rmtree(backup_dir)
+        backup_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        out["ok"] = False
+        out["errors"].append(f"清空备份目录失败 {backup_dir}：{type(exc).__name__}: {exc}")
+        return out
+
+    ws = Path(workspace)
+    dbs = {
         "chatroom.db": ledger_path,
         "MaiBot.db": main_db,
         "metadata.db": memory_db,
+        "trial_history.sqlite3": ws / "maichat" / "artjournal_data" / "trial_history.sqlite3",
     }
-    for name, src in sources.items():
+    for name, src in dbs.items():
         if not src.is_file():
             continue  # 库不存在 = 本来就没数据，不是错误
         dst = backup_dir / name
         try:
-            source = _connect(src, readonly=True)
-            target = sqlite3.connect(str(dst))
-            try:
-                source.backup(target)
-            finally:
-                target.close()
-                source.close()
-            if not dst.is_file() or dst.stat().st_size == 0:
-                raise RuntimeError("备份文件为空")
+            _backup_db_online(src, dst)
             out["paths"].append(str(dst))
         except (sqlite3.Error, OSError, RuntimeError) as exc:
             out["errors"].append(f"备份失败 {src} → {dst}：{type(exc).__name__}: {exc}")
+
+    work = Path(bot_work_dir)
+    trees = {
+        "artjournal_images": ws / "maichat" / "artjournal_data" / "images",
+        "media": ws / "maichat" / "media",
+        "voices": ws / "data" / "voices",
+        "schedules": work / "data" / "schedules",
+        "timelines": work / TIMELINE_DIR_RELATIVE,
+    }
+    for name, src in trees.items():
+        if not src.is_dir():
+            continue
+        try:
+            shutil.copytree(src, backup_dir / name, dirs_exist_ok=True)
+            out["counts"][name] = sum(1 for p in (backup_dir / name).rglob("*") if p.is_file())
+            out["paths"].append(str(backup_dir / name))
+        except OSError as exc:
+            out["errors"].append(f"备份目录失败 {src}：{type(exc).__name__}: {exc}")
+
+    configs = {
+        "console.json": ws / "maichat" / "maiknock_data" / "console.json",
+        "console_self.json": ws / "plugins" / "maiknock" / "console_self.json",
+        "config.toml": ws / "plugins" / "maiknock" / "config.toml",
+    }
+    for name, src in configs.items():
+        if not src.is_file():
+            continue
+        try:
+            shutil.copy2(src, backup_dir / name)
+            out["paths"].append(str(backup_dir / name))
+        except OSError as exc:
+            out["errors"].append(f"备份配置失败 {src}：{type(exc).__name__}: {exc}")
+
     out["ok"] = not out["errors"]
+    return out
+
+
+def purge_bot_media_records(
+    *, workspace: Path, ledger_path: Path, target: Dict[str, Any]
+) -> Dict[str, Any]:
+    """清理目标 Bot 的生图与语音档案（只认不可变 ``bot_id``，绝不按昵称判定）。
+
+    - ``trial_history.sqlite3`` / ``voice_archive``：删 ``bot_id = 目标 bot_id`` 的记录；
+      控制台生图（``bot_id=''``）与其他 Bot（不同 ``bot_id``）的记录/图片一律不动。
+    - ``artjournal_data/images``：按引用计数回收只被本次删除记录引用的图片文件。
+    - 共享媒体文件交由 ``gc_unreferenced_media`` 按账本引用回收。
+    """
+    out: Dict[str, Any] = {"ok": True, "counts": {}, "errors": []}
+    bid = str(target.get("bot_id") or "").strip()
+    if not bid:
+        out["ok"] = False
+        out["errors"].append("缺少 bot_id，拒绝清理媒体档案")
+        return out
+    ws = Path(workspace)
+    trial_path = ws / "maichat" / "artjournal_data" / "trial_history.sqlite3"
+    image_dir = ws / "maichat" / "artjournal_data" / "images"
+
+    # ① 生图库与图片文件
+    if trial_path.is_file():
+        try:
+            conn = _connect(trial_path, readonly=False, timeout=10.0)
+            try:
+                if _table_exists(conn, "trial_history") and "bot_id" in _columns(conn, "trial_history"):
+                    has_ref = "image_ref" in _columns(conn, "trial_history")
+                    ref_col = "image_ref" if has_ref else "''"
+                    rows = conn.execute(
+                        f"SELECT job_id, {ref_col} FROM trial_history WHERE bot_id = ?", (bid,)
+                    ).fetchall()
+                    removed_refs = {
+                        str(r[1] or "").strip()
+                        for r in rows
+                        if r[1] and str(r[1]).strip()
+                    }
+                    cur = conn.execute(
+                        "DELETE FROM trial_history WHERE bot_id = ?", (bid,)
+                    )
+                    out["counts"]["trial_rows_removed"] = int(cur.rowcount or 0)
+                    conn.commit()
+
+                    # 只回收本次删掉的记录所引用、且已无其他记录引用的文件
+                    if has_ref and removed_refs and image_dir.is_dir():
+                        remaining = {
+                            str(r[0] or "").strip()
+                            for r in conn.execute("SELECT image_ref FROM trial_history")
+                            if r[0]
+                        }
+                        files_removed = 0
+                        for ref in removed_refs - remaining:
+                            if "/" in ref or "\\" in ref or ".." in ref:
+                                continue
+                            target_file = image_dir / ref
+                            if target_file.is_file():
+                                try:
+                                    target_file.unlink()
+                                    files_removed += 1
+                                except OSError as exc:
+                                    out["errors"].append(f"删除图片失败 {target_file}：{exc}")
+                        out["counts"]["trial_files_removed"] = files_removed
+            finally:
+                conn.close()
+        except (sqlite3.Error, OSError) as exc:
+            out["ok"] = False
+            out["errors"].append(f"清理生图记录失败：{type(exc).__name__}: {exc}")
+
+    # ② 语音档案表（无音频本体，只删档案行）
+    if ledger_path.is_file():
+        try:
+            conn = _connect(ledger_path, readonly=False, timeout=10.0)
+            try:
+                if _table_exists(conn, "voice_archive") and "bot_id" in _columns(conn, "voice_archive"):
+                    cur = conn.execute(
+                        "DELETE FROM voice_archive WHERE bot_id = ?", (bid,)
+                    )
+                    out["counts"]["voice_archive_rows_removed"] = int(cur.rowcount or 0)
+                    conn.commit()
+            finally:
+                conn.close()
+        except (sqlite3.Error, OSError) as exc:
+            out["ok"] = False
+            out["errors"].append(f"清理语音档案失败：{type(exc).__name__}: {exc}")
+
     return out
 
 
@@ -1153,31 +1306,21 @@ def execute_cleanup(
     main_db = bot_work_dir / "data" / "MaiBot.db"
     memory_db = bot_work_dir / "data" / "a-memorix" / "metadata" / "metadata.db"
 
-    # ① 备份先行：失败就整个不干
-    # ⚠️ 2026-12-06 用户要求：暂时封存「重置数据」的备份功能。
-    #    这段（三个库在线备份 + 「备份失败就不干」的关卡）用 if (False) 整体关掉，
-    #    恢复时把 False 改回 True 即可。封存期间重置不产出任何数据库备份，
-    #    删除动作不可回滚。
-    if False:
-        backup = backup_databases(
-            backup_dir=backup_dir, ledger_path=ledger_path,
-            main_db=main_db, memory_db=memory_db,
-        )
-        report["backup"] = backup
-        if not backup["ok"]:
-            report["ok"] = False
-            report["errors"].extend(backup["errors"])
-            return report
-    else:
-        report["backup"] = {"ok": True, "paths": [], "errors": [], "skipped": True}
-        report["warnings"].append(
-            "备份功能暂时封存（2026-12-06 用户要求）：本次重置未产生数据库备份，删除不可回滚。"
-        )
+    # ① 备份先行：清空固定目录 → 全量快照（文本 + 图片 + 语音 + 配置），失败就整个不干。
+    #    2026-12-28 用户拍板恢复并扩展备份：取代 2026-12-06 封存的三库备份。
+    backup = backup_reset_snapshot(
+        workspace=workspace, backup_dir=backup_dir,
+        ledger_path=ledger_path, main_db=main_db, memory_db=memory_db,
+        bot_work_dir=bot_work_dir,
+    )
+    report["backup"] = backup
+    if not backup["ok"]:
+        report["ok"] = False
+        report["errors"].extend(backup["errors"])
+        return report
 
     if dry_run:
-        report["warnings"].append(
-            "dry_run：仅预检，未删任何数据（备份功能暂时封存，本次未产生备份）"
-        )
+        report["warnings"].append("dry_run：仅预检与备份，未删任何数据")
         return report
 
     # ③ 剧情时间线状态：备份后写回默认态。它是按实例存的插件文件，
@@ -1249,14 +1392,78 @@ def execute_cleanup(
     if not sched.get("ok"):
         report["ok"] = False
 
+    # ⑤ 媒体档案：只清目标 Bot 的生图与语音档案；控制台生图一律不动
+    media = purge_bot_media_records(
+        workspace=workspace, ledger_path=ledger_path, target=target,
+    )
+    report["media"] = media
+    for key, value in (media.get("counts") or {}).items():
+        report["counts"][f"media.{key}"] = value
+    report["errors"].extend(media.get("errors") or [])
+
+    # ⑥ 出厂设置：傀儡 Bot → 正常 Bot（音色/生图模型配置与人物造型有特权，不清）
+    factory = reset_bot_factory_settings(
+        workspace=workspace, bot_id=str(target.get("bot_id") or ""),
+        ledger_path=ledger_path,
+    )
+    report["factory_reset"] = factory
+    for key, value in (factory.get("counts") or {}).items():
+        report["counts"][f"factory.{key}"] = value
+    report["errors"].extend(factory.get("errors") or [])
+
     report["ok"] = not report["errors"]
     return report
 
 
-def make_backup_dir(workspace: Path) -> Path:
-    """备份落在工作区 backups/ 下（绝不放 plugins/，宿主会当插件扫描）。"""
-    stamp = time.strftime("%Y%m%d_%H%M%S")
-    return Path(workspace) / "backups" / f"chatroom_cleanup_{stamp}"
+def make_backup_dir(workspace: Path, bot_id: str = "", bot_name: str = "") -> Path:
+    """按 Bot 隔离的备份目录：每次重置只清空该 Bot 自己的子目录。
+
+    2026-12-28 用户拍板：``backups/plugin_reset/<角色名>_<bot_id前8位>/``；
+    多 Bot 并存时互不影响，弹窗直接展示这个地址。
+    无 ``bot_id`` 时返回父目录（兼容按账号遗忘等跨 Bot 调用的日程备份）。
+    """
+    base = Path(workspace) / "backups" / "plugin_reset"
+    bid = re.sub(r"[^A-Za-z0-9_-]+", "_", str(bot_id or "").strip())[:64]
+    if not bid:
+        return base
+    label = re.sub(r"[^\w\u4e00-\u9fff-]+", "_", str(bot_name or "").strip())[:40]
+    return base / (f"{label}_{bid[:8]}" if label else bid)
+
+
+def reset_bot_factory_settings(
+    *, workspace: Path, bot_id: str, ledger_path: Path
+) -> Dict[str, Any]:
+    """回到「插件内出厂设置」：傀儡 Bot → 正常 Bot。
+
+    2026-12-28 用户拍板（三项特权，一律不清理）：
+    - Bot 专属音色 / 生图模型配置（console.json / console_self.json / config.toml）
+    - 人物造型 / 人设
+    - 控制台生图（``bot_id=''``，由用户手动点「删除图片」清理）
+    上述配置仍会进入 ``backup_reset_snapshot`` 快照，仅作为备份，不参与删除。
+    ``puppet_pin`` 是「曾当过傀儡」的常驻标记（关系宿主聊天流/相通组），按原设计保留。
+    """
+    out: Dict[str, Any] = {"ok": True, "counts": {}, "errors": []}
+    bid = str(bot_id or "").strip()
+    if not bid:
+        return out
+
+    # ① 傀儡 Bot → 正常 Bot
+    try:
+        if ledger_path.is_file():
+            conn = _connect(ledger_path, readonly=False, timeout=10.0)
+            try:
+                cur = conn.execute(
+                    "UPDATE member SET puppet=0 WHERE bot_id=? AND puppet=1", (bid,)
+                )
+                out["counts"]["puppet_reverted"] = int(cur.rowcount or 0)
+                conn.commit()
+            finally:
+                conn.close()
+    except sqlite3.Error as exc:
+        out["ok"] = False
+        out["errors"].append(f"傀儡回退失败：{exc}")
+
+    return out
 
 
 # ---------------------------------------------------------------------------

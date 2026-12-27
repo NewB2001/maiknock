@@ -18629,7 +18629,10 @@
         + n("main.chat_sessions") + n("main.mai_messages") + n("main.expressions")
         + n("main.tool_records") + n("main.statistics_message_hourly") + n("main.high_frequency_terms")],
       ["房间名单里的位置", n("ledger.room_memberships")],
-      ["剧情时间线", n("timeline.reset")]
+      ["剧情时间线", n("timeline.reset")],
+      ["Bot 生图记录与图片", n("media.trial_rows_removed")],
+      ["Bot 语音档案", n("media.voice_archive_rows_removed")],
+      ["傀儡还原为正常Bot", n("factory.puppet_reverted")]
     ];
     var any = false;
     items.forEach(function (item) {
@@ -18638,10 +18641,14 @@
     if (!any) { lines.push("· 本来就没有它的痕迹，不用删"); }
     lines.push("");
     var backup = report.backup || {};
-    var paths = backup.paths || [];
-    if (paths.length) {
-      var folder = paths[0].replace(/\\/g, "/").replace(/\/[^\/]+$/, "");
-      lines.push("清之前的数据已备份到：" + folder);
+    if (backup.dir) {
+      lines.push("清之前的全部数据（含图片、语音）已备份到：" + backup.dir);
+    } else {
+      var paths = backup.paths || [];
+      if (paths.length) {
+        var folder = paths[0].replace(/\\/g, "/").replace(/\/[^\/]+$/, "");
+        lines.push("清之前的数据已备份到：" + folder);
+      }
     }
     if ((report.errors || []).length) {
       lines.push("");
@@ -18650,6 +18657,7 @@
     lines.push("");
     lines.push("· 它记住的东西要等麦麦重启后才会彻底释放。");
     lines.push("· 别人记得它的部分是别人自己的记忆，没有动，免得误删。");
+    lines.push("· 控制台生图、Bot 音色/生图模型配置、人物造型均保留不动（控制台生图请手动点「删除图片」）。");
     return lines.join("\n");
   }
 
@@ -18692,7 +18700,7 @@
               var okDone = !!status.ok_done;
               showCleanup(
                 (okDone ? "清理完成：" : "清理未完全成功：") + displayName,
-                okDone ? "它现在跟没来过聊天室一样。" : "有些内容没清掉，可以照着下面的提示处理。",
+                okDone ? "它已回到插件内的出厂设置。" : "有些内容没清掉，可以照着下面的提示处理。",
                 cleanupReportText(status.report || { errors: [status.error || ""] }),
                 function () { closeCleanup(); closeRoleDetail(); }, "确认", true
               );
