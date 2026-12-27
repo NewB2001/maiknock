@@ -2718,6 +2718,43 @@ class ChatroomLedger(ReadStateMixin):
             row = conn.execute("SELECT value FROM meta WHERE key = ?", (str(key),)).fetchone()
         return str(row["value"]) if row else ""
 
+    # ★ 2026-12-28「停止本轮」宿主闸门（方案：发送前拦截，不写库、不写记忆）
+    #   闸门键 = ``stop_gate:{session_id}``，值 = JSON
+    #   ``{"wall": 停止时刻epoch, "wall_str": 本地时间串, "room_id": 房间id, "ttl": 秒}``。
+    #   两份插件副本共享同一个 chatroom.db ⇒ 写进账本，另一只 Bot 进程也能读到。
+    def list_meta_prefix(self, prefix: str) -> Dict[str, str]:
+        """列出指定前缀的 meta 键值（读失败返回空 dict）。"""
+        pre = str(prefix or "")
+        try:
+            with self.read() as conn:
+                rows = conn.execute(
+                    "SELECT key, value FROM meta WHERE key LIKE ?", (pre + "%",)
+                ).fetchall()
+        except Exception:  # noqa: BLE001
+            return {}
+        return {
+            str(r["key"]): str(r["value"])
+            for r in rows
+            if str(r["value"] or "")
+        }
+
+    def has_delivery_after(self, room_id: str, wall_stamp: str) -> bool:
+        """该房间在 ``wall_stamp`` 之后是否新建过投递（停止闸门据此判定「新一轮已开始」）。
+
+        ⚠️ 查不到/读失败一律返回 True（宁可不拦，不可误拦下一轮正常回复）。
+        """
+        if not room_id or not wall_stamp:
+            return True
+        try:
+            with self.read() as conn:
+                row = conn.execute(
+                    "SELECT 1 FROM delivery WHERE room_id = ? AND created_at > ? LIMIT 1",
+                    (str(room_id), str(wall_stamp)),
+                ).fetchone()
+        except Exception:  # noqa: BLE001
+            return True
+        return bool(row)
+
     def backup_database(
         self, dest_dir: Any, include_media: bool = True
     ) -> str:
@@ -3407,6 +3444,32 @@ class ChatroomLedger(ReadStateMixin):
             rows = conn.execute(sql, (room_id,)).fetchall()
         return [dict(row) for row in rows]
 
+    def segment_is_voided(self, segment_id: str) -> bool:
+        """★ 2026-12-28（方案 B）：该幕是否已作废（「回到此处」置灰）。
+
+        Collector 用它判「迟到回复归属的幕已经被抹掉了」⇒ 不写账本页面。
+        """
+        sid = str(segment_id or "").strip()
+        if not sid:
+            return False
+        with self.read() as conn:
+            row = conn.execute(
+                "SELECT voided FROM segment WHERE segment_id = ?", (sid,)
+            ).fetchone()
+        return bool(row[0]) if row else False
+
+    def count_messages_since(self, wall_stamp: str) -> int:
+        """★ 2026-12-28：``created_at > wall_stamp`` 的账本消息条数（回档守卫用）。
+
+        回档后如果账本里还没有任何新消息 ⇒ 期间产生的迟到回复/摘要都还该清；
+        一旦有了新消息，就说明用户已经接着往下玩了，不能再按旧回档边界深清。
+        """
+        with self.read() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) FROM message WHERE created_at > ?", (str(wall_stamp or ""),)
+            ).fetchone()
+        return int(row[0] or 0) if row else 0
+
     def latest_segments(self) -> Dict[str, Dict[str, Any]]:
         """每个房间/线程**最新一幕**（不含被「回到此处」抹掉的幕）。
 
@@ -4023,6 +4086,9 @@ class ChatroomLedger(ReadStateMixin):
         否则「她刚开口、回读还没收口那几秒按了停止」会留下孤儿 —— 群里已经发出去了、
         她自己的聊天记录里也在，**页面却永远不画**。
         「停止」只管未来（这一波作废）；要抹掉已经说出口的话用「回到此处-抹除剧情」。
+        ★ 2026-12-28（方案 B，国强拍板）：窗口语义**用途变了** —— 取消/作废单的迟到回复
+        进窗口是为了让 Collector **认出它并丢掉**（不写账本页面），不再把它画到页面上
+        （见 ``collector.poll`` 的「丢弃迟到回复」与 ``service._on_voided_reply_dropped``）。
         ⚠️ 只收 ``delivered_at`` 非空的取消单 —— 话从没递出去的那条（pending 就被取消）
         她不可能回话，不进窗口、不白盯。
         """
@@ -4418,6 +4484,10 @@ class ChatroomLedger(ReadStateMixin):
           ⇒ 取消后 30 分钟内回读仍盯着这条流，她那句话会如实画到页面上，
           页面与群里不再对不上（不产生孤儿）。
           「停止」只管未来（这一波作废）；要抹掉已经说出口的话用「回到此处-抹除剧情」。
+        ★ 2026-12-28（方案 B，国强拍板）：**停止本轮 / 回档后到达的迟到回复不再画到页面** ——
+          Collector 认出归属单已取消（或归属幕已 voided）就丢弃：不写账本、不记本轮发言、
+          并把宿主 ``mai_messages`` 那一行删掉（避免宿主上下文/摘要再带上它）。
+          见 ``collector.poll`` 的「丢弃迟到回复」。
         ⚠️ **回投单不取消**（2026-12-12）：``delivery_id`` 以 ``_back`` 结尾的是
           「把对方的回复送进傀儡自己的流」—— 它不属于「这一波要不要接话」，
           取消掉 = 傀儡永远听不到那句回复（用户拍板的硬需求）。

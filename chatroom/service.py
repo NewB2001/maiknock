@@ -75,6 +75,12 @@ from .ledger import (
 #: 新消息未读计数的 meta 键（2026-12-05）：{room:{room_id:n}, peer:{peer_id:n}}
 #: iframe 沙箱禁 localStorage ⇒ 落账本 meta 才能跨窗口切换 / 重启保留。
 UNREAD_KEY = "unread_chatroom"
+
+# ★ 2026-12-28「停止本轮」宿主发送闸门：账本 meta 键前缀 + 兜底有效期（秒）。
+#   命中后宿主 send_service.before_send 直接中止：不写 mai_messages、不触发
+#   人物事实 / 摘要写回；该房间出现新投递（用户又发消息）即自动作废。
+STOP_GATE_PREFIX = "stop_gate:"
+STOP_GATE_TTL = 300.0
 from .roster import build_roster, is_selectable
 from . import export as export_mod, formation, forget, narrator
 from . import cleanup as cleanup_mod
@@ -2780,11 +2786,142 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         except Exception as exc:  # noqa: BLE001
             _log.warning("[聊天室] 叫停本轮失败（room=%s）：%r", target[:24], exc)
             return {"ok": False, "cancelled": 0, "error": f"叫停本轮失败：{exc}"}
+        # ★ 2026-12-28「停止本轮 = 真停」：不只改账本，还给宿主发送闸门打标记 ——
+        #   宿主随后要发送的这一轮回复会在 send_service.before_send 被直接中止：
+        #   不写 mai_messages、不触发人物事实/摘要写回（记忆与画像零污染）。
+        try:
+            armed = await self._arm_stop_gate(
+                target, peer_member_id=peer_member_id, my_member_id=my_member_id,
+            )
+            if armed:
+                _log.info(
+                    "[聊天室] 已设停止闸门（room=%s，会话 %d 个）：本轮宿主回复发送前拦截",
+                    target[:24], armed,
+                )
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[聊天室] 设置停止闸门失败（room=%s）：%r", target[:24], exc)
         _log.info(
             "[聊天室] 用户叫停本轮（room=%s）：取消在途投递 %s 条",
             target[:24], cancelled,
         )
         return {"ok": True, "cancelled": int(cancelled or 0)}
+
+    async def _arm_stop_gate(
+        self, target: str, peer_member_id: str = "", my_member_id: str = "",
+    ) -> int:
+        """给「停止本轮」对应的聊天室会话写宿主发送闸门（账本 meta + 本进程内存）。
+
+        群聊 ⇒ 该房间虚拟群的会话；私聊 ⇒ 对端成员（peer）的私聊会话。
+        闸门带 room_id 与停止时刻：该房间一有**新投递**（用户又发消息）即自动作废，
+        另加 300 秒 TTL 兜底 —— 绝不会误拦下一轮正常回复。
+        """
+        ledger = self._ledger()
+        if ledger is None:
+            return 0
+        target = str(target or "")
+        sids: List[str] = []
+        if target.startswith("private_"):
+            peer = str(peer_member_id or "").strip()
+            if peer:
+                members = await self._alread(ledger.list_members) or []
+                account = ""
+                for m in members:
+                    if isinstance(m, dict) and str(m.get("member_id") or "") == peer:
+                        account = str(m.get("account") or "").strip()
+                        break
+                if account:
+                    sids.append(session_id_for_private(account))
+        else:
+            group_id = ""
+            rooms = await self._alread(ledger.list_rooms) or []
+            for r in rooms:
+                if isinstance(r, dict) and str(r.get("room_id") or "") == target:
+                    group_id = str(r.get("group_id") or "")
+                    break
+            if not group_id:
+                group_id = virtual_group_id(target)
+            sids.append(session_id_for_group(group_id))
+        if not sids:
+            return 0
+        now = time.time()
+        wall_str = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now))
+        payload = json.dumps(
+            {
+                "wall": now,
+                "wall_str": wall_str,
+                "room_id": target,
+                "ttl": STOP_GATE_TTL,
+            },
+            ensure_ascii=False,
+        )
+        armed = 0
+        for sid in sids:
+            await self._alwrite(ledger.set_meta, STOP_GATE_PREFIX + sid, payload)
+            armed += 1
+        if armed:
+            try:
+                plugin = self._plugin
+                cache = getattr(plugin, "_chatroom_stop_gates", None)
+                if not isinstance(cache, dict):
+                    cache = {}
+                    setattr(plugin, "_chatroom_stop_gates", cache)
+                for sid in sids:
+                    cache[sid] = {"wall": now, "wall_str": wall_str, "room_id": target, "ttl": STOP_GATE_TTL}
+            except Exception as exc:  # noqa: BLE001
+                _log.debug("[聊天室] 写本进程停止闸门缓存失败：%r", exc)
+        return armed
+
+    async def refresh_stop_gates(self) -> Dict[str, Dict[str, Any]]:
+        """每秒刷新停止闸门：清理过期 / 已有新投递的，返回仍生效的 ``{session_id: gate}``。
+
+        两个 Bot 进程各自跑自己的后台回读循环并共享同一账本 ⇒ 停在那只 Bot 页面上的
+        「停止本轮」也能拦到另一只 Bot 进程里正要发出的回复。
+        """
+        ledger = self._ledger()
+        if ledger is None:
+            return {}
+        raw = await self._alread(ledger.list_meta_prefix, STOP_GATE_PREFIX)
+        active: Dict[str, Dict[str, Any]] = {}
+        if not isinstance(raw, dict):
+            return active
+        now = time.time()
+        for key, val in raw.items():
+            if not val:
+                continue
+            try:
+                gate = json.loads(str(val))
+            except Exception:
+                gate = None
+            drop = not isinstance(gate, dict)
+            sid = str(key)[len(STOP_GATE_PREFIX):]
+            if not drop:
+                try:
+                    wall = float(gate.get("wall") or 0.0)
+                except (TypeError, ValueError):
+                    wall = 0.0
+                try:
+                    ttl = float(gate.get("ttl") or STOP_GATE_TTL)
+                except (TypeError, ValueError):
+                    ttl = STOP_GATE_TTL
+                room_id = str(gate.get("room_id") or "")
+                wall_str = str(gate.get("wall_str") or "")
+                if wall <= 0 or now - wall > ttl:
+                    drop = True
+                elif room_id:
+                    try:
+                        fresh = await self._alread(ledger.has_delivery_after, room_id, wall_str)
+                    except Exception:  # noqa: BLE001
+                        fresh = True
+                    if fresh is None or fresh:
+                        drop = True
+            if drop:
+                try:
+                    await self._alwrite(ledger.set_meta, key, "")
+                except Exception:  # noqa: BLE001
+                    pass
+                continue
+            active[sid] = gate
+        return active
 
     async def shell_clear_active_turn(self, turn_id: str = "") -> Dict[str, Any]:
         """清掉「进行中轮次」快照（前端本轮结束 / 手动停止时调）。
@@ -6121,7 +6258,7 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         return out
 
     async def _silent_memory_delete(
-        self, stream_id: str, target_ts: float, bot_id: str = ""
+        self, stream_id: str, target_ts: float, bot_id: str = "", *, force: bool = False
     ) -> Dict[str, Any]:
         """「回到此处」记忆深清：按时间把该 Bot **全部聊天流**在目标幕之后的记忆删干净。
 
@@ -6163,7 +6300,8 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
             _tgt = float(target_ts)
             _hit = _cache.get(_key)
             if (
-                isinstance(_hit, tuple)
+                not force
+                and isinstance(_hit, tuple)
                 and len(_hit) == 3
                 and (_now - float(_hit[1])) <= 20.0
                 and isinstance(_hit[2], dict)
@@ -6250,7 +6388,7 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
     async def _clear_host_sessions_context(
         self, bot_id: str, session_ids: List[str]
     ) -> Dict[str, Any]:
-        """★ 2026-12-27（方案②）：让**宿主自己**清掉这些会话的内存上下文（发 /clear）。
+        """★ 2026-12-27（方案②）：让宿主自己清掉这些会话的内存上下文（发 /clear）。
 
         ⚠️ 临时绕路，不是长期设计（issue #2692）：宿主没给插件「清上下文」接口时才这么干
         ——改 bot_config.toml 白名单 + 角色账号模拟 /clear + 轮询 maisaka_context_cleared
@@ -6260,20 +6398,19 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         删 host_clear.py，对外返回 ``{ok, sessions:{sid:{ok,sent,marker_ts}}, max_marker_ts}``
         的约定保持不变。
 
+        ★ 2026-12-28（回档不再超时，国强拍板）：之前每个会话**同步**等宿主落标记 4 秒 +
+        写白名单后等 1.2 秒热重载，实机把「回到此处」拖到 11.39 秒 > 宿主组件调用 10 秒
+        硬上限 ⇒ 前端 504 报错、还正好卡在宿主生成中把 LLM 客户端热重载打断。现在：
+          1. 白名单启动时预热（``prewarm_host_clear_whitelist``），这里只补缺（通常不写盘、
+             不触发热重载）；
+          2. 只**发** /clear 就立刻返回（``pending=True``、``max_marker_ts=0``）；
+          3. 等标记 + 删标记交给后台任务 ``_watch_clear_markers``（宿主忙时补发一次）。
+
         背景：插件进程里 import 宿主 ``heartflow_manager`` 拿到的是空壳（2026-12-27
         实测无效）。宿主官方唯一的清理入口是 ``/clear`` 指令——插件以角色账号走 maim
         网关发一条 /clear（等同用户自己敲），宿主就会：停该会话的心流运行时 +
         清 planner 会话 + 清末条消息缓存 ⇒ 下一条消息进来时从**已删过的**库重建。
-
-        步骤：
-        1. 把聊天室角色账号写进该 Bot 的 ``bot_config.toml`` →
-           ``plugin.command_permissions["core.clear"].allow_users``（幂等；写变了就
-           等 ~1.2s 让宿主 600ms 热重载读进去）；
-        2. 逐个会话发 ``/clear``（私聊以该流角色账号发；群聊以角色账号发进虚拟群）；
-        3. 轮询宿主 ``mai_messages`` 等 ``maisaka_context_cleared`` 标记 = 真执行了。
-        返回 ``{ok, sessions:{sid:{ok,sent,marker_ts}}, max_marker_ts}``；失败只回
-        报告，绝不抛异常影响回退本身。跨 Bot 的会话由对方进程自己清（本进程没有
-        它的网关连接）。
+        跨 Bot 的会话由对方进程自己清（本进程没有它的网关连接）。
         """
         try:
             bid = str(bot_id or "").strip()
@@ -6296,7 +6433,7 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
             root = Path(root)
             pool = self._member_map() or {}
             accounts: List[str] = []
-            scoped: List[str] = []
+            plat_of: Dict[str, str] = {}
             nick_of: Dict[str, str] = {}
             for m in pool.values():
                 acc = str(m.get("account") or "").strip()
@@ -6305,17 +6442,27 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
                 plat = str(m.get("platform") or DEFAULT_PLATFORM).strip().lower() or DEFAULT_PLATFORM
                 if acc not in accounts:
                     accounts.append(acc)
+                plat_of.setdefault(acc, plat)
                 if acc not in nick_of:
                     nick_of[acc] = str(
                         m.get("display_name") or m.get("nickname") or m.get("name") or acc
                     )
-                sc = f"{plat}:{acc}"
-                if sc not in scoped:
-                    scoped.append(sc)
             if not accounts:
                 return {"ok": False, "reason": "没有可用的角色账号"}
-            # 群聊会话 → 虚拟群 group_id
+            # ★ 2026-12-28：群聊 /clear 固定用**本 Bot 自己**的角色账号（确定性），
+            #   以前取 accounts[0]（成员表遍历顺序），换只 Bot/换台顺序就变。
+            own_acct = ""
+            for m in pool.values():
+                if str(m.get("bot_id") or "") == own_bid and str(m.get("account") or "").strip():
+                    own_acct = str(m.get("account") or "").strip()
+                    break
+            if not own_acct:
+                own_acct = accounts[0]
+            # 群聊会话 → 虚拟群 group_id（顺带群名：宿主 from_maim_message 断言
+            # group_name 必须是 str，缺了直接 AssertionError 被 gather 吞掉 ⇒
+            # 2026-12-28 实机：群聊 /clear 永远不执行、宿主日志一行都没有）
             gid_by_sid: Dict[str, str] = {}
+            gname_by_sid: Dict[str, str] = {}
             try:
                 rooms = await self._alread(self._ledger().list_rooms)
             except Exception:  # noqa: BLE001
@@ -6325,12 +6472,18 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
                 if not rid:
                     continue
                 gid = str((r or {}).get("group_id") or "") or virtual_group_id(rid)
-                gid_by_sid[session_id_for_group(gid)] = gid
-            # 会话 → (发送者账号, 群 id；私聊为 None)
-            plan: List[Tuple[str, str, Optional[str], str]] = []
+                sid_g = session_id_for_group(gid)
+                gid_by_sid[sid_g] = gid
+                gname_by_sid[sid_g] = str((r or {}).get("name") or rid)
+            # 会话 → (发送者账号, 群 id；私聊为 None, 群名；私聊为 "", 昵称)
+            plan: List[Tuple[str, str, Optional[str], str, str]] = []
             for sid in sids:
                 if sid in gid_by_sid:
-                    plan.append((sid, accounts[0], gid_by_sid[sid], nick_of.get(accounts[0], accounts[0])))
+                    gid = gid_by_sid[sid]
+                    plan.append((
+                        sid, own_acct, gid, gname_by_sid.get(sid, gid),
+                        nick_of.get(own_acct, own_acct),
+                    ))
                     continue
                 acct = ""
                 for m in pool.values():
@@ -6343,88 +6496,295 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
                         break
                 if not acct:
                     return {"ok": False, "reason": f"认不出会话对应的角色：{sid[:12]}"}
-                plan.append((sid, acct, None, nick_of.get(acct, acct)))
-            # ① 权限白名单（直接改宿主 bot_config.toml；宿主 600ms 热重载）
+                plan.append((sid, acct, None, "", nick_of.get(acct, acct)))
+            # ① 只给**本次真的会发 /clear 的账号**补白名单（启动已预热 ⇒ 通常无事发生）
             try:
                 from .host_clear import ensure_clear_allow_users
 
                 cfg_path = root / "config" / "bot_config.toml"
-                perm = await asyncio.to_thread(ensure_clear_allow_users, cfg_path, scoped)
+                need: List[str] = []
+                for _sid, acct, _gid, _gname, _nick in plan:
+                    sc = f"{plat_of.get(acct, DEFAULT_PLATFORM)}:{acct}"
+                    if sc not in need:
+                        need.append(sc)
+                perm = await asyncio.to_thread(ensure_clear_allow_users, cfg_path, need)
                 if isinstance(perm, dict) and perm.get("changed"):
-                    _log.info(
-                        "[聊天室][清宿主上下文] 已写入 core.clear 白名单：新增 %s（等宿主热重载）",
+                    # 正常不该走到这里（启动已预热）；只有新加角色/账号漏预热时才会写盘
+                    _log.warning(
+                        "[聊天室][清宿主上下文] 白名单缺账号，临时补写 core.clear：新增 %s"
+                        "（等宿主热重载；会清一次 LLM 客户端缓存）",
                         perm.get("added"),
                     )
-                    await asyncio.sleep(1.2)
+                    await asyncio.sleep(0.8)
                 elif isinstance(perm, dict) and not perm.get("ok"):
                     _log.warning(
                         "[聊天室][清宿主上下文] 写 core.clear 白名单未成功：%s",
                         perm.get("reason"),
                     )
             except Exception as exc:  # noqa: BLE001
-                _log.warning("[聊天室][清宿主上下文] 写 core.clear 白名单异常：%r", exc)
-            # ② 发 /clear + 等宿主落标记
+                _log.warning("[聊天室][清宿主上下文] 补白名单异常：%r", exc)
+            # ② 发 /clear（**不等标记**，后台任务负责确认 + 删标记）
             recent = getattr(self, "_recent_host_clears", None)
             if not isinstance(recent, dict):
                 recent = {}
                 self._recent_host_clears = recent
             now = time.time()
             detail: Dict[str, Dict[str, Any]] = {}
-            max_marker = 0.0
-            for sid, user_id, gid, nick in plan:
+            sent_items: List[Dict[str, Any]] = []
+            for sid, user_id, gid, gname, nick in plan:
                 hit = recent.get(sid)
                 if isinstance(hit, dict) and (now - float(hit.get("at") or 0.0)) < 8.0:
-                    mt = float(hit.get("marker_ts") or 0.0)
-                    detail[sid] = {"ok": True, "sent": False, "reused": True, "marker_ts": mt}
-                    max_marker = max(max_marker, mt)
+                    detail[sid] = {"ok": True, "sent": False, "reused": True, "marker_ts": 0.0}
                     continue
                 sent = False
                 t0 = time.time()
+                # 先占位再 await：同一轮里 _swept_for_bot 与后面回退会并发各调一次
+                # （2026-12-28 实测 30ms 内发了两条 /clear），占位后第二次直接复用。
+                recent[sid] = {"at": t0}
                 try:
-                    # ⚠️ 必须带 user_nickname：实测缺它时宿主 message_process 抛异常被
-                    #    maim 的 gather(return_exceptions=True) 吞掉 ⇒ /clear 静默不执行。
+                    # ⚠️ 必须带 user_nickname（缺了宿主 from_maim_message 断言失败被
+                    #    gather 吞掉）与 group_name（群聊缺了同样断言失败被吞，群聊
+                    #    /clear 一直静默不执行）。
                     sent = bool(
                         await gateway.send_text(
                             bid, "/clear", user_id=user_id,
-                            user_nickname=nick, group_id=gid,
+                            user_nickname=nick, group_id=gid, group_name=gname,
                         )
                     )
                 except Exception as exc:  # noqa: BLE001
                     _log.warning("[聊天室][清宿主上下文] 发 /clear 失败（会话 %s）：%r", sid[:12], exc)
                 if not sent:
+                    recent.pop(sid, None)
                     detail[sid] = {"ok": False, "sent": False}
                     continue
-                try:
-                    from .host_clear import wait_clear_marker
-
-                    db_path = root / "data" / "MaiBot.db"
-                    mark = await asyncio.to_thread(wait_clear_marker, db_path, sid, t0, 4.0)
-                except Exception as exc:  # noqa: BLE001
-                    mark = {"ok": False, "reason": repr(exc)}
-                if isinstance(mark, dict) and mark.get("ok"):
-                    mt = float(mark.get("marker_ts") or 0.0)
-                    detail[sid] = {"ok": True, "sent": True, "marker_ts": mt}
-                    max_marker = max(max_marker, mt)
-                    recent[sid] = {"at": time.time(), "marker_ts": mt}
-                else:
-                    detail[sid] = {
-                        "ok": False,
-                        "sent": True,
-                        "reason": (mark or {}).get("reason") if isinstance(mark, dict) else "未确认",
-                    }
+                detail[sid] = {"ok": True, "sent": True, "pending": True, "marker_ts": 0.0}
+                recent[sid] = {"at": time.time()}
+                sent_items.append(
+                    {"sid": sid, "t0": t0, "user_id": user_id, "gid": gid,
+                     "gname": gname, "nick": nick}
+                )
+            if sent_items:
+                self._spawn_clear_watch(bid, root, sent_items)
             ok_n = sum(1 for v in detail.values() if v.get("ok"))
             _log.info(
-                "[聊天室][清宿主上下文] /clear 会话 %d 个，宿主确认（落标记）%d 个",
-                len(plan), ok_n,
+                "[聊天室][清宿主上下文] 已发 /clear 会话 %d 个（后台等宿主落标记；本次共 %d 个会话）",
+                len(sent_items), len(plan),
             )
             return {
                 "ok": ok_n == len(plan) and ok_n > 0,
                 "sessions": detail,
-                "max_marker_ts": max_marker,
+                "max_marker_ts": 0.0,
+                "pending": bool(sent_items),
             }
         except Exception as exc:  # noqa: BLE001
             _log.warning("[聊天室][清宿主上下文] 异常：%r", exc)
             return {"ok": False, "reason": f"清宿主上下文异常：{exc!r}"}
+
+    def _spawn_clear_watch(
+        self, bot_id: str, root: Path, items: List[Dict[str, Any]]
+    ) -> None:
+        """★ 2026-12-28：后台确认 /clear 落标记 + 删标记（不占回档同步链路）。"""
+        try:
+            task = asyncio.create_task(self._watch_clear_markers(bot_id, root, items))
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[聊天室][清宿主上下文] 起后台确认任务失败：%r", exc)
+            return
+        tasks = getattr(self, "_clear_watch_tasks", None)
+        if not isinstance(tasks, set):
+            tasks = set()
+            self._clear_watch_tasks = tasks
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
+
+    async def _watch_clear_markers(
+        self, bot_id: str, root: Path, items: List[Dict[str, Any]]
+    ) -> None:
+        """后台任务：等每个会话的 ``maisaka_context_cleared`` 标记，确认后删掉标记行。
+
+        ⚠️ 方案②临时绕路的一部分（issue #2692；见 host_clear.py 模块头）。
+        宿主忙（正在生成回复）时 /clear 可能迟迟不执行甚至被静默吞掉（2026-12-28
+        04:29 实机：发了两条都没落标记、宿主日志一条 clear 都没有）⇒ 等不到就
+        隔 2 秒补发一次；仍等不到只记 WARNING（不阻断任何东西，可手动再点一次回档）。
+        标记必须删：宿主恢复上下文按最后一条标记截断，留着会把回档保留的旧剧情也丢掉。
+        """
+        gateway = getattr(self._plugin, "_chatroom_gateway", None)
+        db_path = Path(root) / "data" / "MaiBot.db"
+        try:
+            from .host_clear import delete_clear_markers, wait_clear_marker
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[聊天室][清宿主上下文] 后台确认缺模块：%r", exc)
+            return
+        for item in items:
+            sid = str(item.get("sid") or "")
+            t0_first = float(item.get("t0") or time.time())
+            try:
+                mark = await asyncio.to_thread(wait_clear_marker, db_path, sid, t0_first, 10.0)
+                if not (isinstance(mark, dict) and mark.get("ok")):
+                    # 宿主可能正忙着生成：稍后补发一次
+                    if gateway is not None:
+                        await asyncio.sleep(2.0)
+                        t0b = time.time()
+                        try:
+                            await gateway.send_text(
+                                bot_id, "/clear",
+                                user_id=str(item.get("user_id") or ""),
+                                user_nickname=str(item.get("nick") or ""),
+                                group_id=item.get("gid"),
+                                group_name=str(item.get("gname") or ""),
+                            )
+                        except Exception as exc:  # noqa: BLE001
+                            _log.warning("[聊天室][清宿主上下文] 补发 /clear 失败：%r", exc)
+                        mark = await asyncio.to_thread(wait_clear_marker, db_path, sid, t0b, 8.0)
+                if isinstance(mark, dict) and mark.get("ok"):
+                    try:
+                        n_del = await asyncio.to_thread(delete_clear_markers, db_path, sid, t0_first)
+                    except Exception as exc:  # noqa: BLE001
+                        n_del = 0
+                        _log.warning(
+                            "[聊天室][清宿主上下文] 删 /clear 标记失败（会话 %s）：%r",
+                            sid[:12], exc,
+                        )
+                    _log.info(
+                        "[聊天室][清宿主上下文] 后台确认宿主已执行 /clear（会话 %s，标记时间=%s），"
+                        "已删标记消息 %d 条",
+                        sid[:12], (mark or {}).get("marker_ts"), n_del,
+                    )
+                else:
+                    _log.warning(
+                        "[聊天室][清宿主上下文] 后台未等到 /clear 标记（会话 %s）：宿主可能正忙或"
+                        "指令未执行，该会话内存上下文未清（可再点一次回档）",
+                        sid[:12],
+                    )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                _log.warning("[聊天室][清宿主上下文] 后台确认异常（会话 %s）：%r", sid[:12], exc)
+
+    async def prewarm_host_clear_whitelist(self) -> Dict[str, Any]:
+        """★ 2026-12-28：启动时把 /clear 白名单**预先写好**（只加不删、幂等）。
+
+        为什么放启动：回档中途写 bot_config.toml 会触发宿主热重载（清 LLM 客户端
+        缓存）⇒ 把正在生成的模型请求打断（2026-12-28 04:29 实机：回档期间
+        04:29:44/04:30:00 两次热重载，两只 Bot 的请求都被打断切备用模型）。
+        启动时写一次（有变化才写盘），之后回档只发 /clear、不再碰配置文件。
+        ⚠️ 方案②临时绕路（issue #2692）；失败只记日志。
+        """
+        try:
+            bid = str(getattr(self._plugin, "_chatroom_bot_id", "") or "")
+            if not bid:
+                return {"ok": False, "reason": "缺 Bot 标识"}
+            root = self._bot_instance_root(bid) or self._workspace()
+            if root is None:
+                return {"ok": False, "reason": "定位不到 Bot 实例目录"}
+            pool = self._member_map() or {}
+            scoped: List[str] = []
+            for m in pool.values():
+                acc = str(m.get("account") or "").strip()
+                if not acc:
+                    continue
+                plat = str(m.get("platform") or DEFAULT_PLATFORM).strip().lower() or DEFAULT_PLATFORM
+                sc = f"{plat}:{acc}"
+                if sc not in scoped:
+                    scoped.append(sc)
+            if not scoped:
+                return {"ok": True, "changed": False, "added": [], "reason": "没有角色账号"}
+            from .host_clear import ensure_clear_allow_users
+
+            perm = await asyncio.to_thread(
+                ensure_clear_allow_users, Path(root) / "config" / "bot_config.toml", scoped
+            )
+            if isinstance(perm, dict) and perm.get("changed"):
+                _log.info(
+                    "[聊天室][清宿主上下文] 启动预热 core.clear 白名单：新增 %s（宿主将热重载一次）",
+                    perm.get("added"),
+                )
+            elif isinstance(perm, dict) and not perm.get("ok"):
+                _log.warning(
+                    "[聊天室][清宿主上下文] 启动预热 core.clear 白名单未成功：%s",
+                    perm.get("reason"),
+                )
+            return perm if isinstance(perm, dict) else {"ok": bool(perm)}
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[聊天室][清宿主上下文] 启动预热白名单异常：%r", exc)
+            return {"ok": False, "reason": f"预热白名单异常：{exc!r}"}
+
+    def _note_rollback_guard(self, bot_id: str, boundary_ts: float) -> None:
+        """★ 2026-12-28（方案 B）：记下最近一次回档边界，供「迟到回复丢弃后补清记忆」用。
+
+        只在到达**新消息之前**有效：``_on_voided_reply_dropped`` 会查账本里回档之后
+        有没有新消息，有就不敢再按旧边界深清（会误删新剧情刚产生的记忆）。
+        """
+        bid = str(bot_id or "").strip()
+        try:
+            b = float(boundary_ts)
+        except (TypeError, ValueError):
+            return
+        if not bid or b <= 0:
+            return
+        guards = getattr(self, "_rollback_guard", None)
+        if not isinstance(guards, dict):
+            guards = {}
+            self._rollback_guard = guards
+        now = time.time()
+        guards[bid] = {
+            "boundary": b,
+            "wall": now,
+            "wall_str": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now)),
+        }
+
+    async def _on_voided_reply_dropped(
+        self, bot_id: str = "", message_id: str = "", segment_id: str = "",
+        delivery_id: str = "", reason: str = "", room_id: str = "", text: str = "",
+    ) -> Dict[str, Any]:
+        """★ 2026-12-28（方案 B）：Collector 丢弃迟到回复后，宿主侧也要清干净。
+
+        1. 按 message_id 精确删掉宿主 ``mai_messages`` 那一行（不按时间窗扫，绝不
+           误伤新消息）—— 否则宿主拼上下文、摘要写回仍会带着它；
+        2. 若该 Bot 最近做过回档且回档后还没新消息（守卫有效），再按回档边界补清
+           一次记忆（迟到回复可能触发宿主摘要，把已抹掉的内容又写回记忆库）。
+        """
+        report: Dict[str, Any] = {"ok": True, "host_deleted": 0, "memory": None}
+        bid = str(bot_id or getattr(self._plugin, "_chatroom_bot_id", "") or "")
+        try:
+            root = self._bot_instance_root(bid) or self._workspace()
+            if root is not None and message_id:
+                from .host_chat_purge import delete_host_message_by_id
+
+                rep = await asyncio.to_thread(delete_host_message_by_id, root, message_id)
+                report["host_deleted"] = int((rep or {}).get("deleted") or 0)
+        except Exception as exc:  # noqa: BLE001
+            _log.warning(
+                "[聊天室][迟到回复清理] 删宿主聊天记录失败（message=%s）：%r",
+                str(message_id)[:24], exc,
+            )
+        guard = (getattr(self, "_rollback_guard", {}) or {}).get(bid)
+        if isinstance(guard, dict):
+            try:
+                ledger = self._ledger()
+                fresh = (
+                    await self._alread(
+                        ledger.count_messages_since, str(guard.get("wall_str") or "")
+                    )
+                    if ledger is not None else 1
+                )
+            except Exception:  # noqa: BLE001
+                fresh = 1        # 查不到就当已有新消息：宁可不补清，不误删
+            age = time.time() - float(guard.get("wall") or 0.0)
+            boundary = float(guard.get("boundary") or 0.0)
+            if int(fresh or 0) <= 0 and age <= 180.0 and boundary > 0:
+                try:
+                    report["memory"] = await self._silent_memory_delete(
+                        "", boundary, bid, force=True
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    _log.warning("[聊天室][迟到回复清理] 补清记忆失败：%r", exc)
+        _log.info(
+            "[聊天室][迟到回复清理] 丢弃迟到回复（%s）message=%s：删宿主记录 %d 条%s",
+            reason or "被取消/作废", str(message_id)[:24],
+            int(report.get("host_deleted") or 0),
+            "；并按回档边界补清记忆" if report.get("memory") else "",
+        )
+        return report
 
     # ---- 时光机 add / back 的记忆副作用（2026-12-03 国强拍板：都要能重算画像）----
     def _bot_instance_root(self, bot_id: str) -> Optional[Path]:
@@ -6728,12 +7088,19 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
     def _swept_cutoff(
         segments: List[Dict[str, Any]], new_story_ts: float,
         pre_offset: float = 0.0, exclude_segment_id: str = "",
+        force_seq: int = 0,
     ) -> Tuple[int, float]:
         """被倒车扫掉的幕 → (截断点 seq, 隐藏左界 B)。0 个被扫幕 ⇒ (0, 0.0)。
 
         判据 = 页面口径「``created_at + 冻结偏移`` > 新剧情时刻」——就是你翻页面
         看到的「多出的幕」（2026-12-04 幕为准，国强拍板：有 N 个就灰 N 忘 N，
         0 个就啥也别干）。老幕没冻偏移（NULL）⇒ 退回 ``pre_offset``（前端同款）。
+
+        ★ 2026-12-28（重放剧情修复）：``force_seq`` = 点的那一幕段号，命中即算被
+          扫（即使它的剧情时刻 == 落点）。「剧情重放」落点就是被点那一幕自己的
+          剧情时间，纯「严格大于」会把它自己排除掉（什么都不作废）；重放语义是
+          「先抹除（含被点那一幕）再播放」，故由调用方传入本幕段号强制命中。
+          「抹除剧情」与其它调用方（对齐/时光机）不传，行为与改前逐字一致。
 
         - 截断点 = 第一个被扫幕的 ``seq``（``truncate_from`` 从这幕起全作废，
           与「回到此处」同句；其后剧情时刻更早的倒挂幕一并扫掉）。
@@ -6743,6 +7110,10 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         if new_story_ts is None or float(new_story_ts) <= 0:
             return 0, 0.0
         exclude = str(exclude_segment_id or "").strip()
+        try:
+            force = int(force_seq or 0)
+        except (TypeError, ValueError):
+            force = 0
         for seg in segments or []:
             if exclude and str(seg.get("segment_id") or "") == exclude:
                 continue
@@ -6756,11 +7127,11 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
                 off_f = float(off) if off is not None else float(pre_offset or 0.0)
             except (TypeError, ValueError):
                 off_f = float(pre_offset or 0.0)
-            if ts + off_f > float(new_story_ts):
-                try:
-                    seq = int(seg.get("seq") or 0)
-                except (TypeError, ValueError):
-                    continue
+            try:
+                seq = int(seg.get("seq") or 0)
+            except (TypeError, ValueError):
+                continue
+            if ts + off_f > float(new_story_ts) or (force > 0 and seq == force):
                 if seq > 0:
                     return seq, max(0.0, ts - 1.0)
         return 0, 0.0
@@ -6988,7 +7359,7 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
     async def _swept_for_bot(
         self, ledger: Any, bot_id: str, new_story_ts: float,
         pre_offset: float = 0.0, exclude_segment_id: str = "",
-        story_span_sec: float = 0.0,
+        story_span_sec: float = 0.0, force_seq: int = 0, force_room: str = "",
     ) -> Dict[str, Any]:
         """按 Bot 全流扫幕，**灰 + 忘一体**（2026-12-04 灰到哪忘到哪）。
 
@@ -7041,8 +7412,14 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
                 row.update({"ok": False, "reason": f"读段失败：{exc!r}"})
                 reports.append(row)
                 continue
+            # ★ 2026-12-28：force_seq 只在指定房间（force_room，缺省 = 不限）生效
+            #   —— seq 按房间独立编号，别的聊天流可能有同号幕，不能误扫。
+            _fseq = int(force_seq or 0)
+            if _fseq and force_room and str(room_id) != str(force_room):
+                _fseq = 0
             cutoff, boundary = self._swept_cutoff(
-                segments or [], float(new_story_ts), pre_offset, exclude
+                segments or [], float(new_story_ts), pre_offset, exclude,
+                force_seq=_fseq,
             )
             row["cutoff_seq"] = cutoff
             row["hide_boundary"] = boundary
@@ -7124,6 +7501,13 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
             _log.warning(
                 "[MaiKnock][聊天室] 清失忆窗口行失败（Bot=%s）：%r", bid[:12], exc
             )
+        if min_boundary > 0:
+            # ★ 2026-12-28（方案 B）：记下本次回档边界与时刻，供「迟到回复丢弃后
+            #   补清记忆」守卫用（回档后还没新消息才敢按旧边界再清一次）。
+            try:
+                self._note_rollback_guard(bid, float(min_boundary))
+            except Exception as exc:  # noqa: BLE001
+                _log.warning("[聊天室][回档守卫] 记录失败（不影响回档）：%r", exc)
         return {
             "ok": True, "voided": voided_total, "streams": reports,
             "hide_boundary": min_boundary, "forget_all": deep_report,
@@ -7415,6 +7799,14 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         new_story = float(landing_info.get("story_ts") or 0.0)
         # 落点覆盖：只有「落到前一幕」才带；老口径 = 空 ⇒ 调用形态与改动前逐字一致
         tl_kwargs = self._landing_kwargs(landing_info, stamp, new_story)
+        # ★ 2026-12-28（重放剧情修复）：老口径（mode=cutoff，即「剧情重放」/默认落点）
+        #   的落点 = 被点那一幕自己的剧情时间，纯「严格大于」扫不到它自己 ⇒ 强制把
+        #   该幕（仅本源房间的段号）算作被扫，让「先抹除再播放」真的把本幕及之后抹掉。
+        #   「抹除剧情」（mode=prev）不强制，行为与改前一致。
+        replay_seq = (
+            int(cutoff)
+            if str(landing_info.get("mode") or "cutoff") == "cutoff" else 0
+        )
 
         # ① 灰 + 忘：每只受影响 Bot 的**全部流**（含连坐房间、含它自己的私聊线程）。
         #    判据是剧情时间：只有剧情时间晚于回退点 T 的幕才灰/忘（见 _swept_for_bot）。
@@ -7422,7 +7814,10 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         swept_reports: List[Dict[str, Any]] = []
         if new_story > 0:
             for _bid in affected_bids:
-                rep = await self._swept_for_bot(ledger, _bid, new_story, pre_offset)
+                rep = await self._swept_for_bot(
+                    ledger, _bid, new_story, pre_offset,
+                    force_seq=replay_seq, force_room=str(room_id),
+                )
                 swept_reports.append({"bot_id": _bid, "report": rep})
 
         # ② 拨表针 + 清剧情设定（本进程那只；其余 Bot 走下面的跨进程投递）
@@ -7654,6 +8049,12 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
             new_story = float(landing_info.get("story_ts") or 0.0)
         # 落点覆盖：只有「落到前一幕」才带；老口径 = 空 ⇒ 调用形态与改动前逐字一致
         tl_kwargs = self._landing_kwargs(landing_info, stamp, new_story)
+        # ★ 2026-12-28（重放剧情修复）：老口径（剧情重放）强制把被点那一幕算作被扫
+        #   （只在本私聊线程内生效）；「抹除剧情」（mode=prev）不强制。
+        replay_seq = (
+            int(cutoff)
+            if str(landing_info.get("mode") or "cutoff") == "cutoff" else 0
+        )
 
         # ① 灰 + 忘：**目标 Bot** 的全部流（含它其他私聊线程）。
         #    判据是剧情时间：只有剧情时间晚于回退点 T 的幕才灰/忘（见 _swept_for_bot）。
@@ -7661,12 +8062,16 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         swept: Dict[str, Any] = {"ok": False, "reason": "没有可用的截断点时间，跳过扫幕"}
         puppet_swept: Dict[str, Any] = {}
         if new_story > 0 and target_bid:
-            swept = await self._swept_for_bot(ledger, target_bid, new_story, pre_offset)
+            swept = await self._swept_for_bot(
+                ledger, target_bid, new_story, pre_offset,
+                force_seq=replay_seq, force_room=thread_id,
+            )
             if other_bid and other_bid != target_bid:
                 try:
                     puppet_swept = await self._swept_for_bot(
                         ledger, other_bid, new_story,
                         self._timeline_persisted_offset(other_bid),
+                        force_seq=replay_seq, force_room=thread_id,
                     )
                 except Exception as exc:  # noqa: BLE001
                     _log.warning("[聊天室] 私聊「回到此处」傀儡扫幕失败：%r", exc)

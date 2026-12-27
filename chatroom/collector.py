@@ -432,6 +432,7 @@ class ReplyCollector:
         instance_root: Optional[Path] = None,
         offset_provider: Optional[Any] = None,
         bot_reply_timeout_seconds: float = 180.0,
+        on_voided_reply: Optional[Any] = None,
     ) -> None:
         self._ctx = ctx
         self._ledger = ledger
@@ -440,6 +441,9 @@ class ReplyCollector:
         self._instance_root = Path(instance_root) if instance_root else None
         #: 取「当前 Bot 剧情偏移」的回调（2026-12-04）：兜底幕创建时冻结当时的日期
         self._offset_provider = offset_provider
+        #: ★ 2026-12-28（方案 B）：丢弃「停止本轮 / 回档后到达的迟到回复」时回调
+        #:   插件侧（删宿主 mai_messages 行 + 必要时补清记忆摘要），见 poll 里的丢弃分支。
+        self._on_voided_reply = on_voided_reply
         #: {session_id: room_id} —— 哪些群流要采
         self._sessions = dict(sessions or {})
         self._hours = float(hours)
@@ -1255,6 +1259,57 @@ class ReplyCollector:
                     room_id=room_id,
                     reply_at=message_time(message),
                 )
+                # ★ 2026-12-28（方案 B，国强拍板）：**停止本轮 / 回档后到达的迟到回复
+                #   直接丢弃，不写账本页面**。
+                #   - 归属投递已被「停止本轮」取消（state=cancelled）⇒ 用户已经明确不要这一波；
+                #   - 或归属幕已被「回到此处」作废（voided=1）⇒ 那一幕已经抹掉了。
+                #   以前（12-07 方案 A）会把这种迟到回复照常画到页面上，实测症状：
+                #   用户点了停止本轮 + 抹除剧情，页面还是冒出了 Bot 的回复，还把已作废
+                #   的第 8 幕写脏了。现在不写账本、不记本轮发言、不收口，并回调插件把
+                #   宿主 mai_messages 那一行删掉（否则宿主拼上下文/摘要还带着它）。
+                #   记 merged_message 哨兵 ⇒ 之后每轮回读不再重判、不再刷日志。
+                _drop_reason = ""
+                if isinstance(reply_delivery, dict):
+                    if str(reply_delivery.get("state") or "") == "cancelled":
+                        _drop_reason = "cancelled"
+                    else:
+                        _dseg = str(reply_delivery.get("segment_id") or "")
+                        if _dseg:
+                            try:
+                                if await self._ledger.run(self._ledger.segment_is_voided, _dseg):
+                                    _drop_reason = "voided"
+                            except Exception as exc:  # noqa: BLE001
+                                self._log.debug(
+                                    "[聊天室] 查归属幕是否作废失败（按未作废继续）：%r", exc
+                                )
+                if _drop_reason:
+                    try:
+                        await self._ledger.run(
+                            self._ledger.record_merged_message,
+                            message_id, f"drop_{_drop_reason}",
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        self._log.warning(
+                            "[聊天室] 记迟到回复丢弃标记失败（下轮会重判一次）：%r", exc
+                        )
+                    cb = getattr(self, "_on_voided_reply", None)
+                    if cb is not None:
+                        try:
+                            await cb(
+                                message_id=message_id,
+                                segment_id=str((reply_delivery or {}).get("segment_id") or ""),
+                                delivery_id=str((reply_delivery or {}).get("delivery_id") or ""),
+                                reason=_drop_reason,
+                                room_id=str(room_id or ""),
+                                text=str(text or ""),
+                            )
+                        except Exception as exc:  # noqa: BLE001
+                            self._log.warning("[聊天室] 迟到回复清理回调失败：%r", exc)
+                    self._log.info(
+                        "[聊天室] 丢弃迟到回复（%s）：Bot %s message=%s（不写账本）",
+                        _drop_reason, self._bot_id[:12], message_id[:24],
+                    )
+                    continue
                 # ⚠️ **剥引用壳**（陷阱 27）：回复消息的 processed_plain_text =
                 #    被引原文 + 空格 + 新正文 —— 不剥的话，接力前缀和被引台词
                 #    会整段拼进聊天室的消息里（实测症状：雏田的回复带着

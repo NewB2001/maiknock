@@ -59,6 +59,48 @@ def host_messages_db(workspace: Any) -> Path:
     return Path(workspace) / "data" / "MaiBot.db"
 
 
+def delete_host_message_by_id(workspace: Any, message_id: str) -> Dict[str, Any]:
+    """★ 2026-12-28（方案 B）：按宿主 ``message_id`` 精确删一行 ``mai_messages``。
+
+    用于「停止本轮 / 回档后到达的迟到回复」——Collector 按方案 B 不把它写进账本
+    页面，它在宿主聊天记录里也不能留（否则宿主拼上下文、摘要写回时还会带上它）。
+    只删这一行（``message_id`` 唯一），不按时间窗扫，绝无误伤新消息的风险。
+    """
+    report: Dict[str, Any] = {"ok": False, "deleted": 0, "reason": ""}
+    mid = str(message_id or "").strip()
+    if not mid:
+        report["reason"] = "缺 message_id"
+        return report
+    path = host_messages_db(workspace)
+    if not path.is_file():
+        report["reason"] = "宿主聊天库不存在：%s" % path
+        return report
+    try:
+        con = sqlite3.connect(str(path), timeout=10.0)
+    except Exception as exc:  # noqa: BLE001
+        report["reason"] = "打开宿主聊天库失败：%r" % (exc,)
+        return report
+    try:
+        cur = con.execute("DELETE FROM mai_messages WHERE message_id = ?", (mid,))
+        deleted = int(cur.rowcount or 0)
+        con.commit()
+        report["deleted"] = deleted
+        report["ok"] = True
+        return report
+    except Exception as exc:  # noqa: BLE001
+        try:
+            con.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        report["reason"] = "删除失败：%r" % (exc,)
+        return report
+    finally:
+        try:
+            con.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def purge_host_messages(
     workspace: Any,
     session_ids: Sequence[str],

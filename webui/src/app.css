@@ -2997,12 +2997,13 @@
   /* 2026-12-15：群聊群员窗口的「我的角色」组（#members-user）里也有傀儡 Bot 的「图片」开关；
      原来黄字规则只写了 #members-bot ⇒ 点下去后端已开、按钮颜色却不变（像没生效）。 */
   #members-user .icon-btn.is-muted-on { color: #e8b84b !important; }
-  #members-user .icon-btn.media-pref-btn:hover { color: #e8b84b !important; }
+  /* 2026-12-28：群员窗口行内按钮 hover 一律白字（取消黄/红/绿变色） */
+  #members-user .icon-btn.media-pref-btn:hover { color: #fff !important; }
   /* 2026-12-08：选中行绿底上黄字不够显眼 ⇒ 只在选中态加粗，取消选中即恢复 */
   #private-peers > li.is-current .icon-btn.is-muted-on { font-weight: 700 !important; }
-  #members-bot .icon-btn[data-mute-btn]:hover { color: #e8b84b; }
-  /* 2026-12-08：群员 Bot 行的图片/语音 hover 也用黄字（跟禁言一致），不再是绿色 */
-  #members-bot .icon-btn.media-pref-btn:hover { color: #e8b84b !important; }
+  #members-bot .icon-btn[data-mute-btn]:hover { color: #fff; }
+  /* 2026-12-28：群员 Bot 行图片/语音/禁言 hover 统一白字 */
+  #members-bot .icon-btn.media-pref-btn:hover { color: #fff !important; }
   /* 全局概率 0/1 锁死的行内按钮：看着就能看出不可点，但保留 title 悬浮说明 */
   .icon-btn.media-pref-btn.is-locked { opacity: .55; cursor: not-allowed; }
   /* 2026-12-22 媒体开关第三挡「关闭」= 红字（禁用该 Bot 的图片/语音）。
@@ -3013,7 +3014,7 @@
   #my-roles .icon-btn.media-pref-btn.is-media-off,
   #members-user .icon-btn.media-pref-btn.is-media-off { color: #e8574a !important; }
   #members-bot .icon-btn.media-pref-btn.is-media-off:hover,
-  #members-user .icon-btn.media-pref-btn.is-media-off:hover { color: #ff6b5e !important; }
+  #members-user .icon-btn.media-pref-btn.is-media-off:hover { color: #fff !important; }
   #private-peers > li.is-current .icon-btn.media-pref-btn.is-media-off { color: #ff6b5e !important; }
   /* 私聊对象：原生特意给未选中行设了 transparent，这里覆盖成和其他窗口一样的微亮 */
   #private-peers > li:not(.is-current):hover { background: var(--soft) !important; }
@@ -4034,6 +4035,12 @@
     order: 98 !important;
     margin-left: auto !important;
   }
+  /* 2026-12-28：群聊显示接话多选框时，18禁总阀紧跟其后，不再与接话框均分空白；
+     全部剩余空间由 #speaker-checks-wrap 的 margin-left:auto 吃掉，两者一起靠右。
+     接话框隐藏（全禁言/仅 1 个 Bot）或收起态时，总阀仍靠最右。 */
+  #composer:not([hidden]):not(.is-collapsed) .composer-foot:has(#speaker-checks-wrap:not([hidden])) .nsfw-master-btn {
+    margin-left: 0 !important;
+  }
   #composer .composer-foot .composer-toggle,
   #composer-private .composer-foot .composer-toggle {
     order: 99 !important;
@@ -4090,3 +4097,10 @@
   /* 覆盖 .search-card .chat-search-input 的 padding:7px 9px / font-size:13px */
   .confirm-card.search-card .chat-search-row .chat-search-input { padding: 0 9px; }
   .confirm-card.search-card .chat-search-row .maibot-button.maibot-button-primary { padding: 0 10px; }
+  /* 2026-12-28：群聊群员窗口（我的角色 #members-user + 麦麦 Bot #members-bot）
+     所有行内按钮 hover 一律白字，取消原来的黄/红/绿悬浮字色（常态开关状态色保留）。
+     重复 .icon-btn 提高特异性，压过 .icon-btn.is-danger:hover 及旧高特异性 media-pref 规则。 */
+  #members-user .icon-btn.icon-btn:hover,
+  #members-bot .icon-btn.icon-btn:hover {
+    color: #fff !important;
+  }

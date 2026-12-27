@@ -1015,6 +1015,12 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 if svc is not None:
                     await svc.restore_state()
                     await svc.ensure_host_chat_streams()
+                    # ★ 2026-12-28（方案②临时绕路）：启动时预热 /clear 白名单（有变化才写盘、
+                    #   宿主会热重载一次，但不在回档中途写 ⇒ 不打断正在生成的请求）。
+                    try:
+                        await svc.prewarm_host_clear_whitelist()
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning("[MaiKnock][回档] 启动预热 /clear 白名单失败：%r", exc)
                     # 启动时也按概率 0/1 把行内按钮对齐一次（配置可能是手改的）
                     try:
                         link = await svc.sync_media_prefs_to_probability()
@@ -1785,6 +1791,9 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             instance_root=_instance_root,
             offset_provider=lambda: self._effective_timeline_offset(),
             bot_reply_timeout_seconds=getattr(self, "_chatroom_bot_reply_timeout_seconds", 180),
+            # ★ 2026-12-28（方案 B）：归属投递已取消 / 归属幕已作废的迟到回复
+            #   不再入账，回调这里删宿主记录 + 按需补清记忆。
+            on_voided_reply=self._handle_voided_reply_dropped,
         )
         self._chatroom_collector = collector
         self._chatroom_collector_task = asyncio.create_task(self._chatroom_collector_loop())
@@ -2184,6 +2193,14 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 if getattr(self, "_chatroom_api_busy", 0) > 0:
                     continue
                 sessions = await self._chatroom_room_sessions_async()
+                # ★ 2026-12-28「停止本轮」宿主闸门：每秒刷新一次（含清理过期/新投递作废）。
+                #   另一只 Bot 进程写的闸门也在这里被读到 ⇒ 跨进程都能拦。
+                try:
+                    _gate_svc = getattr(self, "_chatroom", None)
+                    if _gate_svc is not None and hasattr(_gate_svc, "refresh_stop_gates"):
+                        self._chatroom_stop_gates = await _gate_svc.refresh_stop_gates()
+                except Exception as _gate_exc:  # noqa: BLE001
+                    logger.debug("[MaiKnock][聊天室] 刷新停止闸门失败：%r", _gate_exc)
                 collector.set_sessions(sessions)
                 await collector.poll()
                 # ★ 2026-12-16：重试只在总时限内进行；到点直接收口在途、
@@ -4960,6 +4977,14 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         await self._sync_hidden_window_to_ledger(new_state)
         _ledger = getattr(self, "_chatroom_ledger", None)
         _bid = str(getattr(self, "_chatroom_bot_id", "") or "")
+        # ★ 2026-12-28（方案 B）：记下回档守卫（边界 + 时刻），供本进程丢弃迟到回复后
+        #   按需补清记忆；跨 Bot 的 /mktl sback 也在对方进程走这里 ⇒ 对方同样有守卫。
+        try:
+            _svc = self._svc()
+            if _svc is not None and _bid:
+                _svc._note_rollback_guard(_bid, target)
+        except Exception:  # noqa: BLE001
+            pass
         # ★ 2026-12-13：跨进程 sback 不回写共享时钟——时钟由发起侧当前线程
         #   用同一个 now 一次校准所有参与 Bot。对方进程只改自己的 tl_self，
         #   绝不拿它自己的 now 覆盖（实测覆盖后两只 offset 差 1.4s ⇒ 窗口误锁）。
@@ -5113,15 +5138,35 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 return {"ok": False, "reason": "聊天室服务或 Bot 标识不可用"}
             rep = await svc._clear_host_sessions_context(bid, [sid])
             if isinstance(rep, dict):
-                _ok_n = sum(1 for v in (rep.get("sessions") or {}).values() if v.get("ok"))
+                _sessions = rep.get("sessions") or {}
+                _sent_n = sum(1 for v in _sessions.values() if v.get("sent"))
                 logger.info(
-                    "[MaiKnock][回档] 清宿主内存上下文（/clear）：会话 %d 个，宿主确认 %d 个（标记时间=%s）",
-                    len(rep.get("sessions") or {}), _ok_n, rep.get("max_marker_ts"),
+                    "[MaiKnock][回档] 清宿主内存上下文（/clear）：会话 %d 个，已发 /clear %d 个%s",
+                    len(_sessions), _sent_n,
+                    "（后台等宿主确认，不阻塞回档）" if rep.get("pending") else "",
                 )
             return rep if isinstance(rep, dict) else {"ok": bool(rep)}
         except Exception as exc:  # noqa: BLE001
             logger.warning("[MaiKnock][回档] 清宿主内存上下文异常（不影响回退）：%r", exc)
             return {"ok": False, "reason": f"清内存上下文异常：{exc!r}"}
+
+    async def _handle_voided_reply_dropped(self, **kwargs: Any) -> Dict[str, Any]:
+        """★ 2026-12-28（方案 B）：Collector 丢弃迟到回复后的宿主侧清理（转发给 service）。
+
+        参数由 Collector 回调传入：``message_id / segment_id / delivery_id / reason /
+        room_id / text``；这里补上本进程 Bot 标识，转发到
+        ``service._on_voided_reply_dropped``（删宿主 mai_messages 那一行 + 按回档
+        边界补清记忆）。失败只记日志，绝不影响回读循环。
+        """
+        try:
+            svc = self._svc()
+            if svc is None or not hasattr(svc, "_on_voided_reply_dropped"):
+                return {"ok": False, "reason": "聊天室服务不可用"}
+            bid = str(getattr(self, "_chatroom_bot_id", "") or "")
+            return await svc._on_voided_reply_dropped(bot_id=bid, **kwargs)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MaiKnock][回档] 迟到回复清理异常（不影响回读）：%r", exc)
+            return {"ok": False, "reason": f"迟到回复清理异常：{exc!r}"}
 
     def get_timeline_boundary(self, stream_id: str) -> float:
         """读该流**落盘**的隐藏区间左界（真实 epoch）；无隐藏区间返回 0。
@@ -8381,6 +8426,73 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         self._chatroom_note_planning(sid, returned=True)
         return {"action": "continue"}
 
+    async def _chatroom_check_stop_gate(self, session_id: str) -> Optional[Dict[str, Any]]:
+        """★ 2026-12-28「停止本轮」宿主闸门：该会话是否处在「用户已停止、不许再发」窗口。
+
+        命中 ⇒ 调用方在 send_service.before_send 直接 abort：宿主不写 mai_messages、
+        不触发人物事实 / 摘要写回 ⇒ 这轮回复不生效、不进记忆、不刷画像。
+        有效期：该房间出现新投递（用户又发消息）即作废，另有 300 秒 TTL 兜底。
+        ⚠️ 本进程内存缓存（后台每秒刷）优先；未命中再读账本 meta（另一只 Bot
+           进程写的闸门）。只对聊天室会话查账本，普通 QQ 流不碰。
+        """
+        sid = str(session_id or "").strip()
+        if not sid:
+            return None
+        gate: Any = None
+        gates = getattr(self, "_chatroom_stop_gates", None)
+        if isinstance(gates, dict):
+            gate = gates.get(sid)
+        ledger = getattr(self, "_chatroom_ledger", None)
+        prefix = "stop_gate:"
+        try:
+            _svc_mod = getattr(mk_chatroom, "service", None) if mk_chatroom is not None else None
+            if _svc_mod is not None and getattr(_svc_mod, "STOP_GATE_PREFIX", ""):
+                prefix = str(_svc_mod.STOP_GATE_PREFIX)
+        except Exception:  # noqa: BLE001
+            pass
+        if not isinstance(gate, dict) or not gate.get("wall"):
+            gate = None
+            if ledger is not None:
+                known = sid in (getattr(self, "_chatroom_sessions_cache", {}) or {})
+                if not known:
+                    known = sid in (getattr(self, "_chatroom_private_session_ids", []) or [])
+                if known:
+                    try:
+                        raw = await ledger.run(ledger.get_meta, prefix + sid)
+                    except Exception:  # noqa: BLE001
+                        raw = ""
+                    if raw:
+                        try:
+                            _g = json.loads(str(raw))
+                        except Exception:  # noqa: BLE001
+                            _g = None
+                        if isinstance(_g, dict) and _g.get("wall"):
+                            gate = _g
+        if not isinstance(gate, dict) or not gate.get("wall"):
+            return None
+        try:
+            wall = float(gate.get("wall") or 0.0)
+            ttl = float(gate.get("ttl") or 300.0)
+        except (TypeError, ValueError):
+            return None
+        now = time.time()
+        if wall <= 0 or (now - wall) > ttl:
+            if isinstance(gates, dict):
+                gates.pop(sid, None)
+            return None
+        room_id = str(gate.get("room_id") or "")
+        wall_str = str(gate.get("wall_str") or "")
+        if room_id and ledger is not None:
+            try:
+                fresh = await ledger.run(ledger.has_delivery_after, room_id, wall_str)
+            except Exception:  # noqa: BLE001
+                fresh = True
+            if fresh is None or fresh:
+                if isinstance(gates, dict):
+                    gates.pop(sid, None)
+                return None
+        return gate
+
     @HookHandler(
         "send_service.before_send",
         name="maiknock_media_voice_send",
@@ -8397,6 +8509,27 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         message = kwargs.get("message")
         if not isinstance(message, dict):
             return {"action": "continue"}
+        # ★ 2026-12-28「停止本轮 = 真停」：必须放最前 —— 文字/语音/图片任何类型都拦。
+        #   命中即 abort ⇒ 宿主不落库、不触发人物事实/摘要写回（记忆零污染）。
+        _gate_sid = str(message.get("session_id") or kwargs.get("stream_id") or "")
+        if _gate_sid:
+            _gate = await self._chatroom_check_stop_gate(_gate_sid)
+            if _gate:
+                try:
+                    _vp = getattr(self, "_chatroom_voice_pending", None)
+                    if isinstance(_vp, dict):
+                        _vp.pop(_gate_sid, None)
+                except Exception:  # noqa: BLE001
+                    pass
+                logger.info(
+                    "[MaiKnock][停止闸门] 拦下宿主出站回复（session=%s message=%s）："
+                    "用户已停止本轮，本条不发送、不写库、不写记忆",
+                    _gate_sid[:12], str(message.get("message_id") or "")[:24],
+                )
+                return {
+                    "action": "abort",
+                    "custom_result": {"reason": "用户已停止本轮，这条回复不发送"},
+                }
         raw = message.get("raw_message")
         if not isinstance(raw, list) or not raw:
             return {"action": "continue"}

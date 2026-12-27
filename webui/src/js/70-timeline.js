@@ -668,6 +668,17 @@
     return segments[index];
   }
 
+  // ★ 2026-12-28：回档不再同步等 /clear（后端改为发完 /clear 立刻返回），
+  //   但宿主组件调用硬上限是 10 秒；万一本机繁忙仍超过 10 秒被宿主掐断（504 /
+  //   「插件调用超时；操作可能仍在执行」），后端其实还在收尾 ⇒ 这时只做温和提示
+  //   并稍后自动刷新时间线，不再往顶部通知栏甩红字报错吓人。
+  function truncateErrorLooksTimeout(error) {
+    var msg = String((error && error.message) || error || "");
+    var low = msg.toLowerCase();
+    return msg.indexOf("超时") >= 0 || low.indexOf("timeout") >= 0
+      || msg.indexOf("504") >= 0 || msg.indexOf("仍在执行") >= 0;
+  }
+
   async function confirmTruncate(scope, index, opts) {
     var segments = segmentsOf(scope);
     var target = truncateTargetSeg(scope, index);
@@ -679,6 +690,23 @@
     var snapMineId = String(state.privateSpeaker || "");
     var snapPair = privatePairKey(snapPeerId, snapMineId);
     var landing = (opts && opts.story_landing) ? String(opts.story_landing) : "";
+    // 超时（后端仍在执行）：温和提示 + 4 秒后刷新当前会话时间线
+    function onTruncateTimeout() {
+      showInfo("「回到此处」处理较慢，后台仍在收尾：稍等几秒会自动刷新，别重复点击。");
+      state.truncateTarget = null;
+      renderScope(scope, true);
+      setTimeout(function () {
+        try {
+          if (scope === "group" && String(state.currentRoomId || "") === snapRoomId) {
+            Promise.resolve(loadRoomTimeline(snapRoomId)).catch(function () {});
+          } else if (scope === "private"
+              && privatePairKey(state.currentPeerId, state.privateSpeaker) === snapPair) {
+            Promise.resolve(loadPrivateThreads()).catch(function () {});
+          }
+        } catch (e) { /* 忽略刷新异常 */ }
+      }, 4000);
+      return false;
+    }
     // ⚠️ **真模式**：必须真的写账本（软作废），否则刷新后作废就丢了。
     //    2026-12-03：群聊与私聊都在后端**同时**按这一幕的发言时间回退剧情时间线
     //    （时光机 back，静默：不发种子/不主动开口），Bot 从此当那之后是空白。
@@ -691,6 +719,7 @@
         if (landing) { payloadG.story_landing = landing; }
         result = await enqueueAction("truncate_from", payloadG);
       } catch (error) {
+        if (truncateErrorLooksTimeout(error)) { return onTruncateTimeout(); }
         showError("「回到此处」失败：" + (error && error.message ? error.message : error));
         state.truncateTarget = null;
         renderScope(scope, true);
@@ -706,6 +735,7 @@
         if (landing) { payloadP.story_landing = landing; }
         result = await enqueueAction("truncate_from_private", payloadP);
       } catch (error) {
+        if (truncateErrorLooksTimeout(error)) { return onTruncateTimeout(); }
         showError("「回到此处」失败：" + (error && error.message ? error.message : error));
         state.truncateTarget = null;
         renderScope(scope, true);

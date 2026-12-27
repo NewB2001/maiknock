@@ -38,9 +38,11 @@
 3. **确认**：宿主执行成功会在 ``mai_messages`` 落一条 ``is_command=1`` 且
    ``additional_config`` 含 ``maisaka_context_cleared`` 的命令消息
    （``mark_clear_context_command``）——轮询到这条标记 =「宿主真的清了」。
-4. **收尾**：调用方拿到标记时间后再删 ``(boundary, marker_ts + ε]`` 的宿主记录，
-   这条标记跟着区间一起被删掉，不会留成「以后恢复上下文从 /clear 之后开始」的
-   截断点。
+4. **收尾**（2026-12-28 改为后台异步）：调用方只**发** /clear 立刻返回（同步链路
+   不等标记，回档接口 10 秒硬上限），由 ``service._watch_clear_markers`` 在后台
+   等标记；确认后**删掉这条标记消息**（``delete_clear_markers``）——宿主恢复上下文
+   按最后一条标记截断（``select_messages_after_latest_clear_marker``），标记留在库里
+   会把回档保留的旧剧情也丢掉。宿主忙时标记可能一直不来，后台会补发一次并记告警。
 
 纯逻辑模块（无宿主导入）⇒ 可离线单测。
 """
@@ -216,3 +218,52 @@ def wait_clear_marker(
         if time.time() >= deadline:
             return {"ok": False, "reason": "等 /clear 标记超时"}
         time.sleep(poll)
+
+
+def delete_clear_markers(db_path: Path, session_id: str, since_epoch: float) -> int:
+    """删掉该会话在 ``since_epoch`` 之后落库的 /clear 命令标记行（幂等，返回删了几条）。
+
+    ⚠️ 方案②临时绕路的一部分（删标记是对宿主内部标记契约的补救，不是长期设计；
+    官方清上下文 API 落地后随本文件一起删，见模块头 / issue #2692）。
+
+    为什么必须删：宿主重建/恢复上下文时按**最后一条标记**截断
+    （``select_messages_after_latest_clear_marker``）—— 标记留在库里，
+    下次（或重启后）拼上下文会把标记**之前**的内容（也就是回档后保留的旧剧情）
+    全部丢掉。标记只用于确认「宿主真的执行了 /clear」，确认完就删干净。
+    """
+    sid = str(session_id or "").strip()
+    if not sid:
+        return 0
+    since_str = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(float(since_epoch)))
+    dbp = str(db_path)
+    try:
+        con = sqlite3.connect(dbp, timeout=10.0)
+    except Exception:  # noqa: BLE001
+        return 0
+    try:
+        rows = con.execute(
+            "SELECT id, processed_plain_text, additional_config FROM mai_messages"
+            " WHERE session_id=? AND timestamp >= ?",
+            (sid, since_str),
+        ).fetchall()
+        ids = [
+            r[0] for r in rows
+            if str(r[1] or "").strip() == CLEAR_COMMAND_TEXT and _is_clear_marker(r[2])
+        ]
+        if not ids:
+            return 0
+        ph = ",".join(["?"] * len(ids))
+        cur = con.execute(f"DELETE FROM mai_messages WHERE id IN ({ph})", ids)
+        con.commit()
+        return int(cur.rowcount or 0)
+    except Exception:  # noqa: BLE001
+        try:
+            con.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        return 0
+    finally:
+        try:
+            con.close()
+        except Exception:  # noqa: BLE001
+            pass

@@ -3004,12 +3004,13 @@
   /* 2026-12-15：群聊群员窗口的「我的角色」组（#members-user）里也有傀儡 Bot 的「图片」开关；
      原来黄字规则只写了 #members-bot ⇒ 点下去后端已开、按钮颜色却不变（像没生效）。 */
   #members-user .icon-btn.is-muted-on { color: #e8b84b !important; }
-  #members-user .icon-btn.media-pref-btn:hover { color: #e8b84b !important; }
+  /* 2026-12-28：群员窗口行内按钮 hover 一律白字（取消黄/红/绿变色） */
+  #members-user .icon-btn.media-pref-btn:hover { color: #fff !important; }
   /* 2026-12-08：选中行绿底上黄字不够显眼 ⇒ 只在选中态加粗，取消选中即恢复 */
   #private-peers > li.is-current .icon-btn.is-muted-on { font-weight: 700 !important; }
-  #members-bot .icon-btn[data-mute-btn]:hover { color: #e8b84b; }
-  /* 2026-12-08：群员 Bot 行的图片/语音 hover 也用黄字（跟禁言一致），不再是绿色 */
-  #members-bot .icon-btn.media-pref-btn:hover { color: #e8b84b !important; }
+  #members-bot .icon-btn[data-mute-btn]:hover { color: #fff; }
+  /* 2026-12-28：群员 Bot 行图片/语音/禁言 hover 统一白字 */
+  #members-bot .icon-btn.media-pref-btn:hover { color: #fff !important; }
   /* 全局概率 0/1 锁死的行内按钮：看着就能看出不可点，但保留 title 悬浮说明 */
   .icon-btn.media-pref-btn.is-locked { opacity: .55; cursor: not-allowed; }
   /* 2026-12-22 媒体开关第三挡「关闭」= 红字（禁用该 Bot 的图片/语音）。
@@ -3020,7 +3021,7 @@
   #my-roles .icon-btn.media-pref-btn.is-media-off,
   #members-user .icon-btn.media-pref-btn.is-media-off { color: #e8574a !important; }
   #members-bot .icon-btn.media-pref-btn.is-media-off:hover,
-  #members-user .icon-btn.media-pref-btn.is-media-off:hover { color: #ff6b5e !important; }
+  #members-user .icon-btn.media-pref-btn.is-media-off:hover { color: #fff !important; }
   #private-peers > li.is-current .icon-btn.media-pref-btn.is-media-off { color: #ff6b5e !important; }
   /* 私聊对象：原生特意给未选中行设了 transparent，这里覆盖成和其他窗口一样的微亮 */
   #private-peers > li:not(.is-current):hover { background: var(--soft) !important; }
@@ -4041,6 +4042,12 @@
     order: 98 !important;
     margin-left: auto !important;
   }
+  /* 2026-12-28：群聊显示接话多选框时，18禁总阀紧跟其后，不再与接话框均分空白；
+     全部剩余空间由 #speaker-checks-wrap 的 margin-left:auto 吃掉，两者一起靠右。
+     接话框隐藏（全禁言/仅 1 个 Bot）或收起态时，总阀仍靠最右。 */
+  #composer:not([hidden]):not(.is-collapsed) .composer-foot:has(#speaker-checks-wrap:not([hidden])) .nsfw-master-btn {
+    margin-left: 0 !important;
+  }
   #composer .composer-foot .composer-toggle,
   #composer-private .composer-foot .composer-toggle {
     order: 99 !important;
@@ -4097,6 +4104,13 @@
   /* 覆盖 .search-card .chat-search-input 的 padding:7px 9px / font-size:13px */
   .confirm-card.search-card .chat-search-row .chat-search-input { padding: 0 9px; }
   .confirm-card.search-card .chat-search-row .maibot-button.maibot-button-primary { padding: 0 10px; }
+  /* 2026-12-28：群聊群员窗口（我的角色 #members-user + 麦麦 Bot #members-bot）
+     所有行内按钮 hover 一律白字，取消原来的黄/红/绿悬浮字色（常态开关状态色保留）。
+     重复 .icon-btn 提高特异性，压过 .icon-btn.is-danger:hover 及旧高特异性 media-pref 规则。 */
+  #members-user .icon-btn.icon-btn:hover,
+  #members-bot .icon-btn.icon-btn:hover {
+    color: #fff !important;
+  }
 </style>
 </head>
 <body class="maibot-page">
@@ -4539,9 +4553,9 @@
 
         <!-- 2026-12-20：图片标签页 —— 布局复刻麦麦绘卷，样式用聊天室变量；纯前端骨架，不接后端 -->
         <div id="settings-image" hidden>
-          <!-- 2026-12-20：Bot 的生图模型使用情况（只读输入框 Bot 名 + 下拉框选生图模型） -->
+          <!-- 2026-12-20：Bot的生图使用情况（只读输入框 Bot 名 + 下拉框选生图模型） -->
           <section class="img-card" id="img-bot-usage">
-            <h2 class="img-card-title" id="img-label-bot-image-usage">Bot 的生图模型使用情况</h2>
+            <h2 class="img-card-title" id="img-label-bot-image-usage">Bot的生图使用情况</h2>
             <div id="img-bot-usage-rows"></div>
           </section>
           <section class="img-card" id="img-models-card">
@@ -10530,6 +10544,17 @@
     return segments[index];
   }
 
+  // ★ 2026-12-28：回档不再同步等 /clear（后端改为发完 /clear 立刻返回），
+  //   但宿主组件调用硬上限是 10 秒；万一本机繁忙仍超过 10 秒被宿主掐断（504 /
+  //   「插件调用超时；操作可能仍在执行」），后端其实还在收尾 ⇒ 这时只做温和提示
+  //   并稍后自动刷新时间线，不再往顶部通知栏甩红字报错吓人。
+  function truncateErrorLooksTimeout(error) {
+    var msg = String((error && error.message) || error || "");
+    var low = msg.toLowerCase();
+    return msg.indexOf("超时") >= 0 || low.indexOf("timeout") >= 0
+      || msg.indexOf("504") >= 0 || msg.indexOf("仍在执行") >= 0;
+  }
+
   async function confirmTruncate(scope, index, opts) {
     var segments = segmentsOf(scope);
     var target = truncateTargetSeg(scope, index);
@@ -10541,6 +10566,23 @@
     var snapMineId = String(state.privateSpeaker || "");
     var snapPair = privatePairKey(snapPeerId, snapMineId);
     var landing = (opts && opts.story_landing) ? String(opts.story_landing) : "";
+    // 超时（后端仍在执行）：温和提示 + 4 秒后刷新当前会话时间线
+    function onTruncateTimeout() {
+      showInfo("「回到此处」处理较慢，后台仍在收尾：稍等几秒会自动刷新，别重复点击。");
+      state.truncateTarget = null;
+      renderScope(scope, true);
+      setTimeout(function () {
+        try {
+          if (scope === "group" && String(state.currentRoomId || "") === snapRoomId) {
+            Promise.resolve(loadRoomTimeline(snapRoomId)).catch(function () {});
+          } else if (scope === "private"
+              && privatePairKey(state.currentPeerId, state.privateSpeaker) === snapPair) {
+            Promise.resolve(loadPrivateThreads()).catch(function () {});
+          }
+        } catch (e) { /* 忽略刷新异常 */ }
+      }, 4000);
+      return false;
+    }
     // ⚠️ **真模式**：必须真的写账本（软作废），否则刷新后作废就丢了。
     //    2026-12-03：群聊与私聊都在后端**同时**按这一幕的发言时间回退剧情时间线
     //    （时光机 back，静默：不发种子/不主动开口），Bot 从此当那之后是空白。
@@ -10553,6 +10595,7 @@
         if (landing) { payloadG.story_landing = landing; }
         result = await enqueueAction("truncate_from", payloadG);
       } catch (error) {
+        if (truncateErrorLooksTimeout(error)) { return onTruncateTimeout(); }
         showError("「回到此处」失败：" + (error && error.message ? error.message : error));
         state.truncateTarget = null;
         renderScope(scope, true);
@@ -10568,6 +10611,7 @@
         if (landing) { payloadP.story_landing = landing; }
         result = await enqueueAction("truncate_from_private", payloadP);
       } catch (error) {
+        if (truncateErrorLooksTimeout(error)) { return onTruncateTimeout(); }
         showError("「回到此处」失败：" + (error && error.message ? error.message : error));
         state.truncateTarget = null;
         renderScope(scope, true);
