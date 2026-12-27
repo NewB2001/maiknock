@@ -10515,10 +10515,27 @@
   //   "prev"   = 落到**前一幕**的剧情时间（「抹除剧情」按钮用）
   //   "cutoff" = 落到**这一幕**的剧情时间（「剧情重放」用，老口径）
   //   不传     = 老口径（后端按老口径兜底）
+  // ★ 2026-12-27 修（实机事故：点第 36 幕实际抹了第 21 幕）：
+  //   气泡记住的「幕号（seq）」才是目标；数组下标会因「加载更早」把旧页合并进来而错位
+  //   （旧气泡文案没变 ⇒ renderTruncateBubble 复用旧 DOM，闭包里的下标还是旧数组的）。
+  //   ⇒ 取目标幕一律优先按 state.truncateTarget.seq 在**当前**数组里找，找不到才退回下标。
+  function truncateTargetSeg(scope, index) {
+    var segments = segmentsOf(scope);
+    var tt = state.truncateTarget;
+    if (tt && tt.scope === scope && tt.seq !== undefined && tt.seq !== null) {
+      for (var ti = 0; ti < segments.length; ti += 1) {
+        if (segments[ti] && String(segments[ti].seq) === String(tt.seq)) { return segments[ti]; }
+      }
+    }
+    return segments[index];
+  }
+
   async function confirmTruncate(scope, index, opts) {
     var segments = segmentsOf(scope);
-    var target = segments[index];
+    var target = truncateTargetSeg(scope, index);
     var seq = target ? target.seq : 0;
+    var targetIdx = target ? segments.indexOf(target) : index;
+    if (targetIdx < 0) { targetIdx = index; }
     var snapRoomId = String(state.currentRoomId || "");
     var snapPeerId = String(state.currentPeerId || "");
     var snapMineId = String(state.privateSpeaker || "");
@@ -10594,7 +10611,7 @@
       if (scope === "group") { await loadRoomTimeline(snapRoomId); }
       else { await loadPrivateThreads(); }
     } else {
-      for (var i = index; i < segments.length; i += 1) { segments[i].voided = true; bumpSegRender(segments[i]); }
+      for (var i = targetIdx; i < segments.length; i += 1) { segments[i].voided = true; bumpSegRender(segments[i]); }
       state.truncateTarget = null;
     }
     // ⚠️ 点「回到此处」= 用户主动重试入口 ⇒ 清掉对应窗口的异常/超时锁定
@@ -10627,11 +10644,11 @@
       return;
     }
     var segments = segmentsOf(scope);
-    var target = segments[index];
+    var target = truncateTargetSeg(scope, index);
     var seq = target ? target.seq : 0;
     // 只收集**你点的那一幕**（单幕，不往后扫）——先按原顺序收，再抹除
     var replayItems = [];
-    var seg = segments[index];
+    var seg = target;
     (seg && seg.messages ? seg.messages : []).forEach(function (m) {
       var raw = String(m.content || "");
       var text = raw.trim();
@@ -12373,10 +12390,13 @@
     ok.className = "maibot-button maibot-button-plain";
     ok.textContent = "抹除剧情";
     ok.onclick = function () {
+      // ★ 2026-12-27：目标以 state.truncateTarget 为准（气泡 DOM 可能被复用，闭包 index 会过期）
+      var cur = state.truncateTarget;
+      var idx = (cur && cur.scope === scope) ? cur.index : index;
       // ★ 2026-12-11 A+B：连点去重 + 点下即收起气泡（cancelTruncate 会保住滚动位置）
-      runActionOnce("truncate:" + scope + ":" + index, function () {
+      runActionOnce("truncate:" + scope + ":" + idx, function () {
         // ★ 2026-12-13：抹除剧情 = 回到**前一幕**的剧情时间（不是这一幕自己的）
-        return confirmTruncate(scope, index, { story_landing: "prev" });
+        return confirmTruncate(scope, idx, { story_landing: "prev" });
       }, cancelTruncate);
     };
     actions.appendChild(ok);
@@ -12412,10 +12432,13 @@
     replay.title = replay.disabled ? "所有 Bot 都禁言了"
       : "抹掉这一幕，让 Bot 重说一遍";
     if (!_allMuted) { replay.onclick = function () {
+      // ★ 2026-12-27：目标以 state.truncateTarget 为准（气泡 DOM 可能被复用，闭包 index 会过期）
+      var cur = state.truncateTarget;
+      var idx = (cur && cur.scope === scope) ? cur.index : index;
       // ★ 2026-12-11 A+B：连点去重 + 点下即收起气泡。
       //   key 用 replay: 前缀，与内部 confirmTruncate 的 truncate: 分开，避免自锁。
-      runActionOnce("replay:" + scope + ":" + index, function () {
-        return replayTruncate(scope, index);
+      runActionOnce("replay:" + scope + ":" + idx, function () {
+        return replayTruncate(scope, idx);
       }, function () { cancelTruncate(); });
     }; }
     actions.appendChild(replay);
@@ -19365,7 +19388,7 @@
       imgState.items.forEach(function (item, index) {
         // 2026-12-20：解密模型是寄生工作流，不能当生图模型用 —— 不出现在选项里
         if (decryptId && item.id === decryptId) { return; }
-        baseOptions.push([item.id, imgModelTitle(item, index) + "（" + item.id + "）"]);
+        baseOptions.push([item.id, imgModelTitle(item, index)]);
       });
       roster.forEach(function (bot) {
         var botId = String(bot.bot_id);
@@ -19584,7 +19607,7 @@
         if (decryptId && item.id === decryptId) { return; }
         var opt = document.createElement("option");
         opt.value = item.id;
-        opt.textContent = imgModelTitle(item, index) + "（" + item.id + "）";
+        opt.textContent = imgModelTitle(item, index);
         sel.append(opt);
       });
       if (current && !imgState.items.some(function (it) { return it.id === current; })) {
@@ -19605,7 +19628,7 @@
         imgState.items.forEach(function (item, index) {
           var opt = document.createElement("option");
           opt.value = item.id;
-          opt.textContent = imgModelTitle(item, index) + "（" + item.id + "）";
+          opt.textContent = imgModelTitle(item, index);
           sel.append(opt);
         });
         if (current && !imgState.items.some(function (it) { return it.id === current; })) {

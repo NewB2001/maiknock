@@ -23,7 +23,10 @@
        boundary_ts = hidden_until_ts + offset_at_rollback
      `offset_at_rollback` 是**回退那一刻**的偏移**快照**，不是当前的 `offset_sec`
      —— 回退之后再推进时间，隐藏区间**不得**跟着变（否则会把新产生的对话也藏掉）。
-6. 多次回退时隐藏区间取**并集扩展**（用户心智：「回到 N 天前」= 之前 N 天全藏）。
+6. **每次回退只认这一次**（2026-12-27 国强拍板，取代旧「多次回退取并集」）：
+   隐藏区间**覆盖**为本次回退的区间 `(本次左界, 本次右界]`，不并集累计；
+   声明也按本次区间跨度生成。0 个被扫幕（`hide_boundary=0`）⇒ 只拨表针，
+   不动已有区间。判据是剧情时间：回退到 T ⇒ 只藏剧情时间晚于 T 的内容。
 7. **R6-18**：本模块产出的声明文本**不得包含绝对日期**，
    否则回退后麦麦能从声明里读出「现在是几月几号」→ 语义穿帮。
 """
@@ -101,6 +104,10 @@ class TimelineState:
     boundary_ts: Optional[float] = None
     #: 隐藏区间上界（真实 epoch，闭区间）。None = 无隐藏区间。
     hidden_until_ts: Optional[float] = None
+    #: ★ 2026-12-27（国强拍板）：本次回退的**剧情时间**跨度（秒，= |回退幅度|）。
+    #: 失忆声明 / 「已隐去」文案按它说；真实区间（boundary..until）只用来做遮蔽。
+    #: 0 / 缺失 = 老数据 ⇒ 文案侧退回按真实区间跨度兜底。
+    hidden_span_sec: float = 0.0
     #: 叙事声明（**只保留最新一代**，T-D01 修正，见下）。**不得含绝对日期**（R6-18）。
     #: 🔴 T-D01（测试岗 2026-11-22 坐实）：旧口径 append-only 会让
     #:    「最近 5 小时没发生过」和「时间已恢复正常」**同时注入** ⇒ 声明自相矛盾。
@@ -125,6 +132,7 @@ class TimelineState:
             "offset_sec": float(self.offset_sec),
             "boundary_ts": self.boundary_ts,
             "hidden_until_ts": self.hidden_until_ts,
+            "hidden_span_sec": float(self.hidden_span_sec),
             "declaration": self.declaration,
             "declaration_history": list(self.declaration_history),
             "narrative": self.narrative,
@@ -162,6 +170,7 @@ class TimelineState:
             offset_sec=offset,
             boundary_ts=_as_optional_float(raw.get("boundary_ts")),
             hidden_until_ts=_as_optional_float(raw.get("hidden_until_ts")),
+            hidden_span_sec=float(_as_optional_float(raw.get("hidden_span_sec")) or 0.0),
             declaration=current_decl,
             declaration_history=history,
             narrative=str(raw.get("narrative") or ""),
@@ -316,6 +325,33 @@ def _as_optional_float(value: Any) -> Optional[float]:
         return None
 
 
+def clear_hidden_window(state: Optional[TimelineState]) -> Optional[TimelineState]:
+    """★ 2026-12-27（国强拍板）：窗口退役——回档清理后不再保留失忆窗口 / 声明。
+
+    回档 = 退到某个剧情时刻 + 把那一刻之后的内容真正删干净；既然删都删了，
+    就不再挂一个「你忘了最近 N 小时」的窗口/声明（否则模型会自己脑补圆回来）。
+    清空 boundary_ts / hidden_until_ts / hidden_span_sec / declaration；
+    ``declaration_history`` 仅审计、不注入，保留不动。
+    """
+    if state is None:
+        return state
+    has_window = (
+        state.boundary_ts is not None
+        or state.hidden_until_ts is not None
+        or float(state.hidden_span_sec or 0.0) > 0.0
+        or bool((state.declaration or "").strip())
+    )
+    if not has_window:
+        return state
+    return replace(
+        state,
+        boundary_ts=None,
+        hidden_until_ts=None,
+        hidden_span_sec=0.0,
+        declaration="",
+    )
+
+
 # ---------------------------------------------------------------------------
 # 计划操作（纯函数：给定当前状态 → 返回新状态，不改原对象）
 # ---------------------------------------------------------------------------
@@ -331,7 +367,7 @@ def plan_forward(state: TimelineState, real_now: float, delta_sec: float) -> Tim
         raise ValueError("只进不退：推进的步长必须为正数")
     new_offset = state.offset_sec + float(delta_sec)
     new_mode = MODE_BACK if new_offset < 0 else MODE_FORWARD
-    return replace(state, mode=new_mode, offset_sec=new_offset)
+    return clear_hidden_window(replace(state, mode=new_mode, offset_sec=new_offset))
 
 
 def plan_backward(
@@ -340,79 +376,22 @@ def plan_backward(
 ) -> TimelineState:
     """回退故事时间（delta 必须为负）。
 
-    隐藏区间 = ``(hide_boundary, real_now]``，并与既有区间**取并集扩展**。
-    声明**换成**描述并集窗口的最新一代（T-D01，PM 2026-11-22 拍板；
-    旧口径 append-only 会让新旧声明同时注入、自相矛盾）。
+    ★ 2026-12-27（国强拍板）：**窗口退役**——回档只做两件事：
+      ① 退剧情时间（mode / offset）；
+      ② 由调用方把回退点之后的幕/消息/记忆/画像/宿主记录全部真删。
+    既然内容已经真删干净，就不再挂失忆窗口和「最近 N 小时/天」声明（把窗口踹掉，
+    模型不会知道「少了一截」而去圆回来）。``hide_boundary`` 参数仅为兼容保留，
+    不再写入任何窗口字段。
 
-    ⚠️ **口径统一（R6-20）**：mode 与 `plan_forward` / `plan_set_story_time` 一致，
-    按**新偏移的正负**判定，而不是无条件 `MODE_BACK`。
-    否则「先推到未来、再回退」会得到 mode=back 但 offset 仍为正的自相矛盾状态，
-    进而无谓触发 P9 脱敏。
-
-    ``hide_boundary``（2026-12-04 幕为准，国强拍板）：
-      * ``> 0``：调用方按「被倒车扫掉的幕」算出的左界 B（最早被扫幕的发言时刻）。
-        **有幕才建隐藏区间**，左界就是 B——不再拿「现在+新偏移」当尺子。
-      * ``== 0``：范围内 0 个幕 ⇒ **啥也不干**（只改偏移，Bot 静默感知），
-        不建隐藏区间 / 不灰 / 不删记忆。
-      * ``< 0``（默认）：老口径兜底 ``real_now + new_offset``（含未来态不建区间）。
-        只留给尚未接幕判据的调用点；新代码一律显式传 B 或 0。
+    ⚠️ **口径统一（R6-20）**：mode 按**新偏移的正负**判定，而不是无条件
+    ``MODE_BACK``。否则「先推到未来、再回退」会得到 mode=back 但 offset 仍为
+    正的自相矛盾状态，进而无谓触发 P9 脱敏。
     """
     if delta_sec >= 0:
         raise ValueError("回退的步长必须为负数")
     new_offset = state.offset_sec + float(delta_sec)
-    new_until = float(real_now)
-
-    # 幕为准：0 个被扫幕 ⇒ 只拨表针，不装失忆
-    if hide_boundary == 0.0:
-        new_mode = MODE_BACK if new_offset < 0 else MODE_FORWARD
-        return replace(state, mode=new_mode, offset_sec=new_offset,
-                       declaration=state.declaration,
-                       declaration_history=state.declaration_history,
-                       narrative=state.narrative,
-                       boundary_ts=state.boundary_ts,
-                       hidden_until_ts=state.hidden_until_ts)
-
-    if hide_boundary > 0:
-        new_boundary = float(hide_boundary)
-    else:
-        # 老口径兜底（hide_boundary 未传）
-        new_boundary = float(real_now) + new_offset
-        # ⚠️ 未来态回退（2026-11-27 用户拍板，仅兜底路径保留）：故事时间领先现实时
-        #    没有真实消息可藏 ⇒ 只改偏移，不建隐藏区间。
-        #    幕判据路径（hide_boundary>0）不再看 offset 正负——有幕就藏。
-        if new_offset > 0:
-            return replace(state, mode=MODE_FORWARD, offset_sec=new_offset,
-                           declaration=state.declaration,
-                           declaration_history=state.declaration_history,
-                           narrative=state.narrative,
-                           boundary_ts=state.boundary_ts,
-                           hidden_until_ts=state.hidden_until_ts)
-
-    if state.has_hidden_window():
-        assert state.boundary_ts is not None and state.hidden_until_ts is not None
-        boundary = min(state.boundary_ts, new_boundary)
-        until = max(state.hidden_until_ts, new_until)
-    else:
-        boundary, until = new_boundary, new_until
-
-    days = abs(float(delta_sec)) / 86400.0
-    # T-D01（PM 2026-11-22 拍板）：声明**只送最新一代**。
-    # 新声明描述**并集后的完整隐藏窗口**（不再只描述本次回退的增量），
-    # 旧代退役进 declaration_history（仅审计，不注入模型）。
-    span_hours = max(0.0, (float(until) - float(boundary)) / 3600.0)
-    declaration = build_back_declaration(span_hours / 24.0)
-    history = _retire_declaration(state, declaration)
     new_mode = MODE_BACK if new_offset < 0 else MODE_FORWARD
-
-    return replace(
-        state,
-        mode=new_mode,
-        offset_sec=new_offset,
-        boundary_ts=boundary,
-        hidden_until_ts=until,
-        declaration=declaration,
-        declaration_history=history,
-    )
+    return clear_hidden_window(replace(state, mode=new_mode, offset_sec=new_offset))
 
 
 def plan_set_story_time(
@@ -433,7 +412,7 @@ def plan_set_story_time(
         return plan_backward(state, real_now, delta, hide_boundary)
     new_offset = target - float(real_now)
     new_mode = MODE_BACK if new_offset < 0 else MODE_FORWARD
-    return replace(state, mode=new_mode, offset_sec=new_offset)
+    return clear_hidden_window(replace(state, mode=new_mode, offset_sec=new_offset))
 
 
 def apply_narrative(
@@ -654,7 +633,11 @@ def describe_state(state: TimelineState, real_now: float) -> str:
 
     if state.has_hidden_window():
         assert state.boundary_ts is not None and state.hidden_until_ts is not None
-        span_hours = (state.hidden_until_ts - state.boundary_ts) / 3600.0
+        # ★ 2026-12-27：优先用「本次回退的剧情时间跨度」；老数据没有 ⇒ 退回真实区间跨度
+        span_sec = float(getattr(state, "hidden_span_sec", 0.0) or 0.0)
+        if span_sec <= 0:
+            span_sec = float(state.hidden_until_ts) - float(state.boundary_ts)
+        span_hours = span_sec / 3600.0
         # 只显示跨度与相对位置，不显示绝对日期（回退生效时绝对日期已隐去，
         # 且跨天区间只显示时分秒会两端看起来一样 —— 已踩过这个坑）。
         if span_hours <= 0:
@@ -662,12 +645,10 @@ def describe_state(state: TimelineState, real_now: float) -> str:
             # 宁可显示「无」，也不给用户看负数。
             lines.append("已隐去：（无）")
         else:
-            # R6-22：多次回退时隐藏区间按真实流逝时间取并集扩展，
-            # 跨度可能略大于累计偏移（只多不少，方向安全）。
-            # 不写清楚用户会以为算错了。
+            # ★ 2026-12-27：隐藏区间只认**本次回退**（不再并集累计），
+            # 跨度就是这次退掉的那一段，不再写「可能略大于累计偏移」。
             lines.append(
-                f"已隐去：最近 {span_hours:.2f} 小时（直到现在）"
-                "［按真实流逝时间计，可能略大于累计偏移］"
+                f"已隐去：最近 {span_hours:.2f} 小时（仅本次回退，不累计）"
             )
     else:
         lines.append("已隐去：（无）")

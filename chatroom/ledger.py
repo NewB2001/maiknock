@@ -737,7 +737,10 @@ SCHEMA: Tuple[str, ...] = (
         updated_at       TEXT NOT NULL DEFAULT ''
     )
     """,
-    # 聊天室「失忆窗口」：被扫幕抹掉的**真实时间区间**（per-Bot，并集只扩不收）。
+    # 聊天室「失忆窗口」：**本次回退**抹掉的那一段真实时间区间（per-Bot）。
+    # ★ 2026-12-27（国强拍板）：只认本次回退 —— 每次回退**覆盖写**本行，
+    #   不再「只扩不收」并集累计（旧语义会把历次回退的左界越拉越早，
+    #   失忆话术滚成「最近 5 天」）。
     # ⚠️ 2026-12-13：宿主把每条聊天流的上下文缓存在**内存**里
     #    （`HEARTFLOW_ACTIVE_RETENTION_SECONDS = 24h` 才淘汰）⇒ 只删 `mai_messages`
     #    对「她这一轮怎么想」无效：实测「注入旁白 back 3 分」后宿主库精确删掉了
@@ -750,6 +753,7 @@ SCHEMA: Tuple[str, ...] = (
         bot_id       TEXT PRIMARY KEY,
         boundary_ts  REAL NOT NULL DEFAULT 0,
         until_ts     REAL NOT NULL DEFAULT 0,
+        story_span_sec REAL NOT NULL DEFAULT 0,
         updated_at   TEXT NOT NULL DEFAULT ''
     )
     """,
@@ -849,6 +853,10 @@ SCHEMA: Tuple[str, ...] = (
 #: ⚠️ 表结构会随开发演进 ⇒ 必须有迁移，否则老账本会一直缺列。
 #:    格式：{表名: {列名: "列定义"}}
 MIGRATIONS: Dict[str, Dict[str, str]] = {
+    "hidden_window": {
+        # ★ 2026-12-27：本次回退的剧情时间跨度（秒）；失忆话术按它说，不再按真实窗口跨度
+        "story_span_sec": "REAL NOT NULL DEFAULT 0",
+    },
     "character_appearance": {
         # 2026-12-24：人物造型窗口自带的提示词风格（与生图提示词风格解耦）
         "prompt_style": "TEXT NOT NULL DEFAULT 'sfw'",
@@ -1959,42 +1967,52 @@ class ChatroomLedger(ReadStateMixin):
             ).fetchone()
         return dict(row) if row else None
 
-    def merge_hidden_window(
-        self, bot_id: str, boundary_ts: float, until_ts: float
+    def set_hidden_window(
+        self, bot_id: str, boundary_ts: float, until_ts: float,
+        story_span_sec: float = 0.0,
     ) -> Dict[str, Any]:
-        """把一段真实时间区间并进该 Bot 的「失忆窗口」（**只扩不收**）。
+        """把该 Bot 的「失忆窗口」**覆盖**为本次回退的区间（不并集累计）。
 
-        语义与 ``timeline.plan_backward`` 的隐藏区间完全一致：多次回退取并集，
-        左界取更早、右界取更晚 ⇒ 已抹掉的时段永远不会「重新想起来」。
+        ★ 2026-12-27（国强拍板）：只认这一次回退到哪 —— 与
+        ``timeline.plan_backward`` 的隐藏区间同口径（覆盖写）。
+        旧语义是「只扩不收」的并集，会把历次回退的左界越拉越早。
+        ``story_span_sec`` = 本次回退的**剧情时间**跨度（秒）；失忆话术按它说。
         """
         bid = str(bot_id or "").strip()
         try:
             b = float(boundary_ts)
             u = float(until_ts)
+            sp = max(0.0, float(story_span_sec or 0.0))
         except (TypeError, ValueError):
             return {"ok": False, "error": "窗口时刻无效"}
         if not bid or b <= 0 or u <= b:
             return {"ok": False, "error": "窗口参数不合法"}
         with self.write() as conn:
-            row = conn.execute(
-                "SELECT boundary_ts, until_ts FROM hidden_window WHERE bot_id = ?",
-                (bid,),
-            ).fetchone()
-            if row:
-                old_b = float(row["boundary_ts"] or 0.0)
-                old_u = float(row["until_ts"] or 0.0)
-                if old_b > 0:
-                    b = min(b, old_b)
-                if old_u > 0:
-                    u = max(u, old_u)
             conn.execute(
-                "INSERT INTO hidden_window(bot_id, boundary_ts, until_ts, updated_at)"
-                " VALUES(?,?,?,?) ON CONFLICT(bot_id) DO UPDATE SET"
+                "INSERT INTO hidden_window(bot_id, boundary_ts, until_ts, story_span_sec, updated_at)"
+                " VALUES(?,?,?,?,?) ON CONFLICT(bot_id) DO UPDATE SET"
                 " boundary_ts=excluded.boundary_ts, until_ts=excluded.until_ts,"
+                " story_span_sec=excluded.story_span_sec,"
                 " updated_at=excluded.updated_at",
-                (bid, b, u, _now()),
+                (bid, b, u, sp, _now()),
             )
-        return {"ok": True, "bot_id": bid, "boundary_ts": b, "until_ts": u}
+        return {"ok": True, "bot_id": bid, "boundary_ts": b, "until_ts": u, "story_span_sec": sp}
+
+    def merge_hidden_window(
+        self, bot_id: str, boundary_ts: float, until_ts: float,
+        story_span_sec: float = 0.0,
+    ) -> Dict[str, Any]:
+        """旧名兼容入口：2026-12-27 起语义已改为**覆盖写**（等同 set_hidden_window）。"""
+        return self.set_hidden_window(bot_id, boundary_ts, until_ts, story_span_sec)
+
+    def clear_hidden_window(self, bot_id: str) -> Dict[str, Any]:
+        """★ 2026-12-27（国强拍板）：窗口退役——回档清理后删掉该 Bot 的失忆窗口行。"""
+        bid = str(bot_id or "").strip()
+        if not bid:
+            return {"ok": False, "error": "缺 bot_id"}
+        with self.write() as conn:
+            cur = conn.execute("DELETE FROM hidden_window WHERE bot_id = ?", (bid,))
+        return {"ok": True, "bot_id": bid, "cleared": int(cur.rowcount or 0)}
 
     def get_hidden_window(self, bot_id: str) -> Optional[Dict[str, Any]]:
         """读该 Bot 的失忆窗口；没抹过任何时段 ⇒ None。"""

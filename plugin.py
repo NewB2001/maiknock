@@ -4956,6 +4956,8 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             return {"ok": False, "reason": f"幅度超出可表示范围：{exc}"}
         if not self._save_timeline(new_state, stream_id):
             return {"ok": False, "reason": "时间线状态写入失败"}
+        # ★ 2026-12-27（窗口退役）：不再写失忆窗口；账本里的窗口行一并删掉
+        await self._sync_hidden_window_to_ledger(new_state)
         _ledger = getattr(self, "_chatroom_ledger", None)
         _bid = str(getattr(self, "_chatroom_bot_id", "") or "")
         # ★ 2026-12-13：跨进程 sback 不回写共享时钟——时钟由发起侧当前线程
@@ -4973,7 +4975,26 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                     _bid[:12], float(new_state.story_now(now)), exc,
                 )
         # ★ 2026-12-09：「忘记」在宿主聊天记录这一层也做成真的（区间内真删）
-        await self._host_chat_purge_after_save(new_state)
+        # ★ 2026-12-27 修（国强口径：判据是剧情时间，不是「哪条流」）：只清
+        #   **本次回退点之后**的区间 (target, now]——旧版拿落盘的累计并集窗口
+        #   （左界被旧回退拉到 12-22）清扫全部流，把尔尔私聊 12-25/26 的记录也
+        #   删了（实测事故）。本次区间之外的（更早的）记录一条不动。
+        # ★ 2026-12-27（方案②）：先让宿主清内存上下文（发 /clear、等宿主落标记），
+        #   再删宿主记录——标记消息落在待删区间里一起删掉，不留截断点。
+        #   ⚠️ 方案②=临时绕路（issue #2692），非长期设计；改动前先读 chatroom/host_clear.py 模块头。
+        _clear_rep = await self._clear_host_runtime_context(stream_id)
+        _purge_until = now
+        if isinstance(_clear_rep, dict) and _clear_rep.get("max_marker_ts"):
+            try:
+                _purge_until = max(_purge_until, float(_clear_rep["max_marker_ts"]) + 0.5)
+            except (TypeError, ValueError):
+                pass
+        await self._host_chat_purge_after_save(
+            new_state, boundary=target, until=_purge_until
+        )
+        # ★ 2026-12-27（国强拍板）：全流深清记忆（摘要 / 人物事实 / 画像快照 /
+        #   长期记忆条目 / fact 账本），把回退点之后产生的一切真正删干净
+        mem_report = await self._deep_forget_memory_after(target)
         logger.info(
             "[MaiKnock] 「回到此处」秘密回退（流 %s）：幅度 %.0fs 剧情现在=%s mode=%s",
             self._timeline_key(stream_id) or "（空）",
@@ -4984,12 +5005,20 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             "delta_sec": round(delta, 3),
             "story_now": tl.format_story_ts(new_state, now),
             "mode": new_state.mode,
-            "hidden_from": new_state.boundary_ts,
-            "hidden_until": new_state.hidden_until_ts,
+            "hidden_from": None,
+            "hidden_until": None,
+            "memory": mem_report,
         }
 
-    async def _host_chat_purge_after_save(self, state: Any) -> None:
-        """时间线落盘后，按隐藏区间真删宿主聊天记录（2026-12-09 国强拍板）。
+    async def _host_chat_purge_after_save(
+        self, state: Any,
+        boundary: Optional[float] = None, until: Optional[float] = None,
+    ) -> None:
+        """时间线落盘后，按**本次隐藏区间**真删宿主聊天记录（2026-12-09 拍板）。
+
+        ★ 2026-12-27 修（国强口径：判据是剧情时间）：窗口必须用**本次操作**的
+          ``boundary`` / ``until``（回退点之后的那一段）；拿不到就不删，绝不
+          退回落盘的累计并集窗口（那会把回退点之前的内容也删掉）。
 
         ⚠️ 失败只记日志 —— 回退本身已经落盘，不能因为这层清理失败而回滚/报错。
         """
@@ -4997,7 +5026,9 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             svc = self._svc()
             if svc is None:
                 return
-            rep = await svc._host_chat_purge(state)
+            rep = await svc._host_chat_purge(
+                state, boundary=boundary, until=until
+            )
             if not isinstance(rep, dict):
                 return
             if int(rep.get("deleted") or 0):
@@ -5011,6 +5042,86 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 )
         except Exception as exc:  # noqa: BLE001
             logger.warning("[MaiKnock] 宿主聊天记录清理异常（不影响回退）：%r", exc)
+
+    async def _sync_hidden_window_to_ledger(self, state: Any) -> None:
+        """★ 2026-12-27（国强拍板）：窗口退役——回档清理后把账本里的失忆窗口行删掉。
+
+        以前这里把本次回退窗口写进共享账本给 planner 遮蔽；现在回档会把内容
+        真删干净（记忆库 + 宿主聊天记录 + 宿主内存上下文），不需要也不允许
+        再挂一个失忆窗口/声明。失败只记日志，不影响回退本身。
+        """
+        try:
+            ledger = getattr(self, "_chatroom_ledger", None)
+            bid = str(getattr(self, "_chatroom_bot_id", "") or "")
+            if ledger is None or not bid:
+                return
+            await ledger.run(ledger.clear_hidden_window, bid)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MaiKnock][失忆窗口] 删共享窗口行失败（不影响回退）：%r", exc)
+
+    async def _deep_forget_memory_after(self, boundary: float) -> Dict[str, Any]:
+        """★ 2026-12-27：回档后把该 Bot 全流记忆按时间深清（摘要/人物事实/画像/长期记忆/事实账本）。"""
+        try:
+            b = float(boundary or 0.0)
+        except (TypeError, ValueError):
+            b = 0.0
+        if b <= 0:
+            return {"ok": False, "skipped": True, "reason": "缺回退点时间"}
+        svc = self._svc()
+        if svc is None or not hasattr(svc, "_silent_memory_delete"):
+            return {"ok": False, "skipped": True, "reason": "聊天室服务不可用"}
+        bid = str(getattr(self, "_chatroom_bot_id", "") or "")
+        try:
+            rep = await svc._silent_memory_delete("", b, bid)
+            if isinstance(rep, dict):
+                logger.info(
+                    "[MaiKnock][回档深清] 记忆深清完成（Bot=%s）：段落命中 %s，已删 %s，画像/事实 %s",
+                    bid[:12], rep.get("matched"), rep.get("deleted"),
+                    ((rep.get("db") or {}).get("counts") or {}),
+                )
+            return rep if isinstance(rep, dict) else {"ok": bool(rep)}
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MaiKnock][回档深清] 记忆深清异常（不影响回退）：%r", exc)
+            return {"ok": False, "reason": f"记忆深清异常：{exc!r}"}
+
+    async def _clear_host_runtime_context(self, stream_id: str) -> Dict[str, Any]:
+        """★ 2026-12-27（方案②）：回档后让**宿主自己**清掉该会话的内存上下文（发 /clear）。
+
+        ⚠️ 临时绕路，不是长期设计（issue #2692）：清上下文的实现全在
+        service._clear_host_sessions_context + chatroom/host_clear.py；官方清上下文能力
+        上线后替换它们、删 host_clear.py，本函数与调用方的 max_marker_ts 合并逻辑随之
+        简化/删除。不要在这条链路上继续加功能（完整说明见 chatroom/host_clear.py 模块头）。
+
+        旧版在插件进程里 ``from src.chat.heart_flow.heartflow_manager import ...``
+        ——插件跑在独立 Runner 进程，拿到的是本进程的空单例，实测永远
+        ``运行时存在=False``（2026-12-27 实机：删了 22:00 的对话，22:13 重发同样
+        三句她仍回「刚才不是才说过吗」）。宿主官方唯一清理入口是 ``/clear`` 指令；
+        这里改为走 maim 网关以角色账号发一条 /clear，由
+        ``service._clear_host_sessions_context`` 负责：写 core.clear 白名单 +
+        发 /clear + 等宿主落 ``maisaka_context_cleared`` 标记（= 真执行了）。
+
+        返回报告里的 ``max_marker_ts`` 交给调用方延长宿主记录删除区间，
+        使这条 /clear 标记消息也一起删掉。失败只记日志，绝不阻断回退。
+        """
+        sid = str(stream_id or "").strip()
+        if not sid:
+            return {"ok": False, "reason": "缺流标识"}
+        try:
+            svc = self._svc()
+            bid = str(getattr(self, "_chatroom_bot_id", "") or "")
+            if svc is None or not bid or not hasattr(svc, "_clear_host_sessions_context"):
+                return {"ok": False, "reason": "聊天室服务或 Bot 标识不可用"}
+            rep = await svc._clear_host_sessions_context(bid, [sid])
+            if isinstance(rep, dict):
+                _ok_n = sum(1 for v in (rep.get("sessions") or {}).values() if v.get("ok"))
+                logger.info(
+                    "[MaiKnock][回档] 清宿主内存上下文（/clear）：会话 %d 个，宿主确认 %d 个（标记时间=%s）",
+                    len(rep.get("sessions") or {}), _ok_n, rep.get("max_marker_ts"),
+                )
+            return rep if isinstance(rep, dict) else {"ok": bool(rep)}
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MaiKnock][回档] 清宿主内存上下文异常（不影响回退）：%r", exc)
+            return {"ok": False, "reason": f"清内存上下文异常：{exc!r}"}
 
     def get_timeline_boundary(self, stream_id: str) -> float:
         """读该流**落盘**的隐藏区间左界（真实 epoch）；无隐藏区间返回 0。
@@ -5981,8 +6092,27 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         # 状态已落盘、命令无回复。⇒ ①幅度上限前置校验；②**先渲染成功再写盘**。
         _MAX_OFFSET_SEC = 100.0 * 365.25 * 86400.0
 
+        def _op_purge_window(hb: float, ns: Any) -> Optional[Tuple[float, float]]:
+            """本次操作在宿主聊天记录里要真删的区间 ``(boundary, until]``；None=不删。
+
+            与 ``plan_backward`` 的隐藏区间口径一致：
+            - ``hb > 0``：被扫幕左界 B（有幕才有窗口）；
+            - ``hb == 0``：0 个被扫幕 ⇒ 只拨表针，不删；
+            - ``hb < 0``：老口径兜底 ``now + 新偏移``（未来态不删）。
+            """
+            if hb > 0:
+                return (float(hb), float(now))
+            if hb == 0:
+                return None
+            off = float(getattr(ns, "offset_sec", 0.0) or 0.0)
+            if off > 0:
+                return None
+            b = float(now) + off
+            return (b, float(now)) if b > 0 else None
+
         async def _apply(
-            new_state, action: str, narrative: str = "", segment_id: str = ""
+            new_state, action: str, narrative: str = "", segment_id: str = "",
+            purge_window: Optional[Tuple[float, float]] = None,
         ) -> str:
             # R6-18：剧情提示词不得含绝对日期（否则回退后麦麦能读出今天几号）
             # ★ 2026-12-07（用户拍板）：**没写剧情 ⇒ 不碰设定卡**（既不写也不清）。
@@ -6007,6 +6137,8 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 return f"{action}失败：时间线状态写入失败（详见插件日志）"
             _ledger = getattr(self, "_chatroom_ledger", None)
             _bid = str(getattr(self, "_chatroom_bot_id", "") or "")
+            # ★ 2026-12-27（窗口退役）：账本里的失忆窗口行删掉（不再挂窗口/声明）
+            await self._sync_hidden_window_to_ledger(new_state)
             # ★ 2026-12-13：跨进程 /mktl 与「当前线程统一校准」的直调都不写
             #   共享时钟——时钟由发起侧当前线程用同一个 now 一次写所有 Bot。
             #   默认 False 保留「用户手敲 /mk」的旧行为（该入口已取消，留兼容）。
@@ -6022,7 +6154,24 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                         _bid[:12], float(new_state.story_now(now)), exc,
                     )
             # ★ 2026-12-09：「忘记」在宿主聊天记录这一层也做成真的（区间内真删）
-            await self._host_chat_purge_after_save(new_state)
+            # ★ 2026-12-27 修：只清**本次回退点之后**的区间（add 不删；无被扫幕
+            #   不删；拿不到本次区间不删）。
+            if purge_window:
+                # ★ 2026-12-27（方案②）：先让宿主清内存上下文（/clear），再删宿主记录
+                #   ⚠️ 临时绕路（issue #2692），非长期设计；勿在这条链路上加功能
+                _clear_rep = await self._clear_host_runtime_context(stream_id)
+                _purge_until = float(purge_window[1])
+                if isinstance(_clear_rep, dict) and _clear_rep.get("max_marker_ts"):
+                    try:
+                        _purge_until = max(_purge_until, float(_clear_rep["max_marker_ts"]) + 0.5)
+                    except (TypeError, ValueError):
+                        pass
+                await self._host_chat_purge_after_save(
+                    new_state,
+                    boundary=purge_window[0], until=_purge_until,
+                )
+                # ★ 2026-12-27（国强拍板）：全流深清记忆（摘要/人物事实/画像/长期记忆/fact 账本）
+                await self._deep_forget_memory_after(purge_window[0])
             logger.info(
                 "[MaiKnock] 时间线变更（流 %s）：%s mode=%s offset=%.0fs hidden=[%s, %s] 剧情提示=%s",
                 self._timeline_key(stream_id) or "（空）",
@@ -6145,7 +6294,8 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             except ValueError as exc:
                 return f"回退失败：{exc}"
             return await _apply(
-                new_state, f"回退 {delta / 3600.0:.2f} 小时", narrative, segment_id
+                new_state, f"回退 {delta / 3600.0:.2f} 小时", narrative, segment_id,
+                purge_window=_op_purge_window(hb, new_state),
             )
 
         # ---- 指定剧情时间 09:00 [剧情提示词] ----
@@ -6170,10 +6320,14 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                     hb = await self._swept_boundary(
                         float(target), float(state.offset_sec or 0.0)
                     )
+                backward = float(target) < float(state.story_now(now))
                 new_state = tl.plan_set_story_time(state, now, target, hb)
             except ValueError as exc:
                 return f"设定失败：{exc}"
-            return await _apply(new_state, "设定故事时间", narrative, segment_id)
+            return await _apply(
+                new_state, "设定故事时间", narrative, segment_id,
+                purge_window=_op_purge_window(hb, new_state) if backward else None,
+            )
 
         # 无兜底分支：handle_mk 的分发只把 now/add/back/set 传进来，
         # 「未知的子命令」永远不可达（0.2.3 测试报告 F-07：死代码已删）
@@ -6320,6 +6474,9 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             state = self._load_timeline(session_id)
             state, clock_locked = await self._effective_timeline_state(state)
             state = await self._f2_merge_ledger_window(state)
+            # ★ 2026-12-27（窗口退役）：老落盘里即便还带窗口字段也一律清掉，
+            #   不再遮蔽上下文、不再注入失忆声明。
+            state = tl.clear_hidden_window(state)
         except Exception as exc:  # noqa: BLE001
             logger.warning("[MaiKnock] 时间线状态读取失败，本轮不改写：%r", exc)
             return None
@@ -6335,54 +6492,16 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         return state
 
     async def _f2_merge_ledger_window(self, state):
-        """把共享账本里的「失忆窗口」并进状态视图（聊天室专用，跨 Bot 共享）。
+        """★ 2026-12-27（国强拍板）：窗口退役——不再并账本失忆窗口。
 
-        ⚠️ 2026-12-13（实测确诊）：宿主把每条聊天流的上下文缓存在**内存**里
-        （``HEARTFLOW_ACTIVE_RETENTION_SECONDS = 24h`` 才淘汰），所以「删宿主
-        ``mai_messages``」只影响**下次重建**——她这一轮该怎么想，全看内存那份。
-        实测「注入旁白 back 3 分」之后：账本已置灰、宿主库已精确删掉暗号原文、
-        记忆摘要也删了，她**照样把暗号原样答出来**（planner 的内存上下文里还在）。
-        唯一的「遮蔽层」在 planner 钩子，但它读的是 ``tl_self.json`` 的隐藏窗口；
-        而注入旁白走的是 ``hi`` 分支（只写剧情提示词），从来不写窗口
-        ⇒ 窗口还是上一次「回到此处」留下的旧区间，判不中。
-        ⇒ 窗口改由 ``_swept_for_bot`` 每次扫幕写进**共享账本**，这里并进状态：
-        两个 Bot 进程都读得到，跨 Bot 不用投递，也不会有先后顺序问题。
+        回档时已把回退点之后的幕 / 宿主聊天记录 / 记忆库（摘要、人物事实、
+        画像快照、长期记忆、fact 账本）/ 宿主内存上下文全部真删，并把窗口行
+        删掉；planner 这边不再挂窗口、不再遮蔽、不再注入「最近 N 小时忘了」
+        声明（避免模型知道少了一截后自己脑补圆回来）。保留函数名仅为兼容。
         """
         if tl is None or state is None:
             return state
-        bid = str(getattr(self, "_chatroom_bot_id", "") or "")
-        ledger = getattr(self, "_chatroom_ledger", None)
-        if not bid or ledger is None:
-            return state
-        try:
-            row = await ledger.run(ledger.get_hidden_window, bid)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("[MaiKnock][失忆窗口] 读共享窗口失败（Bot=%s）：%r", bid[:12], exc)
-            return state
-        if not row:
-            return state
-        try:
-            b = float(row.get("boundary_ts") or 0.0)
-            u = float(row.get("until_ts") or 0.0)
-        except (TypeError, ValueError):
-            return state
-        if b <= 0 or u <= b:
-            return state
-        nb, nu = b, u
-        if state.has_hidden_window():
-            nb = min(float(state.boundary_ts), b)
-            nu = max(float(state.hidden_until_ts), u)
-        decl = (getattr(state, "declaration", "") or "").strip()
-        if not decl:
-            # 窗口是账本给的（注入旁白 back 那条路不写声明）⇒ 现场补一代。
-            # 措辞与 plan_backward 同源，避免两套口径。
-            try:
-                decl = tl.build_back_declaration(max(0.0, (nu - nb) / 86400.0))
-            except Exception:  # noqa: BLE001
-                decl = ""
-        return dataclass_replace(
-            state, boundary_ts=nb, hidden_until_ts=nu, declaration=decl
-        )
+        return tl.clear_hidden_window(state)
 
     def _f2_declaration_text(self, state) -> str:
         """取本轮的叙事声明正文。
@@ -6395,23 +6514,12 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
 
         ⚠️ **只在「有隐藏区间」时注入** —— 单纯推进时间线（`add 3d`）不是失忆，
         没必要让麦麦以为那段记忆是空白的。
-        ⚠️ **声明不含绝对日期**（R6-18）—— 由 `timeline.py` 写盘时的断言保证。
+        ★ 2026-12-27（国强拍板）：窗口退役——回档已把内容真删干净，
+        不再注入任何「最近 N 小时忘了」声明（避免模型知道少了一截后脑补圆回来）。
         """
         if mk_decl is None or state is None:
             return ""
-        if not state.has_hidden_window():
-            return ""
-        text = (state.declaration or "").strip()
-        if not text:
-            return ""
-        # 兜底：万一存下来的声明带了绝对日期 ⇒ 不注入（宁可少一句也不能穿帮）
-        try:
-            if mk_decl.has_absolute_date(text):
-                logger.warning("[MaiKnock] 存储的叙事声明含绝对日期，本轮不注入（防穿帮）")
-                return ""
-        except Exception:  # noqa: BLE001
-            pass
-        return text
+        return ""
 
     @staticmethod
     def _f2_decl_item_id() -> str:

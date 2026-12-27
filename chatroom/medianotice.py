@@ -21,6 +21,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from typing import Any, Dict, Optional
 
@@ -44,7 +45,15 @@ CONFIG_FAILURE_BUBBLES = {
     #   线上生图模型（RunningHub）没有报错、也没被调用；不能混进上面的「连不上绘图服务」。
     "decrypt_local": "本地解密模型（ComfyUI）没连上：线上生图模型没有报错、这次也还没被调用；请先启动本地 ComfyUI",
     "decrypt_other": "本地解密模型配置不完整：请到控制台「图片 → 解密模型」检查配置",
+    # ★ 2026-12-27：绘图服务执行工作流失败 —— 不给用户看「节点 UNETLoader FileNotFoundError」这种原文。
+    #   典型场景：本地 ComfyUI 导出的工作流配到了线上服务（或反过来），工作流要用的模型在所选服务里找不到。
+    "model_missing": "绘图服务那边缺这个模型文件：工作流要用的模型在所选服务里找不到，多半是「服务来源」和工作流不配套，请到控制台「图片 → 模型配置」检查",
+    "workflow_failed": "绘图服务执行工作流时出错了，多半是「服务来源」和工作流文件不配套，请到控制台「图片 → 模型配置」检查",
 }
+
+#: ★ 2026-12-27：从 ComfyUI 报错原文里抠出缺失的模型文件名
+#: （例：Model in folder 'unet' with filename 'Diving-Anima_v9.0.safetensors' not found.）
+_MISSING_MODEL_RE = re.compile(r"filename\s+'([^']+)'\s+not found", re.IGNORECASE)
 
 #: 作用域：私聊线程 / 虚拟群房间
 SCOPE_PRIVATE = "private"
@@ -161,6 +170,17 @@ def _classify_failure(error: Any) -> str:
         or ("审核" in raw and any(k in raw for k in ("违规", "不通过", "拒绝")))
     ):
         return "audit"
+    # ★ 2026-12-27：ComfyUI 执行到「加载模型」节点报文件找不到（UNETLoader / LoRA 等）⇒
+    #   单独归类说人话，不能把「节点 UNETLoader FileNotFoundError…」这种原文丢给用户。
+    #   注意必须排在 audit 之后：审核失败的原文里也带「ComfyUI 任务执行失败」。
+    if (
+        ("FileNotFoundError" in raw and ("Model in folder" in raw or "not found" in raw.lower()))
+        or ("No such file or directory" in raw and "safetensors" in raw.lower())
+    ):
+        return "model_missing"
+    # ★ 2026-12-27：其余「ComfyUI 任务执行失败」也不把节点名 / 异常类名暴露给用户。
+    if "ComfyUI 任务执行失败" in raw:
+        return "workflow_failed"
     return "other"
 
 
@@ -232,6 +252,20 @@ def describe_image_failure(error: Any) -> str:
             "连不上绘图服务：请确认本地 ComfyUI 已启动、模型里填的请求地址和端口正确"
             "（或 RunningHub 的网络 / 代理可用）"
         )
+    if kind == "model_missing":
+        match = _MISSING_MODEL_RE.search(raw)
+        name = f"（{match.group(1)}）" if match else ""
+        return (
+            "生图模型配置有误：工作流要用的模型文件" + name + "在所选绘图服务里找不到。"
+            "多半是「服务来源」和工作流不配套——本地 ComfyUI 导出的工作流配了线上服务，"
+            "或线上工作流配到了本地。请到控制台「图片 → 模型配置」检查该模型的服务来源和工作流文件"
+        )
+    if kind == "workflow_failed":
+        return (
+            "生图失败：绘图服务执行工作流时出错了。"
+            "多半是「服务来源」和工作流文件不配套，或工作流里用到的模型 / 节点在所选服务里没有；"
+            "请到控制台「图片 → 模型配置」检查（具体报错见日志）"
+        )
     if kind == "audit":
         return (
             "生图失败：下游内容审核节点拒绝了本幕画面（" + raw[:120] + "）。"
@@ -274,6 +308,10 @@ def describe_image_failure_brief(error: Any) -> str:
         return "解密模型配置不完整，请检查「图片 → 解密模型」"
     if kind == "config_connect":
         return "连不上绘图服务：请确认 ComfyUI 已启动且地址正确"
+    if kind == "model_missing":
+        return "生图配置有误：工作流要用的模型在所选服务里找不到（服务来源和工作流不配套）"
+    if kind == "workflow_failed":
+        return "生图失败：绘图服务执行工作流出错，请检查模型配置"
     if kind == "audit":
         return IMAGE_AUDIT_BUBBLE
     if _is_send_failure(raw):

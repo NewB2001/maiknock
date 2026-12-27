@@ -1624,14 +1624,18 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
             hide_boundary = float(void_report.get("hide_boundary") or 0.0)
             if hide_boundary <= 0:
                 hide_boundary = 0.0  # 0 个被扫幕 ⇒ 只拨表针
-            memory_reports = [
-                {
-                    "stream_id": str(s.get("stream_id") or ""),
-                    "report": s.get("forget"),
-                }
-                for s in (void_report.get("streams") or [])
-                if int(s.get("cutoff_seq") or 0) > 0
-            ]
+            memory_reports = (
+                [{"stream_id": "", "report": void_report.get("forget_all")}]
+                if void_report.get("forget_all")
+                else [
+                    {
+                        "stream_id": str(s.get("stream_id") or ""),
+                        "report": s.get("forget"),
+                    }
+                    for s in (void_report.get("streams") or [])
+                    if int(s.get("cutoff_seq") or 0) > 0
+                ]
+            )
             if not memory_reports:
                 memory_reports.append({
                     "skipped": True, "reason": "没有被扫的幕 ⇒ 不删记忆（静默感知即可）",
@@ -6106,13 +6110,12 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "reason": f"静默回退异常：{exc!r}"}
         out = dict(result) if isinstance(result, dict) else {"ok": bool(result)}
-        # ★ 2026-12-03：与时光机 back 彻底同构——删记忆/撤设定用**落盘隐藏左界**。
-        #   stamp 是回退的**输入**（幕发言时间），落盘 boundary = stamp + 旧偏移
-        #   （含 add 累积、多次回退并集）才是 Bot 真正隐藏的真实时刻。
+        # ★ 2026-12-27 修：删记忆用**本次回退的隐藏左界**（stamp / 截断幕时刻），
+        #   不再用落盘的并集窗口（历次回退取并集的最早左界）——旧版把「只抹 1 秒」
+        #   的窗口拉到 12-22，把回退点之前的记忆/人物事实也删了（实测事故）。
+        #   判据 = 剧情时间：回退到 T ⇒ 只删剧情时间晚于 T 的内容。
         if out.get("ok"):
-            boundary = self._timeline_boundary(plugin, stream_id, 0.0)
-            # 边界为 0 ⇒ 未来态回退无隐藏区间 ⇒ target_ts 留 0，后面整体跳过
-            out["target_ts"] = boundary
+            out["target_ts"] = float(hide_stamp) if hide_stamp > 0 else 0.0
         else:
             out["target_ts"] = 0.0
         return out
@@ -6120,16 +6123,17 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
     async def _silent_memory_delete(
         self, stream_id: str, target_ts: float, bot_id: str = ""
     ) -> Dict[str, Any]:
-        """「回到此处」第三步：真删该流在目标幕之后产生的对话摘要记忆。
+        """「回到此处」记忆深清：按时间把该 Bot **全部聊天流**在目标幕之后的记忆删干净。
 
-        ⚠️ 只删带准确事件时间的 ``chat_summary:*``；人物事实、事实账本、宿主聊天记录都不碰。
+        ★ 2026-12-27（国强拍板）：不再按「这条流」删——摘要 / 人物事实 / 画像快照 /
+          长期记忆条目 / fact 账本全流深清（`MemoryForgetManager.run_deep`）。
+          所以 **stream_id 可以为空**（深清不需要流标识；保留参数兼容旧调用）。
         ⚠️ 失败只写日志 + 随报告返回，不阻断账本作废与时间线回退（页面灰显照常生效）。
         ⚠️ 2026-12-04：``bot_id`` 指定删**哪个 Bot** 的记忆（宿主 API 按 bot_id 路由，
-           跨进程也删得到）；不传才落本进程 Bot——旧版这里硬取插件 bot_id，
-           「跨进程删摘要」实际删的是自己（错对象），已修。
+           跨进程也删得到）；不传才落本进程 Bot。
         """
-        if not stream_id or not target_ts:
-            return {"ok": False, "reason": "聊天流或发言时间缺失"}
+        if not target_ts:
+            return {"ok": False, "reason": "发言时间缺失"}
         workspace = self._workspace()
         bot_id = str(bot_id or getattr(self._plugin, "_chatroom_bot_id", "") or "")
         if workspace is None or not bot_id:
@@ -6137,44 +6141,93 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         try:
             from .memory_forget import MemoryForgetManager
             manager = MemoryForgetManager(workspace, bot_id)
+            # ★ 2026-12-27（国强拍板）：回档清理要干净利落——不再只删某一条流，
+            #   而是按时间把该 Bot **全部聊天流**在回退点之后的段落/人物事实/画像/
+            #   长期记忆条目/fact 账本一并清掉（见 MemoryForgetManager.run_deep）。
             # 同步 SQLite + urllib 必须挪到线程里，别阻塞事件循环
             import asyncio
-            return await asyncio.to_thread(manager.run, stream_id, float(target_ts))
+
+            # ★ 2026-12-27（深清去重）：同一次回档会有两处先后调到这里——
+            #   扫幕 `_swept_for_bot` 先按整只 Bot 的最小回退边界调一次，
+            #   `apply_timeline_silent_back` 随后又按本次回退点调一次。第一次
+            #   已经把该删的删干净，第二次只能查到「命中 0」——不但白跑一趟，
+            #   还会把「0 命中 0 删除」当报告回给前端（实机看到 matched=0 但
+            #   库里确实删了 2 条）。这里按 (bot_id, 20s 内) 复用第一次的报告，
+            #   返回精确数字（两次传入的回退边界可以差几秒，所以不比较边界）。
+            _cache = getattr(self, "_deep_forget_cache", None)
+            if not isinstance(_cache, dict):
+                _cache = {}
+                self._deep_forget_cache = _cache
+            _now = time.time()
+            _key = str(bot_id)
+            _tgt = float(target_ts)
+            _hit = _cache.get(_key)
+            if (
+                isinstance(_hit, tuple)
+                and len(_hit) == 3
+                and (_now - float(_hit[1])) <= 20.0
+                and isinstance(_hit[2], dict)
+            ):
+                _rep = dict(_hit[2])
+                _rep["reused"] = True
+                return _rep
+            rep = await asyncio.to_thread(manager.run_deep, _tgt)
+            if isinstance(rep, dict) and rep.get("ok"):
+                _cache[_key] = (_tgt, _now, rep)
+                if len(_cache) > 32:
+                    for _k in list(_cache.keys())[:-16]:
+                        _cache.pop(_k, None)
+            return rep
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "reason": f"真删记忆异常：{exc!r}"}
 
-    async def _host_chat_purge(self, state: Any) -> Dict[str, Any]:
+    async def _host_chat_purge(
+        self, state: Any,
+        boundary: Optional[float] = None, until: Optional[float] = None,
+    ) -> Dict[str, Any]:
         """把「忘记」在**宿主聊天记录**这一层也做成真的（2026-12-09 国强拍板）。
 
         记忆库段落 / 事实账本 / 画像快照都已真删（`memory_forget.py`），但宿主
         `mai_messages` 一条不删 ⇒ 宿主每轮现算的「聊天印象」仍会带上被抹掉那段，
         「忘记」在聊天记录这一层是假的。用户拍板：聊天记录这一层能删就删。
 
-        口径与插件自己的遮蔽判据**完全一致**（不另立一套）：
-        - 只删隐藏区间 `(boundary_ts, hidden_until_ts]` 内的真实时刻消息；
-        - 只删**本 Bot 全部聊天流**（与 `_swept_for_bot` 删记忆同一份流清单）；
-        - 区间之外（回退之后新产生的对话）一个字不动。
+        ★ 2026-12-27 修（国强拍板：判据是**剧情时间**，不是「哪条流」）：
+          回退到剧情时刻 T ⇒ 只抹**剧情时间晚于 T** 的内容（哪条聊天里的都算，
+          因为一只 Bot 只有一条时间线）；T 之前的内容一条都不许动。
+          旧版拿 ``state`` 里**历次回退取并集的隐藏窗口**（左界被旧回退拉到
+          12-22）当判据清扫全部流 ⇒ 在达不刈私聊只抹了 1 秒，却把尔尔私聊
+          12-25/26 的记录也物理删了 ⇒ 画像证据丢失（实测事故）。
+          ⇒ 窗口必须由调用方传**本次操作**的区间 ``(boundary, until]``；
+            没传就跳过，绝不退回累计并集窗口。
 
         ⚠️ 物理删（`mai_messages` 没有 `is_deleted` 字段），**不可回收**。
         ⚠️ 失败只写日志 + 返回报告，**绝不阻断**时间线回退（回退本身已落盘）。
         """
         try:
-            if state is None or not state.has_hidden_window():
-                return {"ok": True, "skipped": True, "reason": "无隐藏窗口"}
+            # ★ 2026-12-27（窗口退役）：不再要求 state 带隐藏窗口——
+            #   区间由调用方按本次回退点显式传入 (boundary, until]。
+            if state is None:
+                state = object()
         except Exception:  # noqa: BLE001
             return {"ok": True, "skipped": True, "reason": "时间线状态不可用"}
         workspace = self._workspace()
         bot_id = str(getattr(self._plugin, "_chatroom_bot_id", "") or "")
         if workspace is None or not bot_id:
             return {"ok": False, "reason": "缺工作区或 bot_id，无法真删聊天记录"}
+        if boundary is None or until is None:
+            return {
+                "ok": True, "skipped": True,
+                "reason": "缺本次隐藏区间（不按累计并集窗口清扫）",
+            }
         try:
-            boundary = float(getattr(state, "boundary_ts", 0.0) or 0.0)
-            until = float(getattr(state, "hidden_until_ts", 0.0) or 0.0)
+            b = float(boundary)
+            u = float(until)
         except (TypeError, ValueError):
             return {"ok": False, "reason": "隐藏窗口时间非法"}
-        if boundary <= 0 or until <= boundary:
+        if b <= 0 or u <= b:
             return {"ok": True, "skipped": True, "reason": "隐藏窗口为空"}
-
+        # 判据是剧情时间：窗口内的所有流都算「回退点之后」，窗口外（更早）一律不动
+        root = self._bot_instance_root(bot_id) or workspace
         ledger = self._ledger()
         sids: List[str] = []
         if ledger is not None:
@@ -6190,11 +6243,188 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
             from .host_chat_purge import purge_host_messages
             import asyncio
 
-            return await asyncio.to_thread(
-                purge_host_messages, workspace, sids, boundary, until
-            )
+            return await asyncio.to_thread(purge_host_messages, root, sids, b, u)
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "reason": f"真删聊天记录异常：{exc!r}"}
+
+    async def _clear_host_sessions_context(
+        self, bot_id: str, session_ids: List[str]
+    ) -> Dict[str, Any]:
+        """★ 2026-12-27（方案②）：让**宿主自己**清掉这些会话的内存上下文（发 /clear）。
+
+        ⚠️ 临时绕路，不是长期设计（issue #2692）：宿主没给插件「清上下文」接口时才这么干
+        ——改 bot_config.toml 白名单 + 角色账号模拟 /clear + 轮询 maisaka_context_cleared
+        标记，依赖三处未文档化内部契约（command_permissions 结构 / 信封 user_nickname /
+        数据库标记），宿主一改就可能静默失效（完整说明见 chatroom/host_clear.py 模块头）。
+        不要在方案②这条链路上继续加功能；官方 API 落地后把本函数内部换成官方调用、
+        删 host_clear.py，对外返回 ``{ok, sessions:{sid:{ok,sent,marker_ts}}, max_marker_ts}``
+        的约定保持不变。
+
+        背景：插件进程里 import 宿主 ``heartflow_manager`` 拿到的是空壳（2026-12-27
+        实测无效）。宿主官方唯一的清理入口是 ``/clear`` 指令——插件以角色账号走 maim
+        网关发一条 /clear（等同用户自己敲），宿主就会：停该会话的心流运行时 +
+        清 planner 会话 + 清末条消息缓存 ⇒ 下一条消息进来时从**已删过的**库重建。
+
+        步骤：
+        1. 把聊天室角色账号写进该 Bot 的 ``bot_config.toml`` →
+           ``plugin.command_permissions["core.clear"].allow_users``（幂等；写变了就
+           等 ~1.2s 让宿主 600ms 热重载读进去）；
+        2. 逐个会话发 ``/clear``（私聊以该流角色账号发；群聊以角色账号发进虚拟群）；
+        3. 轮询宿主 ``mai_messages`` 等 ``maisaka_context_cleared`` 标记 = 真执行了。
+        返回 ``{ok, sessions:{sid:{ok,sent,marker_ts}}, max_marker_ts}``；失败只回
+        报告，绝不抛异常影响回退本身。跨 Bot 的会话由对方进程自己清（本进程没有
+        它的网关连接）。
+        """
+        try:
+            bid = str(bot_id or "").strip()
+            own_bid = str(getattr(self._plugin, "_chatroom_bot_id", "") or "")
+            sids: List[str] = []
+            for s in session_ids or []:
+                s = str(s or "").strip()
+                if s and s not in sids:
+                    sids.append(s)
+            if not bid or not sids:
+                return {"ok": False, "skipped": True, "reason": "缺 Bot 或会话"}
+            if own_bid and bid != own_bid:
+                return {"ok": False, "skipped": True, "reason": "对方 Bot 的会话由对方进程自己清"}
+            gateway = getattr(self._plugin, "_chatroom_gateway", None)
+            if gateway is None:
+                return {"ok": False, "reason": "网关未就绪"}
+            root = self._bot_instance_root(bid) or self._workspace()
+            if root is None:
+                return {"ok": False, "reason": "定位不到 Bot 实例目录"}
+            root = Path(root)
+            pool = self._member_map() or {}
+            accounts: List[str] = []
+            scoped: List[str] = []
+            nick_of: Dict[str, str] = {}
+            for m in pool.values():
+                acc = str(m.get("account") or "").strip()
+                if not acc:
+                    continue
+                plat = str(m.get("platform") or DEFAULT_PLATFORM).strip().lower() or DEFAULT_PLATFORM
+                if acc not in accounts:
+                    accounts.append(acc)
+                if acc not in nick_of:
+                    nick_of[acc] = str(
+                        m.get("display_name") or m.get("nickname") or m.get("name") or acc
+                    )
+                sc = f"{plat}:{acc}"
+                if sc not in scoped:
+                    scoped.append(sc)
+            if not accounts:
+                return {"ok": False, "reason": "没有可用的角色账号"}
+            # 群聊会话 → 虚拟群 group_id
+            gid_by_sid: Dict[str, str] = {}
+            try:
+                rooms = await self._alread(self._ledger().list_rooms)
+            except Exception:  # noqa: BLE001
+                rooms = []
+            for r in rooms or []:
+                rid = str((r or {}).get("room_id") or "").strip()
+                if not rid:
+                    continue
+                gid = str((r or {}).get("group_id") or "") or virtual_group_id(rid)
+                gid_by_sid[session_id_for_group(gid)] = gid
+            # 会话 → (发送者账号, 群 id；私聊为 None)
+            plan: List[Tuple[str, str, Optional[str], str]] = []
+            for sid in sids:
+                if sid in gid_by_sid:
+                    plan.append((sid, accounts[0], gid_by_sid[sid], nick_of.get(accounts[0], accounts[0])))
+                    continue
+                acct = ""
+                for m in pool.values():
+                    acc = str(m.get("account") or "").strip()
+                    if not acc:
+                        continue
+                    plat = str(m.get("platform") or DEFAULT_PLATFORM)
+                    if session_id_for_private(acc, plat) == sid:
+                        acct = acc
+                        break
+                if not acct:
+                    return {"ok": False, "reason": f"认不出会话对应的角色：{sid[:12]}"}
+                plan.append((sid, acct, None, nick_of.get(acct, acct)))
+            # ① 权限白名单（直接改宿主 bot_config.toml；宿主 600ms 热重载）
+            try:
+                from .host_clear import ensure_clear_allow_users
+
+                cfg_path = root / "config" / "bot_config.toml"
+                perm = await asyncio.to_thread(ensure_clear_allow_users, cfg_path, scoped)
+                if isinstance(perm, dict) and perm.get("changed"):
+                    _log.info(
+                        "[聊天室][清宿主上下文] 已写入 core.clear 白名单：新增 %s（等宿主热重载）",
+                        perm.get("added"),
+                    )
+                    await asyncio.sleep(1.2)
+                elif isinstance(perm, dict) and not perm.get("ok"):
+                    _log.warning(
+                        "[聊天室][清宿主上下文] 写 core.clear 白名单未成功：%s",
+                        perm.get("reason"),
+                    )
+            except Exception as exc:  # noqa: BLE001
+                _log.warning("[聊天室][清宿主上下文] 写 core.clear 白名单异常：%r", exc)
+            # ② 发 /clear + 等宿主落标记
+            recent = getattr(self, "_recent_host_clears", None)
+            if not isinstance(recent, dict):
+                recent = {}
+                self._recent_host_clears = recent
+            now = time.time()
+            detail: Dict[str, Dict[str, Any]] = {}
+            max_marker = 0.0
+            for sid, user_id, gid, nick in plan:
+                hit = recent.get(sid)
+                if isinstance(hit, dict) and (now - float(hit.get("at") or 0.0)) < 8.0:
+                    mt = float(hit.get("marker_ts") or 0.0)
+                    detail[sid] = {"ok": True, "sent": False, "reused": True, "marker_ts": mt}
+                    max_marker = max(max_marker, mt)
+                    continue
+                sent = False
+                t0 = time.time()
+                try:
+                    # ⚠️ 必须带 user_nickname：实测缺它时宿主 message_process 抛异常被
+                    #    maim 的 gather(return_exceptions=True) 吞掉 ⇒ /clear 静默不执行。
+                    sent = bool(
+                        await gateway.send_text(
+                            bid, "/clear", user_id=user_id,
+                            user_nickname=nick, group_id=gid,
+                        )
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    _log.warning("[聊天室][清宿主上下文] 发 /clear 失败（会话 %s）：%r", sid[:12], exc)
+                if not sent:
+                    detail[sid] = {"ok": False, "sent": False}
+                    continue
+                try:
+                    from .host_clear import wait_clear_marker
+
+                    db_path = root / "data" / "MaiBot.db"
+                    mark = await asyncio.to_thread(wait_clear_marker, db_path, sid, t0, 4.0)
+                except Exception as exc:  # noqa: BLE001
+                    mark = {"ok": False, "reason": repr(exc)}
+                if isinstance(mark, dict) and mark.get("ok"):
+                    mt = float(mark.get("marker_ts") or 0.0)
+                    detail[sid] = {"ok": True, "sent": True, "marker_ts": mt}
+                    max_marker = max(max_marker, mt)
+                    recent[sid] = {"at": time.time(), "marker_ts": mt}
+                else:
+                    detail[sid] = {
+                        "ok": False,
+                        "sent": True,
+                        "reason": (mark or {}).get("reason") if isinstance(mark, dict) else "未确认",
+                    }
+            ok_n = sum(1 for v in detail.values() if v.get("ok"))
+            _log.info(
+                "[聊天室][清宿主上下文] /clear 会话 %d 个，宿主确认（落标记）%d 个",
+                len(plan), ok_n,
+            )
+            return {
+                "ok": ok_n == len(plan) and ok_n > 0,
+                "sessions": detail,
+                "max_marker_ts": max_marker,
+            }
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[聊天室][清宿主上下文] 异常：%r", exc)
+            return {"ok": False, "reason": f"清宿主上下文异常：{exc!r}"}
 
     # ---- 时光机 add / back 的记忆副作用（2026-12-03 国强拍板：都要能重算画像）----
     def _bot_instance_root(self, bot_id: str) -> Optional[Path]:
@@ -6758,8 +6988,14 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
     async def _swept_for_bot(
         self, ledger: Any, bot_id: str, new_story_ts: float,
         pre_offset: float = 0.0, exclude_segment_id: str = "",
+        story_span_sec: float = 0.0,
     ) -> Dict[str, Any]:
         """按 Bot 全流扫幕，**灰 + 忘一体**（2026-12-04 灰到哪忘到哪）。
+
+        ★ 判据是**剧情时间**（不是「只扫某条流」）：回退到剧情时刻 T ⇒ 每一条流
+          里剧情时间晚于 T 的幕才置灰/删记忆/删宿主记录；T 之前的（哪怕在别的
+          聊天里）一条不碰——所以 B 聊天比 T 早的内容不会被误删，比 T 晚的才删
+          （2026-12-27 国强口径）。
 
         幕为准：逐流用 `_swept_cutoff` 找被扫幕（判据 = 页面口径
         「created_at + 冻结偏移 > 新剧情时刻」），有幕才：
@@ -6839,38 +7075,58 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
                     "skipped": True, "reason": "缺 stream_id 或边界，只灰不删",
                 }
             else:
-                self._tl_active_stream = stream_id
-                row["forget"] = await self._timeline_memory_apply(
-                    "back", "", float(boundary), bot_id=bid
-                )
+                # ★ 2026-12-27：记忆删除改为「整只 Bot 全流深清」一次干完
+                #   （见循环后的 _timeline_memory_apply("back")），这里只记占位。
+                row["forget"] = {
+                    "skipped": True, "reason": "由整只 Bot 全流深清统一处理",
+                }
                 # ★ 2026-12-13 第三层「忘」：宿主聊天记录（mai_messages）。
                 #   前两层（账本幕置灰 / 记忆库摘要软删）早就有，唯独这一层一条不删
                 #   ⇒ 宿主每轮拼上下文时那几幕还在 ⇒ 用户看到「时间拨回去了，她还记得
                 #   第 3、4 幕、还拿来调侃」。右界 = 新旁白幕的时刻（之后的对话不能删）。
+                # ★ 2026-12-27（方案②）：先让宿主清掉该会话的**内存上下文**（发 /clear），
+                #   再删宿主记录——/clear 的标记消息落在待删区间里，跟着一起删掉，
+                #   不会留成「以后恢复上下文从 /clear 之后开始」的截断点。
+                #   ⚠️ 方案②=临时绕路（issue #2692），非长期设计；改动前先读
+                #   chatroom/host_clear.py 模块头，勿在这条链路上加功能。
+                try:
+                    _clr = await self._clear_host_sessions_context(bid, [stream_id])
+                except Exception as exc:  # noqa: BLE001
+                    _clr = {"ok": False, "reason": repr(exc)}
+                row["host_clear"] = _clr
+                _swept_until = self._swept_until(segments or [], cutoff, exclude)
+                _mt = float((_clr or {}).get("max_marker_ts") or 0.0) if isinstance(_clr, dict) else 0.0
+                if _mt > 0:
+                    _swept_until = max(float(_swept_until), _mt + 0.5)
                 row["host_purge"] = await self._purge_host_chat_for_stream(
                     bot_id=bid,
                     stream_id=stream_id,
                     boundary=float(boundary),
-                    until=self._swept_until(segments or [], cutoff, exclude),
+                    until=_swept_until,
                 )
             reports.append(row)
-        # ★ 2026-12-13 第四层「忘」：失忆窗口写进**共享账本**（planner 钩子据此遮蔽）。
-        #   前三层（账本置灰 / 记忆摘要 / 宿主 mai_messages）都只管「库里」，
-        #   而宿主把聊天流上下文缓存在内存里、24h 才淘汰 ⇒ 实测「注入旁白 back 3 分」
-        #   之后她照样把已删掉的暗号原样答出来。这一层让 planner 拼上下文时
-        #   直接丢掉窗口内的条目：不重启、不投递（跨 Bot 读同一条账本）。
+        # ★ 2026-12-27（国强拍板）：窗口退役——回档清理干净后把窗口行删掉，
+        #   不再写失忆窗口（也就不再有「最近 N 小时」的失忆声明让模型去圆）。
+        # ★ 2026-12-27：全流深清记忆（全部流：摘要 / 人物事实 / 画像快照 / 长期记忆 / fact 账本）。
+        deep_report: Dict[str, Any] = {
+            "skipped": True, "reason": "没有被扫的幕，无需删记忆",
+        }
         if min_boundary > 0:
-            try:
-                await ledger.run(
-                    ledger.merge_hidden_window, bid, float(min_boundary), float(time.time())
-                )
-            except Exception as exc:  # noqa: BLE001
-                _log.warning(
-                    "[MaiKnock][聊天室] 失忆窗口写入失败（Bot=%s）：%r", bid[:12], exc
-                )
+            deep_report = await self._timeline_memory_apply(
+                "back", "", float(min_boundary), bot_id=bid
+            )
+            for row in reports:
+                if int(row.get("cutoff_seq") or 0) > 0 and row.get("ok"):
+                    row["forget"] = deep_report
+        try:
+            await ledger.run(ledger.clear_hidden_window, bid)
+        except Exception as exc:  # noqa: BLE001
+            _log.warning(
+                "[MaiKnock][聊天室] 清失忆窗口行失败（Bot=%s）：%r", bid[:12], exc
+            )
         return {
             "ok": True, "voided": voided_total, "streams": reports,
-            "hide_boundary": min_boundary,
+            "hide_boundary": min_boundary, "forget_all": deep_report,
         }
 
     async def swept_boundary_for_bot(
@@ -7161,6 +7417,7 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         tl_kwargs = self._landing_kwargs(landing_info, stamp, new_story)
 
         # ① 灰 + 忘：每只受影响 Bot 的**全部流**（含连坐房间、含它自己的私聊线程）。
+        #    判据是剧情时间：只有剧情时间晚于回退点 T 的幕才灰/忘（见 _swept_for_bot）。
         #    「灰到哪忘到哪」；0 个被扫幕就只拨表针。跨进程也删得到（bot_id 路由）。
         swept_reports: List[Dict[str, Any]] = []
         if new_story > 0:
@@ -7177,11 +7434,16 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         )
         memory: Dict[str, Any] = {"ok": False, "reason": "时间线未回退，跳过真删"}
         if timeline.get("ok") and timeline.get("target_ts"):
-            # ★ 2026-12-03：与时光机 back 完全同构——撤回 add 写的约定 + 真删摘要。
-            self._tl_active_stream = stream_id
-            memory = await self._timeline_memory_apply(
-                "back", "", float(timeline["target_ts"])
-            )
+            # ★ 2026-12-27：全流深清已在 apply_timeline_silent_back 里做完（摘要 / 人物
+            #   事实 / 画像快照 / 长期记忆 / fact 账本）⇒ 直接复用报告，不再重复调一次。
+            _mem = timeline.get("memory")
+            if isinstance(_mem, dict) and _mem.get("mode") == "deep_all_streams":
+                memory = _mem
+            else:
+                self._tl_active_stream = stream_id
+                memory = await self._timeline_memory_apply(
+                    "back", "", float(timeline["target_ts"])
+                )
 
         # ③ 跨 Bot：其余受影响 Bot 各自静默回退**自己**的时间线（绝不代写）。
         #    /mktl sback 收到后直接调 apply_timeline_silent_back：不投种子、不开口。
@@ -7345,6 +7607,13 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         target_bid = str(peer.get("bot_id") or "")
         my_bot_id = str(getattr(self._plugin, "_chatroom_bot_id", "") or "")
         cross_bot = bool(target_bid and my_bot_id and target_bid != my_bot_id)
+        # ★ 2026-12-27：私聊双 Bot（我方傀儡）与目标 Bot 走**同一套**扫幕/失忆口径。
+        #   傀儡的剧情时间随后会被一起拨到同一时刻（下面 sback），所以它剧情时间
+        #   晚于回退点的幕/记忆/宿主记录同样要抹掉，失忆窗口同样只认本次。
+        pair_ids = await self._private_pair_bot_ids(
+            str(peer_member_id or ""), str(my_member_id or "")
+        )
+        other_bid = pair_ids[1] if pair_ids else ""  # [peer_bid, my_bid]
 
         # 截断点那一幕的发言时刻（真实 epoch）——扫幕判据与跨 Bot 投递都用它。
         # ⚠️ 故意不复用 _silent_timeline_back 里的读法：本进程直调失败不该连累
@@ -7387,10 +7656,21 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         tl_kwargs = self._landing_kwargs(landing_info, stamp, new_story)
 
         # ① 灰 + 忘：**目标 Bot** 的全部流（含它其他私聊线程）。
+        #    判据是剧情时间：只有剧情时间晚于回退点 T 的幕才灰/忘（见 _swept_for_bot）。
         #    「灰到哪忘到哪」；0 个被扫幕就只拨表针。跨进程也删得到（bot_id 路由）。
         swept: Dict[str, Any] = {"ok": False, "reason": "没有可用的截断点时间，跳过扫幕"}
+        puppet_swept: Dict[str, Any] = {}
         if new_story > 0 and target_bid:
             swept = await self._swept_for_bot(ledger, target_bid, new_story, pre_offset)
+            if other_bid and other_bid != target_bid:
+                try:
+                    puppet_swept = await self._swept_for_bot(
+                        ledger, other_bid, new_story,
+                        self._timeline_persisted_offset(other_bid),
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    _log.warning("[聊天室] 私聊「回到此处」傀儡扫幕失败：%r", exc)
+                    puppet_swept = {"ok": False, "reason": str(exc)}
 
         # ② 拨表针 + 清剧情设定：**只有目标就是宿主**才本进程直调；
         #    否则投 /mktl sback，由对方进程自己回退（绝不代写）。
@@ -7404,11 +7684,16 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
                 ledger, thread_id, cutoff, stream_id, skip_clock_write=True, **tl_kwargs
             )
             if timeline.get("ok") and timeline.get("target_ts"):
-                # ★ 2026-12-03：与时光机 back 完全同构——撤回 add 写的约定 + 真删摘要。
-                self._tl_active_stream = stream_id
-                memory = await self._timeline_memory_apply(
-                    "back", "", float(timeline["target_ts"])
-                )
+                # ★ 2026-12-27：全流深清已在 apply_timeline_silent_back 里做完（摘要 / 人物
+                #   事实 / 画像快照 / 长期记忆 / fact 账本）⇒ 直接复用报告，不再重复调一次。
+                _mem = timeline.get("memory")
+                if isinstance(_mem, dict) and _mem.get("mode") == "deep_all_streams":
+                    memory = _mem
+                else:
+                    self._tl_active_stream = stream_id
+                    memory = await self._timeline_memory_apply(
+                        "back", "", float(timeline["target_ts"])
+                    )
         elif stamp > 0:
             # ③ 跨 Bot：投静默回退指令（复用 P0-3 建好的 /mktl sback 接收侧）。
             #    对方进程收到后直接调 apply_timeline_silent_back：不投种子、不开口、
@@ -7466,10 +7751,6 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         #   不能丢）；这里只把我方傀儡这只加进集合，同一 sback 参数执行。
         dual_report: Optional[Dict[str, Any]] = None
         if stamp > 0 and new_story > 0:
-            pair_ids = await self._private_pair_bot_ids(
-                str(peer_member_id or ""), str(my_member_id or "")
-            )
-            other_bid = pair_ids[1] if pair_ids else ""  # [peer_bid, my_bid]
             if other_bid:
                 dual_report = await self._apply_timeline_to_bot_set(
                     [other_bid], "sback", {other_bid: f"{stamp:.3f} {new_story:.3f}"},
@@ -7493,6 +7774,7 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
             "target_bot_id": target_bid,
             "cross_bot": cross_bot,
             "swept": swept,
+            "puppet_swept": puppet_swept,
             "cross_queued": int(cross_queued or 0),
         }
 
@@ -9444,6 +9726,28 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
             })
             hb_pv = float(rep_pv.get("hide_boundary") or 0.0)
             hide_boundary = hb_pv if hb_pv > 0 else 0.0
+            # ★ 2026-12-27：私聊双 Bot 时，我方傀儡的剧情时间也会被一起拨回同一
+            #   时刻（下面的 clock_only 校准）⇒ 它同样要按剧情时间扫幕、置灰、
+            #   删记忆、写本次失忆窗口（与正常 Bot 同一口径）。
+            try:
+                pair_ids_pv = await self._private_pair_bot_ids(
+                    str(peer_member_id or ""), str(speaker_id or "")
+                )
+            except Exception:  # noqa: BLE001
+                pair_ids_pv = None
+            puppet_bid_pv = pair_ids_pv[1] if pair_ids_pv else ""
+            if puppet_bid_pv and puppet_bid_pv != affected_bid_pv:
+                try:
+                    pre_off_pv2 = await self._effective_timeline_offset(puppet_bid_pv)
+                    rep_pv2 = await self._swept_for_bot(
+                        ledger, puppet_bid_pv, float(new_story_pv), pre_off_pv2,
+                        exclude_segment_id=segment_id,
+                    )
+                    memory_reports.append({
+                        "sub": "swept_for_bot", "bot_id": puppet_bid_pv, "report": rep_pv2,
+                    })
+                except Exception as exc:  # noqa: BLE001
+                    _log.warning("[聊天室] 私聊注入旁白·傀儡扫幕失败：%r", exc)
         elif delta_sec_pv > 0:
             hide_boundary = 0.0
         # ★ 2026-12-12 统一架构：目标 Bot 的改时间命令不再就地直调 / 就地投递，

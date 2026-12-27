@@ -1106,7 +1106,7 @@
       imgState.items.forEach(function (item, index) {
         // 2026-12-20：解密模型是寄生工作流，不能当生图模型用 —— 不出现在选项里
         if (decryptId && item.id === decryptId) { return; }
-        baseOptions.push([item.id, imgModelTitle(item, index) + "（" + item.id + "）"]);
+        baseOptions.push([item.id, imgModelTitle(item, index)]);
       });
       roster.forEach(function (bot) {
         var botId = String(bot.bot_id);
@@ -1325,7 +1325,7 @@
         if (decryptId && item.id === decryptId) { return; }
         var opt = document.createElement("option");
         opt.value = item.id;
-        opt.textContent = imgModelTitle(item, index) + "（" + item.id + "）";
+        opt.textContent = imgModelTitle(item, index);
         sel.append(opt);
       });
       if (current && !imgState.items.some(function (it) { return it.id === current; })) {
@@ -1346,7 +1346,7 @@
         imgState.items.forEach(function (item, index) {
           var opt = document.createElement("option");
           opt.value = item.id;
-          opt.textContent = imgModelTitle(item, index) + "（" + item.id + "）";
+          opt.textContent = imgModelTitle(item, index);
           sel.append(opt);
         });
         if (current && !imgState.items.some(function (it) { return it.id === current; })) {
