@@ -248,6 +248,9 @@
         <!-- 2026-12-29：衣橱页 —— 管理带名字的人物造型预设（需求文档 §15） -->
         <button class="settings-tab" type="button" data-setting-tab="wardrobe"
                 data-title="衣橱" data-hint="管理人物造型预设" id="settings-tab-wardrobe">衣橱</button>
+        <!-- 2026-12-29：人格页 —— 管理带名字的人格预设（需求文档-人格-2026-12-29 §4） -->
+        <button class="settings-tab" type="button" data-setting-tab="personality"
+                data-title="人格" data-hint="管理人格预设" id="settings-tab-personality">人格</button>
         <button class="maibot-button settings-back" type="button" id="settings-back">返回聊天页面</button>
       </aside>
       <section class="settings-content">
@@ -650,6 +653,61 @@
           </section>
         </div>
 
+        <!-- 2026-12-29：人格页 —— 管理带名字的人格预设（需求文档-人格-2026-12-29 §4）：
+             只做配置（增 / 改 / 删 / 许愿池），不显示任何 Bot 的使用情况；
+             套用与查看角色当前人格在聊天室「身份与人格」弹窗里。 -->
+        <div id="settings-personality" hidden>
+          <section class="wardrobe-card" id="personality-card">
+            <h2 class="wardrobe-title" id="personality-title">人格配置</h2>
+            <div class="wardrobe-manage" id="personality-manage">
+              <select id="personality-select" aria-label="已有的人格">
+                <option value="">请选择已有人格</option>
+              </select>
+              <button class="maibot-button" type="button" id="personality-add">添加人格</button>
+              <button class="maibot-button maibot-button-plain" type="button" id="personality-delete">删除人格</button>
+            </div>
+            <div class="wardrobe-ai" id="personality-ai">
+              <input type="text" id="personality-ai-desc" maxlength="2000" autocomplete="off"
+                     placeholder="描述你想要的人格，例如：嘴硬心软的傲娇妹妹，说话爱带“哼”，其实很依赖爸爸"
+                     aria-label="想要的人格描述">
+              <button class="maibot-button" type="button" id="personality-ai-btn">AI 推荐</button>
+            </div>
+            <div class="wardrobe-form" id="personality-form">
+              <div class="wardrobe-row personality-row">
+                <label class="wardrobe-field">
+                  <span class="wardrobe-label">当前人设</span>
+                  <input type="text" id="personality-name" maxlength="24" autocomplete="off" placeholder="起个名字才会保存">
+                </label>
+                <label class="wardrobe-field">
+                  <span class="wardrobe-label">机器人昵称</span>
+                  <input type="text" id="personality-nickname" maxlength="24" autocomplete="off" placeholder="在聊天里显示的名字">
+                </label>
+              </div>
+              <label class="wardrobe-field">
+                <span class="wardrobe-label">人格设定</span>
+                <textarea id="personality-persona" rows="4" placeholder="她是谁、什么性格"></textarea>
+              </label>
+              <label class="wardrobe-field">
+                <span class="wardrobe-label">行为风格</span>
+                <textarea id="personality-behavior" rows="4" placeholder="她怎么行动、怎么处事"></textarea>
+              </label>
+              <label class="wardrobe-field">
+                <span class="wardrobe-label">表达风格</span>
+                <textarea id="personality-reply" rows="4" placeholder="她怎么说话"></textarea>
+              </label>
+              <label class="wardrobe-field">
+                <span class="wardrobe-label">群聊提示词</span>
+                <textarea id="personality-group" rows="4" placeholder="在群聊里怎么表现"></textarea>
+              </label>
+              <label class="wardrobe-field">
+                <span class="wardrobe-label">私聊提示词</span>
+                <textarea id="personality-private" rows="4" placeholder="在私聊里怎么表现"></textarea>
+              </label>
+            </div>
+            <div class="wardrobe-status" id="personality-status"></div>
+          </section>
+        </div>
+
         <div id="settings-placeholder" hidden>
           <div class="settings-placeholder-title" id="settings-placeholder-title">这里先占位，具体内容还没定。</div>
           <div class="settings-placeholder-hint" id="settings-placeholder-hint">这个标签还没想好放什么。</div>
@@ -733,7 +791,7 @@
         <div class="viewtabs role-detail-tabs" id="role-detail-tabs">
           <!-- 2026-12-29：标签顺序与翻页（每页 3 个）：
                第 1 页 身份与人格 → 人物造型 → 同步剧情时间；第 2 页 主动私聊 → 重置插件数据。 -->
-          <!-- 身份与人格：内容页先留空 -->
+          <!-- 身份与人格页（需求文档-人格-2026-12-29 §5）：只给 Bot（正常 / 傀儡），我的角色不适用 -->
           <button class="viewtab" type="button" data-tab="identity">身份与人格</button>
           <!-- 人物造型窗口（五要素），只给 Bot 行；群聊没有这个弹窗入口。 -->
           <button class="viewtab is-active" type="button" data-tab="appearance">人物造型</button>
@@ -778,8 +836,48 @@
           <div class="appearance-status" id="appearance-status"></div>
         </div>
       </div>
-      <!-- 2026-12-29：身份与人格 —— 先留空 -->
-      <div class="role-detail-pane" id="role-detail-identity-pane" hidden></div>
+      <!-- 2026-12-29：身份与人格 —— 插件里这只 Bot 当前人格的权威来源（需求文档-人格-2026-12-29 §5）：
+           顶部人格下拉框（当前生效人格 + 控制台人格库预设）+ 七要素；改完自动保存。 -->
+      <div class="role-detail-pane" id="role-detail-identity-pane" hidden>
+        <div class="appearance-form">
+          <div class="identity-select-row">
+            <select id="identity-personality-select" title="选择人格（当前生效人格 / 人格库预设）" aria-label="选择人格">
+              <option value="__current__">当前生效人格</option>
+            </select>
+          </div>
+          <div class="identity-row">
+            <label class="appearance-field">
+              <span class="appearance-label">当前人设</span>
+              <input type="text" id="identity-name" maxlength="24" autocomplete="off" placeholder="这个人格的名字">
+            </label>
+            <label class="appearance-field">
+              <span class="appearance-label">机器人昵称</span>
+              <input type="text" id="identity-nickname" maxlength="24" autocomplete="off" placeholder="在聊天里显示的名字">
+            </label>
+          </div>
+          <label class="appearance-field">
+            <span class="appearance-label">人格设定</span>
+            <textarea id="identity-persona" rows="2" placeholder="她是谁、什么性格" title="双击展开编辑"></textarea>
+          </label>
+          <label class="appearance-field">
+            <span class="appearance-label">行为风格</span>
+            <textarea id="identity-behavior" rows="2" placeholder="她怎么行动、怎么处事" title="双击展开编辑"></textarea>
+          </label>
+          <label class="appearance-field">
+            <span class="appearance-label">表达风格</span>
+            <textarea id="identity-reply" rows="2" placeholder="她怎么说话" title="双击展开编辑"></textarea>
+          </label>
+          <label class="appearance-field">
+            <span class="appearance-label">群聊提示词</span>
+            <textarea id="identity-group" rows="2" placeholder="在群聊里怎么表现" title="双击展开编辑"></textarea>
+          </label>
+          <label class="appearance-field">
+            <span class="appearance-label">私聊提示词</span>
+            <textarea id="identity-private" rows="2" placeholder="在私聊里怎么表现" title="双击展开编辑"></textarea>
+          </label>
+          <div class="appearance-status" id="identity-status"></div>
+        </div>
+      </div>
       <!-- 2026-12-21：基本信息（纯我的角色专属）——头像点击换头像（从角色行迁移），名字/人设占位备忘 -->
       <div class="role-detail-pane" id="role-detail-basic-pane" hidden>
         <div class="basic-info-form">

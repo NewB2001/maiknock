@@ -702,6 +702,37 @@ class ChatroomApiMixin:
     async def shell_wardrobe_recommend(self, description: str = "", outfit_id: str = "") -> Dict[str, Any]:
         return await self._svc_call("shell_wardrobe_recommend", description=description, outfit_id=outfit_id)
 
+    # ── 人格库（2026-12-29）：七要素人格预设（全局一份，所有 Bot 共用） ──────
+    # ⚠️ 不进 _MUTATING —— 只写账本自己的 personality_preset 表，不碰房间 / 群员。
+    @API("shell_personality_list", description="读取人格库里的全部人格", version="1")
+    async def shell_personality_list(self) -> Dict[str, Any]:
+        return await self._svc_call("shell_personality_list")
+
+    @API("shell_personality_save", description="保存人格库预设（preset_id 为空=新增，否则改写；重名不保存）", version="1")
+    async def shell_personality_save(self, preset_id: str = "", preset_json: str = "") -> Dict[str, Any]:
+        return await self._svc_call("shell_personality_save", preset_id=preset_id, preset_json=preset_json)
+
+    @API("shell_personality_delete", description="删除人格库里的一个人格（不影响任何 Bot 当前人格）", version="1")
+    async def shell_personality_delete(self, preset_id: str = "") -> Dict[str, Any]:
+        return await self._svc_call("shell_personality_delete", preset_id=preset_id)
+
+    @API("shell_personality_recommend", description="人格许愿池：按描述写出七要素人格（选中已有人格=修改，未选中=新增）", version="1")
+    async def shell_personality_recommend(self, description: str = "", preset_id: str = "") -> Dict[str, Any]:
+        return await self._svc_call("shell_personality_recommend", description=description, preset_id=preset_id)
+
+    # ── 每只 Bot 的当前人格（2026-12-29）：聊天室「身份与人格」页读写 ──────
+    # ⚠️ 写接口不进 _MUTATING —— 它只改该 Bot 的 bot_config.toml（+ 自己同步成员显示名），
+    #    不碰房间 / 群员，不需要「写前刷新 + 整份落盘」那条重路径。
+    @API("shell_bot_personality_get", description="读取某只 Bot 的当前人格七要素 + 人格库全部预设", version="1")
+    async def shell_bot_personality_get(self, bot_id: str = "") -> Dict[str, Any]:
+        return await self._svc_call("shell_bot_personality_get", bot_id=bot_id)
+
+    @API("shell_bot_personality_save", description="保存某只 Bot 的当前人格七要素（写回它的 bot_config.toml，改完即生效）", version="1")
+    async def shell_bot_personality_save(self, bot_id: str = "", personality_json: str = "") -> Dict[str, Any]:
+        return await self._svc_call(
+            "shell_bot_personality_save", bot_id=bot_id, personality_json=personality_json
+        )
+
     @API("shell_general_config_get", description="读取聊天室通用与语音配置", version="1")
     async def shell_general_config_get(self) -> Dict[str, Any]:
         return await self._svc_call("shell_general_config_get")

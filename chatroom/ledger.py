@@ -76,7 +76,8 @@ ERROR_NOTICE_OVERFLOW_ID = "__error_notice_overflow__"
 NARRATOR_MEMBER_ID = str(NARRATOR["member_id"])
 
 #: 账本结构版本（2026-12-24 P2-2）：每次改表/索引/迁移递增并写进 meta 记录迁移历史。
-SCHEMA_VERSION = 6
+#: 2026-12-29：加 personality_preset（人格库，全局一份）→ 6 → 7。
+SCHEMA_VERSION = 7
 
 #: 「人物造型窗口」的五个字段（2026-12-20，顺序即需求文档里的顺序）。
 #: ⚠️ 这张表是**按 Bot** 的：同一只 Bot 跨房间 / 跨聊天流共用一份。
@@ -884,6 +885,27 @@ SCHEMA: Tuple[str, ...] = (
         clothing    TEXT NOT NULL DEFAULT '',
         created_at  TEXT NOT NULL DEFAULT '',
         updated_at  TEXT NOT NULL DEFAULT ''
+    )
+    """,
+    # ── 人格库（2026-12-29）：带名字的七要素人格预设库（全局一份，所有 Bot 共用） ──
+    # 需求文档《人格功能说明》：控制台「人格」页维护；聊天室「身份与人格」页下拉框套用
+    # （套用 = 把七要素复制进这只 Bot 的当前人格，两边不联动）。
+    # 七要素：name=当前人设（名字，去首尾空格后全局唯一）、nickname=机器人昵称、
+    # persona=人格设定、behavior_style=行为风格、reply_style=表达风格、
+    # group_chat_prompt=群聊提示词、private_chat_prompt=私聊提示词。
+    # 宿主的「备用表达风格」不纳入（不展示 / 不编辑 / 不生成 / 套用不动）。
+    """
+    CREATE TABLE IF NOT EXISTS personality_preset (
+        preset_id           TEXT PRIMARY KEY,
+        name                TEXT NOT NULL UNIQUE,
+        nickname            TEXT NOT NULL DEFAULT '',
+        persona             TEXT NOT NULL DEFAULT '',
+        behavior_style      TEXT NOT NULL DEFAULT '',
+        reply_style         TEXT NOT NULL DEFAULT '',
+        group_chat_prompt   TEXT NOT NULL DEFAULT '',
+        private_chat_prompt TEXT NOT NULL DEFAULT '',
+        created_at          TEXT NOT NULL DEFAULT '',
+        updated_at          TEXT NOT NULL DEFAULT ''
     )
     """,
     # ── 聊天室动态造型（2026-12-29）：每个角色（按 member_id）自己那套「随剧情变化」造型 ──
@@ -2326,6 +2348,109 @@ class ChatroomLedger(ReadStateMixin):
             return False
         with self.write() as conn:
             cur = conn.execute("DELETE FROM wardrobe_outfit WHERE outfit_id = ?", (oid,))
+            return bool(cur.rowcount)
+
+    # ── 人格库（2026-12-29）：七要素人格预设库（全局一份，所有 Bot 共用） ──
+
+    _PERSONALITY_FIELDS = (
+        "name", "nickname", "persona", "behavior_style", "reply_style",
+        "group_chat_prompt", "private_chat_prompt",
+    )
+
+    def list_personality_presets(self) -> List[Dict[str, str]]:
+        """列出人格库里全部人格（按创建顺序：rowid 递增）。"""
+        with self.read() as conn:
+            rows = conn.execute(
+                "SELECT preset_id, name, nickname, persona, behavior_style, reply_style,"
+                " group_chat_prompt, private_chat_prompt, created_at, updated_at"
+                " FROM personality_preset ORDER BY rowid"
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def get_personality_preset(self, preset_id: str) -> Optional[Dict[str, str]]:
+        """读一个人格库预设；不存在返回 None。"""
+        pid = str(preset_id or "").strip()
+        if not pid:
+            return None
+        with self.read() as conn:
+            row = conn.execute(
+                "SELECT preset_id, name, nickname, persona, behavior_style, reply_style,"
+                " group_chat_prompt, private_chat_prompt, created_at, updated_at"
+                " FROM personality_preset WHERE preset_id = ?",
+                (pid,),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def create_personality_preset(self, fields: Dict[str, Any]) -> Dict[str, str]:
+        """新增一个人格库预设。名字为空抛 ValueError("empty_name")；重名抛 ValueError("duplicate_name")。"""
+        name = str((fields or {}).get("name") or "").strip()
+        if not name:
+            raise ValueError("empty_name")
+        values = {
+            field: str((fields or {}).get(field) or "").strip()
+            for field in self._PERSONALITY_FIELDS if field != "name"
+        }
+        pid = "pp_" + uuid.uuid4().hex[:12]
+        now = _now()
+        with self.write() as conn:
+            dup = conn.execute(
+                "SELECT preset_id FROM personality_preset WHERE name = ?", (name,)
+            ).fetchone()
+            if dup is not None:
+                raise ValueError("duplicate_name")
+            conn.execute(
+                "INSERT INTO personality_preset"
+                " (preset_id, name, nickname, persona, behavior_style, reply_style,"
+                "  group_chat_prompt, private_chat_prompt, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (pid, name, values["nickname"], values["persona"], values["behavior_style"],
+                 values["reply_style"], values["group_chat_prompt"],
+                 values["private_chat_prompt"], now, now),
+            )
+        return self.get_personality_preset(pid) or {}
+
+    def update_personality_preset(self, preset_id: str, fields: Dict[str, Any]) -> Dict[str, str]:
+        """改写一个已有的人格库预设（只动传入的键）。
+
+        不存在抛 ValueError("not_found")；改成的名字与别的人格重名抛 ValueError("duplicate_name")。
+        """
+        pid = str(preset_id or "").strip()
+        if not pid:
+            raise ValueError("missing_id")
+        patch: Dict[str, str] = {}
+        for field in self._PERSONALITY_FIELDS:
+            if field in (fields or {}):
+                patch[field] = str((fields or {}).get(field) or "").strip()
+        if "name" in patch and not patch["name"]:
+            raise ValueError("empty_name")
+        with self.write() as conn:
+            exists = conn.execute(
+                "SELECT preset_id FROM personality_preset WHERE preset_id = ?", (pid,)
+            ).fetchone()
+            if exists is None:
+                raise ValueError("not_found")
+            if "name" in patch:
+                dup = conn.execute(
+                    "SELECT preset_id FROM personality_preset WHERE name = ? AND preset_id <> ?",
+                    (patch["name"], pid),
+                ).fetchone()
+                if dup is not None:
+                    raise ValueError("duplicate_name")
+            if patch:
+                sets = ", ".join(f"{key} = ?" for key in patch) + ", updated_at = ?"
+                conn.execute(
+                    f"UPDATE personality_preset SET {sets} WHERE preset_id = ?",
+                    (*patch.values(), _now(), pid),
+                )
+        return self.get_personality_preset(pid) or {}
+
+    def delete_personality_preset(self, preset_id: str) -> bool:
+        """删除一个人格库预设；不存在返回 False（不影响任何 Bot 的当前人格）。"""
+        pid = str(preset_id or "").strip()
+        if not pid:
+            return False
+        with self.write() as conn:
+            cur = conn.execute("DELETE FROM personality_preset WHERE preset_id = ?", (pid,))
             return bool(cur.rowcount)
 
     # ── 人物造型窗口（2026-12-20）：五要素按 Bot 一套（旧表，只读兼容） ────

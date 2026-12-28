@@ -58,7 +58,7 @@ from . import medianotice as medianotice_mod
 from . import warmup as warmup_mod
 from .errorscan import describe_report
 from .hostinfo import (
-    bot_working_dir, default_imagegen_data_dir, default_ledger_path,
+    bot_config_path, bot_working_dir, default_imagegen_data_dir, default_ledger_path,
     find_workspace_root, pick_bot_member, read_bot_config, read_bots,
 )
 from .identity import (
@@ -81,6 +81,10 @@ UNREAD_KEY = "unread_chatroom"
 #   人物事实 / 摘要写回；该房间出现新投递（用户又发消息）即自动作废。
 STOP_GATE_PREFIX = "stop_gate:"
 STOP_GATE_TTL = 300.0
+from .personality_store import (
+    PERSONALITY_FIELDS as PERSONALITY_ELEMENTS,
+    read_bot_personality, write_bot_personality,
+)
 from .roster import build_roster, is_selectable
 from . import export as export_mod, formation, forget, narrator
 from . import cleanup as cleanup_mod
@@ -4246,6 +4250,220 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         if not ok:
             return {"ok": False, "error": payload}
         return {"ok": True, **payload}
+
+    # ── 人格库（2026-12-29）：七要素人格预设（全局一份，所有 Bot 共用） ──
+    # 需求文档《人格功能说明》：
+    # - 控制台「人格」页只管配置（增 / 改 / 删 / 许愿池），不显示任何 Bot 的使用情况；
+    # - 聊天室「身份与人格」页的下拉框只做「套用」：把七要素复制进这只 Bot 的当前人格
+    #   （写宿主 bot_config.toml，见 personality_store）；两边不联动；
+    # - 宿主「备用表达风格」不纳入：不展示 / 不编辑 / 不生成 / 套用不动。
+
+    _PERSONALITY_NAME_MAX = 60
+    _PERSONALITY_NICKNAME_MAX = 60
+    _PERSONALITY_TEXT_MAX = 8000
+
+    def _clean_personality_fields(self, payload: Any) -> Tuple[Dict[str, str], str]:
+        """从 JSON 字典里取七要素（只取认识的键，去掉首尾空格）；返回 (字段, 错误文案)。"""
+        if not isinstance(payload, dict):
+            return {}, "人格内容格式不对（应为字段字典）"
+        fields: Dict[str, str] = {}
+        for key in PERSONALITY_ELEMENTS:
+            if key in payload:
+                fields[key] = str(payload.get(key) or "").strip()
+        name = fields.get("name", "")
+        if len(name) > self._PERSONALITY_NAME_MAX:
+            return {}, f"人格名字太长了（最多 {self._PERSONALITY_NAME_MAX} 字）"
+        if len(fields.get("nickname", "")) > self._PERSONALITY_NICKNAME_MAX:
+            return {}, f"机器人昵称太长了（最多 {self._PERSONALITY_NICKNAME_MAX} 字）"
+        for key in ("persona", "behavior_style", "reply_style", "group_chat_prompt", "private_chat_prompt"):
+            if len(fields.get(key, "")) > self._PERSONALITY_TEXT_MAX:
+                return {}, f"内容太长了（单项最多 {self._PERSONALITY_TEXT_MAX} 字），精简一下再保存"
+        return fields, ""
+
+    async def shell_personality_list(self) -> Dict[str, Any]:
+        """读取人格库里的全部人格（按创建顺序）。"""
+        ledger = self._ledger()
+        if ledger is None:
+            return {"ok": False, "error": "共享账本没开，读不到人格库"}
+        presets = await self._alread(ledger.list_personality_presets)
+        if not isinstance(presets, list):
+            return {"ok": False, "error": "读取人格库失败"}
+        return {"ok": True, "presets": presets}
+
+    async def shell_personality_save(self, preset_id: str = "", preset_json: str = "") -> Dict[str, Any]:
+        """保存人格库预设：preset_id 为空 = 新增；否则改写对应人格。
+
+        「当前人设」（名字）必填（空名不保存）；与已有人格重名时不保存、不覆盖旧人格，
+        返回 code=duplicate_name 供前端提示。
+        """
+        ledger = self._ledger()
+        if ledger is None:
+            return {"ok": False, "error": "共享账本没开，写不了人格库"}
+        try:
+            payload = json.loads(preset_json or "{}")
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": f"人格内容不是合法 JSON：{exc}"}
+        fields, err = self._clean_personality_fields(payload)
+        if err:
+            return {"ok": False, "error": err}
+        name = fields.get("name", "")
+        if not name:
+            return {"ok": False, "code": "empty_name", "error": "先给这套人格起个名字才会保存"}
+        pid = str(preset_id or "").strip()
+        try:
+            if pid:
+                saved = await self._alwrite(ledger.update_personality_preset, pid, fields)
+            else:
+                saved = await self._alwrite(ledger.create_personality_preset, fields)
+        except ValueError as exc:
+            reason = str(exc)
+            if reason == "duplicate_name":
+                return {"ok": False, "code": "duplicate_name",
+                        "error": f"已经有一个叫「{name}」的人格了，换个名字吧"}
+            if reason == "not_found":
+                return {"ok": False, "code": "not_found", "error": "这套人格已经不存在了，刷新一下页面吧"}
+            return {"ok": False, "error": f"保存人格失败：{reason}"}
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[聊天室][人格库] 保存失败：%r", exc)
+            return {"ok": False, "error": f"保存人格失败：{exc}"}
+        presets = await self._alread(ledger.list_personality_presets) or []
+        return {"ok": True, "preset": saved, "presets": presets}
+
+    async def shell_personality_delete(self, preset_id: str = "") -> Dict[str, Any]:
+        """删除人格库里的一个人格（任何 Bot 的当前人格不受影响）。"""
+        ledger = self._ledger()
+        if ledger is None:
+            return {"ok": False, "error": "共享账本没开，删不了人格"}
+        pid = str(preset_id or "").strip()
+        if not pid:
+            return {"ok": False, "error": "没有选中要删除的人格"}
+        try:
+            deleted = bool(await self._alwrite(ledger.delete_personality_preset, pid))
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[聊天室][人格库] 删除失败：%r", exc)
+            return {"ok": False, "error": f"删除人格失败：{exc}"}
+        presets = await self._alread(ledger.list_personality_presets) or []
+        return {"ok": True, "deleted": deleted, "presets": presets}
+
+    async def shell_personality_recommend(self, description: str = "", preset_id: str = "") -> Dict[str, Any]:
+        """人格「许愿池」：按用户描述写出一套七要素人格。
+
+        - preset_id 非空 = 修改老内容：以该人格现有七要素为底，结合描述改写，名字不变；
+        - preset_id 为空 = 添加新内容：新起一个名字，与人格库现有名字重名时本地加数字后缀。
+        只返回建议值，不直接落库；前端回填操作区后走自动保存。
+        """
+        from .personality_optimizer import recommend_personality
+
+        desc = str(description or "").strip()
+        if not desc:
+            return {"ok": False, "error": "先写一句你想要的人格描述，再点 AI 推荐"}
+        ledger = self._ledger()
+        if ledger is None:
+            return {"ok": False, "error": "共享账本没开，读不到人格库"}
+        pid = str(preset_id or "").strip()
+        existing = None
+        if pid:
+            existing = await self._alread(ledger.get_personality_preset, pid)
+            if not existing:
+                return {"ok": False, "code": "not_found", "error": "这套人格已经不存在了，刷新一下页面吧"}
+        presets = await self._alread(ledger.list_personality_presets) or []
+        names = [str((p or {}).get("name") or "") for p in presets]
+        ok, payload = await recommend_personality(
+            self._plugin,
+            desc,
+            mode="update" if existing else "create",
+            existing=existing,
+            existing_names=names,
+        )
+        if not ok:
+            return {"ok": False, "error": payload}
+        return {"ok": True, **payload}
+
+    # ── 每只 Bot 的当前人格（2026-12-29）：聊天室「身份与人格」页的读写 ──
+    # 权威来源：直接读 / 写这只 Bot 自己的 config/bot_config.toml（personality_store），
+    # 宿主 600ms 热重载 ⇒ 改完下一次回复起生效。只按 bot_id 认 Bot（正常 / 傀儡都适用）。
+
+    async def _bot_config_path_for(self, bot_id: str) -> Tuple[Optional[Path], str]:
+        """bot_id → 这只 Bot 的 bot_config.toml 路径（经宿主名单拿它的工作目录）。"""
+        bid = str(bot_id or "").strip()
+        if not bid:
+            return None, "没有指定是哪只 Bot"
+        workspace = self._workspace()
+        if workspace is None:
+            return None, "找不到工作区根，读不到 Bot 配置"
+        roster = await self._real_roster()
+        entry = next((e for e in roster if str(e.get("bot_id") or "") == bid), None)
+        if entry is None:
+            return None, "宿主名单里找不到这只 Bot"
+        try:
+            path = bot_config_path(workspace, str(entry.get("directory") or "."))
+        except Exception as exc:  # noqa: BLE001
+            return None, f"定位这只 Bot 的配置文件失败：{exc}"
+        if not path.is_file():
+            return None, f"这只 Bot 的配置文件不存在：{path}"
+        return path, ""
+
+    async def shell_bot_personality_get(self, bot_id: str = "") -> Dict[str, Any]:
+        """读某只 Bot 的当前人格七要素 + 人格库全部预设（身份与人格页下拉框用）。"""
+        bid = str(bot_id or "").strip()
+        path, err = await self._bot_config_path_for(bid)
+        if err or path is None:
+            return {"ok": False, "error": err or "定位不到 Bot 配置"}
+        try:
+            personality = await asyncio.to_thread(read_bot_personality, path)
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[聊天室][人格] 读取当前人格失败（bot=%s）：%r", bid[:12], exc)
+            return {"ok": False, "error": f"读取当前人格失败：{exc}"}
+        ledger = self._ledger()
+        presets: List[Dict[str, str]] = []
+        if ledger is not None:
+            got = await self._alread(ledger.list_personality_presets)
+            if isinstance(got, list):
+                presets = got
+        return {"ok": True, "bot_id": bid, "personality": personality, "presets": presets}
+
+    async def shell_bot_personality_save(
+        self, bot_id: str = "", personality_json: str = ""
+    ) -> Dict[str, Any]:
+        """保存某只 Bot 的当前人格七要素（写回它的 bot_config.toml，改完即生效）。"""
+        bid = str(bot_id or "").strip()
+        path, err = await self._bot_config_path_for(bid)
+        if err or path is None:
+            return {"ok": False, "error": err or "定位不到 Bot 配置"}
+        try:
+            payload = json.loads(personality_json or "{}")
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": f"人格内容不是合法 JSON：{exc}"}
+        fields, clean_err = self._clean_personality_fields(payload)
+        if clean_err:
+            return {"ok": False, "error": clean_err}
+        if not fields:
+            return {"ok": False, "error": "没有可写入的人格字段"}
+        try:
+            result = await asyncio.to_thread(write_bot_personality, path, fields)
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[聊天室][人格] 写回当前人格失败（bot=%s）：%r", bid[:12], exc)
+            return {"ok": False, "error": f"保存人格失败：{exc}"}
+        if not result.get("ok"):
+            return {"ok": False, "error": f"保存人格失败：{result.get('reason') or '未知原因'}"}
+        changed = bool(result.get("changed"))
+        if changed:
+            # 改名 / 改人设后立即同步成员显示名、人格标签与生图历史来源名（不等下一轮轮询）
+            try:
+                await self._sync_real_members()
+            except Exception as exc:  # noqa: BLE001
+                _log.warning("[聊天室][人格] 保存后同步成员显示名失败（bot=%s）：%r", bid[:12], exc)
+        try:
+            personality = await asyncio.to_thread(read_bot_personality, path)
+        except Exception:  # noqa: BLE001
+            personality = {key: str(fields.get(key) or "") for key in PERSONALITY_ELEMENTS}
+        return {
+            "ok": True,
+            "bot_id": bid,
+            "changed": changed,
+            "personality": personality,
+            "display_name": str(personality.get("nickname") or ""),
+        }
 
     async def shell_bot_image_prompt_save(
         self, bot_id: str = "", prompt_language: str = "", prompt_style: str = "",
@@ -10588,6 +10806,8 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         "role_line_optimize": ("shell_role_line_optimize", "text"),
         "img_optimize_prompt": ("img_optimize_prompt", "prompt"),
         "img_random_prompt": ("img_random_prompt", "prompt"),
+        # 2026-12-29：人格许愿池走后台任务（提示词加长后思考型模型常超 10 秒，直连会被宿主 WebUI 超时掐断）
+        "personality_recommend": ("shell_personality_recommend", "persona"),
     }
 
     async def shell_llm_job_start(

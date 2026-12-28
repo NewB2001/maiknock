@@ -17,6 +17,17 @@
 
   function appearanceField(field) { return $("appearance-" + field); }
 
+  // 2026-12-29：人物造型三个文本框自适应高度（内容多高框就多高，隐藏内部滚动条与拖拽角标，整页只留外层一条滚动条）
+  function autoGrowAppearanceTextareas() {
+    APPEARANCE_TEXT_FIELDS.forEach(function (field) {
+      var el = appearanceField(field);
+      if (!el || !el.offsetParent) { return; }   // 面板隐藏时量不到高度，等显示后再算
+      el.style.height = "auto";
+      var h = el.scrollHeight;
+      if (h > 0) { el.style.height = (h + 2) + "px"; }
+    });
+  }
+
   // 2026-12-24：造型的提示词风格随 18禁总阀走（不再由造型窗口单独设置）。
   function appearancePromptStyle() { return masterNsfwStyle(); }
 
@@ -200,6 +211,7 @@
         var el = appearanceField(field);
         if (el) { el.value = String(data[field] || ""); }
       });
+      autoGrowAppearanceTextareas();
       // 2026-12-29：拉衣橱列表填下拉框，并按当前五项回显：匹配某个衣橱造型显示名字，否则显示「随剧情变化」
       loadAppearanceWardrobeOptions();
       setAppearanceStatus("", false);
@@ -265,6 +277,7 @@
     area.placeholder = APPEARANCE_AUTO;
     area.oninput = function () {
       input.value = area.value;
+      autoGrowAppearanceTextareas();
       syncAppearanceWardrobeSelect();
       scheduleAppearanceSave(600);   // 详情框里改也走同一套自动保存
     };
@@ -299,6 +312,256 @@
     document.body.appendChild(overlay);
     if (typeof sfx !== "undefined" && sfx && sfx.play) { sfx.play("tick", .4); }
     area.focus();
+  }
+
+  /* ── 身份与人格页（2026-12-29）：五个文本框双击开详情编辑框（照人物造型 showAppearanceEditor 同款） ── */
+  var IDENTITY_TEXT_FIELDS = ["persona", "behavior", "reply", "group", "private"];
+  var IDENTITY_FIELD_LABELS = { persona: "人格设定", behavior: "行为风格", reply: "表达风格", group: "群聊提示词", "private": "私聊提示词" };
+
+  function identityField(field) { return $("identity-" + field); }
+
+  function showIdentityEditor(field) {
+    var input = identityField(field);
+    if (!input) { return; }
+    var overlay = document.createElement("div");
+    overlay.className = "confirm-overlay";
+    var panel = document.createElement("div");
+    panel.className = "confirm-card line-editor-card";
+    panel.setAttribute("role", "dialog");
+    panel.setAttribute("aria-modal", "true");
+
+    var title = document.createElement("div");
+    title.className = "cf-title";
+    title.textContent = (roleDetailDisplayName || "Bot") + "的" + (IDENTITY_FIELD_LABELS[field] || field);
+    var area = document.createElement("textarea");
+    area.className = "line-editor-text";
+    area.value = input.value || "";
+    area.placeholder = input.placeholder || "";
+    // 空态：详情框里改的值只同步回原文本框（数据接口待接，不落盘）
+    area.oninput = function () {
+      input.value = area.value;
+      autoGrowIdentityTextareas();
+      renderIdentityPresetSelect();
+      scheduleIdentitySave(600);
+    };
+    // 回车关闭弹窗；Shift+回车仍可换行（同台词弹窗口径）
+    area.onkeydown = function (event) {
+      if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
+        event.preventDefault();
+        closeEditor();
+      }
+    };
+    panel.appendChild(title);
+    panel.appendChild(area);
+
+    function closeEditor() {
+      if (overlay.parentNode) { overlay.parentNode.removeChild(overlay); }
+      document.removeEventListener("keydown", onEditorKey);
+    }
+    function onEditorKey(event) { if (event.key === "Escape") { closeEditor(); } }
+    // 同详情弹窗 —— 选中文字拖到框外再松开不能关（按下和松开都在遮罩上才关）
+    var downOnMask = false;
+    var upOnMask = false;
+    overlay.onmousedown = function (event) { downOnMask = event.target === overlay; upOnMask = false; };
+    overlay.onmouseup = function (event) { upOnMask = event.target === overlay; };
+    overlay.onclick = function (event) {
+      if (event.target === overlay && downOnMask && upOnMask) { closeEditor(); }
+      downOnMask = false;
+      upOnMask = false;
+    };
+    document.addEventListener("keydown", onEditorKey);
+
+    overlay.appendChild(panel);
+    document.body.appendChild(overlay);
+    if (typeof sfx !== "undefined" && sfx && sfx.play) { sfx.play("tick", .4); }
+    area.focus();
+  }
+
+  /* ── 身份与人格页（2026-12-29）：每只 Bot 的当前人格（读 / 写宿主 bot_config.toml） ──
+     七要素：当前人设 / 机器人昵称 / 人格设定 / 行为风格 / 表达风格 / 群聊提示词 / 私聊提示词。
+     自动保存（防抖 600ms）；下拉框第一项「当前生效人格」+ 控制台人格库全部预设；
+     选中某个预设 = 把七要素回填并保存为这只 Bot 的当前人格（只影响这只 Bot、不影响预设）。 */
+  var IDENTITY_FORM_FIELDS = [
+    ["name", "name"],
+    ["nickname", "nickname"],
+    ["persona", "persona"],
+    ["behavior", "behavior_style"],
+    ["reply", "reply_style"],
+    ["group", "group_chat_prompt"],
+    ["private", "private_chat_prompt"]
+  ];
+  var IDENTITY_CURRENT_VALUE = "__current__";
+  var identitySaveTimer = null;
+  var identityState = { botId: "", presets: [], saved: null, loading: false };
+
+  function setIdentityStatus(text, isError) {
+    var status = $("identity-status");
+    if (!status) { return; }
+    status.textContent = text || "";
+    status.classList.toggle("is-error", !!isError);
+  }
+
+  function readIdentityForm() {
+    var payload = {};
+    IDENTITY_FORM_FIELDS.forEach(function (pair) {
+      var el = identityField(pair[0]);
+      payload[pair[1]] = el ? String(el.value || "").trim() : "";
+    });
+    return payload;
+  }
+
+  function fillIdentityForm(data) {
+    var d = data || {};
+    IDENTITY_FORM_FIELDS.forEach(function (pair) {
+      var el = identityField(pair[0]);
+      if (el) { el.value = String(d[pair[1]] || ""); }
+    });
+    autoGrowIdentityTextareas();
+  }
+
+  // 2026-12-29：五个文本框自适应高度（内容多高框就多高，隐藏内部滚动条与拖拽角标，整页只留外层一条滚动条）
+  function autoGrowIdentityTextareas() {
+    IDENTITY_TEXT_FIELDS.forEach(function (field) {
+      var el = identityField(field);
+      if (!el || !el.offsetParent) { return; }   // 面板隐藏时量不到高度，等显示后再算
+      el.style.height = "auto";
+      var h = el.scrollHeight;
+      if (h > 0) { el.style.height = (h + 2) + "px"; }
+    });
+  }
+
+  function identityFindPreset(presetId) {
+    var id = String(presetId || "");
+    for (var i = 0; i < identityState.presets.length; i += 1) {
+      if (String(identityState.presets[i].preset_id || "") === id) { return identityState.presets[i]; }
+    }
+    return null;
+  }
+
+  function identityFormMatchesPreset(preset) {
+    if (!preset) { return false; }
+    var form = readIdentityForm();
+    return IDENTITY_FORM_FIELDS.every(function (pair) {
+      return String(form[pair[1]] || "").trim() === String(preset[pair[1]] || "").trim();
+    });
+  }
+
+  // 回显规则：当前七要素与人格库某套预设完全一致 → 显示那套预设；否则显示「当前生效人格」
+  function renderIdentityPresetSelect() {
+    var select = $("identity-personality-select");
+    if (!select) { return; }
+    select.innerHTML = "";
+    var cur = document.createElement("option");
+    cur.value = IDENTITY_CURRENT_VALUE;
+    cur.textContent = "当前生效人格";
+    select.appendChild(cur);
+    var matchId = "";
+    identityState.presets.forEach(function (preset) {
+      var id = String(preset.preset_id || "");
+      var opt = document.createElement("option");
+      opt.value = id;
+      opt.textContent = String(preset.name || "");
+      select.appendChild(opt);
+      if (!matchId && identityFormMatchesPreset(preset)) { matchId = id; }
+    });
+    select.value = matchId || IDENTITY_CURRENT_VALUE;
+  }
+
+  function identityCancelPendingSave() {
+    if (identitySaveTimer) {
+      clearTimeout(identitySaveTimer);
+      identitySaveTimer = null;
+    }
+  }
+
+  function saveIdentity() {
+    identityCancelPendingSave();
+    var botId = String(identityState.botId || "");
+    if (!botId) { return Promise.resolve(null); }
+    var payload = readIdentityForm();
+    return enqueueAction("bot_personality_save", {
+      bot_id: botId,
+      personality_json: JSON.stringify(payload)
+    }).then(function (res) {
+      if (!res || !res.ok) {
+        var err = new Error((res && res.error) || "保存失败");
+        err.code = res && res.code;
+        throw err;
+      }
+      identityState.saved = res.personality || payload;
+      setIdentityStatus("", false);
+      return res;
+    }).catch(function (error) {
+      setIdentityStatus("保存失败：" + (error && error.message ? error.message : error), true);
+      return null;
+    });
+  }
+
+  function scheduleIdentitySave(delayMs) {
+    identityCancelPendingSave();
+    identitySaveTimer = setTimeout(function () {
+      identitySaveTimer = null;
+      saveIdentity();
+    }, delayMs);
+  }
+
+  function loadIdentityFromServer(memberId) {
+    var member = memberById(memberId) || {};
+    var botId = String(member.bot_id || "");
+    if (!botId) {
+      identityState.botId = "";
+      identityState.presets = [];
+      identityState.saved = null;
+      setIdentityStatus("这只角色不是 Bot，没有可读写的人格", true);
+      renderIdentityPresetSelect();
+      return;
+    }
+    identityState.botId = botId;
+    setIdentityStatus("读取中…", false);
+    enqueueQuery("bot_personality_get", { bot_id: botId }).then(function (res) {
+      if (!res || !res.ok) { throw new Error((res && res.error) || "读取失败"); }
+      if (roleDetailMemberId !== memberId || identityState.botId !== botId) { return; }
+      identityState.presets = Array.isArray(res.presets) ? res.presets : [];
+      identityState.saved = res.personality || {};
+      fillIdentityForm(identityState.saved);
+      renderIdentityPresetSelect();
+      setIdentityStatus("", false);
+    }).catch(function (error) {
+      if (roleDetailMemberId !== memberId || identityState.botId !== botId) { return; }
+      setIdentityStatus("读取失败：" + (error && error.message ? error.message : error), true);
+    });
+  }
+
+  function loadIdentity() {
+    var memberId = roleDetailMemberId;
+    if (!memberId) { return; }
+    if (identitySaveTimer) {
+      // 切角色前把上一只 Bot 还没落盘的改动先存掉，再读新角色的
+      clearTimeout(identitySaveTimer);
+      identitySaveTimer = null;
+      saveIdentity().then(function () { loadIdentityFromServer(memberId); });
+      return;
+    }
+    loadIdentityFromServer(memberId);
+  }
+
+  // 下拉框切换：选预设 = 回填并立即保存为这只 Bot 的当前人格；选「当前生效人格」= 只回填不改动
+  function identityApplySelect() {
+    var select = $("identity-personality-select");
+    if (!select) { return; }
+    var picked = String(select.value || "");
+    if (picked === IDENTITY_CURRENT_VALUE) {
+      fillIdentityForm(identityState.saved || {});
+      renderIdentityPresetSelect();
+      setIdentityStatus("", false);
+      return;
+    }
+    var preset = identityFindPreset(picked);
+    if (!preset) { renderIdentityPresetSelect(); return; }
+    fillIdentityForm(preset);
+    renderIdentityPresetSelect();
+    setIdentityStatus("", false);
+    saveIdentity();
   }
 
   function initRoleDetail() {
@@ -353,9 +616,27 @@
     APPEARANCE_TEXT_FIELDS.forEach(function (field) {
       var el = appearanceField(field);
       if (!el) { return; }
-      el.oninput = function () { syncAppearanceWardrobeSelect(); scheduleAppearanceSave(600); };
+      el.oninput = function () { autoGrowAppearanceTextareas(); syncAppearanceWardrobeSelect(); scheduleAppearanceSave(600); };
       el.ondblclick = function () { showAppearanceEditor(field); };
     });
+    // 2026-12-29：身份与人格页五个文本框双击开详情编辑框（照人物造型同款）；改完自动保存
+    IDENTITY_TEXT_FIELDS.forEach(function (field) {
+      var el = identityField(field);
+      if (!el) { return; }
+      el.ondblclick = function () { showIdentityEditor(field); };
+      el.oninput = function () {
+        autoGrowIdentityTextareas();
+        renderIdentityPresetSelect();
+        scheduleIdentitySave(600);
+      };
+    });
+    ["name", "nickname"].forEach(function (field) {
+      var el = identityField(field);
+      if (!el) { return; }
+      el.oninput = function () { renderIdentityPresetSelect(); scheduleIdentitySave(600); };
+    });
+    var identitySelect = $("identity-personality-select");
+    if (identitySelect) { identitySelect.onchange = identityApplySelect; }
     // 2026-12-29：造型下拉框 —— 「随剧情变化」回填当前角色自己的动态造型快照；
     //   衣橱造型只改当前造型、保留动态快照（套用 = 复制，不反向改衣橱）。
     var appearanceWardrobeSel = $("appearance-wardrobe");
@@ -374,6 +655,7 @@
             var el = appearanceField(field);
             if (el) { el.value = String(appearanceDynamic[field] || ""); }
           });
+          autoGrowAppearanceTextareas();
           saveAppearance({ keepDynamic: true });
           setAppearanceStatus("", false);
           return;
@@ -392,6 +674,7 @@
           var el = appearanceField(field);
           if (el) { el.value = String(picked[field] || ""); }
         });
+        autoGrowAppearanceTextareas();
         saveAppearance({ keepDynamic: true });
         setAppearanceStatus("", false);
       };
@@ -413,6 +696,7 @@
         }).then(function (res) {
           if (!res || !res.ok) { throw new Error((res && res.error) || "随机失败"); }
           el.value = String(res.value || "");
+          autoGrowAppearanceTextareas();
           syncAppearanceWardrobeSelect();
           scheduleAppearanceSave(600);
         }).catch(function (error) {
@@ -1260,11 +1544,299 @@
     wardrobeSyncAiButton();
   }());
 
+  /* ── 人格标签页（2026-12-29）：人格库（需求文档《人格功能说明》§4） ──────
+     - 只做配置：管理区（选已有人格 / 添加人格 / 删除人格）+ 操作区（许愿池 + 七要素）；
+     - 自动保存：没有保存按钮；「当前人设」（名字）有值才保存，没值只是页面草稿；
+     - 重名不保存、不覆盖旧人格（后端返回 duplicate_name，这里提示）；
+     - 与每只 Bot 的当前人格不联动：套用只是复制七要素。 */
+  var PERSONALITY_FORM_FIELDS = [
+    ["name", "name"],
+    ["nickname", "nickname"],
+    ["persona", "persona"],
+    ["behavior", "behavior_style"],
+    ["reply", "reply_style"],
+    ["group", "group_chat_prompt"],
+    ["private", "private_chat_prompt"]
+  ];
+  var personalityState = {
+    loaded: false, loading: false,
+    presets: [], selectedId: "",
+    saveTimer: null, aiBusy: false
+  };
+
+  function setPersonalityStatus(text, isError) {
+    var status = $("personality-status");
+    if (!status) { return; }
+    status.textContent = text || "";
+    status.classList.toggle("is-error", !!isError);
+  }
+
+  function personalityReadForm() {
+    var payload = {};
+    PERSONALITY_FORM_FIELDS.forEach(function (pair) {
+      var el = $("personality-" + pair[0]);
+      payload[pair[1]] = el ? String(el.value || "").trim() : "";
+    });
+    return payload;
+  }
+
+  // 只改 DOM 值、不触发 input 事件（不会反过来触发自动保存）
+  function personalityFillForm(data) {
+    var d = data || {};
+    PERSONALITY_FORM_FIELDS.forEach(function (pair) {
+      var el = $("personality-" + pair[0]);
+      if (el) { el.value = String(d[pair[1]] || ""); }
+    });
+  }
+
+  function personalityFindPreset(presetId) {
+    var id = String(presetId || "");
+    for (var i = 0; i < personalityState.presets.length; i += 1) {
+      if (String(personalityState.presets[i].preset_id || "") === id) { return personalityState.presets[i]; }
+    }
+    return null;
+  }
+
+  function renderPersonalitySelect() {
+    var select = $("personality-select");
+    if (!select) { return; }
+    select.innerHTML = "";
+    var ph = document.createElement("option");
+    ph.value = "";
+    ph.textContent = "请选择已有人格";
+    select.appendChild(ph);
+    personalityState.presets.forEach(function (preset) {
+      var opt = document.createElement("option");
+      opt.value = String(preset.preset_id || "");
+      opt.textContent = String(preset.name || "");
+      select.appendChild(opt);
+    });
+    select.value = personalityState.selectedId || "";
+    if (select.value !== (personalityState.selectedId || "")) {
+      select.value = "";
+      personalityState.selectedId = "";
+    }
+    var delBtn = $("personality-delete");
+    if (delBtn) { delBtn.disabled = !personalityState.selectedId; }
+  }
+
+  function personalityCancelPendingSave() {
+    if (personalityState.saveTimer) {
+      clearTimeout(personalityState.saveTimer);
+      personalityState.saveTimer = null;
+    }
+  }
+
+  // 切换 / 添加 / AI 推荐前：把防抖中还没落盘的改动立刻存掉（别丢），再继续
+  function personalityFlushPendingSave() {
+    if (!personalityState.saveTimer) { return; }
+    clearTimeout(personalityState.saveTimer);
+    personalityState.saveTimer = null;
+    personalitySave();
+  }
+
+  // 读取人格库列表；返回 Promise<boolean>（供首次进入失败时允许下次重试）
+  function personalityLoad() {
+    if (personalityState.loading) { return Promise.resolve(true); }
+    personalityState.loading = true;
+    setPersonalityStatus("读取中…", false);
+    return enqueueQuery("personality_list").then(function (res) {
+      if (!res || !res.ok) { throw new Error((res && res.error) || "读取人格库失败"); }
+      personalityState.presets = Array.isArray(res.presets) ? res.presets : [];
+      personalityState.loaded = true;
+      personalityFillForm({});
+      renderPersonalitySelect();
+      personalitySyncAiButton();
+      setPersonalityStatus("", false);
+      return true;
+    }).catch(function (error) {
+      setPersonalityStatus("读取人格库失败：" + (error && error.message ? error.message : error), true);
+      return false;
+    }).then(function (ok) {
+      personalityState.loading = false;
+      return ok;
+    });
+  }
+
+  // 管理区下拉框切换：选中已有人格 → 回填操作区；选占位项 → 操作区清空
+  function personalitySelectPreset(presetId) {
+    personalityFlushPendingSave();
+    var id = String(presetId || "");
+    var preset = personalityFindPreset(id);
+    personalityState.selectedId = preset ? id : "";
+    personalityFillForm(preset || {});
+    var descEl = $("personality-ai-desc");
+    if (descEl) { descEl.value = ""; }   // 描述框是草稿：切换人格即清空
+    setPersonalityStatus("", false);
+    renderPersonalitySelect();
+    personalitySyncAiButton();
+  }
+
+  // 「添加人格」：清空操作区腾出位置（等同取消选中 + 清空七项 + 清空描述草稿）
+  function personalityAddNew() {
+    personalityFlushPendingSave();
+    personalityState.selectedId = "";
+    personalityFillForm({});
+    var descEl = $("personality-ai-desc");
+    if (descEl) { descEl.value = ""; }
+    setPersonalityStatus("", false);
+    renderPersonalitySelect();
+    personalitySyncAiButton();
+    var nameEl = $("personality-name");
+    if (nameEl) { nameEl.focus(); }
+  }
+
+  // 保存：当前人设（名字）为空 ⇒ 不保存（只是页面草稿）；有值 ⇒ 新增（selectedId 为空）或改写
+  function personalitySave() {
+    personalityCancelPendingSave();
+    var payload = personalityReadForm();
+    if (!payload.name) {
+      setPersonalityStatus("起个名字才会自动保存", false);
+      return Promise.resolve(null);
+    }
+    var targetId = personalityState.selectedId || "";
+    return enqueueAction("personality_save", {
+      preset_id: targetId,
+      preset_json: JSON.stringify(payload)
+    }).then(function (res) {
+      if (!res || !res.ok) {
+        var err = new Error((res && res.error) || "保存失败");
+        err.code = res && res.code;
+        throw err;
+      }
+      personalityState.presets = Array.isArray(res.presets) ? res.presets : personalityState.presets;
+      var saved = res.preset || {};
+      var savedId = String(saved.preset_id || targetId);
+      if (!targetId && !personalityState.selectedId) {
+        // 新增成功：只有用户没另起新人格（名字仍是刚保存的）时才自动选中这条
+        if (personalityReadForm().name === payload.name) { personalityState.selectedId = savedId; }
+      }
+      renderPersonalitySelect();
+      setPersonalityStatus("", false);
+      return res;
+    }).catch(function (error) {
+      setPersonalityStatus("保存失败：" + (error && error.message ? error.message : error), true);
+      return null;
+    });
+  }
+
+  function schedulePersonalitySave() {
+    personalityCancelPendingSave();
+    personalityState.saveTimer = setTimeout(function () {
+      personalityState.saveTimer = null;
+      personalitySave();
+    }, 500);
+  }
+
+  function personalityDoDelete(presetId) {
+    enqueueAction("personality_delete", { preset_id: presetId }).then(function (res) {
+      if (!res || !res.ok) { throw new Error((res && res.error) || "删除失败"); }
+      personalityCancelPendingSave();
+      personalityState.presets = Array.isArray(res.presets) ? res.presets : [];
+      personalityState.selectedId = "";
+      personalityFillForm({});
+      var descEl = $("personality-ai-desc");
+      if (descEl) { descEl.value = ""; }
+      renderPersonalitySelect();
+      personalitySyncAiButton();
+      setPersonalityStatus("已删除", false);
+    }).catch(function (error) {
+      setPersonalityStatus("删除失败：" + (error && error.message ? error.message : error), true);
+    });
+  }
+
+  function personalityDeleteSelected() {
+    var id = personalityState.selectedId;
+    if (!id) { return; }
+    var preset = personalityFindPreset(id) || {};
+    var name = String(preset.name || "");
+    var doDelete = function () { personalityDoDelete(id); };
+    if (typeof askConfirm === "function") {
+      askConfirm(
+        "删除人格",
+        "确定删除人格「" + name + "」吗？删掉后不能恢复；已经套用它的 Bot 不受影响。",
+        doDelete, "", "确认删除"
+      );
+    } else {
+      doDelete();
+    }
+  }
+
+  function personalitySyncAiButton() {
+    var btn = $("personality-ai-btn");
+    var descEl = $("personality-ai-desc");
+    if (!btn) { return; }
+    if (personalityState.aiBusy) { btn.disabled = true; return; }
+    btn.disabled = !(descEl && String(descEl.value || "").trim());
+  }
+
+  // 许愿池：选中了已有人格 = 修改老内容（名字不变）；没选中 = 添加新内容（新名字已本地去重）
+  function personalityAiRecommend() {
+    var descEl = $("personality-ai-desc");
+    var btn = $("personality-ai-btn");
+    var description = descEl ? String(descEl.value || "").trim() : "";
+    if (!description || personalityState.aiBusy) { return; }
+    personalityState.aiBusy = true;
+    if (btn) { btn.textContent = "推荐中…"; }
+    personalitySyncAiButton();
+    setPersonalityStatus("AI 正在写人格…", false);
+    // 防抖中的改动先落盘（修改模式后端按库里现有七要素为底，别漏了刚改的）
+    var flushed = personalityState.saveTimer ? personalitySave() : Promise.resolve(null);
+    flushed.then(function () {
+      var targetId = personalityState.selectedId || "";
+      // 2026-12-29：走后台任务轮询（runLlmJob）——宿主 WebUI 对单次插件调用硬限 10 秒，
+      // 思考型模型写完整七要素经常超过 10 秒，直连会被「插件调用超时」掐断。
+      return runLlmJob("personality_recommend", {
+        description: description,
+        preset_id: targetId
+      });
+    }).then(function (res) {
+      if (!res || !res.ok) { throw new Error((res && res.error) || "AI 推荐失败"); }
+      // 回填操作区（修改模式：名字不变；新增模式：新名字已本地去重）
+      personalityFillForm({
+        name: res.name, nickname: res.nickname, persona: res.persona,
+        behavior_style: res.behavior_style, reply_style: res.reply_style,
+        group_chat_prompt: res.group_chat_prompt, private_chat_prompt: res.private_chat_prompt
+      });
+      setPersonalityStatus("", false);
+      // 填完即走自动保存：当前人设有值 → 落盘（新增为新人格 / 写回当前人格）
+      return personalitySave();
+    }).catch(function (error) {
+      setPersonalityStatus("AI 推荐失败：" + (error && error.message ? error.message : error), true);
+    }).then(function () {
+      personalityState.aiBusy = false;
+      if (btn) { btn.textContent = "AI 推荐"; }
+      personalitySyncAiButton();
+    });
+  }
+
+  (function bindPersonalityTab() {
+    var select = $("personality-select");
+    if (!select) { return; }
+    select.onchange = function () { personalitySelectPreset(select.value); };
+    var addBtn = $("personality-add");
+    if (addBtn) { addBtn.onclick = personalityAddNew; }
+    var delBtn = $("personality-delete");
+    if (delBtn) { delBtn.onclick = personalityDeleteSelected; }
+    ["name", "nickname", "persona", "behavior", "reply", "group", "private"].forEach(function (field) {
+      var el = $("personality-" + field);
+      if (el) { el.oninput = function () { schedulePersonalitySave(); }; }
+    });
+    var descEl = $("personality-ai-desc");
+    if (descEl) { descEl.oninput = function () { personalitySyncAiButton(); }; }
+    var aiBtn = $("personality-ai-btn");
+    if (aiBtn) { aiBtn.onclick = personalityAiRecommend; }
+    renderPersonalitySelect();
+    personalitySyncAiButton();
+  }());
+
   // 2026-12-24：语音页只首次进入时拉配置（照搬聊天室「节点只建一次、切页只切 hidden」防抖），
   // 避免每次切回来都 root.innerHTML="" 重建 select ⇒ 150ms 轮询重新包装 .wx-select 造成抖动。
   var voiceTabLoaded = false;
   // 2026-12-29：衣橱页同样只在首次进入时拉一次列表（之后增删改都在本地状态里同步）
   var wardrobeTabLoaded = false;
+  // 2026-12-29：人格页同样只在首次进入时拉一次人格库列表
+  var personalityTabLoaded = false;
   function selectSettingsTab(tab) {
     var all = document.querySelectorAll(".settings-tab[data-setting-tab]");
     var changed = !tab.classList.contains("is-active");
@@ -1278,12 +1850,14 @@
     var isVoice = tabName === "voice";
     var isImage = tabName === "image";   // 2026-12-20：图片页（前端骨架）
     var isWardrobe = tabName === "wardrobe";   // 2026-12-29：衣橱页
+    var isPersonality = tabName === "personality";   // 2026-12-29：人格页
     $("settings-modules").hidden = !isGeneral;
     $("settings-voice").hidden = !isVoice;
     $("settings-image").hidden = !isImage;
     $("settings-wardrobe").hidden = !isWardrobe;
-    $("settings-placeholder").hidden = isGeneral || isVoice || isImage || isWardrobe;
-    if (!isGeneral && !isVoice && !isImage && !isWardrobe) {
+    $("settings-personality").hidden = !isPersonality;
+    $("settings-placeholder").hidden = isGeneral || isVoice || isImage || isWardrobe || isPersonality;
+    if (!isGeneral && !isVoice && !isImage && !isWardrobe && !isPersonality) {
       $("settings-placeholder-title").textContent = tab.getAttribute("data-title") || "这里先占位，具体内容还没定。";
       $("settings-placeholder-hint").textContent = tab.getAttribute("data-hint") || "这个标签还没想好放什么。";
     }
@@ -1291,6 +1865,12 @@
       if (!wardrobeTabLoaded) {
         wardrobeTabLoaded = true;
         wardrobeLoad().then(function (ok) { if (!ok) { wardrobeTabLoaded = false; } });
+      }
+    }
+    if (isPersonality) {
+      if (!personalityTabLoaded) {
+        personalityTabLoaded = true;
+        personalityLoad().then(function (ok) { if (!ok) { personalityTabLoaded = false; } });
       }
     }
     // 绿块滑动由 installSelectionSlide 的 MutationObserver 异步触发（与角色行同一套 280ms 手感）

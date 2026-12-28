@@ -469,6 +469,19 @@
         },
         "wardrobe_list": {
           "api": "shell_wardrobe_list"
+        },
+        "personality_list": {
+          "api": "shell_personality_list"
+        },
+        "bot_personality_get": {
+          "api": "shell_bot_personality_get",
+          "parameters": {
+            "bot_id": {
+              "type": "string",
+              "required": true,
+              "max_length": 64
+            }
+          }
         }
       },
       "actions": {
@@ -1739,6 +1752,61 @@
               "type": "string",
               "required": false,
               "max_length": 64
+            }
+          }
+        },
+        "personality_save": {
+          "api": "shell_personality_save",
+          "parameters": {
+            "preset_id": {
+              "type": "string",
+              "required": false,
+              "max_length": 64
+            },
+            "preset_json": {
+              "type": "string",
+              "required": true,
+              "max_length": 60000
+            }
+          }
+        },
+        "personality_delete": {
+          "api": "shell_personality_delete",
+          "parameters": {
+            "preset_id": {
+              "type": "string",
+              "required": true,
+              "max_length": 64
+            }
+          }
+        },
+        "personality_recommend": {
+          "api": "shell_personality_recommend",
+          "parameters": {
+            "description": {
+              "type": "string",
+              "required": true,
+              "max_length": 4000
+            },
+            "preset_id": {
+              "type": "string",
+              "required": false,
+              "max_length": 64
+            }
+          }
+        },
+        "bot_personality_save": {
+          "api": "shell_bot_personality_save",
+          "parameters": {
+            "bot_id": {
+              "type": "string",
+              "required": true,
+              "max_length": 64
+            },
+            "personality_json": {
+              "type": "string",
+              "required": true,
+              "max_length": 60000
             }
           }
         }

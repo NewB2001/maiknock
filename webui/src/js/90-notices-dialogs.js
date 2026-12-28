@@ -972,11 +972,13 @@
     var proactiveTab = tabs && tabs.querySelector('.viewtab[data-tab="proactive"]');
     var appearanceTab = tabs && tabs.querySelector('.viewtab[data-tab="appearance"]');
     var basicTab = tabs && tabs.querySelector('.viewtab[data-tab="basic"]');
+    var identityTab = tabs && tabs.querySelector('.viewtab[data-tab="identity"]');
     which = which || firstVisibleRoleDetailTab();
     // 目标不可见时退回首个可见标签（傀儡藏主动私聊 / Bot 藏基本信息 / 各类隐藏）。
     if (which === "proactive" && (!proactiveTab || proactiveTab.hidden)) { which = firstVisibleRoleDetailTab(); }
     if (which === "appearance" && (!appearanceTab || appearanceTab.hidden)) { which = firstVisibleRoleDetailTab(); }
     if (which === "basic" && (!basicTab || basicTab.hidden)) { which = firstVisibleRoleDetailTab(); }
+    if (which === "identity" && (!identityTab || identityTab.hidden)) { which = firstVisibleRoleDetailTab(); }
     // 定位到 which 所在页，刷新翻页器后再算绿色高亮位置
     var allVisible = roleDetailVisibleTabs();
     allVisible.forEach(function (t, i) {
@@ -991,6 +993,10 @@
     $("role-detail-appearance-pane").hidden = which !== "appearance";
     $("role-detail-basic-pane").hidden = which !== "basic";
     $("role-detail-identity-pane").hidden = which !== "identity";
+    // 2026-12-29：身份与人格页五个文本框自适应高度（面板刚显示时才能量到真实高度）
+    if (which === "identity" && typeof autoGrowIdentityTextareas === "function") { autoGrowIdentityTextareas(); }
+    // 2026-12-29：人物造型页三个文本框同样自适应高度
+    if (which === "appearance" && typeof autoGrowAppearanceTextareas === "function") { autoGrowAppearanceTextareas(); }
     Array.prototype.forEach.call($("role-detail-tabs").querySelectorAll(".viewtab"), function (t) {
       t.classList.toggle("is-active", t.getAttribute("data-tab") === which);
     });
@@ -1008,7 +1014,7 @@
     }
     else if (which === "appearance") { loadAppearance(); }
     else if (which === "basic") { loadBasicInfo(); }
-    else if (which === "identity") { /* 2026-12-29：身份与人格内容页先留空 */ }
+    else if (which === "identity") { loadIdentity(); }
     else { openBotEdit(roleDetailMemberId, roleDetailDisplayName); }
   }
 
@@ -1019,6 +1025,12 @@
       clearTimeout(appearanceSaveTimer);
       appearanceSaveTimer = null;
       saveAppearance();
+    }
+    // 身份与人格：同样把防抖中的人格改动立刻存掉
+    if (identitySaveTimer) {
+      clearTimeout(identitySaveTimer);
+      identitySaveTimer = null;
+      saveIdentity();
     }
     roleDetailMemberId = "";
     roleDetailDisplayName = "";
@@ -1051,9 +1063,9 @@
       setTab("sync", isPureRole);               // 以下三页纯我的角色都没有
       setTab("reset", isPureRole);
       setTab("proactive", isPuppet || isPureRole);
-      setTab("identity", false);            // 2026-12-29：第五个标签，所有角色都有
+      setTab("identity", isPureRole);       // 2026-12-29：身份与人格只给 Bot（正常 / 傀儡）；我的角色没有宿主 Bot 人格
     }
-    // 身份与人格排在第一位但内容页留空，默认落点仍保持「人物造型」
+    // 身份与人格排在第一位，默认落点仍保持「人物造型」
     if (!which) { which = "appearance"; }
     if (isPuppet && which === "proactive") { which = "appearance"; }
     if (isPureRole && (which === "sync" || which === "reset" || which === "proactive")) {

@@ -2040,7 +2040,12 @@
   .confirm-card .cf-status[hidden] { display: none; }
 
   /* ── 角色弹窗壳（2026-12-08）：标题行带标签页，内容待定 ───────────── */
-  .role-detail-card { max-width: 520px; min-height: 300px; border-left-color: var(--primary); }
+  /* 2026-12-29：内容高的标签页（身份与人格）不能把弹窗顶穿：卡片限高 + 内容区内部滚动 */
+  .role-detail-card {
+    max-width: 520px; min-height: 300px; border-left-color: var(--primary);
+    max-height: calc(100vh - 40px);
+    display: flex; flex-direction: column;
+  }
   /* 标题行 2:8 —— 左：人设名/本名两行；右：带翻页箭头的标签拨片 */
   .confirm-card .role-detail-head {
     display: grid;
@@ -2131,6 +2136,7 @@
   .role-detail-body {
     flex: 1 1 auto;
     min-height: 180px;
+    overflow-y: auto;
     padding: 12px;
     border: 1px dashed var(--border);
     border-radius: 8px;
@@ -2200,56 +2206,101 @@
     background: var(--bg); color: var(--fg); resize: vertical;
   }
   #role-detail-overlay .appearance-field textarea { cursor: text; }
-  /* 2026-12-29：服装文本框增高 30%（rows=2 约 50px → 65px），身材/发型保持原高 */
-  #role-detail-overlay #appearance-clothing { height: 65px; }
+  /* 2026-12-29：服装文本框两次各增高 30%（rows=2 约 50px → 65px → 85px），身材/发型保持原高；
+     同日改为自适应高度后，这里作为服装文本框的最小高度下限（内容多时继续往下长）。 */
+  #role-detail-overlay #appearance-clothing { min-height: 85px; }
+  /* 2026-12-29：人物造型页三个文本框同样隐藏内部滚动条与拖拽角标，改为随内容自适应高度 */
+  #role-detail-overlay #role-detail-appearance-pane textarea {
+    resize: none;
+    overflow: hidden;
+    scrollbar-width: none;
+    min-height: 46px;
+  }
+  #role-detail-overlay #role-detail-appearance-pane textarea::-webkit-scrollbar { display: none; }
+  /* 服装最小高度 85：选择器要压过上面那条（同为两个 id 时多一个元素选择器会赢） */
+  #role-detail-overlay #role-detail-appearance-pane #appearance-clothing { min-height: 85px; }
   #role-detail-overlay .appearance-status { color: var(--muted); font-size: 12px; min-height: 16px; }
+  /* 2026-12-29：无提示时不占位，避免弹窗底部出现「大下巴」（对齐「重置插件数据」的紧凑度） */
+  #role-detail-overlay .appearance-status:empty { display: none; }
   #role-detail-overlay .appearance-status.is-error { color: #e66; }
+  /* ── 身份与人格页（2026-12-29）：人格下拉框 + 七要素（需求文档-人格-2026-12-29 §5） ── */
+  #role-detail-overlay .identity-select-row { display: flex; }
+  #role-detail-overlay .identity-select-row select,
+  #role-detail-overlay .identity-select-row .wx-select {
+    width: 100%; box-sizing: border-box; font: inherit; font-size: 12px; line-height: 1.5;
+    padding: 6px 8px; border: 1px solid var(--border); border-radius: 4px;
+    background: var(--bg); color: var(--fg);
+  }
+  #role-detail-overlay .identity-select-row .wx-select {
+    flex: 1 1 auto; padding: 0; border: 0; border-radius: 0; background: transparent;
+  }
+  #role-detail-overlay .identity-row {
+    display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 10px; align-items: end;
+  }
+  #role-detail-overlay .appearance-field input[type="text"] {
+    width: 100%; box-sizing: border-box; font: inherit; font-size: 12px; line-height: 1.5;
+    padding: 6px 8px; border: 1px solid var(--border); border-radius: 4px;
+    background: var(--bg); color: var(--fg);
+  }
+  /* 2026-12-29：身份与人格页五个文本框改为自适应高度（内容多高框就多高，整页只留外层一条滚动条） */
+  #role-detail-overlay #role-detail-identity-pane textarea {
+    resize: none;
+    overflow: hidden;
+    scrollbar-width: none;
+    min-height: 46px;
+  }
+  #role-detail-overlay #role-detail-identity-pane textarea::-webkit-scrollbar { display: none; }
 
   /* ── 衣橱标签页（2026-12-29）：管理带名字的人物造型预设（需求文档 §15） ── */
-  #settings-wardrobe { padding-right: 6px; padding-bottom: 28px; }
-  #settings-wardrobe .wardrobe-card {
+  :is(#settings-wardrobe, #settings-personality) { padding-right: 6px; padding-bottom: 28px; }
+  :is(#settings-wardrobe, #settings-personality) .wardrobe-card {
     border: 1px solid var(--border);
     background: rgba(127, 127, 127, .05); padding: 16px; margin-bottom: 12px;
   }
-  #settings-wardrobe .wardrobe-title { font-size: 16px; font-weight: 600; margin: 0 0 12px; }
-  #settings-wardrobe .wardrobe-manage { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
-  #settings-wardrobe .wardrobe-manage select { flex: 1 1 auto; min-width: 0; }
-  #settings-wardrobe input[type="text"],
-  #settings-wardrobe select,
-  #settings-wardrobe textarea {
+  :is(#settings-wardrobe, #settings-personality) .wardrobe-title { font-size: 16px; font-weight: 600; margin: 0 0 12px; }
+  :is(#settings-wardrobe, #settings-personality) .wardrobe-manage { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+  :is(#settings-wardrobe, #settings-personality) .wardrobe-manage select { flex: 1 1 auto; min-width: 0; }
+  :is(#settings-wardrobe, #settings-personality) input[type="text"],
+  :is(#settings-wardrobe, #settings-personality) select,
+  :is(#settings-wardrobe, #settings-personality) textarea {
     font: inherit; font-size: 13px; line-height: 1.5;
     padding: 7px 9px; border: 1px solid var(--border); border-radius: 4px;
     background: var(--bg); color: var(--fg); box-sizing: border-box;
   }
-  #settings-wardrobe textarea { width: 100%; resize: vertical; cursor: text; }
-  #settings-wardrobe input[type="text"]:focus,
-  #settings-wardrobe select:focus,
-  #settings-wardrobe textarea:focus { border-color: var(--primary); outline: none; }
+  :is(#settings-wardrobe, #settings-personality) textarea { width: 100%; resize: vertical; cursor: text; }
+  :is(#settings-wardrobe, #settings-personality) input[type="text"]:focus,
+  :is(#settings-wardrobe, #settings-personality) select:focus,
+  :is(#settings-wardrobe, #settings-personality) textarea:focus { border-color: var(--primary); outline: none; }
   /* AI 推荐栏：操作区开头（描述框 + 按钮），描述只是草稿、不保存 */
-  #settings-wardrobe .wardrobe-ai {
+  :is(#settings-wardrobe, #settings-personality) .wardrobe-ai {
     display: flex; align-items: center; gap: 8px; margin-bottom: 14px;
     padding: 10px; border: 1px dashed var(--border); border-radius: 4px;
   }
-  #settings-wardrobe .wardrobe-ai input { flex: 1 1 auto; min-width: 0; }
-  #settings-wardrobe .wardrobe-form { display: flex; flex-direction: column; gap: 10px; }
+  :is(#settings-wardrobe, #settings-personality) .wardrobe-ai input { flex: 1 1 auto; min-width: 0; }
+  :is(#settings-wardrobe, #settings-personality) .wardrobe-form { display: flex; flex-direction: column; gap: 10px; }
   /* 造型名字 / 性别 / 年龄：标题在上、操作项在下（三列等宽底对齐） */
-  #settings-wardrobe .wardrobe-row {
+  :is(#settings-wardrobe, #settings-personality) .wardrobe-row {
     display: grid;
     grid-template-columns: minmax(0, 1.4fr) minmax(0, .8fr) minmax(0, .8fr);
     align-items: end; gap: 10px 12px;
   }
-  #settings-wardrobe .wardrobe-row input[type="text"],
-  #settings-wardrobe .wardrobe-row select { width: 100%; }
-  #settings-wardrobe .wardrobe-field { display: flex; flex-direction: column; gap: 4px; }
-  #settings-wardrobe .wardrobe-label { color: var(--fg); font-size: 12px; white-space: nowrap; }
-  #settings-wardrobe .wardrobe-random-btn {
+  :is(#settings-wardrobe, #settings-personality) .wardrobe-row input[type="text"],
+  :is(#settings-wardrobe, #settings-personality) .wardrobe-row select { width: 100%; }
+  :is(#settings-wardrobe, #settings-personality) .wardrobe-field { display: flex; flex-direction: column; gap: 4px; }
+  :is(#settings-wardrobe, #settings-personality) .wardrobe-label { color: var(--fg); font-size: 12px; white-space: nowrap; }
+  :is(#settings-wardrobe, #settings-personality) .wardrobe-random-btn {
     margin-left: 8px; padding: 0 2px; border: 0; background: transparent;
     color: var(--muted); font: inherit; font-size: 12px; cursor: pointer;
   }
-  #settings-wardrobe .wardrobe-random-btn:hover { color: var(--fg); }
-  #settings-wardrobe .wardrobe-random-btn:disabled { opacity: .5; cursor: default; }
-  #settings-wardrobe .wardrobe-status { color: var(--muted); font-size: 12px; min-height: 16px; margin-top: 8px; }
-  #settings-wardrobe .wardrobe-status.is-error { color: #e66; }
+  :is(#settings-wardrobe, #settings-personality) .wardrobe-random-btn:hover { color: var(--fg); }
+  :is(#settings-wardrobe, #settings-personality) .wardrobe-random-btn:disabled { opacity: .5; cursor: default; }
+  :is(#settings-wardrobe, #settings-personality) .wardrobe-status { color: var(--muted); font-size: 12px; min-height: 16px; margin-top: 8px; }
+  :is(#settings-wardrobe, #settings-personality) .wardrobe-status.is-error { color: #e66; }
+  /* 2026-12-29：人格页「当前人设 + 机器人昵称」两列一行 */
+  #settings-personality .personality-row {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
   /* 私聊 Bot 行：头像 + 名字合并成一个块，双击开角色弹窗 */
   #private-peers > li > .peer-identity {
     flex: 1 1 auto;
