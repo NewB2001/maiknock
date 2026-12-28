@@ -18783,16 +18783,34 @@
                 cleanupReportText(status.report || { errors: [status.error || ""] }),
                 function () { closeCleanup(); closeRoleDetail(); }, "确认", true
               );
-              // 名单可能变了（重置后 Bot 退出房间但保留在候选池）⇒ 重拉 bootstrap
-              // 刷新 state.peers / state.rooms，否则添加下拉还是旧数据。
+              // 名单可能变了（重置把傀儡Bot还原成正常Bot：puppet=0、退出房间与私聊名单）
+              // ⇒ 按 refreshPrivatePeers 同口径重拉 bootstrap 全量刷新并重绘，
+              // 否则「我的角色」里会残留旧傀儡行（带「回到麦麦Bot」），直到手动刷新页面。
               enqueueQuery("bootstrap").then(function (fresh) {
-                state.peers = fresh.peers || state.peers;
-                state.rooms = fresh.rooms || state.rooms;
-                state.managedBots = fresh.managed_bots || state.managedBots;
+                if (fresh.member_pool) { state.memberPool = fresh.member_pool; }
+                if (fresh.my_roles) { state.myRoles = fresh.my_roles; }
+                if (fresh.managed_bots) { state.managedBots = fresh.managed_bots; }
+                if (fresh.peers) { state.peers = fresh.peers; }
+                if (fresh.rooms) { state.rooms = fresh.rooms; }
+                // 当前选中角色/对方若已不在名单里，回退到第一个（同 refreshPrivatePeers）
+                var roleIds = (state.myRoles || []).map(function (m) { return m.member_id; });
+                if (roleIds.indexOf(state.privateSpeaker) < 0) {
+                  state.privateSpeaker = roleIds.length ? roleIds[0] : "";
+                }
+                var botIds = (state.managedBots || []).map(function (b) { return b.peer_member_id; });
+                if (botIds.indexOf(state.currentPeerId) < 0) {
+                  state.currentPeerId = botIds.length ? botIds[0] : null;
+                }
                 // 2026-12-04：重置 Bot 数据 = 它的私聊聊天流被清 ⇒ 折叠缓存跟着清
                 clearVoidedFolded({ scope: "private", peer_id: memberId });
+                clearPrivateTimelineCache();
+                renderRooms();
                 renderMembers();
                 renderPrivatePeers();
+                renderMyRoles();
+                renderPrivate();
+                renderPrivateTurnState();
+                return loadPrivateThreads();
               }).catch(function () { /* 刷新失败不覆盖当前视图 */ });
               return;
             }
