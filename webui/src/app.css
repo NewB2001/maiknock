@@ -2278,6 +2278,13 @@
     padding: 10px; border: 1px dashed var(--border); border-radius: 4px;
   }
   :is(#settings-wardrobe, #settings-personality) .wardrobe-ai textarea { width: 50%; min-width: 0; resize: vertical; }
+  /* 2026-12-29：按钮 + 状态提示同一行（提示紧贴按钮右侧） */
+  :is(#settings-wardrobe, #settings-personality) .wardrobe-ai-row {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap; width: 100%;
+  }
+  :is(#settings-wardrobe, #settings-personality) .wardrobe-ai-row .wardrobe-status {
+    margin-top: 0; min-height: 0; font-size: 13px; line-height: 1.5;
+  }
   :is(#settings-wardrobe, #settings-personality) .wardrobe-form { display: flex; flex-direction: column; gap: 10px; }
   /* 造型名字 / 性别 / 年龄：标题在上、操作项在下（三列等宽底对齐） */
   :is(#settings-wardrobe, #settings-personality) .wardrobe-row {
@@ -2296,7 +2303,14 @@
   :is(#settings-wardrobe, #settings-personality) .wardrobe-random-btn:hover { color: var(--fg); }
   :is(#settings-wardrobe, #settings-personality) .wardrobe-random-btn:disabled { opacity: .5; cursor: default; }
   :is(#settings-wardrobe, #settings-personality) .wardrobe-status { color: var(--muted); font-size: 12px; min-height: 16px; margin-top: 8px; }
-  :is(#settings-wardrobe, #settings-personality) .wardrobe-status.is-error { color: #e66; }
+  /* 2026-12-29：成功 / 失败反馈加强（绿 / 红加粗 + 轻弹入动画），不盯文本框也能一眼看到 */
+  :is(#settings-wardrobe, #settings-personality) .wardrobe-status.is-ok { color: #4caf50; font-weight: 600; }
+  :is(#settings-wardrobe, #settings-personality) .wardrobe-status.is-error { color: #ff6b6b; font-weight: 600; }
+  :is(#settings-wardrobe, #settings-personality) .wardrobe-status.is-pop { animation: wardrobe-status-pop .2s ease-out; }
+  @keyframes wardrobe-status-pop {
+    from { opacity: 0; transform: translateY(3px); }
+    to { opacity: 1; transform: none; }
+  }
   /* 2026-12-29：人格页「当前人设 + 机器人昵称」两列一行 */
   #settings-personality .personality-row {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);

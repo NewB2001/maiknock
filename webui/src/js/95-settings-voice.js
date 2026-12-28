@@ -1183,18 +1183,26 @@
     loaded: false, loading: false,
     outfits: [], selectedId: "",
     language: "en",
-    saveTimer: null, aiBusy: false
+    saveTimer: null, aiBusy: false, aiSaveDeferred: false
   };
 
   function wardrobeLabelDict() {
     return APPEARANCE_IDENTITY_LABELS[wardrobeState.language] || APPEARANCE_IDENTITY_LABELS.en;
   }
 
-  function setWardrobeStatus(text, isError) {
+  // 2026-12-29：kind 支持 "ok"（绿色 ✓）/ true（红色 ✗）/ false（普通灰字）；非空提示带轻弹入动画
+  function setWardrobeStatus(text, kind) {
     var status = $("wardrobe-status");
     if (!status) { return; }
-    status.textContent = text || "";
-    status.classList.toggle("is-error", !!isError);
+    var t = String(text || "");
+    status.textContent = t ? ((kind === "ok" ? "✓ " : (kind === true ? "✗ " : "")) + t) : "";
+    status.classList.toggle("is-error", kind === true);
+    status.classList.toggle("is-ok", kind === "ok");
+    if (t) {
+      status.classList.remove("is-pop");
+      void status.offsetWidth;
+      status.classList.add("is-pop");
+    }
   }
 
   // 性别下拉：空白 + 女 / 男（显示文本随提示词最终语言）
@@ -1410,6 +1418,9 @@
   }
 
   function scheduleWardrobeSave() {
+    // 2026-12-29 后门：AI 添加/修改在途期间暂停自动保存（写盘/热重载会打断在途 LLM 请求）；
+    // 期间用户若改过表单先记下，等 AI 结束（失败路径）再补存。
+    if (wardrobeState.aiBusy) { wardrobeState.aiSaveDeferred = true; return; }
     wardrobeCancelPendingSave();
     wardrobeState.saveTimer = setTimeout(function () {
       wardrobeState.saveTimer = null;
@@ -1474,6 +1485,7 @@
     var editing = !!wardrobeState.selectedId;
     var aiLabel = wardrobeAiLabel();
     wardrobeState.aiBusy = true;
+    wardrobeState.aiSaveDeferred = false;
     if (btn) { btn.textContent = editing ? "修改中…" : "添加中…"; }
     wardrobeSyncAiButton();
     setWardrobeStatus("AI 正在想造型…", false);
@@ -1481,13 +1493,16 @@
     var flushed = wardrobeState.saveTimer ? wardrobeSave() : Promise.resolve(null);
     flushed.then(function () {
       var targetId = wardrobeState.selectedId || "";
-      return enqueueAction("wardrobe_recommend", {
+      // 2026-12-29：改走后台任务轮询（runLlmJob）——输出额度提到 6144 后思考时间变长，
+      // 直连会被宿主 WebUI 单次插件调用 10 秒硬限掐断（同人格许愿池）。
+      return runLlmJob("wardrobe_recommend", {
         description: description,
         outfit_id: targetId
       });
     }).then(function (res) {
       if (!res || !res.ok) { throw new Error((res && res.error) || (aiLabel + "失败")); }
       // 回填操作区（修改模式：名字不变；新增模式：新名字已本地去重）
+      wardrobeState.aiSaveDeferred = false;
       wardrobeFillForm({
         name: res.name, gender: res.gender, age: res.age,
         body: res.body, hair: res.hair, clothing: res.clothing
@@ -1495,11 +1510,22 @@
       setWardrobeStatus("", false);
       // 填完即走自动保存：造型名字有值 → 落盘（新增为新造型 / 写回当前造型）
       return wardrobeSave();
+    }).then(function (saved) {
+      // 2026-12-29：成功后给明确反馈（绿色 ✓ + 造型名），不用盯文本框也知道成了
+      if (saved) {
+        var savedName = String((saved.outfit && saved.outfit.name) || wardrobeReadForm().name || "");
+        setWardrobeStatus((editing ? "已修改造型「" : "已添加造型「") + savedName + "」", "ok");
+      }
     }).catch(function (error) {
       setWardrobeStatus(aiLabel + "失败：" + (error && error.message ? error.message : error), true);
     }).then(function () {
       wardrobeState.aiBusy = false;
       wardrobeSyncAiButton();
+      // 2026-12-29 后门：AI 期间被拦下的自动保存（失败路径用户又改过表单）此时补存
+      if (wardrobeState.aiSaveDeferred) {
+        wardrobeState.aiSaveDeferred = false;
+        scheduleWardrobeSave();
+      }
     });
   }
 
@@ -1569,14 +1595,22 @@
   var personalityState = {
     loaded: false, loading: false,
     presets: [], selectedId: "",
-    saveTimer: null, aiBusy: false
+    saveTimer: null, aiBusy: false, aiSaveDeferred: false
   };
 
-  function setPersonalityStatus(text, isError) {
+  // 2026-12-29：kind 支持 "ok"（绿色 ✓）/ true（红色 ✗）/ false（普通灰字）；非空提示带轻弹入动画
+  function setPersonalityStatus(text, kind) {
     var status = $("personality-status");
     if (!status) { return; }
-    status.textContent = text || "";
-    status.classList.toggle("is-error", !!isError);
+    var t = String(text || "");
+    status.textContent = t ? ((kind === "ok" ? "✓ " : (kind === true ? "✗ " : "")) + t) : "";
+    status.classList.toggle("is-error", kind === true);
+    status.classList.toggle("is-ok", kind === "ok");
+    if (t) {
+      status.classList.remove("is-pop");
+      void status.offsetWidth;
+      status.classList.add("is-pop");
+    }
   }
 
   function personalityReadForm() {
@@ -1730,6 +1764,9 @@
   }
 
   function schedulePersonalitySave() {
+    // 2026-12-29 后门：AI 添加/修改在途期间暂停自动保存（写盘/热重载会打断在途 LLM 请求）；
+    // 期间用户若改过表单先记下，等 AI 结束（失败路径）再补存。
+    if (personalityState.aiBusy) { personalityState.aiSaveDeferred = true; return; }
     personalityCancelPendingSave();
     personalityState.saveTimer = setTimeout(function () {
       personalityState.saveTimer = null;
@@ -1794,6 +1831,7 @@
     var editing = !!personalityState.selectedId;
     var aiLabel = personalityAiLabel();
     personalityState.aiBusy = true;
+    personalityState.aiSaveDeferred = false;
     if (btn) { btn.textContent = editing ? "修改中…" : "添加中…"; }
     personalitySyncAiButton();
     setPersonalityStatus("AI 正在写人格…", false);
@@ -1810,6 +1848,7 @@
     }).then(function (res) {
       if (!res || !res.ok) { throw new Error((res && res.error) || (aiLabel + "失败")); }
       // 回填操作区（修改模式：名字不变；新增模式：新名字已本地去重）
+      personalityState.aiSaveDeferred = false;
       personalityFillForm({
         name: res.name, nickname: res.nickname, persona: res.persona,
         behavior_style: res.behavior_style, reply_style: res.reply_style,
@@ -1818,11 +1857,22 @@
       setPersonalityStatus("", false);
       // 填完即走自动保存：当前人设有值 → 落盘（新增为新人格 / 写回当前人格）
       return personalitySave();
+    }).then(function (saved) {
+      // 2026-12-29：成功后给明确反馈（绿色 ✓ + 人格名），不用盯文本框也知道成了
+      if (saved) {
+        var savedName = String((saved.preset && saved.preset.name) || personalityReadForm().name || "");
+        setPersonalityStatus((editing ? "已修改人格「" : "已添加人格「") + savedName + "」", "ok");
+      }
     }).catch(function (error) {
       setPersonalityStatus(aiLabel + "失败：" + (error && error.message ? error.message : error), true);
     }).then(function () {
       personalityState.aiBusy = false;
       personalitySyncAiButton();
+      // 2026-12-29 后门：AI 期间被拦下的自动保存（失败路径用户又改过表单）此时补存
+      if (personalityState.aiSaveDeferred) {
+        personalityState.aiSaveDeferred = false;
+        schedulePersonalitySave();
+      }
     });
   }
 

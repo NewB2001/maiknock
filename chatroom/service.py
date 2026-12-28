@@ -10808,6 +10808,8 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         "img_random_prompt": ("img_random_prompt", "prompt"),
         # 2026-12-29：人格许愿池走后台任务（提示词加长后思考型模型常超 10 秒，直连会被宿主 WebUI 超时掐断）
         "personality_recommend": ("shell_personality_recommend", "persona"),
+        # 2026-12-29：衣橱许愿池同样走后台任务（输出额度提到 6144 后思考时间变长，直连易被宿主 10 秒硬限掐断）
+        "wardrobe_recommend": ("shell_wardrobe_recommend", "body"),
     }
 
     async def shell_llm_job_start(

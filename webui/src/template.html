@@ -619,7 +619,11 @@
               <textarea id="wardrobe-ai-desc" rows="4" maxlength="2000" autocomplete="off"
                      placeholder="描述你想要的造型，例如：萝莉，银色双麻花辫，古灵精怪的人设。"
                      aria-label="想要的造型描述"></textarea>
-              <button class="maibot-button" type="button" id="wardrobe-ai-btn">AI 添加造型</button>
+              <!-- 2026-12-29：按钮 + 状态提示同一行（提示紧贴按钮右侧，成功/失败更醒目） -->
+              <div class="wardrobe-ai-row">
+                <button class="maibot-button" type="button" id="wardrobe-ai-btn">AI 添加造型</button>
+                <div class="wardrobe-status" id="wardrobe-status" role="status" aria-live="polite"></div>
+              </div>
             </div>
             <div class="wardrobe-form" id="wardrobe-form">
               <div class="wardrobe-row">
@@ -649,7 +653,6 @@
                 <textarea id="wardrobe-clothing" rows="4" placeholder="生图时自动生成"></textarea>
               </label>
             </div>
-            <div class="wardrobe-status" id="wardrobe-status"></div>
           </section>
         </div>
 
@@ -670,7 +673,11 @@
               <textarea id="personality-ai-desc" rows="4" maxlength="2000" autocomplete="off"
                      placeholder="描述你想要的人格，例如：嘴硬心软的傲娇妹妹，说话爱带“哼”，其实很依赖爸爸。"
                      aria-label="想要的人格描述"></textarea>
-              <button class="maibot-button" type="button" id="personality-ai-btn">AI 添加人格</button>
+              <!-- 2026-12-29：按钮 + 状态提示同一行（提示紧贴按钮右侧，成功/失败更醒目） -->
+              <div class="wardrobe-ai-row">
+                <button class="maibot-button" type="button" id="personality-ai-btn">AI 添加人格</button>
+                <div class="wardrobe-status" id="personality-status" role="status" aria-live="polite"></div>
+              </div>
             </div>
             <div class="wardrobe-form" id="personality-form">
               <div class="wardrobe-row personality-row">
@@ -704,7 +711,6 @@
                 <textarea id="personality-private" rows="4" placeholder="在私聊里怎么表现"></textarea>
               </label>
             </div>
-            <div class="wardrobe-status" id="personality-status"></div>
           </section>
         </div>
 

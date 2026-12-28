@@ -25,9 +25,9 @@ logger = logging.getLogger("plugin.maiknock.webui_companion")
 
 LLM_TASK = "utils"
 LLM_TEMPERATURE = 0.8
-#: 输出是七要素 JSON（五项正文合计 700~1050 字 + 两个名字）；提示词按使用经验加严后
-#: 思考型模型光思考就可能吃掉 3k+ token，留足余量（宿主 utils 任务配置上限 8192）。
-LLM_MAX_TOKENS = 6144
+#: 2026-12-29：不再单独设 max_tokens（不传，自动跟随宿主 utils 任务上限，当前 8192）。
+#: 之前写死 6144，思考型模型（tokenhub-hy4-flash）会把额度全花在思考上、正文为空；
+#: 宿主 utils 上限调大时这里自动跟着变。
 LLM_TIMEOUT_SECONDS = 60.0
 MAX_INPUT_CHARS = 2000
 MAX_NAME_CHARS = 24
@@ -189,27 +189,21 @@ async def recommend_personality(
                 prompt=messages,
                 model=LLM_TASK,
                 temperature=temperature,
-                max_tokens=LLM_MAX_TOKENS,
                 timeout_ms=int(timeout_seconds * 1000),
             )
             if not isinstance(result, dict) or result.get("success") is False:
                 raise RuntimeError(str((result or {}).get("error") or "LLM 调用失败"))
             response = result.get("response", result.get("content", ""))
-            try:
-                used = int(result.get("completion_tokens") or 0)
-            except (TypeError, ValueError):
-                used = 0
-            hit_limit = used >= LLM_MAX_TOKENS
+            # 2026-12-29：未单独传 max_tokens，无法用 completion_tokens 判断撞额度；
+            # 正文为空但有思考内容 ⇒ 仍按「额度被思考吃光」给人话提示
             reasoning_only = str(result.get("reasoning") or "").strip()
             if not isinstance(response, str) or not response.strip():
-                if hit_limit or reasoning_only:
+                if reasoning_only:
                     raise ValueError(_TOKEN_LIMIT_MESSAGE)
                 raise ValueError("模型没有返回内容，再点一次试试")
             parsed = parse_response(response, require_name=not is_update)
             if parsed is None:
-                raise ValueError(
-                    _TOKEN_LIMIT_MESSAGE if hit_limit else "模型没按格式给出人格，换个描述再试一次"
-                )
+                raise ValueError("模型输出不完整或没按格式给出人格，换个描述再试一次")
             if is_update:
                 # 修改老内容：名字保持不变（用户想改名自己去名字框改）
                 parsed["name"] = str(existing.get("name") or "").strip() or parsed["name"]
