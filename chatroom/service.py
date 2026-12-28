@@ -4013,6 +4013,11 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         window = await self._alread(ledger.get_character_appearance, mid)
         if not isinstance(window, dict):
             return {"ok": False, "error": "读取人物造型窗口失败"}
+        # 2026-12-29：一并返回该角色自己的「随剧情变化」造型快照（按 member_id，Bot 之间不共享）；
+        #   没有 / 五项全空 ⇒ None。前端下拉框据此回填「随剧情变化」这一项。
+        dynamic = await self._alread(ledger.get_character_dynamic_appearance, mid)
+        if not isinstance(dynamic, dict):
+            dynamic = None
         # 2026-12-24：人物造型窗口自带的提示词风格（sfw/nsfw，缺省 sfw），
         #   只控制本角色造型随机尺度，与生图提示词风格解耦。
         if str(window.get("prompt_style") or "").strip().lower() not in {"sfw", "nsfw"}:
@@ -4026,7 +4031,8 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
                 prompt_language = lang
         except Exception:
             pass
-        return {"ok": True, "member_id": mid, "appearance": window, "prompt_language": prompt_language}
+        return {"ok": True, "member_id": mid, "appearance": window,
+                "dynamic_appearance": dynamic, "prompt_language": prompt_language}
 
     async def shell_bot_appearance_random(
         self, field: str = "", gender: str = "", prompt_style: str = ""
@@ -4055,11 +4061,13 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         return {"ok": True, "field": key, "value": random.choice(pool)}
 
     async def shell_bot_appearance_save(
-        self, member_id: str = "", appearance_json: str = ""
+        self, member_id: str = "", appearance_json: str = "", keep_dynamic: bool = False
     ) -> Dict[str, Any]:
         """保存某角色的造型窗口（2026-12-21：通用）：只写传进来的字段，空串 = 清空。
 
         手工保存 source='manual'，与聊天自动更新（source='chat'）区分。
+        2026-12-29：默认把写回后的五项同步进该角色自己的「随剧情变化」快照；
+        从衣橱点选预设时传 keep_dynamic=True，只改当前造型、保留原来的动态造型。
         """
         mid = str(member_id or "").strip()
         if not mid:
@@ -4067,6 +4075,11 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         ledger = self._ledger()
         if ledger is None:
             return {"ok": False, "error": "共享账本没开，写不了人物造型窗口"}
+        keep = (
+            keep_dynamic
+            if isinstance(keep_dynamic, bool)
+            else str(keep_dynamic or "").strip().lower() in {"1", "true", "yes", "on"}
+        )
         try:
             payload = json.loads(appearance_json or "{}")
         except Exception as exc:  # noqa: BLE001
@@ -4092,11 +4105,147 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         if not patch:
             return {"ok": False, "error": "没有可写入的造型字段"}
         try:
-            window = await self._alwrite(ledger.set_character_appearance, mid, patch, "manual")
+            window = await self._alwrite(
+                ledger.set_character_appearance, mid, patch, "manual", update_dynamic=not keep
+            )
         except Exception as exc:  # noqa: BLE001
             _log.warning("[聊天室][人物造型] 写入失败（member=%s）：%r", mid[:12], exc)
             return {"ok": False, "error": f"写入人物造型窗口失败：{exc}"}
-        return {"ok": True, "member_id": mid, "appearance": window}
+        dynamic = await self._alread(ledger.get_character_dynamic_appearance, mid)
+        if not isinstance(dynamic, dict):
+            dynamic = None
+        return {"ok": True, "member_id": mid, "appearance": window,
+                "dynamic_appearance": dynamic}
+
+    # ── 衣橱（2026-12-29）：人物造型预设库（全局一份，所有角色共用） ──────
+    # 需求文档《人物造型-2026-12-22》§15：
+    # - 控制台「衣橱」页只管配置（增 / 改 / 删 / AI 推荐），不显示任何 Bot 的使用情况；
+    # - 聊天室人物造型窗口的下拉框只做「快速套用」：把五项复制进 character_appearance；
+    # - 两边不联动：控制台改 / 删预设不影响已套用的角色，角色随剧情自动换装也不影响预设。
+
+    async def _wardrobe_prompt_language(self) -> str:
+        """衣橱表单的性别 / 年龄选项按「提示词最终语言」显示（与造型弹窗同口径）。"""
+        prompt_language = "en"
+        try:
+            models = self._imagegen().load_models()
+            lang = str(models.get("prompt_language", "")).strip().lower()
+            if lang in {"zh", "en"}:
+                prompt_language = lang
+        except Exception:
+            pass
+        return prompt_language
+
+    async def shell_wardrobe_list(self) -> Dict[str, Any]:
+        """读取衣橱里的全部造型（按创建顺序）+ 当前提示词语言。"""
+        ledger = self._ledger()
+        if ledger is None:
+            return {"ok": False, "error": "共享账本没开，读不到衣橱"}
+        outfits = await self._alread(ledger.list_wardrobe_outfits)
+        if not isinstance(outfits, list):
+            return {"ok": False, "error": "读取衣橱失败"}
+        return {
+            "ok": True,
+            "outfits": outfits,
+            "prompt_language": await self._wardrobe_prompt_language(),
+        }
+
+    async def shell_wardrobe_save(self, outfit_id: str = "", outfit_json: str = "") -> Dict[str, Any]:
+        """保存衣橱造型：outfit_id 为空 = 新增；否则改写对应造型。
+
+        自动保存由前端触发，但「造型名字」必填（空名不保存）；
+        与已有造型重名时不保存、不覆盖旧造型，返回 code=duplicate_name 供前端提示。
+        """
+        ledger = self._ledger()
+        if ledger is None:
+            return {"ok": False, "error": "共享账本没开，写不了衣橱"}
+        try:
+            payload = json.loads(outfit_json or "{}")
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": f"造型内容不是合法 JSON：{exc}"}
+        if not isinstance(payload, dict):
+            return {"ok": False, "error": "造型内容格式不对（应为字段字典）"}
+        fields: Dict[str, str] = {}
+        for key in ("name", "gender", "age", "body", "hair", "clothing"):
+            if key in payload:
+                fields[key] = str(payload.get(key) or "").strip()
+        name = fields.get("name", "")
+        if not name:
+            return {"ok": False, "code": "empty_name", "error": "先给造型起个名字才会保存"}
+        if len(name) > 60:
+            return {"ok": False, "error": "造型名字太长了（最多 60 字）"}
+        if "gender" in fields and fields["gender"] not in {"", "female", "male"}:
+            return {"ok": False, "error": "性别仅支持 女 / 男"}
+        if "age" in fields and fields["age"] not in {"", "child", "teen", "young", "middle", "elder"}:
+            return {"ok": False, "error": "年龄选项不合法"}
+        oid = str(outfit_id or "").strip()
+        try:
+            if oid:
+                saved = await self._alwrite(ledger.update_wardrobe_outfit, oid, fields)
+            else:
+                saved = await self._alwrite(ledger.create_wardrobe_outfit, fields)
+        except ValueError as exc:
+            reason = str(exc)
+            if reason == "duplicate_name":
+                return {"ok": False, "code": "duplicate_name",
+                        "error": f"已经有一个叫「{name}」的造型了，换个名字吧"}
+            if reason == "not_found":
+                return {"ok": False, "code": "not_found", "error": "这个造型已经不存在了，刷新一下页面吧"}
+            return {"ok": False, "error": f"保存衣橱造型失败：{reason}"}
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[聊天室][衣橱] 保存失败：%r", exc)
+            return {"ok": False, "error": f"保存衣橱造型失败：{exc}"}
+        outfits = await self._alread(ledger.list_wardrobe_outfits) or []
+        return {"ok": True, "outfit": saved, "outfits": outfits}
+
+    async def shell_wardrobe_delete(self, outfit_id: str = "") -> Dict[str, Any]:
+        """删除衣橱里的一个造型（任何角色当前造型不受影响）。"""
+        ledger = self._ledger()
+        if ledger is None:
+            return {"ok": False, "error": "共享账本没开，删不了衣橱造型"}
+        oid = str(outfit_id or "").strip()
+        if not oid:
+            return {"ok": False, "error": "没有选中要删除的造型"}
+        try:
+            deleted = bool(await self._alwrite(ledger.delete_wardrobe_outfit, oid))
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[聊天室][衣橱] 删除失败：%r", exc)
+            return {"ok": False, "error": f"删除衣橱造型失败：{exc}"}
+        outfits = await self._alread(ledger.list_wardrobe_outfits) or []
+        return {"ok": True, "deleted": deleted, "outfits": outfits}
+
+    async def shell_wardrobe_recommend(self, description: str = "", outfit_id: str = "") -> Dict[str, Any]:
+        """衣橱「AI 推荐」：按用户描述填出造型五项（+ 新造型名字）。
+
+        - outfit_id 非空 = 修改老内容：以该造型现有五要素为底，结合描述补充 / 改写，名字不变；
+        - outfit_id 为空 = 添加新内容：新起一个名字，与衣橱现有名字重名时本地加数字后缀。
+        只返回建议值，不直接落库；前端回填操作区后走自动保存。
+        """
+        from .wardrobe_optimizer import recommend_outfit
+
+        desc = str(description or "").strip()
+        if not desc:
+            return {"ok": False, "error": "先写一句你想要的造型描述，再点 AI 推荐"}
+        ledger = self._ledger()
+        if ledger is None:
+            return {"ok": False, "error": "共享账本没开，读不到衣橱"}
+        oid = str(outfit_id or "").strip()
+        existing = None
+        if oid:
+            existing = await self._alread(ledger.get_wardrobe_outfit, oid)
+            if not existing:
+                return {"ok": False, "code": "not_found", "error": "这个造型已经不存在了，刷新一下页面吧"}
+        outfits = await self._alread(ledger.list_wardrobe_outfits) or []
+        names = [str((o or {}).get("name") or "") for o in outfits]
+        ok, payload = await recommend_outfit(
+            self._plugin,
+            desc,
+            mode="update" if existing else "create",
+            existing=existing,
+            existing_names=names,
+        )
+        if not ok:
+            return {"ok": False, "error": payload}
+        return {"ok": True, **payload}
 
     async def shell_bot_image_prompt_save(
         self, bot_id: str = "", prompt_language: str = "", prompt_style: str = "",

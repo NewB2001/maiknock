@@ -665,12 +665,15 @@ class ChatroomApiMixin:
     async def shell_bot_appearance_get(self, member_id: str = "") -> Dict[str, Any]:
         return await self._svc_call("shell_bot_appearance_get", member_id=member_id)
 
-    @API("shell_bot_appearance_save", description="保存某只 Bot 的人物造型窗口（只影响下一次生图）", version="1")
+    @API("shell_bot_appearance_save", description="保存某只 Bot 的人物造型窗口（只影响下一次生图；keep_dynamic=True 时保留随剧情变化快照）", version="1")
     async def shell_bot_appearance_save(
-        self, member_id: str = "", appearance_json: str = ""
+        self, member_id: str = "", appearance_json: str = "", keep_dynamic: bool = False
     ) -> Dict[str, Any]:
         return await self._svc_call(
-            "shell_bot_appearance_save", member_id=member_id, appearance_json=appearance_json
+            "shell_bot_appearance_save",
+            member_id=member_id,
+            appearance_json=appearance_json,
+            keep_dynamic=keep_dynamic,
         )
 
     @API("shell_bot_appearance_random", description="人物造型窗口随机按钮：从词表随机区取一个短语（身材/发型/服装，按性别与角色自己的提示词风格分流）", version="1")
@@ -680,6 +683,24 @@ class ChatroomApiMixin:
         return await self._svc_call(
             "shell_bot_appearance_random", field=field, gender=gender, prompt_style=prompt_style
         )
+
+    # ── 衣橱（2026-12-29）：人物造型预设库（全局一份，所有角色共用） ──────
+    # ⚠️ 不进 _MUTATING —— 只写账本自己的 wardrobe_outfit 表，不碰房间 / 群员。
+    @API("shell_wardrobe_list", description="读取衣橱里的全部人物造型", version="1")
+    async def shell_wardrobe_list(self) -> Dict[str, Any]:
+        return await self._svc_call("shell_wardrobe_list")
+
+    @API("shell_wardrobe_save", description="保存衣橱造型（outfit_id 为空=新增，否则改写；重名不保存）", version="1")
+    async def shell_wardrobe_save(self, outfit_id: str = "", outfit_json: str = "") -> Dict[str, Any]:
+        return await self._svc_call("shell_wardrobe_save", outfit_id=outfit_id, outfit_json=outfit_json)
+
+    @API("shell_wardrobe_delete", description="删除衣橱里的一个造型（不影响任何角色当前造型）", version="1")
+    async def shell_wardrobe_delete(self, outfit_id: str = "") -> Dict[str, Any]:
+        return await self._svc_call("shell_wardrobe_delete", outfit_id=outfit_id)
+
+    @API("shell_wardrobe_recommend", description="衣橱 AI 推荐：按描述填出造型五项（选中已有造型=修改，未选中=新增）", version="1")
+    async def shell_wardrobe_recommend(self, description: str = "", outfit_id: str = "") -> Dict[str, Any]:
+        return await self._svc_call("shell_wardrobe_recommend", description=description, outfit_id=outfit_id)
 
     @API("shell_general_config_get", description="读取聊天室通用与语音配置", version="1")
     async def shell_general_config_get(self) -> Dict[str, Any]:

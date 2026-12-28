@@ -466,6 +466,9 @@
         },
         "narrator_avatars": {
           "api": "shell_narrator_avatars"
+        },
+        "wardrobe_list": {
+          "api": "shell_wardrobe_list"
         }
       },
       "actions": {
@@ -545,6 +548,10 @@
               "type": "string",
               "required": true,
               "max_length": 8192
+            },
+            "keep_dynamic": {
+              "type": "boolean",
+              "required": false
             }
           }
         },
@@ -1692,6 +1699,46 @@
               "type": "string",
               "required": true,
               "max_length": 80
+            }
+          }
+        },
+        "wardrobe_save": {
+          "api": "shell_wardrobe_save",
+          "parameters": {
+            "outfit_id": {
+              "type": "string",
+              "required": false,
+              "max_length": 64
+            },
+            "outfit_json": {
+              "type": "string",
+              "required": true,
+              "max_length": 8192
+            }
+          }
+        },
+        "wardrobe_delete": {
+          "api": "shell_wardrobe_delete",
+          "parameters": {
+            "outfit_id": {
+              "type": "string",
+              "required": true,
+              "max_length": 64
+            }
+          }
+        },
+        "wardrobe_recommend": {
+          "api": "shell_wardrobe_recommend",
+          "parameters": {
+            "description": {
+              "type": "string",
+              "required": true,
+              "max_length": 4000
+            },
+            "outfit_id": {
+              "type": "string",
+              "required": false,
+              "max_length": 64
             }
           }
         }

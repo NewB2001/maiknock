@@ -2154,10 +2154,10 @@
   }
   #role-detail-overlay .appearance-random-btn:hover { color: var(--fg); }
   #role-detail-overlay .appearance-random-btn:disabled { opacity: .5; cursor: default; }
-  /* 性别 + 年龄共用一行：标题在左、下拉在右 */
+  /* 性别 + 年龄共用一行：标题在左、下拉在右；2026-12-29 最左再加「从衣橱选造型」下拉框 */
   #role-detail-overlay .appearance-row {
     display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1.1fr) auto minmax(0, .8fr) auto minmax(0, .8fr);
     align-items: center;
     gap: 6px 8px;
   }
@@ -2171,6 +2171,52 @@
   #role-detail-overlay .appearance-field textarea { cursor: text; }
   #role-detail-overlay .appearance-status { color: var(--muted); font-size: 12px; min-height: 16px; }
   #role-detail-overlay .appearance-status.is-error { color: #e66; }
+
+  /* ── 衣橱标签页（2026-12-29）：管理带名字的人物造型预设（需求文档 §15） ── */
+  #settings-wardrobe { padding-right: 6px; padding-bottom: 28px; }
+  #settings-wardrobe .wardrobe-card {
+    border: 1px solid var(--border);
+    background: rgba(127, 127, 127, .05); padding: 16px; margin-bottom: 12px;
+  }
+  #settings-wardrobe .wardrobe-title { font-size: 16px; font-weight: 600; margin: 0 0 12px; }
+  #settings-wardrobe .wardrobe-manage { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+  #settings-wardrobe .wardrobe-manage select { flex: 1 1 auto; min-width: 0; }
+  #settings-wardrobe input[type="text"],
+  #settings-wardrobe select,
+  #settings-wardrobe textarea {
+    font: inherit; font-size: 13px; line-height: 1.5;
+    padding: 7px 9px; border: 1px solid var(--border); border-radius: 4px;
+    background: var(--bg); color: var(--fg); box-sizing: border-box;
+  }
+  #settings-wardrobe textarea { width: 100%; resize: vertical; cursor: text; }
+  #settings-wardrobe input[type="text"]:focus,
+  #settings-wardrobe select:focus,
+  #settings-wardrobe textarea:focus { border-color: var(--primary); outline: none; }
+  /* AI 推荐栏：操作区开头（描述框 + 按钮），描述只是草稿、不保存 */
+  #settings-wardrobe .wardrobe-ai {
+    display: flex; align-items: center; gap: 8px; margin-bottom: 14px;
+    padding: 10px; border: 1px dashed var(--border); border-radius: 4px;
+  }
+  #settings-wardrobe .wardrobe-ai input { flex: 1 1 auto; min-width: 0; }
+  #settings-wardrobe .wardrobe-form { display: flex; flex-direction: column; gap: 10px; }
+  /* 造型名字 / 性别 / 年龄：标题在上、操作项在下（三列等宽底对齐） */
+  #settings-wardrobe .wardrobe-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1.4fr) minmax(0, .8fr) minmax(0, .8fr);
+    align-items: end; gap: 10px 12px;
+  }
+  #settings-wardrobe .wardrobe-row input[type="text"],
+  #settings-wardrobe .wardrobe-row select { width: 100%; }
+  #settings-wardrobe .wardrobe-field { display: flex; flex-direction: column; gap: 4px; }
+  #settings-wardrobe .wardrobe-label { color: var(--fg); font-size: 12px; white-space: nowrap; }
+  #settings-wardrobe .wardrobe-random-btn {
+    margin-left: 8px; padding: 0 2px; border: 0; background: transparent;
+    color: var(--muted); font: inherit; font-size: 12px; cursor: pointer;
+  }
+  #settings-wardrobe .wardrobe-random-btn:hover { color: var(--fg); }
+  #settings-wardrobe .wardrobe-random-btn:disabled { opacity: .5; cursor: default; }
+  #settings-wardrobe .wardrobe-status { color: var(--muted); font-size: 12px; min-height: 16px; margin-top: 8px; }
+  #settings-wardrobe .wardrobe-status.is-error { color: #e66; }
   /* 私聊 Bot 行：头像 + 名字合并成一个块，双击开角色弹窗 */
   #private-peers > li > .peer-identity {
     flex: 1 1 auto;

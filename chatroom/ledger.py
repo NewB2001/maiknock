@@ -869,6 +869,38 @@ SCHEMA: Tuple[str, ...] = (
         updated_at  TEXT NOT NULL DEFAULT ''
     )
     """,
+    # ── 衣橱（2026-12-29）：带名字的人物造型预设库（全局一份，所有角色共用） ──
+    # 需求文档《人物造型-2026-12-22》§15：控制台「衣橱」页维护；聊天室人物造型窗口
+    # 下拉框快速套用（套用 = 把五项复制进 character_appearance，两边不联动）。
+    # name 去首尾空格后全局唯一（服务层先校验，表上再加 UNIQUE 兜底）。
+    """
+    CREATE TABLE IF NOT EXISTS wardrobe_outfit (
+        outfit_id   TEXT PRIMARY KEY,
+        name        TEXT NOT NULL UNIQUE,
+        gender      TEXT NOT NULL DEFAULT '',
+        age         TEXT NOT NULL DEFAULT '',
+        body        TEXT NOT NULL DEFAULT '',
+        hair        TEXT NOT NULL DEFAULT '',
+        clothing    TEXT NOT NULL DEFAULT '',
+        created_at  TEXT NOT NULL DEFAULT '',
+        updated_at  TEXT NOT NULL DEFAULT ''
+    )
+    """,
+    # ── 聊天室动态造型（2026-12-29）：每个角色（按 member_id）自己那套「随剧情变化」造型 ──
+    # 控制台衣橱是静态预设（所有 Bot 共用）；聊天室造型是当前 Bot 自己的、会随剧情自动变。
+    # 聊天自动换装 / 弹窗手动修改 / 生图兜底写回都同步更新这份快照；从衣橱套用预设时不动它，
+    # 这样再点一次衣橱预设也不会把聊天改出来的那套覆盖掉。只按 member_id 存，Bot 之间不共享。
+    """
+    CREATE TABLE IF NOT EXISTS character_dynamic_appearance (
+        member_id   TEXT PRIMARY KEY,
+        gender      TEXT NOT NULL DEFAULT '',
+        age         TEXT NOT NULL DEFAULT '',
+        body        TEXT NOT NULL DEFAULT '',
+        hair        TEXT NOT NULL DEFAULT '',
+        clothing    TEXT NOT NULL DEFAULT '',
+        updated_at  TEXT NOT NULL DEFAULT ''
+    )
+    """,
 )
 
 #: 需要在**已存在的表**上补的列（`CREATE TABLE IF NOT EXISTS` 不会加列）。
@@ -1525,6 +1557,21 @@ class ChatroomLedger(ReadStateMixin):
             # 迁移失败不能挡住启动：旧表仍在，功能降级为「读不到旧造型」而非崩溃。
             import logging as _lg
             _lg.getLogger("plugin.maiknock.webui_companion").warning("角色造型迁移失败：%r", exc)
+        # 2026-12-29：character_appearance → character_dynamic_appearance 回填（幂等）。
+        # 老数据没有动态快照 ⇒ 用现有造型补一份，升级后下拉框「随剧情变化」不会空。
+        try:
+            conn.execute(
+                "INSERT OR IGNORE INTO character_dynamic_appearance"
+                " (member_id, gender, age, body, hair, clothing, updated_at)"
+                " SELECT member_id, gender, age, body, hair, clothing, updated_at"
+                " FROM character_appearance"
+                " WHERE COALESCE(gender, '') <> '' OR COALESCE(age, '') <> ''"
+                "    OR COALESCE(body, '') <> '' OR COALESCE(hair, '') <> ''"
+                "    OR COALESCE(clothing, '') <> ''"
+            )
+        except Exception as exc:  # noqa: BLE001
+            import logging as _lg
+            _lg.getLogger("plugin.maiknock.webui_companion").warning("动态造型回填失败：%r", exc)
         conn.execute("CREATE INDEX IF NOT EXISTS idx_error_report_last_seen ON error_report(last_seen)")
         # 只读（mock 演示）：跳过所有**直连写**的启动维护 —— 它们不经过 write()，
         # 不受 write() 的回滚保护。DDL / 补列是幂等的结构操作，保留。
@@ -2073,13 +2120,39 @@ class ChatroomLedger(ReadStateMixin):
             out["prompt_style"] = style if style in {"sfw", "nsfw"} else "sfw"
         return out
 
+    def get_character_dynamic_appearance(self, member_id: str) -> Optional[Dict[str, str]]:
+        """读某角色聊天室自己那套「随剧情变化」造型快照；没有 / 五项全空 ⇒ None。
+
+        2026-12-29：按 member_id 存，Bot 之间不共享；与 character_appearance（当前生效造型）
+        分开，从衣橱套用预设时不覆盖它。
+        """
+        mid = str(member_id or "").strip()
+        if not mid:
+            return None
+        with self.read() as conn:
+            row = conn.execute(
+                "SELECT gender, age, body, hair, clothing FROM character_dynamic_appearance"
+                " WHERE member_id = ?",
+                (mid,),
+            ).fetchone()
+        if row is None:
+            return None
+        out = {field: str(row[field] or "").strip() for field in APPEARANCE_FIELDS}
+        return out if any(out.values()) else None
+
     def set_character_appearance(
-        self, member_id: str, fields: Dict[str, Any], source: str = "manual"
+        self,
+        member_id: str,
+        fields: Dict[str, Any],
+        source: str = "manual",
+        update_dynamic: bool = True,
     ) -> Dict[str, str]:
         """部分写入角色造型：只动 ``fields`` 里出现过的键（区分「没传」与「传空串」）。
 
         ``prompt_style`` 单独一列（仅接受 sfw / nsfw，缺省 sfw），与五字段一起部分写入。
-        ``source`` 仅作来源标记（manual / chat / legacy），供前端与冲突仲裁参考。
+        ``source`` 仅作来源标记（manual / chat / auto / legacy），供前端与冲突仲裁参考。
+        ``update_dynamic``（2026-12-29）：默认把写回后的五项同步进该角色自己的
+        「随剧情变化」快照；从衣橱套用预设时传 False，保留原来的动态造型。
         """
         mid = str(member_id or "").strip()
         if not mid:
@@ -2105,6 +2178,27 @@ class ChatroomLedger(ReadStateMixin):
                     f"UPDATE character_appearance SET {field} = ?, source = ?, updated_at = ? WHERE member_id = ?",
                     (value, src, _now(), mid),
                 )
+            if update_dynamic:
+                row = conn.execute(
+                    "SELECT gender, age, body, hair, clothing FROM character_appearance"
+                    " WHERE member_id = ?",
+                    (mid,),
+                ).fetchone()
+                if row is not None:
+                    conn.execute(
+                        "INSERT OR REPLACE INTO character_dynamic_appearance"
+                        " (member_id, gender, age, body, hair, clothing, updated_at)"
+                        " VALUES(?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            mid,
+                            str(row["gender"] or ""),
+                            str(row["age"] or ""),
+                            str(row["body"] or ""),
+                            str(row["hair"] or ""),
+                            str(row["clothing"] or ""),
+                            _now(),
+                        ),
+                    )
         return self.get_character_appearance(mid)
 
     def list_character_appearance(self, member_ids: List[str]) -> Dict[str, Dict[str, str]]:
@@ -2137,6 +2231,102 @@ class ChatroomLedger(ReadStateMixin):
             if any(fields.values()):
                 out[str(row["member_id"])] = fields
         return out
+
+    # ── 衣橱（2026-12-29）：人物造型预设库（全局一份，所有角色共用） ──────
+
+    _WARDROBE_FIELDS = ("name", "gender", "age", "body", "hair", "clothing")
+
+    def list_wardrobe_outfits(self) -> List[Dict[str, str]]:
+        """列出衣橱里全部造型（按创建顺序：rowid 递增）。"""
+        with self.read() as conn:
+            rows = conn.execute(
+                "SELECT outfit_id, name, gender, age, body, hair, clothing, created_at, updated_at"
+                " FROM wardrobe_outfit ORDER BY rowid"
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def get_wardrobe_outfit(self, outfit_id: str) -> Optional[Dict[str, str]]:
+        """读一个衣橱造型；不存在返回 None。"""
+        oid = str(outfit_id or "").strip()
+        if not oid:
+            return None
+        with self.read() as conn:
+            row = conn.execute(
+                "SELECT outfit_id, name, gender, age, body, hair, clothing, created_at, updated_at"
+                " FROM wardrobe_outfit WHERE outfit_id = ?",
+                (oid,),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def create_wardrobe_outfit(self, fields: Dict[str, Any]) -> Dict[str, str]:
+        """新增一个衣橱造型。名字为空抛 ValueError("empty_name")；重名抛 ValueError("duplicate_name")。"""
+        name = str((fields or {}).get("name") or "").strip()
+        if not name:
+            raise ValueError("empty_name")
+        values = {
+            field: str((fields or {}).get(field) or "").strip()
+            for field in ("gender", "age", "body", "hair", "clothing")
+        }
+        oid = "wo_" + uuid.uuid4().hex[:12]
+        now = _now()
+        with self.write() as conn:
+            dup = conn.execute(
+                "SELECT outfit_id FROM wardrobe_outfit WHERE name = ?", (name,)
+            ).fetchone()
+            if dup is not None:
+                raise ValueError("duplicate_name")
+            conn.execute(
+                "INSERT INTO wardrobe_outfit"
+                " (outfit_id, name, gender, age, body, hair, clothing, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (oid, name, values["gender"], values["age"], values["body"],
+                 values["hair"], values["clothing"], now, now),
+            )
+        return self.get_wardrobe_outfit(oid) or {}
+
+    def update_wardrobe_outfit(self, outfit_id: str, fields: Dict[str, Any]) -> Dict[str, str]:
+        """改写一个已有衣橱造型（只动传入的键）。
+
+        不存在抛 ValueError("not_found")；改成的名字与别的造型重名抛 ValueError("duplicate_name")。
+        """
+        oid = str(outfit_id or "").strip()
+        if not oid:
+            raise ValueError("missing_id")
+        patch: Dict[str, str] = {}
+        for field in self._WARDROBE_FIELDS:
+            if field in (fields or {}):
+                patch[field] = str((fields or {}).get(field) or "").strip()
+        if "name" in patch and not patch["name"]:
+            raise ValueError("empty_name")
+        with self.write() as conn:
+            exists = conn.execute(
+                "SELECT outfit_id FROM wardrobe_outfit WHERE outfit_id = ?", (oid,)
+            ).fetchone()
+            if exists is None:
+                raise ValueError("not_found")
+            if "name" in patch:
+                dup = conn.execute(
+                    "SELECT outfit_id FROM wardrobe_outfit WHERE name = ? AND outfit_id <> ?",
+                    (patch["name"], oid),
+                ).fetchone()
+                if dup is not None:
+                    raise ValueError("duplicate_name")
+            if patch:
+                sets = ", ".join(f"{key} = ?" for key in patch) + ", updated_at = ?"
+                conn.execute(
+                    f"UPDATE wardrobe_outfit SET {sets} WHERE outfit_id = ?",
+                    (*patch.values(), _now(), oid),
+                )
+        return self.get_wardrobe_outfit(oid) or {}
+
+    def delete_wardrobe_outfit(self, outfit_id: str) -> bool:
+        """删除一个衣橱造型；不存在返回 False（不影响任何角色的当前造型）。"""
+        oid = str(outfit_id or "").strip()
+        if not oid:
+            return False
+        with self.write() as conn:
+            cur = conn.execute("DELETE FROM wardrobe_outfit WHERE outfit_id = ?", (oid,))
+            return bool(cur.rowcount)
 
     # ── 人物造型窗口（2026-12-20）：五要素按 Bot 一套（旧表，只读兼容） ────
 
@@ -2681,6 +2871,8 @@ class ChatroomLedger(ReadStateMixin):
             conn.execute("DELETE FROM member_list WHERE member_id = ?", (member_id,))
             conn.execute("DELETE FROM room_member WHERE member_id = ?", (member_id,))
             conn.execute("DELETE FROM member WHERE member_id = ?", (member_id,))
+            conn.execute("DELETE FROM character_appearance WHERE member_id = ?", (member_id,))
+            conn.execute("DELETE FROM character_dynamic_appearance WHERE member_id = ?", (member_id,))
 
     def list_members(self, kind: str = "") -> List[Dict[str, Any]]:
         with self.read() as conn:
@@ -6409,6 +6601,8 @@ class ChatroomLedger(ReadStateMixin):
                     ]
             for _mid in delete_member_ids:
                 conn.execute("DELETE FROM member WHERE member_id = ?", (_mid,))
+                conn.execute("DELETE FROM character_appearance WHERE member_id = ?", (_mid,))
+                conn.execute("DELETE FROM character_dynamic_appearance WHERE member_id = ?", (_mid,))
             conn.execute("DELETE FROM member_list")
             for room in rooms:
                 if str(room.get("room_id") or "") in tombstones:

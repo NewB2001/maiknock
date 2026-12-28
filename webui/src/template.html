@@ -245,6 +245,9 @@
         <!-- 2026-12-20：原「机器人与房间」占位标签改成「图片」，右侧复刻画图插件布局（前端骨架，供后续合体） -->
         <button class="settings-tab" type="button" data-setting-tab="image"
                 data-title="图片" data-hint="这里先占位，具体内容还没定。" id="settings-tab-image">图片</button>
+        <!-- 2026-12-29：衣橱页 —— 管理带名字的人物造型预设（需求文档 §15） -->
+        <button class="settings-tab" type="button" data-setting-tab="wardrobe"
+                data-title="衣橱" data-hint="管理人物造型预设" id="settings-tab-wardrobe">衣橱</button>
         <button class="maibot-button settings-back" type="button" id="settings-back">返回聊天页面</button>
       </aside>
       <section class="settings-content">
@@ -598,6 +601,55 @@
           <div id="img-models"></div>
         </div>
 
+        <!-- 2026-12-29：衣橱页 —— 管理带名字的人物造型预设（需求文档 §15）：
+             只做配置（增 / 改 / 删 / AI 推荐），不显示任何 Bot 的使用情况；
+             套用与查看角色当前造型在聊天室「人物造型」弹窗里。 -->
+        <div id="settings-wardrobe" hidden>
+          <section class="wardrobe-card" id="wardrobe-card">
+            <h2 class="wardrobe-title" id="wardrobe-title">人物造型</h2>
+            <div class="wardrobe-manage" id="wardrobe-manage">
+              <select id="wardrobe-select" aria-label="已有的人物造型"></select>
+              <button class="maibot-button" type="button" id="wardrobe-add">添加造型</button>
+              <button class="maibot-button maibot-button-plain" type="button" id="wardrobe-delete">删除造型</button>
+            </div>
+            <div class="wardrobe-ai" id="wardrobe-ai">
+              <input type="text" id="wardrobe-ai-desc" maxlength="2000" autocomplete="off"
+                     placeholder="描述你想要的造型，例如：银发双麻花辫、古灵精怪、荷叶边小白袜"
+                     aria-label="想要的造型描述">
+              <button class="maibot-button" type="button" id="wardrobe-ai-btn">AI 推荐</button>
+            </div>
+            <div class="wardrobe-form" id="wardrobe-form">
+              <div class="wardrobe-row">
+                <label class="wardrobe-field">
+                  <span class="wardrobe-label">造型名字</span>
+                  <input type="text" id="wardrobe-name" maxlength="24" autocomplete="off" placeholder="起个名字才会保存">
+                </label>
+                <label class="wardrobe-field">
+                  <span class="wardrobe-label">性别</span>
+                  <select id="wardrobe-gender" aria-label="性别"></select>
+                </label>
+                <label class="wardrobe-field">
+                  <span class="wardrobe-label">年龄</span>
+                  <select id="wardrobe-age" aria-label="年龄"></select>
+                </label>
+              </div>
+              <label class="wardrobe-field">
+                <span class="wardrobe-label">身材<button type="button" class="wardrobe-random-btn" data-wardrobe-random="body" title="随机抽一个">随机</button></span>
+                <textarea id="wardrobe-body" rows="4" placeholder="生图时自动生成"></textarea>
+              </label>
+              <label class="wardrobe-field">
+                <span class="wardrobe-label">发型 / 发色<button type="button" class="wardrobe-random-btn" data-wardrobe-random="hair" title="随机抽一个">随机</button></span>
+                <textarea id="wardrobe-hair" rows="4" placeholder="生图时自动生成"></textarea>
+              </label>
+              <label class="wardrobe-field">
+                <span class="wardrobe-label">服装<button type="button" class="wardrobe-random-btn" data-wardrobe-random="clothing" title="随机抽一个">随机</button></span>
+                <textarea id="wardrobe-clothing" rows="4" placeholder="生图时自动生成"></textarea>
+              </label>
+            </div>
+            <div class="wardrobe-status" id="wardrobe-status"></div>
+          </section>
+        </div>
+
         <div id="settings-placeholder" hidden>
           <div class="settings-placeholder-title" id="settings-placeholder-title">这里先占位，具体内容还没定。</div>
           <div class="settings-placeholder-hint" id="settings-placeholder-hint">这个标签还没想好放什么。</div>
@@ -697,6 +749,8 @@
       <div class="role-detail-pane" id="role-detail-appearance-pane" hidden>
         <div class="appearance-form">
           <div class="appearance-row">
+            <!-- 2026-12-29：从控制台「衣橱」快速选造型；第一项「随剧情变化」= 当前角色自己随剧情变的造型 -->
+            <select id="appearance-wardrobe" title="选择造型（随剧情变化 / 衣橱造型）" aria-label="选择造型"></select>
             <span class="appearance-label">性别</span>
             <select id="appearance-gender"></select>
             <span class="appearance-label">年龄</span>
