@@ -2296,6 +2296,10 @@
   :is(#settings-wardrobe, #settings-personality) .wardrobe-row select { width: 100%; }
   :is(#settings-wardrobe, #settings-personality) .wardrobe-field { display: flex; flex-direction: column; gap: 4px; }
   :is(#settings-wardrobe, #settings-personality) .wardrobe-label { color: var(--fg); font-size: 12px; white-space: nowrap; }
+  /* 2026-12-29：人格五要素字数计数（显示在各自标题后，括号内；纯前端统计） */
+  :is(#settings-wardrobe, #settings-personality) .wardrobe-label .personality-count {
+    margin-left: 2px; color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums;
+  }
   :is(#settings-wardrobe, #settings-personality) .wardrobe-random-btn {
     margin-left: 8px; padding: 0 2px; border: 0; background: transparent;
     color: var(--muted); font: inherit; font-size: 12px; cursor: pointer;

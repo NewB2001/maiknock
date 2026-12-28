@@ -2303,6 +2303,10 @@
   :is(#settings-wardrobe, #settings-personality) .wardrobe-row select { width: 100%; }
   :is(#settings-wardrobe, #settings-personality) .wardrobe-field { display: flex; flex-direction: column; gap: 4px; }
   :is(#settings-wardrobe, #settings-personality) .wardrobe-label { color: var(--fg); font-size: 12px; white-space: nowrap; }
+  /* 2026-12-29：人格五要素字数计数（显示在各自标题后，括号内；纯前端统计） */
+  :is(#settings-wardrobe, #settings-personality) .wardrobe-label .personality-count {
+    margin-left: 2px; color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums;
+  }
   :is(#settings-wardrobe, #settings-personality) .wardrobe-random-btn {
     margin-left: 8px; padding: 0 2px; border: 0; background: transparent;
     color: var(--muted); font: inherit; font-size: 12px; cursor: pointer;
@@ -4939,23 +4943,23 @@
                 </label>
               </div>
               <label class="wardrobe-field">
-                <span class="wardrobe-label">人格设定</span>
+                <span class="wardrobe-label">人格设定<span class="personality-count" id="personality-count-persona">（0）</span></span>
                 <textarea id="personality-persona" rows="4" placeholder="她是谁、什么性格"></textarea>
               </label>
               <label class="wardrobe-field">
-                <span class="wardrobe-label">行为风格</span>
+                <span class="wardrobe-label">行为风格<span class="personality-count" id="personality-count-behavior">（0）</span></span>
                 <textarea id="personality-behavior" rows="4" placeholder="她怎么行动、怎么处事"></textarea>
               </label>
               <label class="wardrobe-field">
-                <span class="wardrobe-label">表达风格</span>
+                <span class="wardrobe-label">表达风格<span class="personality-count" id="personality-count-reply">（0）</span></span>
                 <textarea id="personality-reply" rows="4" placeholder="她怎么说话"></textarea>
               </label>
               <label class="wardrobe-field">
-                <span class="wardrobe-label">群聊提示词</span>
+                <span class="wardrobe-label">群聊提示词<span class="personality-count" id="personality-count-group">（0）</span></span>
                 <textarea id="personality-group" rows="4" placeholder="在群聊里怎么表现"></textarea>
               </label>
               <label class="wardrobe-field">
-                <span class="wardrobe-label">私聊提示词</span>
+                <span class="wardrobe-label">私聊提示词<span class="personality-count" id="personality-count-private">（0）</span></span>
                 <textarea id="personality-private" rows="4" placeholder="在私聊里怎么表现"></textarea>
               </label>
             </div>
@@ -20365,6 +20369,18 @@
     return payload;
   }
 
+  // 2026-12-29：五要素（除当前人设 / 机器人昵称）字数计数，显示在各自标题后的括号里。
+  // 纯前端代码统计（字符数含标点与换行），不交给 LLM。
+  var PERSONALITY_COUNT_FIELDS = ["persona", "behavior", "reply", "group", "private"];
+
+  function personalitySyncCounts() {
+    PERSONALITY_COUNT_FIELDS.forEach(function (field) {
+      var el = $("personality-" + field);
+      var out = $("personality-count-" + field);
+      if (out) { out.textContent = "（" + (el ? String(el.value || "").length : 0) + "）"; }
+    });
+  }
+
   // 只改 DOM 值、不触发 input 事件（不会反过来触发自动保存）
   function personalityFillForm(data) {
     var d = data || {};
@@ -20372,6 +20388,7 @@
       var el = $("personality-" + pair[0]);
       if (el) { el.value = String(d[pair[1]] || ""); }
     });
+    personalitySyncCounts();
   }
 
   function personalityFindPreset(presetId) {
@@ -20629,7 +20646,7 @@
     if (delBtn) { delBtn.onclick = personalityDeleteSelected; }
     ["name", "nickname", "persona", "behavior", "reply", "group", "private"].forEach(function (field) {
       var el = $("personality-" + field);
-      if (el) { el.oninput = function () { schedulePersonalitySave(); }; }
+      if (el) { el.oninput = function () { personalitySyncCounts(); schedulePersonalitySave(); }; }
     });
     var descEl = $("personality-ai-desc");
     if (descEl) { descEl.oninput = function () { personalitySyncAiButton(); }; }
@@ -20637,6 +20654,7 @@
     if (aiBtn) { aiBtn.onclick = personalityAiRecommend; }
     renderPersonalitySelect();
     personalitySyncAiButton();
+    personalitySyncCounts();
   }());
 
   // 2026-12-24：语音页只首次进入时拉配置（照搬聊天室「节点只建一次、切页只切 hidden」防抖），

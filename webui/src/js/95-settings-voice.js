@@ -1622,6 +1622,18 @@
     return payload;
   }
 
+  // 2026-12-29：五要素（除当前人设 / 机器人昵称）字数计数，显示在各自标题后的括号里。
+  // 纯前端代码统计（字符数含标点与换行），不交给 LLM。
+  var PERSONALITY_COUNT_FIELDS = ["persona", "behavior", "reply", "group", "private"];
+
+  function personalitySyncCounts() {
+    PERSONALITY_COUNT_FIELDS.forEach(function (field) {
+      var el = $("personality-" + field);
+      var out = $("personality-count-" + field);
+      if (out) { out.textContent = "（" + (el ? String(el.value || "").length : 0) + "）"; }
+    });
+  }
+
   // 只改 DOM 值、不触发 input 事件（不会反过来触发自动保存）
   function personalityFillForm(data) {
     var d = data || {};
@@ -1629,6 +1641,7 @@
       var el = $("personality-" + pair[0]);
       if (el) { el.value = String(d[pair[1]] || ""); }
     });
+    personalitySyncCounts();
   }
 
   function personalityFindPreset(presetId) {
@@ -1886,7 +1899,7 @@
     if (delBtn) { delBtn.onclick = personalityDeleteSelected; }
     ["name", "nickname", "persona", "behavior", "reply", "group", "private"].forEach(function (field) {
       var el = $("personality-" + field);
-      if (el) { el.oninput = function () { schedulePersonalitySave(); }; }
+      if (el) { el.oninput = function () { personalitySyncCounts(); schedulePersonalitySave(); }; }
     });
     var descEl = $("personality-ai-desc");
     if (descEl) { descEl.oninput = function () { personalitySyncAiButton(); }; }
@@ -1894,6 +1907,7 @@
     if (aiBtn) { aiBtn.onclick = personalityAiRecommend; }
     renderPersonalitySelect();
     personalitySyncAiButton();
+    personalitySyncCounts();
   }());
 
   // 2026-12-24：语音页只首次进入时拉配置（照搬聊天室「节点只建一次、切页只切 hidden」防抖），
