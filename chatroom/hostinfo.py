@@ -246,11 +246,7 @@ def bot_config_path(workspace_root: Path, directory: str) -> Path:
 
 
 def read_bot_config(workspace_root: Path, directory: str) -> Dict[str, Any]:
-    """读某个 Bot 的 ``bot_config.toml``（**只读**，读不到返回空 dict）。
-
-    ⚠️ 02 文档 8.1 的边界表把「各 Bot 的人格 / 显示名 / 头像」列在**只读**里 ⇒
-    读它没问题，**写**才是越界。
-    """
+    """读某个 Bot 的 ``bot_config.toml``（只读，读不到返回空 dict）。"""
     path = bot_config_path(workspace_root, directory)
     if not path.is_file():
         return {}

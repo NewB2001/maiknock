@@ -898,12 +898,61 @@
     }
   }
 
+  // 2026-12-29：详情弹窗标签翻页器 —— 每页最多 3 个标签，左右箭头翻页。
+  // 顺序：身份与人格 / 人物造型 / 同步剧情时间 | 主动私聊 / 重置插件数据。
+  // 用 data-page-hidden 而不是 t.hidden：t.hidden 仍只表示「该角色有没有这个标签」，
+  // 两者分开，切页不会污染角色可见性判断。
+  var ROLE_DETAIL_TABS_PER_PAGE = 3;
+  var roleDetailTabPage = 0;
+
+  function roleDetailVisibleTabs() {
+    var tabs = $("role-detail-tabs");
+    if (!tabs) { return []; }
+    return Array.prototype.filter.call(
+      tabs.querySelectorAll(".viewtab"), function (t) { return !t.hidden; });
+  }
+
+  function roleDetailPageCount() {
+    return Math.max(1, Math.ceil(roleDetailVisibleTabs().length / ROLE_DETAIL_TABS_PER_PAGE));
+  }
+
+  function renderRoleDetailTabPager() {
+    var all = roleDetailVisibleTabs();
+    var pages = Math.max(1, Math.ceil(all.length / ROLE_DETAIL_TABS_PER_PAGE));
+    if (roleDetailTabPage >= pages) { roleDetailTabPage = pages - 1; }
+    if (roleDetailTabPage < 0) { roleDetailTabPage = 0; }
+    all.forEach(function (t, i) {
+      if (Math.floor(i / ROLE_DETAIL_TABS_PER_PAGE) === roleDetailTabPage) {
+        t.removeAttribute("data-page-hidden");
+      } else {
+        t.setAttribute("data-page-hidden", "1");
+      }
+    });
+    var prev = $("role-detail-page-prev");
+    var next = $("role-detail-page-next");
+    if (prev) { prev.disabled = roleDetailTabPage <= 0; }
+    if (next) { next.disabled = roleDetailTabPage >= pages - 1; }
+  }
+
+  function stepRoleDetailTabPage(delta) {
+    var target = Math.max(0, Math.min(roleDetailPageCount() - 1, roleDetailTabPage + delta));
+    if (target === roleDetailTabPage) { return; }
+    roleDetailTabPage = target;
+    var first = roleDetailVisibleTabs()[roleDetailTabPage * ROLE_DETAIL_TABS_PER_PAGE];
+    if (!first) { renderRoleDetailTabPager(); return; }
+    var which = showRoleDetailTab(first.getAttribute("data-tab"));
+    loadRoleDetailTab(which);
+  }
+
   function updateRoleDetailTabIndicator(which) {
     var tabs = $("role-detail-tabs");
     if (!tabs) { return; }
-    // 只数**没被隐藏**的标签：傀儡 Bot 藏了「主动私聊」，非 Bot 行藏了「人物造型」。
+    // 只数当前页、且没被隐藏的标签：傀儡 Bot 藏了「主动私聊」，非 Bot 行藏了「人物造型」，
+    // 翻页器还会把非当前页的标签标 data-page-hidden。
     var visible = Array.prototype.filter.call(
-      tabs.querySelectorAll(".viewtab"), function (t) { return !t.hidden; });
+      tabs.querySelectorAll(".viewtab"), function (t) {
+        return !t.hidden && !t.hasAttribute("data-page-hidden");
+      });
     var index = 0;
     visible.forEach(function (t, i) {
       if (t.getAttribute("data-tab") === which) { index = i; }
@@ -912,13 +961,9 @@
     tabs.style.setProperty("--tab-index", String(index));
   }
 
-  // 详情弹窗默认选中「第一个可见标签」（标签顺序：人物造型 → 同步剧情时间 → …）。
-  // 不写死某一项：正常 Bot 首位是人物造型；非 Bot 行藏了造型，首位自动落到同步时间。
+  // 首个可见标签（用于目标标签不可见时的兜底；默认打开落点见 openRoleDetail）。
   function firstVisibleRoleDetailTab() {
-    var tabs = $("role-detail-tabs");
-    if (!tabs) { return "sync"; }
-    var first = Array.prototype.find.call(
-      tabs.querySelectorAll(".viewtab"), function (t) { return !t.hidden; });
+    var first = roleDetailVisibleTabs()[0];
     return first ? (first.getAttribute("data-tab") || "sync") : "sync";
   }
 
@@ -932,11 +977,20 @@
     if (which === "proactive" && (!proactiveTab || proactiveTab.hidden)) { which = firstVisibleRoleDetailTab(); }
     if (which === "appearance" && (!appearanceTab || appearanceTab.hidden)) { which = firstVisibleRoleDetailTab(); }
     if (which === "basic" && (!basicTab || basicTab.hidden)) { which = firstVisibleRoleDetailTab(); }
+    // 定位到 which 所在页，刷新翻页器后再算绿色高亮位置
+    var allVisible = roleDetailVisibleTabs();
+    allVisible.forEach(function (t, i) {
+      if (t.getAttribute("data-tab") === which) {
+        roleDetailTabPage = Math.floor(i / ROLE_DETAIL_TABS_PER_PAGE);
+      }
+    });
+    renderRoleDetailTabPager();
     $("role-detail-sync-pane").hidden = which !== "sync";
     $("role-detail-reset-pane").hidden = which !== "reset";
     $("role-detail-proactive-pane").hidden = which !== "proactive";
     $("role-detail-appearance-pane").hidden = which !== "appearance";
     $("role-detail-basic-pane").hidden = which !== "basic";
+    $("role-detail-identity-pane").hidden = which !== "identity";
     Array.prototype.forEach.call($("role-detail-tabs").querySelectorAll(".viewtab"), function (t) {
       t.classList.toggle("is-active", t.getAttribute("data-tab") === which);
     });
@@ -954,6 +1008,7 @@
     }
     else if (which === "appearance") { loadAppearance(); }
     else if (which === "basic") { loadBasicInfo(); }
+    else if (which === "identity") { /* 2026-12-29：身份与人格内容页先留空 */ }
     else { openBotEdit(roleDetailMemberId, roleDetailDisplayName); }
   }
 
@@ -967,6 +1022,7 @@
     }
     roleDetailMemberId = "";
     roleDetailDisplayName = "";
+    roleDetailTabPage = 0;
     setAppearanceStatus("", false);
     var overlay = $("role-detail-overlay");
     if (overlay) { overlay.hidden = true; }
@@ -995,10 +1051,13 @@
       setTab("sync", isPureRole);               // 以下三页纯我的角色都没有
       setTab("reset", isPureRole);
       setTab("proactive", isPuppet || isPureRole);
+      setTab("identity", false);            // 2026-12-29：第五个标签，所有角色都有
     }
-    if (isPuppet && which === "proactive") { which = firstVisibleRoleDetailTab(); }
+    // 身份与人格排在第一位但内容页留空，默认落点仍保持「人物造型」
+    if (!which) { which = "appearance"; }
+    if (isPuppet && which === "proactive") { which = "appearance"; }
     if (isPureRole && (which === "sync" || which === "reset" || which === "proactive")) {
-      which = firstVisibleRoleDetailTab();
+      which = "appearance";
     }
     roleDetailMemberId = memberId || "";
     roleDetailDisplayName = displayName || "Bot";

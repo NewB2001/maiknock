@@ -2041,7 +2041,7 @@
 
   /* ── 角色弹窗壳（2026-12-08）：标题行带标签页，内容待定 ───────────── */
   .role-detail-card { max-width: 520px; min-height: 300px; border-left-color: var(--primary); }
-  /* 标题行 2:8 —— 左：人设名/本名两行；右：私聊/群聊同款拨片 */
+  /* 标题行 2:8 —— 左：人设名/本名两行；右：带翻页箭头的标签拨片 */
   .confirm-card .role-detail-head {
     display: grid;
     grid-template-columns: 2fr 8fr;
@@ -2054,6 +2054,37 @@
   .role-detail-ident { min-width: 0; line-height: 1.35; }
   .role-detail-name { font-size: 14px; font-weight: 600; }
   .role-detail-botname { font-size: 11px; color: var(--muted); font-weight: 400; }
+  /* 2026-12-29：标签翻页器 —— 左右箭头固定在标签栏两侧，每页最多 3 个标签 */
+  #role-detail-overlay .role-detail-tabstrip {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+  }
+  #role-detail-overlay .role-detail-tabstrip .role-detail-tabs { flex: 1 1 auto; min-width: 0; }
+  #role-detail-overlay .role-detail-page-btn {
+    flex: 0 0 22px;
+    width: 22px;
+    height: 28px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: var(--soft);
+    color: var(--fg);
+    font: inherit;
+    font-size: 18px;
+    line-height: 1;
+    cursor: pointer;
+  }
+  #role-detail-overlay .role-detail-page-btn:hover:not(:disabled) {
+    border-color: var(--primary);
+    color: var(--primary);
+  }
+  #role-detail-overlay .role-detail-page-btn:disabled { opacity: .3; cursor: default; }
+  #role-detail-overlay .role-detail-tabs .viewtab[data-page-hidden] { display: none; }
   #role-detail-overlay .role-detail-tabs {
     border: 0 !important;
     position: relative;
@@ -2169,6 +2200,8 @@
     background: var(--bg); color: var(--fg); resize: vertical;
   }
   #role-detail-overlay .appearance-field textarea { cursor: text; }
+  /* 2026-12-29：服装文本框增高 30%（rows=2 约 50px → 65px），身材/发型保持原高 */
+  #role-detail-overlay #appearance-clothing { height: 65px; }
   #role-detail-overlay .appearance-status { color: var(--muted); font-size: 12px; min-height: 16px; }
   #role-detail-overlay .appearance-status.is-error { color: #e66; }
 

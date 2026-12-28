@@ -2048,7 +2048,7 @@
 
   /* ── 角色弹窗壳（2026-12-08）：标题行带标签页，内容待定 ───────────── */
   .role-detail-card { max-width: 520px; min-height: 300px; border-left-color: var(--primary); }
-  /* 标题行 2:8 —— 左：人设名/本名两行；右：私聊/群聊同款拨片 */
+  /* 标题行 2:8 —— 左：人设名/本名两行；右：带翻页箭头的标签拨片 */
   .confirm-card .role-detail-head {
     display: grid;
     grid-template-columns: 2fr 8fr;
@@ -2061,6 +2061,37 @@
   .role-detail-ident { min-width: 0; line-height: 1.35; }
   .role-detail-name { font-size: 14px; font-weight: 600; }
   .role-detail-botname { font-size: 11px; color: var(--muted); font-weight: 400; }
+  /* 2026-12-29：标签翻页器 —— 左右箭头固定在标签栏两侧，每页最多 3 个标签 */
+  #role-detail-overlay .role-detail-tabstrip {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+  }
+  #role-detail-overlay .role-detail-tabstrip .role-detail-tabs { flex: 1 1 auto; min-width: 0; }
+  #role-detail-overlay .role-detail-page-btn {
+    flex: 0 0 22px;
+    width: 22px;
+    height: 28px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: var(--soft);
+    color: var(--fg);
+    font: inherit;
+    font-size: 18px;
+    line-height: 1;
+    cursor: pointer;
+  }
+  #role-detail-overlay .role-detail-page-btn:hover:not(:disabled) {
+    border-color: var(--primary);
+    color: var(--primary);
+  }
+  #role-detail-overlay .role-detail-page-btn:disabled { opacity: .3; cursor: default; }
+  #role-detail-overlay .role-detail-tabs .viewtab[data-page-hidden] { display: none; }
   #role-detail-overlay .role-detail-tabs {
     border: 0 !important;
     position: relative;
@@ -2176,6 +2207,8 @@
     background: var(--bg); color: var(--fg); resize: vertical;
   }
   #role-detail-overlay .appearance-field textarea { cursor: text; }
+  /* 2026-12-29：服装文本框增高 30%（rows=2 约 50px → 65px），身材/发型保持原高 */
+  #role-detail-overlay #appearance-clothing { height: 65px; }
   #role-detail-overlay .appearance-status { color: var(--muted); font-size: 12px; min-height: 16px; }
   #role-detail-overlay .appearance-status.is-error { color: #e66; }
 
@@ -4878,15 +4911,22 @@
         <div class="role-detail-name" id="role-detail-name"></div>
         <div class="role-detail-botname" id="role-detail-botname"></div>
       </div>
-      <div class="viewtabs role-detail-tabs" id="role-detail-tabs">
-        <!-- 2026-12-21：标签顺序调整为 人物造型 → 同步剧情时间 → 重置插件数据 → 主动私聊 -->
-        <!-- 人物造型窗口（五要素），只给 Bot 行；群聊没有这个弹窗入口。 -->
-        <button class="viewtab is-active" type="button" data-tab="appearance">人物造型</button>
-        <!-- 2026-12-21：纯我的角色专属「基本信息」标签（头像/名字/人设），Bot 行隐藏 -->
-        <button class="viewtab" type="button" data-tab="basic" hidden>基本信息</button>
-        <button class="viewtab" type="button" data-tab="sync">同步剧情时间</button>
-        <button class="viewtab" type="button" data-tab="reset">重置插件数据</button>
-        <button class="viewtab" type="button" data-tab="proactive">主动私聊</button>
+      <div class="role-detail-tabstrip">
+        <button class="role-detail-page-btn" type="button" id="role-detail-page-prev" title="上一页标签" aria-label="上一页标签" disabled>‹</button>
+        <div class="viewtabs role-detail-tabs" id="role-detail-tabs">
+          <!-- 2026-12-29：标签顺序与翻页（每页 3 个）：
+               第 1 页 身份与人格 → 人物造型 → 同步剧情时间；第 2 页 主动私聊 → 重置插件数据。 -->
+          <!-- 身份与人格：内容页先留空 -->
+          <button class="viewtab" type="button" data-tab="identity">身份与人格</button>
+          <!-- 人物造型窗口（五要素），只给 Bot 行；群聊没有这个弹窗入口。 -->
+          <button class="viewtab is-active" type="button" data-tab="appearance">人物造型</button>
+          <button class="viewtab" type="button" data-tab="sync">同步剧情时间</button>
+          <button class="viewtab" type="button" data-tab="proactive">主动私聊</button>
+          <button class="viewtab" type="button" data-tab="reset">重置插件数据</button>
+          <!-- 纯我的角色专属「基本信息」标签（头像/名字/人设），Bot 行隐藏；排在末尾不影响正常 Bot 分页 -->
+          <button class="viewtab" type="button" data-tab="basic" hidden>基本信息</button>
+        </div>
+        <button class="role-detail-page-btn" type="button" id="role-detail-page-next" title="下一页标签" aria-label="下一页标签" disabled>›</button>
       </div>
     </div>
     <div class="role-detail-body" id="role-detail-body">
@@ -4921,6 +4961,8 @@
           <div class="appearance-status" id="appearance-status"></div>
         </div>
       </div>
+      <!-- 2026-12-29：身份与人格 —— 先留空 -->
+      <div class="role-detail-pane" id="role-detail-identity-pane" hidden></div>
       <!-- 2026-12-21：基本信息（纯我的角色专属）——头像点击换头像（从角色行迁移），名字/人设占位备忘 -->
       <div class="role-detail-pane" id="role-detail-basic-pane" hidden>
         <div class="basic-info-form">
@@ -18344,12 +18386,61 @@
     }
   }
 
+  // 2026-12-29：详情弹窗标签翻页器 —— 每页最多 3 个标签，左右箭头翻页。
+  // 顺序：身份与人格 / 人物造型 / 同步剧情时间 | 主动私聊 / 重置插件数据。
+  // 用 data-page-hidden 而不是 t.hidden：t.hidden 仍只表示「该角色有没有这个标签」，
+  // 两者分开，切页不会污染角色可见性判断。
+  var ROLE_DETAIL_TABS_PER_PAGE = 3;
+  var roleDetailTabPage = 0;
+
+  function roleDetailVisibleTabs() {
+    var tabs = $("role-detail-tabs");
+    if (!tabs) { return []; }
+    return Array.prototype.filter.call(
+      tabs.querySelectorAll(".viewtab"), function (t) { return !t.hidden; });
+  }
+
+  function roleDetailPageCount() {
+    return Math.max(1, Math.ceil(roleDetailVisibleTabs().length / ROLE_DETAIL_TABS_PER_PAGE));
+  }
+
+  function renderRoleDetailTabPager() {
+    var all = roleDetailVisibleTabs();
+    var pages = Math.max(1, Math.ceil(all.length / ROLE_DETAIL_TABS_PER_PAGE));
+    if (roleDetailTabPage >= pages) { roleDetailTabPage = pages - 1; }
+    if (roleDetailTabPage < 0) { roleDetailTabPage = 0; }
+    all.forEach(function (t, i) {
+      if (Math.floor(i / ROLE_DETAIL_TABS_PER_PAGE) === roleDetailTabPage) {
+        t.removeAttribute("data-page-hidden");
+      } else {
+        t.setAttribute("data-page-hidden", "1");
+      }
+    });
+    var prev = $("role-detail-page-prev");
+    var next = $("role-detail-page-next");
+    if (prev) { prev.disabled = roleDetailTabPage <= 0; }
+    if (next) { next.disabled = roleDetailTabPage >= pages - 1; }
+  }
+
+  function stepRoleDetailTabPage(delta) {
+    var target = Math.max(0, Math.min(roleDetailPageCount() - 1, roleDetailTabPage + delta));
+    if (target === roleDetailTabPage) { return; }
+    roleDetailTabPage = target;
+    var first = roleDetailVisibleTabs()[roleDetailTabPage * ROLE_DETAIL_TABS_PER_PAGE];
+    if (!first) { renderRoleDetailTabPager(); return; }
+    var which = showRoleDetailTab(first.getAttribute("data-tab"));
+    loadRoleDetailTab(which);
+  }
+
   function updateRoleDetailTabIndicator(which) {
     var tabs = $("role-detail-tabs");
     if (!tabs) { return; }
-    // 只数**没被隐藏**的标签：傀儡 Bot 藏了「主动私聊」，非 Bot 行藏了「人物造型」。
+    // 只数当前页、且没被隐藏的标签：傀儡 Bot 藏了「主动私聊」，非 Bot 行藏了「人物造型」，
+    // 翻页器还会把非当前页的标签标 data-page-hidden。
     var visible = Array.prototype.filter.call(
-      tabs.querySelectorAll(".viewtab"), function (t) { return !t.hidden; });
+      tabs.querySelectorAll(".viewtab"), function (t) {
+        return !t.hidden && !t.hasAttribute("data-page-hidden");
+      });
     var index = 0;
     visible.forEach(function (t, i) {
       if (t.getAttribute("data-tab") === which) { index = i; }
@@ -18358,13 +18449,9 @@
     tabs.style.setProperty("--tab-index", String(index));
   }
 
-  // 详情弹窗默认选中「第一个可见标签」（标签顺序：人物造型 → 同步剧情时间 → …）。
-  // 不写死某一项：正常 Bot 首位是人物造型；非 Bot 行藏了造型，首位自动落到同步时间。
+  // 首个可见标签（用于目标标签不可见时的兜底；默认打开落点见 openRoleDetail）。
   function firstVisibleRoleDetailTab() {
-    var tabs = $("role-detail-tabs");
-    if (!tabs) { return "sync"; }
-    var first = Array.prototype.find.call(
-      tabs.querySelectorAll(".viewtab"), function (t) { return !t.hidden; });
+    var first = roleDetailVisibleTabs()[0];
     return first ? (first.getAttribute("data-tab") || "sync") : "sync";
   }
 
@@ -18378,11 +18465,20 @@
     if (which === "proactive" && (!proactiveTab || proactiveTab.hidden)) { which = firstVisibleRoleDetailTab(); }
     if (which === "appearance" && (!appearanceTab || appearanceTab.hidden)) { which = firstVisibleRoleDetailTab(); }
     if (which === "basic" && (!basicTab || basicTab.hidden)) { which = firstVisibleRoleDetailTab(); }
+    // 定位到 which 所在页，刷新翻页器后再算绿色高亮位置
+    var allVisible = roleDetailVisibleTabs();
+    allVisible.forEach(function (t, i) {
+      if (t.getAttribute("data-tab") === which) {
+        roleDetailTabPage = Math.floor(i / ROLE_DETAIL_TABS_PER_PAGE);
+      }
+    });
+    renderRoleDetailTabPager();
     $("role-detail-sync-pane").hidden = which !== "sync";
     $("role-detail-reset-pane").hidden = which !== "reset";
     $("role-detail-proactive-pane").hidden = which !== "proactive";
     $("role-detail-appearance-pane").hidden = which !== "appearance";
     $("role-detail-basic-pane").hidden = which !== "basic";
+    $("role-detail-identity-pane").hidden = which !== "identity";
     Array.prototype.forEach.call($("role-detail-tabs").querySelectorAll(".viewtab"), function (t) {
       t.classList.toggle("is-active", t.getAttribute("data-tab") === which);
     });
@@ -18400,6 +18496,7 @@
     }
     else if (which === "appearance") { loadAppearance(); }
     else if (which === "basic") { loadBasicInfo(); }
+    else if (which === "identity") { /* 2026-12-29：身份与人格内容页先留空 */ }
     else { openBotEdit(roleDetailMemberId, roleDetailDisplayName); }
   }
 
@@ -18413,6 +18510,7 @@
     }
     roleDetailMemberId = "";
     roleDetailDisplayName = "";
+    roleDetailTabPage = 0;
     setAppearanceStatus("", false);
     var overlay = $("role-detail-overlay");
     if (overlay) { overlay.hidden = true; }
@@ -18441,10 +18539,13 @@
       setTab("sync", isPureRole);               // 以下三页纯我的角色都没有
       setTab("reset", isPureRole);
       setTab("proactive", isPuppet || isPureRole);
+      setTab("identity", false);            // 2026-12-29：第五个标签，所有角色都有
     }
-    if (isPuppet && which === "proactive") { which = firstVisibleRoleDetailTab(); }
+    // 身份与人格排在第一位但内容页留空，默认落点仍保持「人物造型」
+    if (!which) { which = "appearance"; }
+    if (isPuppet && which === "proactive") { which = "appearance"; }
     if (isPureRole && (which === "sync" || which === "reset" || which === "proactive")) {
-      which = firstVisibleRoleDetailTab();
+      which = "appearance";
     }
     roleDetailMemberId = memberId || "";
     roleDetailDisplayName = displayName || "Bot";
@@ -18465,15 +18566,15 @@
   var APPEARANCE_TEXT_FIELDS = ["body", "hair", "clothing"];
   var APPEARANCE_LABELS = { gender: "性别", age: "年龄", body: "身材", hair: "发型", clothing: "服装" };
   var APPEARANCE_AUTO = "生图时自动生成";
-  // 2026-12-21：性别/年龄与控制台一致——内部存映射表 key，显示文本随「提示词最终语言」切换。
-  // value 恒定（female/male、child/teen/young/middle/elder），label 按语言取。
+  // 2026-12-21：性别/年龄内部存映射表 key（female/male、child/teen/young/middle/elder）。
+  // 2026-12-29：人物造型弹窗的显示文本恒为中文；后端 prompt_language 仍动态读取、保存口径不变。
   var APPEARANCE_GENDER_VALUES = ["female", "male"];
   var APPEARANCE_AGE_VALUES = ["child", "teen", "young", "middle", "elder"];
   var APPEARANCE_IDENTITY_LABELS = {
     zh: { gender: ["女", "男"], age: ["儿童", "少年", "青年", "中年", "老年"], auto: "自动跟随剧情" },
     en: { gender: ["female", "male"], age: ["child", "teenager", "young adult", "middle-aged", "elderly"], auto: "auto" }
   };
-  var appearanceLanguage = "en";  // 由 bot_appearance_get 返回的语言刷新
+  var appearanceLanguage = "en";  // 仍由 bot_appearance_get 返回的后端语言刷新（后端动态，不驱动弹窗显示）
   var appearanceSaveTimer = null;
 
   function appearanceField(field) { return $("appearance-" + field); }
@@ -18488,10 +18589,11 @@
     status.classList.toggle("is-error", !!isError);
   }
 
-  // 性别下拉：value 恒为 female/male，显示文本随语言；认不出的值按默认「女/female」
+  // 性别下拉：value 恒为 female/male（后端仍按 prompt_language 动态走）；
+  // 2026-12-29：弹窗显示恒为中文，不随提示词最终语言切换；认不出的值按默认「女」。
   function fillAppearanceGender(select, current) {
     if (!select) { return; }
-    var dict = APPEARANCE_IDENTITY_LABELS[appearanceLanguage] || APPEARANCE_IDENTITY_LABELS.en;
+    var dict = APPEARANCE_IDENTITY_LABELS.zh;
     select.innerHTML = "";
     APPEARANCE_GENDER_VALUES.forEach(function (value, i) {
       var opt = document.createElement("option");
@@ -18502,11 +18604,11 @@
     select.value = APPEARANCE_GENDER_VALUES.indexOf(current) >= 0 ? current : APPEARANCE_GENDER_VALUES[0];
   }
 
-  // 年龄下拉：自动生成 + 五档；value 恒为 child/teen/young/middle/elder，显示文本随语言。
-  // 窗口里若有词表随机出来的非档位写法（如「二十出头」），原样作为唯一特殊选项显示。
+  // 年龄下拉：自动生成 + 五档；value 恒为 child/teen/young/middle/elder（后端仍动态）。
+  // 2026-12-29：弹窗显示恒为中文；窗口里若有词表随机出来的非档位写法（如「二十出头」），原样作为唯一特殊选项显示。
   function fillAppearanceAge(select, current) {
     if (!select) { return; }
-    var dict = APPEARANCE_IDENTITY_LABELS[appearanceLanguage] || APPEARANCE_IDENTITY_LABELS.en;
+    var dict = APPEARANCE_IDENTITY_LABELS.zh;
     select.innerHTML = "";
     var auto = document.createElement("option");
     auto.value = "";
@@ -18799,6 +18901,11 @@
       var which = tab.getAttribute("data-tab") || "sync";
       showRoleDetailTab(which);
       loadRoleDetailTab(which);
+    });
+    // 2026-12-29：标签翻页器左右箭头
+    [["role-detail-page-prev", -1], ["role-detail-page-next", 1]].forEach(function (pair) {
+      var btn = $(pair[0]);
+      if (btn) { btn.addEventListener("click", function () { stepRoleDetailTabPage(pair[1]); }); }
     });
     // 人物造型：改完自动保存（跟另外三个标签页一样，不设保存按钮）
     ["gender", "age"].forEach(function (field) {

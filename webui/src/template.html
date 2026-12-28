@@ -728,15 +728,22 @@
         <div class="role-detail-name" id="role-detail-name"></div>
         <div class="role-detail-botname" id="role-detail-botname"></div>
       </div>
-      <div class="viewtabs role-detail-tabs" id="role-detail-tabs">
-        <!-- 2026-12-21：标签顺序调整为 人物造型 → 同步剧情时间 → 重置插件数据 → 主动私聊 -->
-        <!-- 人物造型窗口（五要素），只给 Bot 行；群聊没有这个弹窗入口。 -->
-        <button class="viewtab is-active" type="button" data-tab="appearance">人物造型</button>
-        <!-- 2026-12-21：纯我的角色专属「基本信息」标签（头像/名字/人设），Bot 行隐藏 -->
-        <button class="viewtab" type="button" data-tab="basic" hidden>基本信息</button>
-        <button class="viewtab" type="button" data-tab="sync">同步剧情时间</button>
-        <button class="viewtab" type="button" data-tab="reset">重置插件数据</button>
-        <button class="viewtab" type="button" data-tab="proactive">主动私聊</button>
+      <div class="role-detail-tabstrip">
+        <button class="role-detail-page-btn" type="button" id="role-detail-page-prev" title="上一页标签" aria-label="上一页标签" disabled>‹</button>
+        <div class="viewtabs role-detail-tabs" id="role-detail-tabs">
+          <!-- 2026-12-29：标签顺序与翻页（每页 3 个）：
+               第 1 页 身份与人格 → 人物造型 → 同步剧情时间；第 2 页 主动私聊 → 重置插件数据。 -->
+          <!-- 身份与人格：内容页先留空 -->
+          <button class="viewtab" type="button" data-tab="identity">身份与人格</button>
+          <!-- 人物造型窗口（五要素），只给 Bot 行；群聊没有这个弹窗入口。 -->
+          <button class="viewtab is-active" type="button" data-tab="appearance">人物造型</button>
+          <button class="viewtab" type="button" data-tab="sync">同步剧情时间</button>
+          <button class="viewtab" type="button" data-tab="proactive">主动私聊</button>
+          <button class="viewtab" type="button" data-tab="reset">重置插件数据</button>
+          <!-- 纯我的角色专属「基本信息」标签（头像/名字/人设），Bot 行隐藏；排在末尾不影响正常 Bot 分页 -->
+          <button class="viewtab" type="button" data-tab="basic" hidden>基本信息</button>
+        </div>
+        <button class="role-detail-page-btn" type="button" id="role-detail-page-next" title="下一页标签" aria-label="下一页标签" disabled>›</button>
       </div>
     </div>
     <div class="role-detail-body" id="role-detail-body">
@@ -771,6 +778,8 @@
           <div class="appearance-status" id="appearance-status"></div>
         </div>
       </div>
+      <!-- 2026-12-29：身份与人格 —— 先留空 -->
+      <div class="role-detail-pane" id="role-detail-identity-pane" hidden></div>
       <!-- 2026-12-21：基本信息（纯我的角色专属）——头像点击换头像（从角色行迁移），名字/人设占位备忘 -->
       <div class="role-detail-pane" id="role-detail-basic-pane" hidden>
         <div class="basic-info-form">

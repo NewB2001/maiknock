@@ -4,15 +4,15 @@
   var APPEARANCE_TEXT_FIELDS = ["body", "hair", "clothing"];
   var APPEARANCE_LABELS = { gender: "性别", age: "年龄", body: "身材", hair: "发型", clothing: "服装" };
   var APPEARANCE_AUTO = "生图时自动生成";
-  // 2026-12-21：性别/年龄与控制台一致——内部存映射表 key，显示文本随「提示词最终语言」切换。
-  // value 恒定（female/male、child/teen/young/middle/elder），label 按语言取。
+  // 2026-12-21：性别/年龄内部存映射表 key（female/male、child/teen/young/middle/elder）。
+  // 2026-12-29：人物造型弹窗的显示文本恒为中文；后端 prompt_language 仍动态读取、保存口径不变。
   var APPEARANCE_GENDER_VALUES = ["female", "male"];
   var APPEARANCE_AGE_VALUES = ["child", "teen", "young", "middle", "elder"];
   var APPEARANCE_IDENTITY_LABELS = {
     zh: { gender: ["女", "男"], age: ["儿童", "少年", "青年", "中年", "老年"], auto: "自动跟随剧情" },
     en: { gender: ["female", "male"], age: ["child", "teenager", "young adult", "middle-aged", "elderly"], auto: "auto" }
   };
-  var appearanceLanguage = "en";  // 由 bot_appearance_get 返回的语言刷新
+  var appearanceLanguage = "en";  // 仍由 bot_appearance_get 返回的后端语言刷新（后端动态，不驱动弹窗显示）
   var appearanceSaveTimer = null;
 
   function appearanceField(field) { return $("appearance-" + field); }
@@ -27,10 +27,11 @@
     status.classList.toggle("is-error", !!isError);
   }
 
-  // 性别下拉：value 恒为 female/male，显示文本随语言；认不出的值按默认「女/female」
+  // 性别下拉：value 恒为 female/male（后端仍按 prompt_language 动态走）；
+  // 2026-12-29：弹窗显示恒为中文，不随提示词最终语言切换；认不出的值按默认「女」。
   function fillAppearanceGender(select, current) {
     if (!select) { return; }
-    var dict = APPEARANCE_IDENTITY_LABELS[appearanceLanguage] || APPEARANCE_IDENTITY_LABELS.en;
+    var dict = APPEARANCE_IDENTITY_LABELS.zh;
     select.innerHTML = "";
     APPEARANCE_GENDER_VALUES.forEach(function (value, i) {
       var opt = document.createElement("option");
@@ -41,11 +42,11 @@
     select.value = APPEARANCE_GENDER_VALUES.indexOf(current) >= 0 ? current : APPEARANCE_GENDER_VALUES[0];
   }
 
-  // 年龄下拉：自动生成 + 五档；value 恒为 child/teen/young/middle/elder，显示文本随语言。
-  // 窗口里若有词表随机出来的非档位写法（如「二十出头」），原样作为唯一特殊选项显示。
+  // 年龄下拉：自动生成 + 五档；value 恒为 child/teen/young/middle/elder（后端仍动态）。
+  // 2026-12-29：弹窗显示恒为中文；窗口里若有词表随机出来的非档位写法（如「二十出头」），原样作为唯一特殊选项显示。
   function fillAppearanceAge(select, current) {
     if (!select) { return; }
-    var dict = APPEARANCE_IDENTITY_LABELS[appearanceLanguage] || APPEARANCE_IDENTITY_LABELS.en;
+    var dict = APPEARANCE_IDENTITY_LABELS.zh;
     select.innerHTML = "";
     var auto = document.createElement("option");
     auto.value = "";
@@ -338,6 +339,11 @@
       var which = tab.getAttribute("data-tab") || "sync";
       showRoleDetailTab(which);
       loadRoleDetailTab(which);
+    });
+    // 2026-12-29：标签翻页器左右箭头
+    [["role-detail-page-prev", -1], ["role-detail-page-next", 1]].forEach(function (pair) {
+      var btn = $(pair[0]);
+      if (btn) { btn.addEventListener("click", function () { stepRoleDetailTabPage(pair[1]); }); }
     });
     // 人物造型：改完自动保存（跟另外三个标签页一样，不设保存按钮）
     ["gender", "age"].forEach(function (field) {
