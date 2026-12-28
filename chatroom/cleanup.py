@@ -1496,27 +1496,395 @@ def read_webui_port(workspace: Path, default: int = 8001) -> int:
     return default
 
 
-def purge_session_memory(
-    *, bot_dirs: Sequence[Path], sessions: Sequence[str]
-) -> Dict[str, Any]:
-    """按 session 清多个 Bot 工作目录里的会话记忆（删房间时用）。
+#: 删房间（解散房间组）时软删段落的 deletion_reason，便于事后区分「重置数据」与「删房间」
+ROOM_DELETE_REASON = "chatroom:room_deleted"
+#: 与 memory_write.py::_HEARD_FACT_KEY 同值：旁听补写的事实没有 chat_id，只能按【房间名】前缀认
+_HEARD_FACT_KEY = "maiknock_heard_utterance"
 
-    与 `_purge_memory_db` 同口径（段落/摘要/Episode/checkpoint + 孤儿实体），
-    但遍历每个 Bot 的目录；画像层不动、向量文件不动。返回汇总报告。
+
+def _purge_room_memory_db(
+    memory_db: Path,
+    *,
+    sessions: Sequence[str],
+    room_names: Sequence[str],
+    narrator_accounts: Sequence[str],
+) -> Dict[str, Any]:
+    """按**房间**清一个 Bot 记忆库里该房间产生的记忆（删房间用）。
+
+    与 ``_purge_memory_db``（出厂重置：按会话 source 删 + 全清聊天室人物画像）不同，
+    这里只动「本房间产生的」东西：
+
+    - 段落：``metadata.chat_id`` 落在房间的活跃段落（摘要 + 人物事实）软删；
+      被删 claim 指向的段落一并软删；
+    - 段落附属：实体/关系链接、词表、验证队列、外部引用、孤儿实体/关系软删；
+    - fact 账本（``fact_claims/evidence/transitions``）物理删：
+      chat 作用域命中房间的 + source 证据全落在房间内的 + heard 事实（``【房间名】``前缀）；
+    - 画像：只删引用了被删 claim 的快照，受影响人物重新排队重建；**不动人物身份**；
+    - 摘要 checkpoint / episodes（证据全落在被删段落的）；
+    - 房间旁白身份（``g1_narrator_room_<room_id>``）整条删（别名/快照/队列）。
+
+    别的聊天的段落/事实、人物在别处的记忆一条不碰。幂等。
     """
-    out: Dict[str, Any] = {"ok": True, "instances": [], "errors": [], "warnings": []}
+    out: Dict[str, Any] = {"ok": True, "counts": {}, "errors": []}
+    sids = [str(s) for s in sessions if str(s or "").strip()]
+    if not memory_db.is_file() or not sids:
+        return out
+    try:
+        conn = _connect(memory_db, readonly=False, timeout=15.0)
+    except sqlite3.Error as exc:
+        out["errors"].append(f"打开记忆库失败 {memory_db}：{exc}")
+        out["ok"] = False
+        return out
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        now = time.time()
+        ph_s = _placeholders(sids)
+        counts: Dict[str, Any] = out["counts"]
+
+        # ── ① 房间来源的 claim ──
+        claim_ids: Set[str] = set()
+        if _table_exists(conn, "fact_claims"):
+            for row in conn.execute(
+                f"SELECT claim_id FROM fact_claims WHERE scope_type='chat' AND scope_id IN ({ph_s})",
+                sids,
+            ):
+                claim_ids.add(str(row[0]))
+            if _table_exists(conn, "fact_evidence"):
+                # source 证据的 chat_id 全在房间内（且至少一条）⇒ 这条事实就是房间聊出来的
+                for row in conn.execute(
+                    "SELECT DISTINCT fc.claim_id FROM fact_claims fc"
+                    " WHERE EXISTS (SELECT 1 FROM fact_evidence fe WHERE fe.claim_id=fc.claim_id"
+                    "   AND fe.evidence_type='source'"
+                    f"   AND json_extract(fe.metadata_json,'$.chat_id') IN ({ph_s}))"
+                    " AND NOT EXISTS (SELECT 1 FROM fact_evidence fe WHERE fe.claim_id=fc.claim_id"
+                    "   AND fe.evidence_type='source'"
+                    f"   AND COALESCE(json_extract(fe.metadata_json,'$.chat_id'),'') NOT IN ({ph_s}))",
+                    list(sids) + list(sids),
+                ):
+                    claim_ids.add(str(row[0]))
+            like_names = [f"【{str(n).strip()}】%" for n in room_names if str(n or "").strip()]
+            if like_names:
+                where = " OR ".join(["value_text LIKE ?"] * len(like_names))
+                for row in conn.execute(
+                    f"SELECT claim_id FROM fact_claims WHERE fact_key=? AND ({where})",
+                    [_HEARD_FACT_KEY] + like_names,
+                ):
+                    claim_ids.add(str(row[0]))
+        cids = sorted(claim_ids)
+
+        # ── ② 段落：房间段落 + 被删 claim 指向的段落 → 软删 ──
+        hashes: Set[str] = set()
+        if _table_exists(conn, "paragraphs"):
+            for row in conn.execute(
+                "SELECT hash FROM paragraphs WHERE (is_deleted IS NULL OR is_deleted=0)"
+                f" AND json_extract(metadata,'$.chat_id') IN ({ph_s})",
+                sids,
+            ):
+                hashes.add(str(row[0]))
+            if cids and _table_exists(conn, "fact_evidence"):
+                for i in range(0, len(cids), 200):
+                    chunk = cids[i:i + 200]
+                    for row in conn.execute(
+                        "SELECT evidence_id FROM fact_evidence WHERE evidence_type='paragraph'"
+                        f" AND claim_id IN ({_placeholders(chunk)})",
+                        chunk,
+                    ):
+                        if row[0]:
+                            hashes.add(str(row[0]))
+            if hashes:
+                hlist = sorted(hashes)
+                n = 0
+                for i in range(0, len(hlist), 200):
+                    chunk = hlist[i:i + 200]
+                    cur = conn.execute(
+                        "UPDATE paragraphs SET is_deleted=1, deleted_at=?, deletion_reason=?"
+                        f" WHERE (is_deleted IS NULL OR is_deleted=0) AND hash IN ({_placeholders(chunk)})",
+                        [now, ROOM_DELETE_REASON] + chunk,
+                    )
+                    n += int(cur.rowcount or 0)
+                counts["paragraphs_soft_deleted"] = n
+
+        # ── ③ 段落附属：链接表 / 词表 / 验证队列 / 外部引用 / 关系 / 孤儿实体 ──
+        if hashes:
+            hlist = sorted(hashes)
+            entity_hashes: Set[str] = set()
+            if _table_exists(conn, "paragraph_entities"):
+                for i in range(0, len(hlist), 200):
+                    chunk = hlist[i:i + 200]
+                    for row in conn.execute(
+                        f"SELECT DISTINCT entity_hash FROM paragraph_entities"
+                        f" WHERE paragraph_hash IN ({_placeholders(chunk)})",
+                        chunk,
+                    ):
+                        if row[0]:
+                            entity_hashes.add(str(row[0]))
+            for table in (
+                "paragraph_entities", "paragraph_relations", "paragraph_tokenized_fts",
+                "paragraph_ngrams", "episode_paragraphs", "person_fact_verification",
+                "external_memory_refs", "paragraph_vector_backfill", "paragraph_read_versions",
+            ):
+                if not _table_exists(conn, table) or "paragraph_hash" not in _columns(conn, table):
+                    continue
+                n = 0
+                for i in range(0, len(hlist), 200):
+                    chunk = hlist[i:i + 200]
+                    try:
+                        cur = conn.execute(
+                            f'DELETE FROM "{table}" WHERE paragraph_hash IN ({_placeholders(chunk)})',
+                            chunk,
+                        )
+                        n += int(cur.rowcount or 0)
+                    except sqlite3.Error:
+                        pass
+                if n:
+                    counts[f"{table}_deleted"] = n
+            if _table_exists(conn, "relations") and "source_paragraph" in _columns(conn, "relations"):
+                rel_hashes: Set[str] = set()
+                for i in range(0, len(hlist), 200):
+                    chunk = hlist[i:i + 200]
+                    for row in conn.execute(
+                        f"SELECT hash FROM relations WHERE source_paragraph IN ({_placeholders(chunk)})",
+                        chunk,
+                    ):
+                        if row[0]:
+                            rel_hashes.add(str(row[0]))
+                if rel_hashes:
+                    rlist = sorted(rel_hashes)
+                    n = 0
+                    for i in range(0, len(rlist), 200):
+                        chunk = rlist[i:i + 200]
+                        cur = conn.execute(
+                            f"DELETE FROM relations WHERE hash IN ({_placeholders(chunk)})", chunk
+                        )
+                        n += int(cur.rowcount or 0)
+                        if _table_exists(conn, "deleted_relations"):
+                            conn.execute(
+                                f"DELETE FROM deleted_relations WHERE hash IN ({_placeholders(chunk)})", chunk
+                            )
+                        if _table_exists(conn, "graph_edge_relation_map"):
+                            conn.execute(
+                                f"DELETE FROM graph_edge_relation_map WHERE relation_hash IN ({_placeholders(chunk)})",
+                                chunk,
+                            )
+                    counts["relations_deleted"] = n
+            if entity_hashes and _table_exists(conn, "entities"):
+                for eh in sorted(entity_hashes):
+                    left = None
+                    if _table_exists(conn, "paragraph_entities"):
+                        left = conn.execute(
+                            "SELECT 1 FROM paragraph_entities WHERE entity_hash=? LIMIT 1", (eh,)
+                        ).fetchone()
+                    if not left:
+                        conn.execute(
+                            "UPDATE entities SET is_deleted=1, deleted_at=?"
+                            " WHERE hash=? AND (is_deleted IS NULL OR is_deleted=0)",
+                            (now, eh),
+                        )
+                        counts["entities_orphans_soft_deleted"] = counts.get("entities_orphans_soft_deleted", 0) + 1
+
+        # ── ④ fact 账本：物理删（无软删列）──
+        if cids and _table_exists(conn, "fact_claims"):
+            for i in range(0, len(cids), 200):
+                chunk = cids[i:i + 200]
+                if _table_exists(conn, "fact_evidence"):
+                    cur = conn.execute(
+                        f"DELETE FROM fact_evidence WHERE claim_id IN ({_placeholders(chunk)})", chunk
+                    )
+                    counts["fact_evidence_deleted"] = counts.get("fact_evidence_deleted", 0) + int(cur.rowcount or 0)
+                if _table_exists(conn, "fact_transitions"):
+                    cur = conn.execute(
+                        f"DELETE FROM fact_transitions WHERE old_claim_id IN ({_placeholders(chunk)})"
+                        f" OR new_claim_id IN ({_placeholders(chunk)})",
+                        chunk + chunk,
+                    )
+                    counts["fact_transitions_deleted"] = counts.get("fact_transitions_deleted", 0) + int(cur.rowcount or 0)
+                cur = conn.execute(
+                    f"DELETE FROM fact_claims WHERE claim_id IN ({_placeholders(chunk)})", chunk
+                )
+                counts["fact_claims_deleted"] = counts.get("fact_claims_deleted", 0) + int(cur.rowcount or 0)
+        if hashes and _table_exists(conn, "fact_evidence"):
+            # 指向已删段落的悬空证据（含「混合来源」claim 的房间侧证据）
+            hlist = sorted(hashes)
+            n = 0
+            for i in range(0, len(hlist), 200):
+                chunk = hlist[i:i + 200]
+                cur = conn.execute(
+                    f"DELETE FROM fact_evidence WHERE evidence_id IN ({_placeholders(chunk)})", chunk
+                )
+                n += int(cur.rowcount or 0)
+            if n:
+                counts["fact_evidence_orphan_deleted"] = n
+        if _table_exists(conn, "fact_evidence"):
+            # 混合来源 claim（房间 + 别的聊天都有证据）本身保留，但房间侧 source 证据要摘掉
+            cur = conn.execute(
+                "DELETE FROM fact_evidence WHERE evidence_type='source'"
+                f" AND json_extract(metadata_json,'$.chat_id') IN ({ph_s})",
+                sids,
+            )
+            if int(cur.rowcount or 0):
+                counts["fact_evidence_room_source_deleted"] = int(cur.rowcount or 0)
+
+        # ── ⑤ 画像快照：只删引用了被删 claim 的行；受影响人物重排刷新 ──
+        affected: Set[str] = set()
+        if cids and _table_exists(conn, "fact_claims"):
+            for i in range(0, len(cids), 200):
+                chunk = cids[i:i + 200]
+                for row in conn.execute(
+                    f"SELECT DISTINCT scope_id FROM fact_claims WHERE scope_type='person'"
+                    f" AND claim_id IN ({_placeholders(chunk)})",
+                    chunk,
+                ):
+                    if row[0]:
+                        affected.add(str(row[0]))
+        if _table_exists(conn, "paragraphs"):
+            for h in sorted(hashes):
+                row = conn.execute("SELECT source FROM paragraphs WHERE hash=?", (h,)).fetchone()
+                src = str((row or [""])[0] or "")
+                if src.startswith("person_fact:"):
+                    affected.add(src.split(":", 1)[1].strip())
+        if _table_exists(conn, "person_profile_snapshots"):
+            dead = set(cids)
+            dead_snaps: List[str] = []
+            for row in conn.execute(
+                "SELECT snapshot_id, fact_claim_ids_json FROM person_profile_snapshots"
+            ):
+                try:
+                    ids = json.loads(row[1] or "[]")
+                except (ValueError, TypeError):
+                    ids = []
+                if isinstance(ids, str):
+                    ids = [ids]
+                if dead & {str(x) for x in ids}:
+                    dead_snaps.append(str(row[0]))
+            for i in range(0, len(dead_snaps), 200):
+                chunk = dead_snaps[i:i + 200]
+                cur = conn.execute(
+                    f"DELETE FROM person_profile_snapshots WHERE snapshot_id IN ({_placeholders(chunk)})",
+                    chunk,
+                )
+                counts["profile_snapshots_deleted"] = counts.get("profile_snapshots_deleted", 0) + int(cur.rowcount or 0)
+
+        # ── ⑥ 摘要 checkpoint / episodes ──
+        if _table_exists(conn, "chat_summary_checkpoints"):
+            cur = conn.execute(f"DELETE FROM chat_summary_checkpoints WHERE chat_id IN ({ph_s})", sids)
+            counts["chat_summary_checkpoints_deleted"] = int(cur.rowcount or 0)
+        if hashes and _table_exists(conn, "episodes"):
+            n = 0
+            for row in conn.execute("SELECT episode_id, evidence_ids_json FROM episodes"):
+                try:
+                    ids = {str(x) for x in json.loads(row[1] or "[]")}
+                except (ValueError, TypeError):
+                    continue
+                if ids and ids <= hashes:
+                    conn.execute("DELETE FROM episodes WHERE episode_id=?", (row[0],))
+                    n += 1
+            if n:
+                counts["episodes_deleted"] = n
+
+        # ── ⑦ 房间旁白身份整条删（房间都没了，这个账号不会再出现）──
+        removed_pids: Set[str] = set()
+        for account in narrator_accounts:
+            account = str(account or "").strip()
+            if not account or not _table_exists(conn, "person_identities"):
+                continue
+            for row in conn.execute("SELECT person_id FROM person_identities WHERE user_id=?", (account,)):
+                pid = str(row[0] or "")
+                if not pid:
+                    continue
+                removed_pids.add(pid)
+                conn.execute("DELETE FROM person_identities WHERE person_id=?", (pid,))
+                for table in (
+                    "person_identity_aliases", "person_profile_snapshots",
+                    "person_profile_refresh_queue", "person_profile_overrides",
+                    "person_profile_alias_overrides",
+                ):
+                    if _table_exists(conn, table):
+                        conn.execute(f"DELETE FROM {table} WHERE person_id=?", (pid,))
+        if removed_pids:
+            counts["narrator_identities_deleted"] = len(removed_pids)
+
+        # ── ⑧ 受影响人物重排刷新（宿主只用剩下的干净事实重建画像）──
+        affected -= removed_pids
+        if affected and _table_exists(conn, "person_profile_refresh_queue"):
+            for pid in sorted(affected):
+                conn.execute(
+                    "INSERT INTO person_profile_refresh_queue"
+                    " (person_id, status, reason, source_query_tool_id, retry_count,"
+                    " last_error, requested_at, updated_at)"
+                    " VALUES (?, 'pending', 'chatroom_room_deleted', NULL, 0, NULL, ?, ?)"
+                    " ON CONFLICT(person_id) DO UPDATE SET status='pending', reason=excluded.reason,"
+                    " retry_count=0, last_error=NULL, requested_at=excluded.requested_at,"
+                    " updated_at=excluded.updated_at",
+                    (pid, now, now),
+                )
+            counts["profile_refresh_enqueued"] = len(affected)
+
+        conn.commit()
+    except sqlite3.Error as exc:
+        conn.rollback()
+        out["errors"].append(f"房间记忆清理失败（已回滚）{memory_db}：{exc}")
+        out["ok"] = False
+    finally:
+        conn.close()
+    return out
+
+
+def _purge_narrator_cards(main_db: Path, narrator_accounts: Sequence[str]) -> int:
+    """删宿主主库 ``person_info`` 里房间旁白的名片（账号固定，按 user_id 精确删）。"""
+    accounts = [str(a).strip() for a in narrator_accounts if str(a or "").strip()]
+    if not accounts or not main_db.is_file():
+        return 0
+    try:
+        conn = _connect(main_db, readonly=False, timeout=10.0)
+    except sqlite3.Error:
+        return 0
+    try:
+        if not _table_exists(conn, "person_info"):
+            return 0
+        cur = conn.execute(
+            f"DELETE FROM person_info WHERE user_id IN ({_placeholders(accounts)})", accounts
+        )
+        conn.commit()
+        return int(cur.rowcount or 0)
+    except sqlite3.Error:
+        return 0
+    finally:
+        conn.close()
+
+
+def purge_session_memory(
+    *,
+    bot_dirs: Sequence[Path],
+    sessions: Sequence[str],
+    room_names: Sequence[str] = (),
+    narrator_accounts: Sequence[str] = (),
+) -> Dict[str, Any]:
+    """删房间（解散房间组）时清各 Bot 记忆库里**该房间产生的记忆**。
+
+    2026-12-28 用户拍板：「Bot 退群 = 不遗忘；房间（群聊）解散 = 遗忘」。
+    遍历所有在册 Bot 的工作目录（含中途退群的 Bot），按房间 sid + 房间名（heard
+    事实前缀）+ 旁白账号精确清；别的聊天的记忆、人物身份与画像本体不动。
+    """
+    out: Dict[str, Any] = {"ok": True, "skipped": False, "instances": [], "errors": [], "warnings": []}
     for work in bot_dirs:
         work = Path(work)
         memory_db = work / "data" / "a-memorix" / "metadata" / "metadata.db"
         if not memory_db.is_file():
             continue
-        one = _purge_memory_db(memory_db, sessions)
+        one = _purge_room_memory_db(
+            memory_db,
+            sessions=sessions,
+            room_names=room_names,
+            narrator_accounts=narrator_accounts,
+        )
+        cards = _purge_narrator_cards(work / "data" / "MaiBot.db", narrator_accounts)
+        if cards:
+            one.setdefault("counts", {})["person_info_narrator_deleted"] = cards
         out["instances"].append({"work_dir": str(work), **one})
         out["errors"].extend(one.get("errors") or [])
-        for warning in one.get("warnings") or []:
-            if warning not in out["warnings"]:
-                out["warnings"].append(warning)
     out["ok"] = not out["errors"]
+    out["warnings"].append("向量库 / 图谱文件未改动：宿主检索层已按 is_deleted 过滤，进程内存里的向量需重启该 Bot 才释放。")
+    out["warnings"].append("heard 事实按【房间名】前缀认：房间改过名时，旧名前缀的旁听事实认不出（会残留）。")
     return out
 
 

@@ -359,6 +359,11 @@
               "type": "string",
               "required": false,
               "max_length": 64
+            },
+            "bot_id": {
+              "type": "string",
+              "required": false,
+              "max_length": 64
             }
           }
         },

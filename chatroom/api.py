@@ -1296,8 +1296,8 @@ class ChatroomApiMixin:
         return await self._svc_call("shell_narrator_avatars")
 
     @API("img_trial_history", description="读取内置生图的生图记录", version="1")
-    async def img_trial_history(self, limit: int = 100, source_bot: str = "", source_chat: str = "") -> Dict[str, Any]:
-        return await self._svc_call("img_trial_history", limit, source_bot, source_chat)
+    async def img_trial_history(self, limit: int = 100, source_bot: str = "", source_chat: str = "", bot_id: str = "") -> Dict[str, Any]:
+        return await self._svc_call("img_trial_history", limit, source_bot, source_chat, bot_id)
 
     @API("img_trial_history_item", description="读取单条生图记录元数据", version="1")
     async def img_trial_history_item(self, job_id: str) -> Dict[str, Any]:

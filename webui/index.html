@@ -20352,9 +20352,13 @@
       }
       return imgDecodeBlob(chunks.join(""), item.image_mime || "image/png");
     }
-    // 2026-12-24：来源列只显示真名，绝不露出 Bot1 /「聊天流」这类内部代号；
-    //   来源聊天只写纯目标名，老数据统一归「爸爸」。
+    // 2026-12-24：来源列只显示真名，绝不露出 Bot1 /「聊天流」这类内部代号。
+    // 2026-12-28：来源 Bot 的身份一律用 bot_id（宿主 registry 的全局唯一 id）；
+    //   「人设名-实例名」只是显示标签（同名/改名都不影响筛选，标签由后端按当前名字实时给）。
+    var imgHistoryBotLabels = {};
     function imgHistoryBotName(it) {
+      var bid = String((it && it.bot_id) || "").trim();
+      if (bid && imgHistoryBotLabels[bid]) { return imgHistoryBotLabels[bid]; }
       var b = String((it && it.source_bot) || "").trim();
       if (!b || b === "Bot1") { return "伊伊-麦麦一号"; }
       if (b === "Bot2") { return "尔尔-麦麦二号"; }
@@ -20387,9 +20391,21 @@
     }
     function imgSyncHistoryFilters(result) {
       var sources = (result && result.sources) || {};
-      var bots = (Array.isArray(sources.bots) ? sources.bots : []).map(function (v) {
-        return imgHistoryBotName({ source_bot: v });
+      var labels = (sources.bot_labels && typeof sources.bot_labels === "object") ? sources.bot_labels : {};
+      imgHistoryBotLabels = labels;
+      // 选项值 = bot_id（控制台 = __console__），显示文字 = 后端给的当前「人设名-实例名」。
+      // 两个 Bot 重名时会出现两个同名选项（值不同，后端照样分得清）。
+      var botKeys = (Array.isArray(sources.bots) ? sources.bots : []).map(function (v) {
+        return String(v || "");
       }).filter(function (v, i, arr) { return v && arr.indexOf(v) === i; });
+      function imgHistoryBotLabel(key) {
+        var lb = String(labels[key] || "").trim();
+        if (lb) { return lb; }
+        if (key === "__console__") { return "控制台"; }
+        if (key.indexOf("legacy:") === 0) { return imgHistoryBotName({ source_bot: key.slice(7) }); }
+        return key;
+      }
+      var botLabels = botKeys.map(imgHistoryBotLabel);
       var botEl = $("img-history-bot");
       var chatEl = $("img-history-chat");
       if (botEl) {
@@ -20397,9 +20413,9 @@
         botEl.replaceChildren();
         var allBot = document.createElement("option");
         allBot.value = ""; allBot.textContent = "全部"; botEl.append(allBot);
-        bots.forEach(function (val) {
+        botKeys.forEach(function (key, idx) {
           var opt = document.createElement("option");
-          opt.value = val; opt.textContent = val; botEl.append(opt);
+          opt.value = key; opt.textContent = botLabels[idx]; botEl.append(opt);
         });
         botEl.value = Array.prototype.some.call(botEl.options, function (o) { return o.value === prevBot; }) ? prevBot : "";
       }
@@ -20407,7 +20423,7 @@
         var curBot = botEl ? botEl.value : "";
         var prevChat = chatEl.value;
         var rawChats = [];
-        if (curBot !== "控制台") {
+        if (curBot !== "__console__") {
           // 选了具体来源 Bot 时，只列该 Bot 真实聊过的目标（不把别的 Bot 的对象或它自己塞进来）
           var allRaw = (Array.isArray(sources.chats) ? sources.chats : []).map(function (v) {
             return String(v || "").trim();
@@ -20416,8 +20432,9 @@
             if (sources.by_bot && Array.isArray(sources.by_bot[curBot])) {
               rawChats = sources.by_bot[curBot];
             } else {
-              var roleName = curBot.indexOf("-") > 0 ? curBot.split("-")[0] : "";
-              rawChats = allRaw.filter(function (c) { return c !== curBot && c !== roleName; });
+              var curLabel = imgHistoryBotLabel(curBot);
+              var roleName = curLabel.indexOf("-") > 0 ? curLabel.split("-")[0] : "";
+              rawChats = allRaw.filter(function (c) { return c !== curLabel && c !== roleName; });
             }
           } else {
             rawChats = allRaw;
@@ -20430,12 +20447,12 @@
         rawChats.forEach(function (val) {
           var opt = document.createElement("option");
           opt.value = val;
-          opt.textContent = imgHistoryChatLabel(val, bots);
+          opt.textContent = imgHistoryChatLabel(val, botLabels);
           chatEl.append(opt);
         });
-        chatEl.value = (curBot !== "控制台" && Array.prototype.some.call(chatEl.options, function (o) { return o.value === prevChat; })) ? prevChat : "";
+        chatEl.value = (curBot !== "__console__" && Array.prototype.some.call(chatEl.options, function (o) { return o.value === prevChat; })) ? prevChat : "";
         // 来源 Bot 选「控制台」→ 来源聊天自动回「全部」并置灰（控制台图不属于任何聊天流）
-        chatEl.disabled = (curBot === "控制台");
+        chatEl.disabled = (curBot === "__console__");
       }
     }
     // 2026-12-26：来源下拉框（Bot / 聊天）只在来源集合真的变了才重建——
@@ -20443,7 +20460,10 @@
     function imgHistorySourcesSig(result) {
       var sources = (result && result.sources) || {};
       var parts = [];
-      (Array.isArray(sources.bots) ? sources.bots : []).forEach(function (v) { parts.push("b:" + String(v)); });
+      var labels = (sources.bot_labels && typeof sources.bot_labels === "object") ? sources.bot_labels : {};
+      (Array.isArray(sources.bots) ? sources.bots : []).forEach(function (v) {
+        parts.push("b:" + String(v) + "=" + String(labels[String(v)] || ""));
+      });
       (Array.isArray(sources.chats) ? sources.chats : []).forEach(function (v) { parts.push("c:" + String(v)); });
       var byBot = sources.by_bot && typeof sources.by_bot === "object" ? sources.by_bot : {};
       Object.keys(byBot).sort().forEach(function (k) {
@@ -20461,12 +20481,13 @@
       var botSel = $("img-history-bot");
       var chatSel = $("img-history-chat");
       var sourceBot = botSel ? botSel.value : "";
-      var sourceChat = sourceBot === "控制台" ? "" : (chatSel ? chatSel.value : "");
+      var sourceChat = sourceBot === "__console__" ? "" : (chatSel ? chatSel.value : "");
       try {
         // 2026-12-25 D-03：来源筛选直接交给后端 SQL 全表过滤（不再只筛前端拿到的 100 条）；
         // 只选来源 Bot 时不传 source_chat（无条件）、只选来源聊天时不传 source_bot（互斥无条件）。
+        // 2026-12-28：来源 Bot 传 bot_id（不再传名字 source_bot）。
         var qArgs = { limit: 500 };
-        if (sourceBot) { qArgs.source_bot = sourceBot; }
+        if (sourceBot) { qArgs.bot_id = sourceBot; }
         if (sourceChat) { qArgs.source_chat = sourceChat; }
         var result = await enqueueQuery("img_trial_history", qArgs);
         if (!result || !result.success || !Array.isArray(result.items)) {

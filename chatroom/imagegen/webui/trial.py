@@ -681,7 +681,16 @@ class TrialManager:
         self._save_history(job)
         return job_id
 
-    def history(self, limit: int = 100, source_bot: str = "", source_chat: str = "") -> Dict[str, Any]:
+    def history(
+        self, limit: int = 100, source_bot: str = "", source_chat: str = "", bot_id: str = ""
+    ) -> Dict[str, Any]:
+        """读取生图历史 + 来源筛选选项。
+
+        2026-12-28：来源 Bot **一律按 `bot_id` 认**（宿主 registry 的 32 位 id，不可变、
+        全局唯一）；「人设名-实例名」只是显示标签，同名/改名都不影响筛选与分组。
+        ``bot_id`` 取值：空 = 全部；``__console__`` = 控制台；``legacy:<旧名>`` = 无
+        bot_id 的老数据（仅兼容历史库）；其余 = 精确 bot_id。
+        """
         self._ensure_history()
         try:
             limit = max(1, min(int(limit), 500))
@@ -689,9 +698,19 @@ class TrialManager:
             limit = 100
         source_bot = str(source_bot or "").strip()
         source_chat = str(source_chat or "").strip()
+        bot_key = str(bot_id or "").strip()
         where = "WHERE state = 'ready' AND (length(image_ref) > 0 OR length(image_data) > 0)"
         params: list = []
-        if source_bot:
+        if bot_key:
+            if bot_key == "__console__":
+                where += " AND COALESCE(bot_id, '') = '' AND (COALESCE(source_bot, '') = '' OR source_bot = '控制台')"
+            elif bot_key.startswith("legacy:"):
+                where += " AND COALESCE(bot_id, '') = '' AND source_bot = ?"
+                params.append(bot_key[len("legacy:"):])
+            else:
+                where += " AND bot_id = ?"
+                params.append(bot_key)
+        elif source_bot:
             where += " AND source_bot = ?"
             params.append(source_bot)
         if source_chat:
@@ -702,32 +721,48 @@ class TrialManager:
             rows = conn.execute(
                 "SELECT job_id, created_at, state, original_prompt, final_prompt, prompt_context, "
                 "model_id, size, output_sha256, output_path, error, image_mime, kind, "
-                "prompt_language, prompt_optimized, source_bot, source_chat, seed, "
+                "prompt_language, prompt_optimized, source_bot, source_chat, seed, bot_id, "
                 "image_ref, length(image_data) AS legacy_size "
                 f"FROM trial_history {where} ORDER BY created_at DESC LIMIT ?",
                 (*params, limit),
             ).fetchall()
             # 筛选项始终取全表去重值，避免筛选后下拉框把可选项清空。
             # 2026-12-26：原来是 3 条 DISTINCT / GROUP BY 各扫一遍全表；改成 1 条
-            #   DISTINCT(source_bot, source_chat) 后在 Python 里拆出三份结果。
-            #   值域与排序口径逐项对照原 SQL 保持不变（空值与「控制台」照旧排除）。
-            pairs = [
-                (str(r[0] or ""), str(r[1] or ""))
+            #   DISTINCT(bot_id, source_bot, source_chat) 后在 Python 里拆出三份结果。
+            triples = [
+                (str(r[0] or ""), str(r[1] or ""), str(r[2] or ""))
                 for r in conn.execute(
-                    "SELECT DISTINCT source_bot, source_chat FROM trial_history"
+                    "SELECT DISTINCT bot_id, source_bot, source_chat FROM trial_history"
                 ).fetchall()
             ]
-            bots = sorted({b for b, _c in pairs if b})
-            chats = sorted({c for _b, c in pairs if c and c != "控制台"})
-            # 2026-12-25：来源 Bot → 该 Bot 真实聊过的目标列表（联动筛选，杜绝「自己和自己聊」的选项）
-            by_bot: dict = {}
-            for bot_v, chat_v in sorted(
-                {(b, c) for b, c in pairs if b and c and c != "控制台"},
-                key=lambda item: item[1],
-            ):
-                by_bot.setdefault(bot_v, []).append(chat_v)
+
+        def _key_of(bid: str, sbot: str) -> str:
+            bid = str(bid or "").strip()
+            sbot = str(sbot or "").strip()
+            if bid:
+                return bid
+            if not sbot or sbot == "控制台":
+                return "__console__"
+            return "legacy:" + sbot
+
+        bot_keys = sorted({_key_of(b, _s) for b, _s, _c in triples})
+        bot_names: dict = {}
+        for bid, sbot, _c in triples:
+            k = _key_of(bid, sbot)
+            if k == "__console__":
+                bot_names[k] = "控制台"
+            elif sbot and k not in bot_names:
+                bot_names[k] = sbot
+        chats = sorted({c for _b, _s, c in triples if c and c != "控制台"})
+        # 2026-12-25：来源 Bot → 该 Bot 真实聊过的目标列表（联动筛选，杜绝「自己和自己聊」的选项）
+        by_bot: dict = {}
+        for bot_v, chat_v in sorted(
+            {(k, c) for b, s, c in triples for k in [_key_of(b, s)]
+             if k != "__console__" and c and c != "控制台"},
+            key=lambda item: item[1],
+        ):
+            by_bot.setdefault(bot_v, []).append(chat_v)
         # 后端兜底去重（防历史脏值在显示名映射后重复）
-        bots = list(dict.fromkeys("伊伊-麦麦一号" if b in ("Bot1", "") else b for b in bots))
         chats = list(dict.fromkeys("爸爸" if (not c or c == "Bot1与爸爸的聊天流" or " ⇄ " in c) else c for c in chats))
         items = []
         for row in rows:
@@ -737,7 +772,7 @@ class TrialManager:
             )
             items.append(item)
         return {"success": True, "items": items,
-                "sources": {"bots": bots, "chats": chats, "by_bot": by_bot}}
+                "sources": {"bots": bot_keys, "bot_names": bot_names, "chats": chats, "by_bot": by_bot}}
 
     def start(self, payload: str, request_id: str) -> Dict[str, Any]:
         if self.closed:

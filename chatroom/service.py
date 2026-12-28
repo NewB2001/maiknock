@@ -391,12 +391,45 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
     async def img_trial_cancel(self, job_id: str = "") -> Dict[str, Any]:
         return await self._imagegen().trial_cancel(job_id)
 
-    async def img_trial_history(self, limit: int = 100, source_bot: str = "", source_chat: str = "") -> Dict[str, Any]:
+    async def img_trial_history(
+        self, limit: int = 100, source_bot: str = "", source_chat: str = "", bot_id: str = ""
+    ) -> Dict[str, Any]:
         # 2026-12-26：trial_history 是同步 SQLite（60MB+ 库、多条全表查询），
         #   直接在事件循环上跑会把整个插件卡住（同文件其它 TrialManager 调用都走 to_thread）。
-        return await asyncio.to_thread(
-            self._imagegen().trial_history, limit, source_bot, source_chat
+        result = await asyncio.to_thread(
+            self._imagegen().trial_history, limit, source_bot, source_chat, bot_id
         )
+        return self._apply_trial_bot_labels(result)
+
+    def _apply_trial_bot_labels(self, result: Dict[str, Any]) -> Dict[str, Any]:
+        """生图历史来源 Bot 的显示标签 = 此刻的「人设名-实例名」（键始终是 bot_id）。
+
+        2026-12-28：``sources.bots`` / ``by_bot`` 的键是宿主 registry 的 ``bot_id``；
+        这里从账本 member 表实时取显示名，Bot 改名后下拉框/列表自动跟着变，
+        不再依赖 trial_history 里写入时的名字快照（快照只当 Bot 已不在册时的兜底）。
+        """
+        try:
+            sources = result.get("sources") if isinstance(result, dict) else None
+            if not isinstance(sources, dict):
+                return result
+            labels: Dict[str, str] = dict(sources.get("bot_names") or {})
+            ledger = self._ledger()
+            if ledger is not None:
+                with ledger.read() as conn:
+                    for row in conn.execute(
+                        "SELECT bot_id, display_name, bot_name FROM member"
+                        " WHERE COALESCE(bot_id, '') <> ''"
+                    ):
+                        bid = str(row["bot_id"] or "").strip()
+                        dn = str(row["display_name"] or "").strip()
+                        bn = str(row["bot_name"] or "").strip()
+                        if bid and (dn or bn):
+                            labels[bid] = f"{dn}-{bn}" if dn and bn else (dn or bn)
+            labels["__console__"] = "控制台"
+            sources["bot_labels"] = labels
+        except Exception:  # noqa: BLE001
+            pass
+        return result
 
     async def img_trial_history_item(self, job_id: str = "") -> Dict[str, Any]:
         return self._imagegen().trial_history_item(job_id)
@@ -6073,12 +6106,16 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
     async def shell_delete_room(self, room_id: str) -> Dict[str, Any]:
         """**解散房间组**：源房间 + 所有交集连坐房间（传递闭包，只认共有 Bot）。
 
-        业务语义 = 现实里的"解散群聊"（群员只是没房间聊天了，不必遗忘房间里的故事）：
+        业务语义（2026-12-28 用户校正）：**Bot 退群 = 不遗忘；房间（群聊）解散 = 遗忘**。
+        房间是记忆的载体，房间没了，它产生的记忆就该跟着清。
 
-        - **只删聊天流**：账本房间数据、宿主会话、页面聊天记录、该房间日程 / 冷却键。
+        - **删聊天流**：账本房间数据、宿主会话、页面聊天记录、该房间日程 / 冷却键。
           房间没了，**所有 Bot 宿主里这个房间的群流都要删**——含**中途退群、
           现在已不在房里的 Bot**（她们已经没机会回去，不删就成孤儿数据）。
-        - **不删任何 Bot 的记忆**、**不动剧情时间**、**不动私聊**。
+        - **删该房间产生的记忆**：所有在册 Bot 记忆库里 chat_id 命中该房间的段落 /
+          fact 账本 / 引用快照 / checkpoints、heard 事实（``【房间名】``前缀）、
+          房间旁白身份与名片；别的聊天的记忆与人物身份不动。
+        - **不动剧情时间**、**不动私聊**。
         - **不发遮蔽旁白**、**不备份**。
         """
         room_id = str(room_id or "")
@@ -6093,6 +6130,8 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
 
         # 每个房间一条宿主群流（session_id 由 room_id 纯函数派生）。
         sids = [session_id_for_group(virtual_group_id(rid)) for rid in group_ids]
+        room_names = [str((by_id.get(rid) or {}).get("name") or rid) for rid in group_ids]
+        narrator_accounts = [narrator.narrator_account_for_room(rid) for rid in group_ids]
 
         narration_sent = 0
         purged: Dict[str, int] = {}
@@ -6114,7 +6153,7 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
             ] or [Path(workspace)]
 
             def _forget_rooms() -> Dict[str, Any]:
-                """解散房间组：清宿主群流 + 死账本 + 日程（**不碰记忆**）。"""
+                """解散房间组：清宿主群流 + 该房间产生的记忆 + 死账本 + 日程。"""
                 return {
                     # ② 宿主群流：所有在册 Bot 都删（含中途退群的 Bot）。
                     "host": self._delete_host_sessions_with_fallback(
@@ -6122,14 +6161,20 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
                         bot_ids=[str(b.get("bot_id") or "") for b in all_bots],
                         bot_dirs=bot_dirs,
                     ),
-                    # ⚠️ **不删记忆**：房间删除 = 解散群聊，"不必遗忘房间里的故事"。
-                    #    （原实现在这里调 purge_session_memory 真删了会话摘要，已去掉。）
-                    # ③ 按流隔离的时间线死账本随房间一起清（tl_<会话>.json）；
+                    # ③ 该房间产生的记忆（2026-12-28 口径：房间解散 = 遗忘）：
+                    #    所有在册 Bot 记忆库里 chat_id 命中房间的段落 / fact 账本 / 快照 /
+                    #    checkpoints + heard 事实（【房间名】前缀）+ 房间旁白身份与名片。
+                    #    别的聊天的记忆、人物身份与画像本体不动（只重排刷新队列重建）。
+                    "memory": cleanup_mod.purge_session_memory(
+                        bot_dirs=bot_dirs, sessions=list(sids),
+                        room_names=room_names, narrator_accounts=narrator_accounts,
+                    ),
+                    # ④ 按流隔离的时间线死账本随房间一起清（tl_<会话>.json）；
                     #    **不动她那份整条时间**（tl_self.json）。
                     "timeline": cleanup_mod.forget_timelines(
                         bot_dirs=bot_dirs, sessions=list(sids)
                     ),
-                    # ④ 桌宠日程 JSON 随房间会话一起删（含孤儿）
+                    # ⑤ 桌宠日程 JSON 随房间会话一起删（含孤儿）
                     #    ⚠️ backup_dir 传 None：删房间**不备份**（铁律 5）。
                     "schedules": cleanup_mod.forget_schedules(
                         bot_dirs=bot_dirs, sessions=list(sids),
@@ -6143,12 +6188,15 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
             try:
                 reports = await ledger.run(_forget_rooms) if ledger is not None else _forget_rooms()
                 host_report = reports["host"]
+                memory_report = reports.get("memory") or {"ok": True, "skipped": True}
                 timeline_report = reports.get("timeline") or {"ok": True, "skipped": True}
                 schedule_report = reports.get("schedules") or {"ok": True, "skipped": True}
                 host_report["skipped"] = False
-                if (not host_report.get("ok") or not timeline_report.get("ok")
-                        or not schedule_report.get("ok")):
-                    errors = ((host_report.get("errors") or []) + (timeline_report.get("errors") or [])
+                memory_report["skipped"] = False
+                if (not host_report.get("ok") or not memory_report.get("ok")
+                        or not timeline_report.get("ok") or not schedule_report.get("ok")):
+                    errors = ((host_report.get("errors") or []) + (memory_report.get("errors") or [])
+                              + (timeline_report.get("errors") or [])
                               + (schedule_report.get("errors") or []))
                     _log.error("[聊天室] 解散房间组「%s」的清理失败：%s",
                                room_id, "；".join(str(e) for e in errors)[:500])
@@ -6167,6 +6215,7 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
                         pass
             except Exception as exc:  # noqa: BLE001
                 host_report = {"ok": False, "skipped": False, "errors": [str(exc)]}
+                memory_report = {"ok": False, "skipped": False, "errors": [str(exc)]}
                 timeline_report = {"ok": False, "skipped": False, "errors": [str(exc)]}
                 schedule_report = {"ok": False, "skipped": False, "errors": [str(exc)]}
                 _log.exception("[聊天室] 解散房间组时清理宿主聊天流异常")
@@ -6228,7 +6277,7 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
             "narration_sent": narration_sent,
             "purged": purged,
             "host_session_deleted": host_report,
-            # ⚠️ 恒为 skipped：房间删除**不删记忆**（"不必遗忘房间里的故事"）。
+            # 2026-12-28 起：房间解散 = 遗忘，返回真实清理报告（此前恒为 skipped）。
             "memory_purged": memory_report,
             "timeline_forgotten": timeline_report,
             "schedules_forgotten": schedule_report,
