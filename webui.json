@@ -1416,6 +1416,15 @@
             "want_image": {
               "type": "boolean",
               "required": false
+            },
+            "other_lines": {
+              "type": "array",
+              "required": false,
+              "max_items": 6,
+              "items": {
+                "type": "string",
+                "max_length": 600
+              }
             }
           }
         },
@@ -1619,6 +1628,15 @@
               "items": {
                 "type": "string",
                 "max_length": 64
+              }
+            },
+            "other_lines": {
+              "type": "array",
+              "required": false,
+              "max_items": 6,
+              "items": {
+                "type": "string",
+                "max_length": 600
               }
             }
           }

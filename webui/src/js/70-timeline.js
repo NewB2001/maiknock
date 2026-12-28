@@ -1448,6 +1448,11 @@
     } else if (typeof rowIndex === "number") {
       var row = state.scriptRows[rowIndex] || {};
       text = String(row.text || "");
+      // 2026-12-28：标签式里其他标签已写好的台词也算参考材料（与「替我想」同口径）
+      if (typeof collectOtherRowDrafts === "function") {
+        var others = collectOtherRowDrafts(rowIndex);
+        if (others.length) { text += "\n" + others.join("\n"); }
+      }
     } else {
       var g = $("group-simple-text");
       text = String(g && g.value || "");
@@ -1607,6 +1612,9 @@
     var style = masterNsfwStyle();
     var buttons = simpleSuggestButtons(scope, ctx.btn);
     var oldTexts = buttons.map(function (b) { return b.textContent; });
+    // 2026-12-28：标签式里其他标签已写好的台词（「角色名：内容」）一起给模型当别人的话参考
+    var otherLines = (!privateMode && typeof collectOtherRowDrafts === "function")
+      ? collectOtherRowDrafts(ctx.rowIndex) : [];
     buttons.forEach(function (b) { b.dataset.busy = "1"; b.disabled = true; });
     if (ctx.btn) { ctx.btn.textContent = "思考中…"; }
     try {
@@ -1617,7 +1625,8 @@
         style: style,
         scope: scope,
         recent: collectRecentBeatsForNarrator(scope),
-        characters: collectCharactersForNarrator(scope)
+        characters: collectCharactersForNarrator(scope),
+        other_lines: otherLines
       });
       var failure = businessError(result);
       if (failure) { showError(failure); return; }

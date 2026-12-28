@@ -9120,9 +9120,18 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         #   系统提示不再被旁听记忆补写当成「谁说过的话」写进人物画像。
         #   审核失败也走同一格式，原因段保持一句话，不堆解释（完整原因仍进顶部通知栏）。
         if is_image:
+            # ★ 2026-12-28：尾部「下一步」按失败类型给（如额度耗在思考上 ⇒ 改完再发不贴切）。
+            tip = "文字回复已照常发出，改完再发一句就能重试。"
+            tip_rule = getattr(mod, "image_failure_retry_tip", None) if mod is not None else None
+            if callable(tip_rule):
+                try:
+                    tip = str(tip_rule(raw) or tip)
+                except Exception:  # noqa: BLE001
+                    pass
+            # 2026-12-28：``tip`` 为空（如提示词优化额度耗在思考上）时不拼尾句，只给原因。
             text = (
-                f"⚠️ {label}这次没出来：{why}。"
-                "文字回复已照常发出，改完再发一句就能重试。"
+                f"⚠️ {label}这次没出来：{why}。{tip}" if tip
+                else f"⚠️ {label}这次没出来：{why}。"
             )
         else:
             # 黄字强制语音：文字也不发 ⇒ 提示里不能说「文字已照常发出」。

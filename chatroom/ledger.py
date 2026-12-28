@@ -790,6 +790,7 @@ SCHEMA: Tuple[str, ...] = (
         my_member_id    TEXT NOT NULL DEFAULT '',
         segment_id      TEXT NOT NULL DEFAULT '',        -- 哪一幕
         intent          TEXT NOT NULL DEFAULT '',        -- 输入框里已有的字（方向）
+        other_lines     TEXT NOT NULL DEFAULT '',        -- 同一幕其他消息标签的草稿 JSON（["角色名：内容"]）
         status          TEXT NOT NULL DEFAULT 'pending', -- pending|running|done|failed|cancelled
         text            TEXT NOT NULL DEFAULT '',
         image_history_id TEXT NOT NULL DEFAULT '',
@@ -916,6 +917,8 @@ MIGRATIONS: Dict[str, Dict[str, str]] = {
     "puppet_think_task": {
         "image_history_id": "TEXT NOT NULL DEFAULT ''",
         "want_image": "INTEGER NOT NULL DEFAULT 0",
+        # 2026-12-28：标签式「替我想」要看见其他标签已写好的台词（别人说的话）
+        "other_lines": "TEXT NOT NULL DEFAULT ''",
     },
     "delivery": {
         "group_id": "TEXT NOT NULL DEFAULT ''",
@@ -4129,7 +4132,7 @@ class ChatroomLedger(ReadStateMixin):
     def create_puppet_think_task(
         self, request_id: str, bot_id: str, scope: str, room_id: str,
         peer_member_id: str, my_member_id: str, segment_id: str, intent: str,
-        want_image: bool = False,
+        want_image: bool = False, other_lines: str = "",
     ) -> bool:
         """写一条想话任务；同一（傀儡×聊天流×幕）旧的 pending/running 先作废（幂等）。"""
         bid = str(bot_id or "")
@@ -4148,10 +4151,12 @@ class ChatroomLedger(ReadStateMixin):
             conn.execute(
                 "INSERT INTO puppet_think_task"
                 " (request_id, bot_id, scope, room_id, peer_member_id, my_member_id,"
-                "  segment_id, intent, want_image, status, text, error, created_at, updated_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', '', '', ?, ?)",
+                "  segment_id, intent, other_lines, want_image, status, text, error,"
+                "  created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', '', '', ?, ?)",
                 (request_id, bid, str(scope or ""), rid, str(peer_member_id or ""),
-                 str(my_member_id or ""), sid, str(intent or ""), 1 if want_image else 0, ts, ts),
+                 str(my_member_id or ""), sid, str(intent or ""),
+                 str(other_lines or ""), 1 if want_image else 0, ts, ts),
             )
         return True
 

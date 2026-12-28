@@ -32,6 +32,9 @@ _PROMPT_PATH = _PROMPTS_DIR / "tts_emotion.txt"
 # 2026-12-22：Qwen 是「表演指令」体系（23 标签 + 自然语言 instruction），
 # 不适合正则词表；走独立的 instruction 导演模板，纯 LLM 判定。
 _INSTRUCTION_PROMPT_PATH = _PROMPTS_DIR / "tts_emotion_instruction.txt"
+# 2026-12-28：与精简替我想 / 旁白优化统一对齐到 1536（Qwen 语气导演一次产出逐句
+# instruction JSON，是三个 2k 功能里输出最长的，保留 1536 而非继续下调到 1024）。
+DIRECTOR_MAX_TOKENS = 1536
 
 # 情绪优先级（同分时靠前者胜出）。
 # 前 9 个是 MiniMax 全集，后 23 个是 Qwen-Audio-TTS 行内标签。
@@ -652,7 +655,7 @@ async def analyze_instructions(
             ],
             model=str(llm_task or "utils"),
             temperature=0.1,
-            max_tokens=2048,
+            max_tokens=DIRECTOR_MAX_TOKENS,
             timeout_ms=int(max(1.0, float(timeout_seconds)) * 1000),
         )
     except Exception as exc:  # noqa: BLE001
@@ -672,7 +675,19 @@ async def analyze_instructions(
     except Exception:  # noqa: BLE001
         parsed = None
     if parsed is None:
-        logger.warning("Qwen 语气导演：LLM 输出不是 JSON，跳过：%s", text[:120])
+        try:
+            used = int(response.get("completion_tokens") or 0)
+        except (TypeError, ValueError):
+            used = 0
+        hit_limit = used >= DIRECTOR_MAX_TOKENS
+        if hit_limit or str(response.get("reasoning") or "").strip():
+            logger.warning(
+                "Qwen 语气导演：模型把输出额度全花在思考上/输出被截断，本次跳过情绪优化"
+                "（completion_tokens=%s，上限=%s）：%s",
+                used, DIRECTOR_MAX_TOKENS, text[:120],
+            )
+        else:
+            logger.warning("Qwen 语气导演：LLM 输出不是 JSON，跳过：%s", text[:120])
         return empty
 
     # 2026-12-23：base 只供 LLM 内部统一整段基调，不再拼进逐句 instruction；

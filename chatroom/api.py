@@ -516,11 +516,11 @@ class ChatroomApiMixin:
     async def shell_puppet_think(
         self, scope: str = "", room_id: str = "", peer_member_id: str = "",
         my_member_id: str = "", intent: str = "", segment_id: str = "",
-        want_image: bool = False,
+        want_image: bool = False, other_lines: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         return await self._svc().shell_puppet_think(
             scope, room_id, peer_member_id, my_member_id, intent, segment_id,
-            want_image,
+            want_image, other_lines or [],
         )
 
     @API("shell_puppet_think_status", description="查询替我想任务的进度与台词", version="1")
@@ -1014,11 +1014,12 @@ class ChatroomApiMixin:
         scope: str = "",
         recent: Optional[List[str]] = None,
         characters: Optional[List[str]] = None,
+        other_lines: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         """纯我的角色的精简版「替我想」：走辅助 LLM + 模板，结果回填输入框。"""
         return await self._svc_call(
             "shell_role_line_optimize", text, role_name, persona_label,
-            style, scope, recent or [], characters or [],
+            style, scope, recent or [], characters or [], other_lines or [],
         )
 
     @API(

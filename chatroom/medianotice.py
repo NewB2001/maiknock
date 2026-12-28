@@ -136,6 +136,13 @@ def _classify_failure(error: Any) -> str:
     if "cap.call 超时" in raw or "E_TIMEOUT" in raw:
         return "timeout"
     if "提示词优化失败" in raw:
+        # ★ 2026-12-28：模型把输出额度（max_tokens）全花在「思考」上、正文为空（或纯空响应）
+        #   ⇒ 单独归一类，文案要说清「是模型额度被思考吃光，不是你写的描述有问题」。
+        if (
+            "正文为空" in raw or "返回空响应" in raw or "只返回了思考" in raw
+            or "没有给出正文" in raw or "max_tokens" in raw or "最大输出" in raw
+        ):
+            return "optimizer_empty"
         return "optimizer"
     # ★ 2026-12-26：解密预检失败（加密工作流在调用线上模型前先探测本地解密 ComfyUI）
     #   必须与「线上 / 绘图服务连不上」分开 —— 否则文案看着像线上模型不可用。
@@ -209,6 +216,11 @@ def describe_image_failure(error: Any) -> str:
             "生图失败：下游生图插件的辅助 LLM（提示词优化）超时"
             "——它会因此取消整次生图。可调大该插件 basic.llm_timeout_seconds，"
             "或把辅助任务换成更快的模型"
+        )
+    if kind == "optimizer_empty":
+        return (
+            "生图失败：提示词优化时模型把输出额度（max_tokens）全花在「思考」上，"
+            "导致最终提示词没写出来，本次生图取消。文字回复已照常发出"
         )
     if kind == "optimizer":
         return (
@@ -292,6 +304,8 @@ def describe_image_failure_brief(error: Any) -> str:
         return "绘图队列正忙，排队超时（图片未生成）"
     if kind == "timeout":
         return "生图失败：辅助 LLM 超时，已取消本次生图（可调大 basic.llm_timeout_seconds）"
+    if kind == "optimizer_empty":
+        return "生图失败：提示词优化时模型把输出额度全花在思考上，最终提示词没写出来"
     if kind == "optimizer":
         return "生图失败：提示词优化没成功，已取消本次生图"
     if kind == "config_workflow_format":
@@ -336,6 +350,9 @@ def describe_image_failure_bubble(error: Any) -> str:
     kind = _classify_failure(error)
     if kind in CONFIG_FAILURE_BUBBLES:
         return CONFIG_FAILURE_BUBBLES[kind]
+    if kind == "optimizer_empty":
+        # ★ 2026-12-28：说清是模型把输出额度耗在思考上，而不是「提示词优化没成功」这种含糊话。
+        return "提示词优化时模型把输出额度全花在思考上，导致最终提示词没写出来"
     if kind == "queued":
         # 2026-12-27：内置生图下排队超时不会补发，文案必须说清「这次没排上队」，
         # 不能再沿用旧版「稍后到」的说法误导用户干等。
@@ -343,3 +360,14 @@ def describe_image_failure_bubble(error: Any) -> str:
     brief = describe_image_failure_brief(error)
     prefix = "生图失败："
     return brief[len(prefix):] if brief.startswith(prefix) else brief
+
+
+def image_failure_retry_tip(error: Any) -> str:
+    """聊天流失败气泡末尾的「下一步能做什么」（按失败类型给最贴切的说法）。
+
+    ★ 2026-12-28：``optimizer_empty`` 没有用户可操作的入口，尾句直接留空
+    （气泡只保留原因，不说模型/额度等开发者事项）。
+    """
+    if _classify_failure(error) == "optimizer_empty":
+        return ""
+    return "文字回复已照常发出，改完再发一句就能重试。"

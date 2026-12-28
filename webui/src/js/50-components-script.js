@@ -117,11 +117,15 @@
         });
       }
       var freeByKind = { user_role: freeOf("user_role"), bot: freeOf("bot") };
-      var anyFree = freeByKind.user_role.length || freeByKind.bot.length;
+      // 2026-12-28：只把「确实还有可加角色」的种类挂进下拉——
+      // 原来两类都无条件挂着，选了没货的那类会被自动弹回另一种，看着像「点了没反应」。
+      var availableKinds = [["user_role", "我的角色"], ["bot", "麦麦Bot"]].filter(function (pair) {
+        return (freeByKind[pair[0]] || []).length > 0;
+      });
+      var anyFree = availableKinds.length > 0;
       // 2026-12-07 修复：chosen 必须在选项重建**之后**读——
       // 首次 fill 时 select 还没有 option，先读 .value 会得到 "" ⇒
       // freeByKind[""] 是 undefined ⇒ .length 报错（页面打不开）。
-      // 2026-12-07：没得加时两个下拉都显示「无可用添加项」；有得加时恢复种类选择
       kindSelect.innerHTML = "";
       if (!hasRoom || !anyFree) {
         var noneKind = document.createElement("option");
@@ -129,24 +133,21 @@
         noneKind.textContent = "无可用添加项";
         kindSelect.appendChild(noneKind);
       } else {
-        [["user_role", "我的角色"], ["bot", "麦麦Bot"]].forEach(function (pair) {
+        availableKinds.forEach(function (pair) {
           var option = document.createElement("option");
           option.value = pair[0];
           option.textContent = pair[1];
           kindSelect.appendChild(option);
         });
-        // 优先级：用户当前选的 > 上次重建时记的 > 默认「我的角色」
+        // 优先级：用户当前选的 > 上次重建时记的 > 首个可用种类
         var keepKind = previousSelectedKind || kindSelect.__restoreKind;
-        kindSelect.value = (keepKind === "bot") ? "bot" : "user_role";
-        kindSelect.__restoreKind = kindSelect.value;
+        var pickKind = availableKinds.some(function (pair) { return pair[0] === keepKind; })
+          ? keepKind : availableKinds[0][0];
+        kindSelect.value = pickKind;
+        kindSelect.__restoreKind = pickKind;
       }
-      // 选项就绪后再读 chosen，并做「当前种类加完 ⇒ 自动切到另一种」的判断
+      // 选项就绪后再读 chosen（此时它一定对应非空候选，或 "" 表示整组禁用）
       var chosen = kindSelect.value;
-      // ⚠️ 没得加时 chosen 是「无可用添加项」的 ""，freeByKind[""] 不存在 ⇒ 用 (||[]) 兜底
-      if (hasRoom && !(freeByKind[chosen] || []).length) {
-        var other = chosen === "user_role" ? "bot" : "user_role";
-        if ((freeByKind[other] || []).length) { chosen = other; kindSelect.value = other; }
-      }
       var free = freeByKind[chosen] || [];
       kindSelect.disabled = !hasRoom || !anyFree;
       memberSelect.disabled = !hasRoom || !free.length;

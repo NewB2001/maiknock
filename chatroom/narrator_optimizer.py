@@ -33,10 +33,11 @@ _DRAFT_FROM_BEATS_HINT = (
 
 LLM_TASK = "utils"
 LLM_TEMPERATURE = 0.7
-# 2026-12-22：1024 对 thinking 模型（qwen4-35b-abliterated）偏小——思考链会先吃掉
-# 一部分预算，正文可能撞上限被截断成空响应，表现为「点了优化旁白没反应」。对齐 2048。
-LLM_MAX_TOKENS = 2048
+# 2026-12-28：与精简替我想 / 语气导演统一对齐到 1536（日志实测旁白最高 338，
+# 余量超过 4 倍；不降到 1024 是给思考型模型留双倍安全垫）。
+LLM_MAX_TOKENS = 1536
 LLM_TIMEOUT_SECONDS = 40.0
+_TOKEN_LIMIT_MESSAGE = "模型把输出额度全花在思考上了，旁白没写完整，再点一次试试"
 MAX_NARRATION_OUTPUT_CHARS = 4000
 
 _TEMPLATES_DIR = Path(__file__).resolve().parent / "prompts" / "narrator" / "templates"
@@ -222,11 +223,19 @@ async def optimize_narrator(
             error_text = str((result or {}).get("error") or "LLM 调用失败")
             raise RuntimeError(error_text)
         response = result.get("response", result.get("content", ""))
+        try:
+            used = int(result.get("completion_tokens") or 0)
+        except (TypeError, ValueError):
+            used = 0
+        hit_limit = used >= LLM_MAX_TOKENS
+        reasoning_only = str(result.get("reasoning") or "").strip()
         if not isinstance(response, str) or not response.strip():
+            if hit_limit or reasoning_only:
+                raise ValueError(_TOKEN_LIMIT_MESSAGE)
             raise ValueError("LLM 返回空响应")
         cleaned = _clean_narration(response)
         if not cleaned or cleaned.startswith(("{", "[")) or len(cleaned) > MAX_NARRATION_OUTPUT_CHARS:
-            raise ValueError("LLM 返回无效旁白")
+            raise ValueError(_TOKEN_LIMIT_MESSAGE if hit_limit else "LLM 返回无效旁白")
         logger.info("%s 旁白优化完成（%d 字 → %d 字）", log_prefix, compact_len, len(cleaned))
         return True, cleaned
     except Exception as exc:  # noqa: BLE001

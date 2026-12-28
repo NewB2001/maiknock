@@ -3908,6 +3908,8 @@
   }
   /* 2026-12-24：私聊窗口不要气泡上方的角色名/回复时间，时间统一看幕分隔符 */
   #private-timeline .msg-head { display: none !important; }
+  /* 2026-12-28：群聊窗口同样去掉气泡上方的名字/时间（含旁白标签），与私聊一致 */
+  #timeline .msg-head { display: none !important; }
 
   /* ── 2026-12-24：列表行内按钮对齐「麦麦Bot」窗口（私聊角色行）
      选中态：按钮融进 #0DA869 绿底；悬浮态：不加背景亮色，仅文字上浮一跳。 */
@@ -7671,11 +7673,15 @@
         });
       }
       var freeByKind = { user_role: freeOf("user_role"), bot: freeOf("bot") };
-      var anyFree = freeByKind.user_role.length || freeByKind.bot.length;
+      // 2026-12-28：只把「确实还有可加角色」的种类挂进下拉——
+      // 原来两类都无条件挂着，选了没货的那类会被自动弹回另一种，看着像「点了没反应」。
+      var availableKinds = [["user_role", "我的角色"], ["bot", "麦麦Bot"]].filter(function (pair) {
+        return (freeByKind[pair[0]] || []).length > 0;
+      });
+      var anyFree = availableKinds.length > 0;
       // 2026-12-07 修复：chosen 必须在选项重建**之后**读——
       // 首次 fill 时 select 还没有 option，先读 .value 会得到 "" ⇒
       // freeByKind[""] 是 undefined ⇒ .length 报错（页面打不开）。
-      // 2026-12-07：没得加时两个下拉都显示「无可用添加项」；有得加时恢复种类选择
       kindSelect.innerHTML = "";
       if (!hasRoom || !anyFree) {
         var noneKind = document.createElement("option");
@@ -7683,24 +7689,21 @@
         noneKind.textContent = "无可用添加项";
         kindSelect.appendChild(noneKind);
       } else {
-        [["user_role", "我的角色"], ["bot", "麦麦Bot"]].forEach(function (pair) {
+        availableKinds.forEach(function (pair) {
           var option = document.createElement("option");
           option.value = pair[0];
           option.textContent = pair[1];
           kindSelect.appendChild(option);
         });
-        // 优先级：用户当前选的 > 上次重建时记的 > 默认「我的角色」
+        // 优先级：用户当前选的 > 上次重建时记的 > 首个可用种类
         var keepKind = previousSelectedKind || kindSelect.__restoreKind;
-        kindSelect.value = (keepKind === "bot") ? "bot" : "user_role";
-        kindSelect.__restoreKind = kindSelect.value;
+        var pickKind = availableKinds.some(function (pair) { return pair[0] === keepKind; })
+          ? keepKind : availableKinds[0][0];
+        kindSelect.value = pickKind;
+        kindSelect.__restoreKind = pickKind;
       }
-      // 选项就绪后再读 chosen，并做「当前种类加完 ⇒ 自动切到另一种」的判断
+      // 选项就绪后再读 chosen（此时它一定对应非空候选，或 "" 表示整组禁用）
       var chosen = kindSelect.value;
-      // ⚠️ 没得加时 chosen 是「无可用添加项」的 ""，freeByKind[""] 不存在 ⇒ 用 (||[]) 兜底
-      if (hasRoom && !(freeByKind[chosen] || []).length) {
-        var other = chosen === "user_role" ? "bot" : "user_role";
-        if ((freeByKind[other] || []).length) { chosen = other; kindSelect.value = other; }
-      }
       var free = freeByKind[chosen] || [];
       kindSelect.disabled = !hasRoom || !anyFree;
       memberSelect.disabled = !hasRoom || !free.length;
@@ -9085,6 +9088,27 @@
     return $("group-simple-text") || null;
   }
 
+  // 2026-12-28：标签式消息窗口里，其他标签已经写好的台词草稿（每个标签=一个角色的消息）。
+  // 「替我想」时一并交给模型，并明确标成「角色名：内容」——是别人说的话，
+  // 不是当前角色自己的想法草稿（后端会分开标注，避免把第一人称认错人）。
+  function collectOtherRowDrafts(rowIndex) {
+    var out = [];
+    if (!suggestIsTagStyle()) { return out; }
+    var rows = state.scriptRows || [];
+    rows.forEach(function (row, i) {
+      if (!row) { return; }
+      if (typeof rowIndex === "number" && i === rowIndex) { return; }
+      var text = String(row.text == null ? "" : row.text).replace(/\s+/g, " ").trim();
+      if (!text) { return; }
+      var m = (typeof memberById === "function" ? memberById(row.member_id) : null) || {};
+      var who = String(row.speaker || m.display_name || m.bot_name || row.member_id || "").trim();
+      if (!who) { who = "其他角色"; }
+      if (text.length > 300) { text = text.slice(0, 300) + "…"; }
+      out.push(who + "：" + text);
+    });
+    return out;
+  }
+
   // 三个「替我想」按钮（台词行 + 群聊底栏 + 私聊底栏）
   function suggestButtons() {
     var out = [];
@@ -9170,6 +9194,8 @@
     var targetRow = (tagStyle && state.activeSuggestRow
       && String(state.activeSuggestRow.roomId) === String(state.currentRoomId || ""))
       ? state.scriptRows[state.activeSuggestRow.index] : null;
+    // 2026-12-28：标签式里把其他标签已写好的台词也带给「替我想」（标成「角色名：内容」）。
+    var otherLines = tagStyle ? collectOtherRowDrafts(ctx.rowIndex) : [];
     // 2026-12-15 需求文档 4.6：点「替我想 / 重新想」先清空目标区域已贴的图片
     //   （输入框式清输入框附件；标签式只清当前这一行，不动别的消息标签）。
     clearSuggestTargetImages(privateMode, tagStyle, targetRow);
@@ -9191,6 +9217,7 @@
         segmentId: "",
         slot: slot,
         wantImage: wantImage,
+        otherLines: otherLines,
         // 图生成回来后挂到当前形态的待发位置：
         //   私聊 → 私聊输入框附件；群聊标签式 → 发起那一行（targetRow）；
         //   群聊单角色 → 群聊输入框附件（state.groupSimpleAttach）。
@@ -9397,7 +9424,9 @@
       intent: String(ctx.intent || ""),
       segment_id: String(ctx.segmentId || ""),
       // 2026-12-14：傀儡「我的角色」图片开关快照（与麦麦Bot面板的开关彻底独立）。
-      want_image: !!ctx.wantImage
+      want_image: !!ctx.wantImage,
+      // 2026-12-28：标签式里其他标签已写好的台词（「角色名：内容」），后端按「别人的话」标注。
+      other_lines: Array.isArray(ctx.otherLines) ? ctx.otherLines : []
     };
     var started = await enqueueAction("puppet_think", payload);
     if (!started || !started.ok) {
@@ -11322,6 +11351,11 @@
     } else if (typeof rowIndex === "number") {
       var row = state.scriptRows[rowIndex] || {};
       text = String(row.text || "");
+      // 2026-12-28：标签式里其他标签已写好的台词也算参考材料（与「替我想」同口径）
+      if (typeof collectOtherRowDrafts === "function") {
+        var others = collectOtherRowDrafts(rowIndex);
+        if (others.length) { text += "\n" + others.join("\n"); }
+      }
     } else {
       var g = $("group-simple-text");
       text = String(g && g.value || "");
@@ -11481,6 +11515,9 @@
     var style = masterNsfwStyle();
     var buttons = simpleSuggestButtons(scope, ctx.btn);
     var oldTexts = buttons.map(function (b) { return b.textContent; });
+    // 2026-12-28：标签式里其他标签已写好的台词（「角色名：内容」）一起给模型当别人的话参考
+    var otherLines = (!privateMode && typeof collectOtherRowDrafts === "function")
+      ? collectOtherRowDrafts(ctx.rowIndex) : [];
     buttons.forEach(function (b) { b.dataset.busy = "1"; b.disabled = true; });
     if (ctx.btn) { ctx.btn.textContent = "思考中…"; }
     try {
@@ -11491,7 +11528,8 @@
         style: style,
         scope: scope,
         recent: collectRecentBeatsForNarrator(scope),
-        characters: collectCharactersForNarrator(scope)
+        characters: collectCharactersForNarrator(scope),
+        other_lines: otherLines
       });
       var failure = businessError(result);
       if (failure) { showError(failure); return; }

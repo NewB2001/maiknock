@@ -25,12 +25,14 @@ LLM_TASK = "utils"
 LLM_TEMPERATURE = 0.8
 #: 2026-12-22：512 太小——NSFW 模板要求 200 字，abliterated 模型常撞上限被截断，
 #: 输出变成空响应或半个【】，表现为「【】空空如也」或「点了没反应」。
-#: 从 512→1024→2048：thinking 模型（qwen4-35b-abliterated）思考链会先吃一部分预算，
-#: 1024 仍可能撞满，对齐语音情绪/旁白的 2048。日志 05:07、19:37 有 512 撞满的实锤。
-LLM_MAX_TOKENS = 2048
+#: 从 512→1024→2048；2026-12-28 与旁白/语气导演统一对齐到 1536（日志实测最高 700，
+#: 留出 2 倍余量；不降到 1024 是因历史上思考型模型在 1024 下仍偶发撞满）。
+LLM_MAX_TOKENS = 1536
 LLM_TIMEOUT_SECONDS = 40.0
 MAX_INPUT_CHARS = 2000
 MAX_OUTPUT_CHARS = 600
+#: 撞输出额度/正文为空时的用户可见说法（2026-12-28）
+_TOKEN_LIMIT_MESSAGE = "模型把输出额度全花在思考上了，台词没写完整，再点一次试试"
 #: 空响应/截断/空【】时最多重试几次（第二次降温度）。
 _LLM_ATTEMPTS = 2
 
@@ -93,6 +95,7 @@ async def optimize_role_line(
     novel_style: bool = True,
     recent: Any = None,
     characters: Any = None,
+    other_lines: Any = None,
     log_prefix: str = "[精简替我想]",
     timeout_seconds: float = LLM_TIMEOUT_SECONDS,
 ) -> Tuple[bool, str]:
@@ -106,8 +109,17 @@ async def optimize_role_line(
         return False, template_error
 
     recent_beats = _normalize_recent_beats(recent)
+    # 2026-12-28：标签式窗口里其他消息标签已写好的台词（「角色名：内容」）。
+    #   它们是其他角色说的话，不是「我」的草稿；模板会按 other_lines 单独标注。
+    others: List[str] = []
+    if isinstance(other_lines, (list, tuple)):
+        for item in other_lines:
+            text_item = str(item or "").strip()
+            if text_item:
+                others.append(text_item[:1000])
+    others = others[:20]
     compact = "".join(raw.split())
-    if not recent_beats and len(compact) <= 5:
+    if not recent_beats and len(compact) <= 5 and not others:
         return False, "既没有正常幕，输入框也没有超过 5 个字的参考内容，替我想无从下手；先写一句或先聊几句再试。"
     payload = {
         "input": raw,
@@ -117,6 +129,7 @@ async def optimize_role_line(
         "novel_style": bool(novel_style),
         "characters": _normalize_characters(characters),
         "recent_beats": recent_beats,
+        "other_lines": others,
     }
     messages = [
         {"role": "system", "content": template},
@@ -148,15 +161,25 @@ async def optimize_role_line(
                 error_text = str((result or {}).get("error") or "LLM 调用失败")
                 raise RuntimeError(error_text)
             response = result.get("response", result.get("content", ""))
+            try:
+                used = int(result.get("completion_tokens") or 0)
+            except (TypeError, ValueError):
+                used = 0
+            hit_limit = used >= LLM_MAX_TOKENS
+            reasoning_only = str(result.get("reasoning") or "").strip()
             if not isinstance(response, str) or not response.strip():
+                if hit_limit or reasoning_only:
+                    raise ValueError(_TOKEN_LIMIT_MESSAGE)
                 raise ValueError("LLM 返回空响应")
             cleaned = _clean_text(response)
             if not cleaned or cleaned.startswith(("{", "[")) or len(cleaned) > MAX_OUTPUT_CHARS:
-                raise ValueError("LLM 返回无效台词")
+                raise ValueError(_TOKEN_LIMIT_MESSAGE if hit_limit else "LLM 返回无效台词")
             # 2026-12-22：小说体要求【】内心非空。空【】/截断的半个【】都判无效，
             # 触发重试；别把「【】空空如也」的草稿回填给用户。
             if novel_style and not _valid_novel_format(cleaned):
-                raise ValueError("台词缺少有效的【内心】部分")
+                raise ValueError(
+                    _TOKEN_LIMIT_MESSAGE if hit_limit else "台词缺少有效的【内心】部分"
+                )
             if attempt:
                 logger.info("%s 第 %d 次重试成功", log_prefix, attempt + 1)
             logger.info("%s 完成（%d 字）", log_prefix, len(cleaned))

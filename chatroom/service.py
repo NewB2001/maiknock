@@ -4698,14 +4698,31 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
             }
             if existing is None:
                 changed = True
+            # 2026-12-28：Bot 改名 / 改人设后账本 member 表也要跟着落盘。
+            #   以前只有「新增 / 摘除成员」才置 changed ⇒ 配置里改了 nickname 后
+            #   这里只改内存、不写库；随后任何改动类操作前的 refresh_before_write
+            #   （读账本覆盖内存）又把名字盖回旧值。实测：二号的 bot_config.toml
+            #   已改名「尔尔」，但账本 member 行一直是拷贝一号时期的旧名「伊伊」
+            #   ⇒ 「麦麦Bot」面板实时读配置显示尔尔，一转进「我的角色」（傀儡行直接
+            #   用 member 行的 display_name）就显示成伊伊，看着像错拿了别人的 ID。
+            #   显示相关字段与旧值不一致就置 changed（status 不参与，避免心跳状态
+            #   变化导致每次 bootstrap 都写账本）。
+            next_fields = {
+                "display_name": profile.get("display_name") or entry["bot_name"],
+                "persona_label": profile.get("persona_label") or entry["bot_name"],
+                "bot_id": bot_id,
+                "bot_name": entry["bot_name"],
+                "platform": DEFAULT_PLATFORM,
+                "account": f"bot.{bot_id}",
+            }
+            if any(
+                str(member.get(key) or "") != str(val or "")
+                for key, val in next_fields.items()
+            ):
+                changed = True
+            member.update(next_fields)
             member.update(
                 {
-                    "display_name": profile.get("display_name") or entry["bot_name"],
-                    "persona_label": profile.get("persona_label") or entry["bot_name"],
-                    "bot_id": bot_id,
-                    "bot_name": entry["bot_name"],
-                    "platform": DEFAULT_PLATFORM,
-                    "account": f"bot.{bot_id}",
                     "status": entry["status"],
                     "status_label": entry["status_label"],
                 }
@@ -10461,6 +10478,7 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         scope: str = "",
         recent: Optional[List[str]] = None,
         characters: Optional[List[str]] = None,
+        other_lines: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         """纯我的角色「精简版替我想」：调宿主辅助 LLM 起草/润色一句台词。
 
@@ -10481,6 +10499,7 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
             self._plugin, text, role_name=role_name, persona_label=persona_label,
             style=style, scope=scope, novel_style=novel_style,
             recent=recent or [], characters=characters or [],
+            other_lines=other_lines or [],
         )
         if not ok:
             return {"ok": False, "error": payload}
@@ -11049,7 +11068,7 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
     async def shell_puppet_think(
         self, scope: str = "", room_id: str = "", peer_member_id: str = "",
         my_member_id: str = "", intent: str = "", segment_id: str = "",
-        want_image: bool = False,
+        want_image: bool = False, other_lines: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         """发起「替我想」：校验双向互斥 + 目标确是傀儡，写一条任务行，立刻返回。
 
@@ -11081,6 +11100,15 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
             return {"ok": False, "error": "这一轮还在等回复，等它结束再替我想"}
 
         # 超时清理（防僵死行卡住后续发送），再写任务
+        # 2026-12-28：标签式消息窗口里，其他标签已写好的台词（每个标签=一个角色）。
+        #   它们将被标成「角色名：内容」交给模型当「别人说的话」参考，
+        #   不是当前傀儡自己的想法草稿。上限/字数在这里收口，防止撑爆任务行。
+        _others = [
+            str(x).strip()[:1000]
+            for x in (other_lines or [])
+            if isinstance(x, str) and str(x).strip()
+        ][:20]
+        _others_json = json.dumps(_others, ensure_ascii=False) if _others else ""
         try:
             await self._alwrite(ledger.expire_stale_puppet_think, 300.0)
             request_id = "pthink_%s_%s" % (int(time.time() * 1000), format(random.getrandbits(32), "08x"))
@@ -11088,6 +11116,7 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
                 ledger.create_puppet_think_task,
                 request_id, bid, sc, rid, str(peer_member_id or ""), mine,
                 str(segment_id or ""), str(intent or ""), bool(want_image),
+                _others_json,
             )
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": "发起想话失败：%s" % exc}
@@ -11374,10 +11403,34 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         #   ⇒ 明确标注：这是她自己脑子里的想法草稿，保持第一人称展开成她的台词。
         my_member = (self._member_map() or {}).get(str(mine or "")) or {}
         my_name = str(my_member.get("display_name") or "").strip() or "她"
+        # 2026-12-28：其他消息标签已写好的台词（标签式多角色窗口）。
+        #   必须与「她的想法草稿」分开标注：这些是别人（如父女/群员）说的内容，
+        #   不是她自己脑子里的第一人称草稿，否则模型会把「我」认错人。
+        other_raw = task.get("other_lines") or ""
+        other_lines: List[str] = []
+        if isinstance(other_raw, str) and other_raw.strip():
+            try:
+                _parsed_other = json.loads(other_raw)
+                if isinstance(_parsed_other, list):
+                    other_lines = [str(x).strip() for x in _parsed_other if str(x).strip()]
+            except Exception:  # noqa: BLE001
+                other_lines = []
+        elif isinstance(other_raw, list):
+            other_lines = [str(x).strip() for x in other_raw if str(x).strip()]
         body = "\n".join(parts)
         ref_parts: List[str] = []
         if body.strip():
             ref_parts.append("当前这一幕的对话：\n" + body)
+        if other_lines:
+            who = "、".join(
+                dict.fromkeys(line.split("：", 1)[0].strip() for line in other_lines if "：" in line)
+            ) or "其他角色"
+            ref_parts.append(
+                "同一幕里其他角色已经写好、马上要说的话（每行是「角色名：内容」；"
+                "这些是%s说的话，不是%s自己的想法草稿，也不是已经发生过的历史；"
+                "%s可以顺着这些话自然接一句，但不要替他们说话、不要照抄）：\n%s"
+                % (who, my_name, my_name, "\n".join(other_lines))
+            )
         if intent:
             ref_parts.append(
                 "她的想法草稿（第一人称「我」就是%s本人，不是对方/别人说的话，"
@@ -11415,11 +11468,13 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
             format_instruction=format_instruction,
         )
         if not isinstance(res, dict) or not res.get("success"):
-            err = res.get("error") if isinstance(res, dict) else str(res)
-            raise RuntimeError(str(err or "生成失败"))
+            err = str((res.get("error") if isinstance(res, dict) else "") or "生成失败")
+            if "空文本" in err or "空响应" in err:
+                err = "模型把输出额度全花在思考上了，台词没写完整，再点一次「替我想」试试"
+            raise RuntimeError(err)
         text = str(res.get("text") or "").strip()
         if not text:
-            raise RuntimeError("生成返回了空文本")
+            raise RuntimeError("模型把输出额度全花在思考上了，台词没写完整，再点一次「替我想」试试")
 
         # 2026-12-19：按需把绘图插件历史图片分片读入输入框暂存，不在聊天室账本保存图片本体。
         if bool(task.get("want_image")):

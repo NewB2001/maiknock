@@ -26,6 +26,14 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("plugin.mais_art_journal.optimizer")
 
+# 2026-12-28：思考型模型（如 qwen4-35b-abliterated）先输出思考再写正文，
+# 原 2048 的上限会被长模板/复杂场景的思考吃光 ⇒ 正文为空、整单生图失败（44 次里只中 1 次）。
+# 放宽到 3072（用户拍板的折中值）；仍只出思考没有正文时，再补一次「直接给最终提示词」的重问。
+OPTIMIZER_MAX_TOKENS = 3072
+OPTIMIZER_EMPTY_RETRY_HINT = (
+    "上一次只输出了思考内容，没有给出最终提示词。请停止进一步分析，直接输出最终提示词正文。"
+)
+
 # ── 控制台绘图性别/年龄映射（2026-12-21）──────────────────────────────
 # 下拉框内部值：性别 "" / female / male；年龄 "" / child / teen / young / middle / elder。
 # 中文按原值直传（"女"/"男"、"儿童"...），英文没有通用的单性别词，必须按年龄合成自然词组。
@@ -1233,20 +1241,32 @@ async def optimize_prompt(
 
         async def _ask_llm(reminder: str = "", previous: str = "") -> str:
             ask_messages = list(messages)
-            if reminder:
+            if reminder and previous:
                 ask_messages = ask_messages + [
                     {"role": "assistant", "content": previous},
                     {"role": "user", "content": reminder},
                 ]
+            elif reminder:
+                # 2026-12-28：没有上一轮正文可回放时，把提醒并进最后一条用户消息，
+                # 避免连续两条 user 消息（部分兼容接口不接受）。
+                ask_messages[-1] = {
+                    "role": "user",
+                    "content": f"{ask_messages[-1].get('content', '')}\n\n{reminder}",
+                }
             result = await ctx.llm.generate(
-                prompt=ask_messages, model=llm_task, temperature=0.3, max_tokens=2048,
+                prompt=ask_messages, model=llm_task, temperature=0.3,
+                max_tokens=OPTIMIZER_MAX_TOKENS,
                 timeout_ms=int(timeout_seconds * 1000),
             )
             if not isinstance(result, dict) or result.get("success") is False:
                 raise RuntimeError("提示词优化 LLM 调用失败")
             response = result.get("response", result.get("content", ""))
             if not isinstance(response, str) or not response.strip():
-                raise ValueError("提示词优化 LLM 返回空响应")
+                used = result.get("completion_tokens")
+                suffix = f"（completion_tokens={used}）" if used else ""
+                if str(result.get("reasoning") or "").strip():
+                    raise ValueError("提示词优化 LLM 只返回了思考内容，正文为空" + suffix)
+                raise ValueError("提示词优化 LLM 返回空响应" + suffix)
             return response
 
         def _parse_optimized(raw_response: str) -> Tuple[str, Optional[List[str]]]:
@@ -1262,7 +1282,18 @@ async def optimize_prompt(
                 raise ValueError("提示词优化 LLM 返回无效提示词")
             return text, declared_cast
 
-        response = await _ask_llm()
+        try:
+            response = await _ask_llm()
+        except ValueError as exc:
+            # 2026-12-28：思考型模型偶发把输出预算耗在思考上、正文为空 ⇒ 重问一次再放弃。
+            message = str(exc)
+            if "正文为空" not in message and "返回空响应" not in message:
+                raise
+            logger.warning(
+                "%s 提示词优化 LLM 未给出正文（%s），要求直接输出最终提示词后再试一次",
+                log_prefix, message,
+            )
+            response = await _ask_llm(reminder=OPTIMIZER_EMPTY_RETRY_HINT)
         optimized, declared_cast = _parse_optimized(response)
         if is_english and appearance_llm:
             # 2026-12-27：英文模式兜底 —— 若输出原样残留造型数据里的中文片段，让 LLM 重译一次。

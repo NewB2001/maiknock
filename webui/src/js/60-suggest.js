@@ -350,6 +350,27 @@
     return $("group-simple-text") || null;
   }
 
+  // 2026-12-28：标签式消息窗口里，其他标签已经写好的台词草稿（每个标签=一个角色的消息）。
+  // 「替我想」时一并交给模型，并明确标成「角色名：内容」——是别人说的话，
+  // 不是当前角色自己的想法草稿（后端会分开标注，避免把第一人称认错人）。
+  function collectOtherRowDrafts(rowIndex) {
+    var out = [];
+    if (!suggestIsTagStyle()) { return out; }
+    var rows = state.scriptRows || [];
+    rows.forEach(function (row, i) {
+      if (!row) { return; }
+      if (typeof rowIndex === "number" && i === rowIndex) { return; }
+      var text = String(row.text == null ? "" : row.text).replace(/\s+/g, " ").trim();
+      if (!text) { return; }
+      var m = (typeof memberById === "function" ? memberById(row.member_id) : null) || {};
+      var who = String(row.speaker || m.display_name || m.bot_name || row.member_id || "").trim();
+      if (!who) { who = "其他角色"; }
+      if (text.length > 300) { text = text.slice(0, 300) + "…"; }
+      out.push(who + "：" + text);
+    });
+    return out;
+  }
+
   // 三个「替我想」按钮（台词行 + 群聊底栏 + 私聊底栏）
   function suggestButtons() {
     var out = [];
@@ -435,6 +456,8 @@
     var targetRow = (tagStyle && state.activeSuggestRow
       && String(state.activeSuggestRow.roomId) === String(state.currentRoomId || ""))
       ? state.scriptRows[state.activeSuggestRow.index] : null;
+    // 2026-12-28：标签式里把其他标签已写好的台词也带给「替我想」（标成「角色名：内容」）。
+    var otherLines = tagStyle ? collectOtherRowDrafts(ctx.rowIndex) : [];
     // 2026-12-15 需求文档 4.6：点「替我想 / 重新想」先清空目标区域已贴的图片
     //   （输入框式清输入框附件；标签式只清当前这一行，不动别的消息标签）。
     clearSuggestTargetImages(privateMode, tagStyle, targetRow);
@@ -456,6 +479,7 @@
         segmentId: "",
         slot: slot,
         wantImage: wantImage,
+        otherLines: otherLines,
         // 图生成回来后挂到当前形态的待发位置：
         //   私聊 → 私聊输入框附件；群聊标签式 → 发起那一行（targetRow）；
         //   群聊单角色 → 群聊输入框附件（state.groupSimpleAttach）。
@@ -662,7 +686,9 @@
       intent: String(ctx.intent || ""),
       segment_id: String(ctx.segmentId || ""),
       // 2026-12-14：傀儡「我的角色」图片开关快照（与麦麦Bot面板的开关彻底独立）。
-      want_image: !!ctx.wantImage
+      want_image: !!ctx.wantImage,
+      // 2026-12-28：标签式里其他标签已写好的台词（「角色名：内容」），后端按「别人的话」标注。
+      other_lines: Array.isArray(ctx.otherLines) ? ctx.otherLines : []
     };
     var started = await enqueueAction("puppet_think", payload);
     if (!started || !started.ok) {
