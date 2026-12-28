@@ -4676,6 +4676,9 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
                     )
 
         # ② 名单里的 Bot：能对上就更新，对不上就新建
+        # 2026-12-28：记录本轮检测到的改名（bot_id → 新「角色名-实例名」），
+        #   循环后统一同步到它名下的生图历史（trial_history.source_bot）。
+        renamed_bots: List[Tuple[str, str]] = []
         for entry in roster:
             bot_id = str(entry["bot_id"])
             profile = await self._load_bot_profile(bot_id) or {}
@@ -4688,6 +4691,8 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
                 None,
             )
             member_id = existing["member_id"] if existing else f"bot_{bot_id}"
+            # ⚠️ 必须在 member.update(next_fields) 之前取旧名（existing 是 pool 里的同一引用）
+            old_display = str((existing or {}).get("display_name") or "").strip()
             member = existing or {
                 "member_id": member_id,
                 "kind": "bot",
@@ -4721,6 +4726,18 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
             ):
                 changed = True
             member.update(next_fields)
+            # 2026-12-28：Bot 改名 → 记下 (bot_id, 新来源名)。trial_history 的
+            #   source_bot 是「角色名-实例名」的写入时快照，改名后旧行不会自己变，
+            #   绘图页「来源Bot」下拉框就会残留旧名（实测二号从拷贝一号时期的
+            #   「伊伊」改名「尔尔」后，历史里留着「伊伊-麦麦二号」这个选项）。
+            new_display = str(next_fields.get("display_name") or "").strip()
+            if existing is not None and old_display and new_display and old_display != new_display:
+                inst = str(entry.get("bot_name") or "").strip()
+                new_source_bot = (
+                    (new_display + "-" + inst) if (new_display and inst) else (new_display or inst)
+                )
+                if new_source_bot:
+                    renamed_bots.append((bot_id, new_source_bot))
             member.update(
                 {
                     "status": entry["status"],
@@ -4746,6 +4763,16 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         #    （时光机报「私聊对象不可用」+ 清理器把她的发言当孤儿清掉）。
         #    名单结构有变动就立即落盘，保证账本与真实 roster 一致；
         #    稳态（只有 status 等字段刷新）仍不写，避免读路径反复抢锁。
+        # 2026-12-28：Bot 改名后，把它名下生图历史的来源名同步成新名（含待发送草稿），
+        #   避免绘图页「来源Bot」下拉框残留旧角色名（如「伊伊-麦麦二号」）。
+        for renamed_bot_id, new_source_bot in renamed_bots:
+            try:
+                self._imagegen().trial_sync_source_bot(renamed_bot_id, new_source_bot)
+            except Exception as exc:  # noqa: BLE001
+                _log.warning(
+                    "[聊天室] 同步生图历史来源名失败（bot=%s → %s）：%r",
+                    renamed_bot_id, new_source_bot, exc,
+                )
         if changed:
             try:
                 await self.persist_state()
@@ -11565,24 +11592,14 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
                 if data_uri:
                     history_job_id = str(data_uri["history_job_id"])
                     task["__image_history_id"] = history_job_id
-                    # 2026-12-25（用户拍板）：傀儡「替我想」配图未点「发送消息」前不入生图历史库——
-                    # 生成后立刻把图片与提示词挪进草稿暂存（记录真实来源），只有用户真正发送这张图时才正式写入 trial_history。
-                    try:
-                        resolve_src = getattr(plugin, "_chatroom_resolve_image_source", None)
-                        sbot, schat = await asyncio.to_thread(
-                            resolve_src, str(stream_id or ""), str(bot_id or "")
-                        ) if callable(resolve_src) else ("", "")
-                        local_img = self._imagegen()
-                        shelved = await asyncio.to_thread(
-                            local_img.trial_shelve_draft, history_job_id, sbot, schat, str(bot_id or "")
-                        )
-                        if shelved:
-                            _log.info("[替我想] 配图已暂存为草稿（未发送不入库）：job=%s 来源=%s/%s", history_job_id, sbot, schat)
-                    except Exception as exc:  # noqa: BLE001
-                        _log.warning("[替我想] 草稿暂存失败（保留原记录不影响出图）：%r", exc)
                     # ★ 2026-12-23：替我想生成的图也必须享受正常 Bot 的待遇 ——
                     #   按图片 SHA-256 落一条提示词留档（与正常 Bot 补图链路同口径）
                     #   ⇒ 图片进消息窗口后，鼠标悬浮能看生图提示词、放大窗能复制提示词。
+                    #   ★ 2026-12-28 修：留档必须**先于** trial_shelve_draft ——
+                    #     草稿暂存会 DELETE FROM trial_history（trial.py:473），
+                    #     原来先暂存再反查 trial_history_item / fetch_image_history
+                    #     取哈希，记录已被删 ⇒ hash 为空 ⇒ 留档整段被跳过，
+                    #     傀儡图放大窗的「保存图片 / 复制提示词」因此永远不出现。
                     #   只写留档，失败不影响出图与台词。
                     try:
                         original_prompt = str(data_uri.get("original_prompt") or "")
@@ -11626,6 +11643,21 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
                             )
                     except Exception as exc:  # noqa: BLE001
                         _log.warning("[替我想] 保存图片提示词留档失败（不影响出图）：%r", exc)
+                    # 2026-12-25（用户拍板）：傀儡「替我想」配图未点「发送消息」前不入生图历史库——
+                    # 生成后立刻把图片与提示词挪进草稿暂存（记录真实来源），只有用户真正发送这张图时才正式写入 trial_history。
+                    try:
+                        resolve_src = getattr(plugin, "_chatroom_resolve_image_source", None)
+                        sbot, schat = await asyncio.to_thread(
+                            resolve_src, str(stream_id or ""), str(bot_id or "")
+                        ) if callable(resolve_src) else ("", "")
+                        local_img = self._imagegen()
+                        shelved = await asyncio.to_thread(
+                            local_img.trial_shelve_draft, history_job_id, sbot, schat, str(bot_id or "")
+                        )
+                        if shelved:
+                            _log.info("[替我想] 配图已暂存为草稿（未发送不入库）：job=%s 来源=%s/%s", history_job_id, sbot, schat)
+                    except Exception as exc:  # noqa: BLE001
+                        _log.warning("[替我想] 草稿暂存失败（保留原记录不影响出图）：%r", exc)
                     # 出图成功 ⇒ 清掉上一条红色失败提示，别让陈旧提示挂着
                     clear_fn = getattr(plugin, "_chatroom_clear_media_notice", None)
                     if callable(clear_fn):

@@ -439,6 +439,48 @@ class TrialManager:
             conn.commit()
             return bool(cur.rowcount)
 
+    def sync_source_bot_name(self, bot_id: str, source_bot: str) -> int:
+        """Bot 改名后，把它名下的生图历史（含待发送草稿）来源名同步成新名。
+
+        2026-12-28：``source_bot`` 存的是写入当时的「角色名-实例名」快照（如
+        「伊伊-麦麦二号」），Bot 改名（二号从拷贝一号时期的「伊伊」改成「尔尔」）
+        后旧行不会自己更新 ⇒ 绘图页「来源Bot」下拉框残留旧名。改名时由
+        ``service._sync_real_members`` 调本方法按稳定的 ``bot_id`` 精确刷新。
+        """
+        bot_id = str(bot_id or "").strip()
+        source_bot = str(source_bot or "").strip()
+        if not bot_id or not source_bot:
+            return 0
+        self._ensure_history()
+        conn = sqlite3.connect(self.history_path, timeout=5)
+        try:
+            cur = conn.execute(
+                "UPDATE trial_history SET source_bot = ? WHERE bot_id = ? AND source_bot <> ?",
+                (source_bot, bot_id, source_bot),
+            )
+            conn.commit()
+            updated = int(cur.rowcount or 0)
+        finally:
+            conn.close()
+        # 待发送的傀儡配图草稿同样带着来源快照，转正时会写回 trial_history，一并改掉。
+        draft_dir = Path(self.history_path).resolve().parent / "pending_puppet_images"
+        if draft_dir.is_dir():
+            for meta_path in draft_dir.glob("*.json"):
+                try:
+                    data = json.loads(meta_path.read_text(encoding="utf-8"))
+                except Exception:  # noqa: BLE001
+                    continue
+                if str(data.get("bot_id") or "") != bot_id:
+                    continue
+                if str(data.get("source_bot") or "") == source_bot:
+                    continue
+                data["source_bot"] = source_bot
+                try:
+                    meta_path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+                except OSError:
+                    continue
+        return updated
+
     # ── 傀儡「替我想」配图草稿暂存（2026-12-25）────────────────────────────
     # 未点「发送消息」前图片只存这里，绝不留在 trial_history 正式生图历史里；
     # 用户真点发送消息发出该图时，按 SHA-256 匹配转正写回 trial_history 并删暂存。

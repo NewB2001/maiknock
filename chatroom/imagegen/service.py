@@ -163,6 +163,10 @@ class ImageGenService:
             job_id, source_bot=source_bot, source_chat=source_chat, bot_id=bot_id
         )
 
+    def trial_sync_source_bot(self, bot_id: str = "", source_bot: str = "") -> int:
+        """Bot 改名后同步它名下历史生图记录的来源名（返回更新行数）。"""
+        return self.host.trial_manager.sync_source_bot_name(bot_id, source_bot)
+
     def trial_shelve_draft(
         self, job_id: str = "", source_bot: str = "", source_chat: str = "", bot_id: str = ""
     ) -> bool:
