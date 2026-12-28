@@ -70,6 +70,7 @@
       renderPrivateTurnState();
     }
     syncComposerMode();   // 2026-12-08：切视图后按新归属重算群聊消息窗样式
+    if (!isPrivate && typeof syncSuggestExclusive === "function") { syncSuggestExclusive(); }
     refreshUnreadBadges();
   }
 

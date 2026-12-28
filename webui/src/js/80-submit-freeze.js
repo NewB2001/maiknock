@@ -1310,7 +1310,7 @@
     }
   }
 
-  // 底栏按钮显隐唯一汇总点（2026-12-10 停止本轮独占 + 2026-12-14 两条新规则）。
+  // 底栏按钮显隐唯一汇总点（2026-12-10 停止本轮独占 + 2026-12-14 注入旁白规则）。
   // 由 syncFreezeUi 和 updateSubmitButtons 共同调用，避免多处写 el.hidden 互相覆盖。
   // ★ 2026-12-12 修复：suggest-beat / suggest-private **不进 exclusive**。
   //   这两个按钮 HTML 默认 hidden，由 updateSuggestButtons 按 puppet 显示；
@@ -1336,11 +1336,10 @@
           el.dataset.stopExclusiveBase = el.hidden ? "1" : "0";
         }
         var baseHidden = el.dataset.stopExclusiveBase === "1";
-        // ★ 2026-12-14 动态基态：不写回 dataset，避免把「这一刻没内容」缓存成永久隐藏。
-        //   ① 标签式消息窗没有任何可发台词/图片 ⇒ 收起「发送消息」（只留「添加消息」）。
-        if (g.scope === "group" && id === "submit-beat" && !composerSimpleStyle()
-            && !tagStyleHasSendableLine()) { baseHidden = true; }
-        //   ② 任一消息标签的「替我想」执行中 ⇒ 收起「注入旁白」。
+        // ★ 2026-12-28：「没内容就隐藏」改为「没内容就禁用」——「发送消息」常显，
+        //   空内容/在途轮由 updateSubmitButtons 的 beatButton.disabled 统一管，
+        //   不再写 el.hidden（否则切私/群聊拨片后按钮被误藏、输入内容才冒出来）。
+        //   保留：任一消息标签的「替我想」执行中 ⇒ 收起「注入旁白」。
         if (g.scope === "group" && id === "time-machine-btn" && groupTagSuggestThinking()) { baseHidden = true; }
         el.hidden = stopVisible ? true : baseHidden;
       });
@@ -1354,7 +1353,7 @@
     var groupFrozen = freezeGroup();
     var privateFrozen = freezePrivate();
 
-    syncComposerExclusive();   // 2026-12-14：停止本轮独占 + 两条新增显隐规则统一走这里
+    syncComposerExclusive();   // 2026-12-14：停止本轮独占 + 注入旁白显隐统一走这里
 
     // ① 时光机（窗口级）：禁按钮；面板正好开着就收掉（生成剧情也是写入操作）
     var tmGroup = $("time-machine-btn");

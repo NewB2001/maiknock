@@ -2988,12 +2988,9 @@
   #members-user li:not(.is-current):hover,
   #members-bot li:not(.is-current):hover,
   #my-roles li:not(.is-current):hover { background: var(--soft) !important; }
-  /* 禁言（2026-12-06）：永久静默者 —— 整行灰掉。
-     ⚠️ 不用 pointer-events:none（会把行内「解除禁言」也一起禁掉），
-        只灰 + 禁掉其余按钮（替换/删除已 disabled）。 */
-  #members-bot li.is-muted { opacity: .5; }
-  #members-bot li.is-muted:hover { background: transparent !important; }
-  #members-bot li.is-muted .icon-btn:disabled { cursor: not-allowed; opacity: .5; }
+  /* 禁言（2026-12-28）：取消整行/头像/名字灰化与 hover 去高亮 ——
+     禁言只表示不回复，不灰化角色行，也不禁用「替换 / 删除」；
+     状态仅由「禁言」按钮黄字（无删除线）和名字块悬浮提示标识。 */
   /* 2026-12-07：三个按钮做成「交通信号灯」——替换=绿、禁言=黄、删除=红。
      已禁言 = 黄字表示禁言已开启；默认未禁言 = 普通灰字。 */
   #members-bot .icon-btn.is-muted-on { color: #e8b84b; }
@@ -7377,7 +7374,7 @@
     var rowTip = "";
     if (isMuted) {
       li.classList.add("is-muted");
-      rowTip = "已禁言，只看不回";
+      rowTip = "已禁言，仍在群里看聊天，但不会回复";
     } else if (unavailable) {
       // 2026-12-07：保留红底（用户要的视觉警示），但去掉禁止符 + 字色 !important
       // ——用独立的 is-unavailable-row（只管红底），不用旧的 is-unavailable（带禁止符/字色锁）。
@@ -7490,7 +7487,8 @@
       muteBtn.className = "icon-btn" + (isMuted ? " is-muted-on" : "");
       muteBtn.setAttribute("data-mute-btn", "1");
       muteBtn.textContent = "禁言";
-      muteBtn.title = "禁言，只看不回";
+      // 2026-12-28：提示词随禁言态切换，避免禁言后悬停仍显示「禁言」让人以为没生效
+      muteBtn.title = isMuted ? "解除禁言，恢复开口回复" : "让它留在群里，但不再开口回复";
       muteBtn.onclick = function (event) {
         event.stopPropagation();
         setRoomMute(member.member_id, !isMuted);
@@ -7520,7 +7518,7 @@
     remove.className = "icon-btn is-danger";
     remove.textContent = "删除";
     // 2026-12-08：「我的角色」行删除按钮不带悬浮提示
-    if (isBot) { remove.title = "移出房间，不读不回"; }
+    if (isBot) { remove.title = "让它退出房间，不再接收后续聊天"; }
     else { remove.removeAttribute("title"); }
     remove.onclick = function () {
       askConfirm(
@@ -7530,11 +7528,9 @@
       );
     };
     (actionsBottom || actions).appendChild(remove);
-    if (isMuted) {
-      // 禁言态：行内只有「解除禁言」可点（替换/删除都不可点）。
-      replace.disabled = true;
-      remove.disabled = true;
-    }
+    // 2026-12-28：禁言态不禁用「替换 / 删除」——
+    // 禁言只表示「不回复」，不该挡住把它换掉或移出房间（后端 remove/replace 也不拦，
+    // 且 shell_remove_member 会顺带清掉该成员的禁言记录）。
     // ⚠️ 群员面板**不放**「清数据」按钮（2026-11-30 用户拍板）：
     //    这里的「删除」= Bot 退群，语义已经明确；清理是全聊天室级的不可逆操作，
     //    入口只放在私聊面板「麦麦Bot」行（那里每行就是一个受管 Bot，不跟退群混淆）。
@@ -9018,8 +9014,10 @@
     var beat = $("suggest-beat");
     // 标签式（多角色）每行已有自己的「替我想」⇒ 底部那个永远不出现。
     // 只有单角色输入框式才需要底部按钮。
-    var composerEl = $("composer");
-    var tagStyle = !!composerEl && !composerEl.classList.contains("is-single-role");
+    // ★ 2026-12-28：群聊底栏是不是标签式，按「当前房间的我的角色数」算，
+    //   不读 #composer.is-single-role —— 那个 class 在私聊视图期间会被 applyUiState 清掉，
+    //   导致切一次私/群聊拨片就把群聊底栏的「替我想」藏掉、输入内容才恢复。
+    var tagStyle = myRoleMembers(currentRoom()).length >= 2;
     if (beat) {
       beat.hidden = tagStyle || grpWaiting || !grpIsPuppet;
       beat.disabled = !simpleSuggestHasRef("group");
@@ -16687,7 +16685,7 @@
     }
   }
 
-  // 底栏按钮显隐唯一汇总点（2026-12-10 停止本轮独占 + 2026-12-14 两条新规则）。
+  // 底栏按钮显隐唯一汇总点（2026-12-10 停止本轮独占 + 2026-12-14 注入旁白规则）。
   // 由 syncFreezeUi 和 updateSubmitButtons 共同调用，避免多处写 el.hidden 互相覆盖。
   // ★ 2026-12-12 修复：suggest-beat / suggest-private **不进 exclusive**。
   //   这两个按钮 HTML 默认 hidden，由 updateSuggestButtons 按 puppet 显示；
@@ -16713,11 +16711,10 @@
           el.dataset.stopExclusiveBase = el.hidden ? "1" : "0";
         }
         var baseHidden = el.dataset.stopExclusiveBase === "1";
-        // ★ 2026-12-14 动态基态：不写回 dataset，避免把「这一刻没内容」缓存成永久隐藏。
-        //   ① 标签式消息窗没有任何可发台词/图片 ⇒ 收起「发送消息」（只留「添加消息」）。
-        if (g.scope === "group" && id === "submit-beat" && !composerSimpleStyle()
-            && !tagStyleHasSendableLine()) { baseHidden = true; }
-        //   ② 任一消息标签的「替我想」执行中 ⇒ 收起「注入旁白」。
+        // ★ 2026-12-28：「没内容就隐藏」改为「没内容就禁用」——「发送消息」常显，
+        //   空内容/在途轮由 updateSubmitButtons 的 beatButton.disabled 统一管，
+        //   不再写 el.hidden（否则切私/群聊拨片后按钮被误藏、输入内容才冒出来）。
+        //   保留：任一消息标签的「替我想」执行中 ⇒ 收起「注入旁白」。
         if (g.scope === "group" && id === "time-machine-btn" && groupTagSuggestThinking()) { baseHidden = true; }
         el.hidden = stopVisible ? true : baseHidden;
       });
@@ -16731,7 +16728,7 @@
     var groupFrozen = freezeGroup();
     var privateFrozen = freezePrivate();
 
-    syncComposerExclusive();   // 2026-12-14：停止本轮独占 + 两条新增显隐规则统一走这里
+    syncComposerExclusive();   // 2026-12-14：停止本轮独占 + 注入旁白显隐统一走这里
 
     // ① 时光机（窗口级）：禁按钮；面板正好开着就收掉（生成剧情也是写入操作）
     var tmGroup = $("time-machine-btn");
@@ -21700,6 +21697,7 @@
       renderPrivateTurnState();
     }
     syncComposerMode();   // 2026-12-08：切视图后按新归属重算群聊消息窗样式
+    if (!isPrivate && typeof syncSuggestExclusive === "function") { syncSuggestExclusive(); }
     refreshUnreadBadges();
   }
 

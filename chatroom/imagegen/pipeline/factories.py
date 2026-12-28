@@ -26,6 +26,7 @@ from .steps import (
     OptimizePrompt,
     ParseResponse,
     PrecheckDecrypt,
+    PrecheckService,
     ResolveImageData,
     ResolveModel,
     ResolveSize,
@@ -48,6 +49,7 @@ def build_action_pipeline() -> Pipeline:
         [
             ResolveModel(),
             ValidateModelConfig(),
+            PrecheckService(),
             PrecheckDecrypt(),
             ResolveSize(),
             OptimizePrompt(),
@@ -68,6 +70,7 @@ def build_standalone_pipeline() -> Pipeline:
     return Pipeline(
         [
             ValidateModelConfig(),
+            PrecheckService(),
             PrecheckDecrypt(),
             ResolveSize(),
             OptimizePrompt(),

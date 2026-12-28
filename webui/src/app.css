@@ -2981,12 +2981,9 @@
   #members-user li:not(.is-current):hover,
   #members-bot li:not(.is-current):hover,
   #my-roles li:not(.is-current):hover { background: var(--soft) !important; }
-  /* 禁言（2026-12-06）：永久静默者 —— 整行灰掉。
-     ⚠️ 不用 pointer-events:none（会把行内「解除禁言」也一起禁掉），
-        只灰 + 禁掉其余按钮（替换/删除已 disabled）。 */
-  #members-bot li.is-muted { opacity: .5; }
-  #members-bot li.is-muted:hover { background: transparent !important; }
-  #members-bot li.is-muted .icon-btn:disabled { cursor: not-allowed; opacity: .5; }
+  /* 禁言（2026-12-28）：取消整行/头像/名字灰化与 hover 去高亮 ——
+     禁言只表示不回复，不灰化角色行，也不禁用「替换 / 删除」；
+     状态仅由「禁言」按钮黄字（无删除线）和名字块悬浮提示标识。 */
   /* 2026-12-07：三个按钮做成「交通信号灯」——替换=绿、禁言=黄、删除=红。
      已禁言 = 黄字表示禁言已开启；默认未禁言 = 普通灰字。 */
   #members-bot .icon-btn.is-muted-on { color: #e8b84b; }

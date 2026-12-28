@@ -1281,7 +1281,7 @@
     var rowTip = "";
     if (isMuted) {
       li.classList.add("is-muted");
-      rowTip = "已禁言，只看不回";
+      rowTip = "已禁言，仍在群里看聊天，但不会回复";
     } else if (unavailable) {
       // 2026-12-07：保留红底（用户要的视觉警示），但去掉禁止符 + 字色 !important
       // ——用独立的 is-unavailable-row（只管红底），不用旧的 is-unavailable（带禁止符/字色锁）。
@@ -1394,7 +1394,8 @@
       muteBtn.className = "icon-btn" + (isMuted ? " is-muted-on" : "");
       muteBtn.setAttribute("data-mute-btn", "1");
       muteBtn.textContent = "禁言";
-      muteBtn.title = "禁言，只看不回";
+      // 2026-12-28：提示词随禁言态切换，避免禁言后悬停仍显示「禁言」让人以为没生效
+      muteBtn.title = isMuted ? "解除禁言，恢复开口回复" : "让它留在群里，但不再开口回复";
       muteBtn.onclick = function (event) {
         event.stopPropagation();
         setRoomMute(member.member_id, !isMuted);
@@ -1424,7 +1425,7 @@
     remove.className = "icon-btn is-danger";
     remove.textContent = "删除";
     // 2026-12-08：「我的角色」行删除按钮不带悬浮提示
-    if (isBot) { remove.title = "移出房间，不读不回"; }
+    if (isBot) { remove.title = "让它退出房间，不再接收后续聊天"; }
     else { remove.removeAttribute("title"); }
     remove.onclick = function () {
       askConfirm(
@@ -1434,11 +1435,9 @@
       );
     };
     (actionsBottom || actions).appendChild(remove);
-    if (isMuted) {
-      // 禁言态：行内只有「解除禁言」可点（替换/删除都不可点）。
-      replace.disabled = true;
-      remove.disabled = true;
-    }
+    // 2026-12-28：禁言态不禁用「替换 / 删除」——
+    // 禁言只表示「不回复」，不该挡住把它换掉或移出房间（后端 remove/replace 也不拦，
+    // 且 shell_remove_member 会顺带清掉该成员的禁言记录）。
     // ⚠️ 群员面板**不放**「清数据」按钮（2026-11-30 用户拍板）：
     //    这里的「删除」= Bot 退群，语义已经明确；清理是全聊天室级的不可逆操作，
     //    入口只放在私聊面板「麦麦Bot」行（那里每行就是一个受管 Bot，不跟退群混淆）。

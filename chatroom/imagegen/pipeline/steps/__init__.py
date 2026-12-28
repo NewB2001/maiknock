@@ -5,6 +5,7 @@ from .decrypt_artifact import DecryptArtifact
 from .optimize_prompt import OptimizePrompt
 from .parse_response import ParseResponse
 from .precheck_decrypt import PrecheckDecrypt
+from .precheck_service import PrecheckService
 from .resolve_image_data import ResolveImageData
 from .resolve_model import ResolveModel
 from .resolve_size import ResolveSize
@@ -16,6 +17,7 @@ __all__ = [
     "ResolveModel",
     "ValidateModelConfig",
     "PrecheckDecrypt",
+    "PrecheckService",
     "ResolveSize",
     "OptimizePrompt",
     "CallApi",

@@ -279,8 +279,10 @@
     var beat = $("suggest-beat");
     // 标签式（多角色）每行已有自己的「替我想」⇒ 底部那个永远不出现。
     // 只有单角色输入框式才需要底部按钮。
-    var composerEl = $("composer");
-    var tagStyle = !!composerEl && !composerEl.classList.contains("is-single-role");
+    // ★ 2026-12-28：群聊底栏是不是标签式，按「当前房间的我的角色数」算，
+    //   不读 #composer.is-single-role —— 那个 class 在私聊视图期间会被 applyUiState 清掉，
+    //   导致切一次私/群聊拨片就把群聊底栏的「替我想」藏掉、输入内容才恢复。
+    var tagStyle = myRoleMembers(currentRoom()).length >= 2;
     if (beat) {
       beat.hidden = tagStyle || grpWaiting || !grpIsPuppet;
       beat.disabled = !simpleSuggestHasRef("group");
