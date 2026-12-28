@@ -605,7 +605,7 @@
         </div>
 
         <!-- 2026-12-29：衣橱页 —— 管理带名字的人物造型预设（需求文档 §15）：
-             只做配置（增 / 改 / 删 / AI 推荐），不显示任何 Bot 的使用情况；
+             只做配置（增 / 改 / 删 / AI 添加·修改），不显示任何 Bot 的使用情况；
              套用与查看角色当前造型在聊天室「人物造型」弹窗里。 -->
         <div id="settings-wardrobe" hidden>
           <section class="wardrobe-card" id="wardrobe-card">
@@ -616,10 +616,10 @@
               <button class="maibot-button maibot-button-plain" type="button" id="wardrobe-delete">删除造型</button>
             </div>
             <div class="wardrobe-ai" id="wardrobe-ai">
-              <input type="text" id="wardrobe-ai-desc" maxlength="2000" autocomplete="off"
-                     placeholder="描述你想要的造型，例如：银发双麻花辫、古灵精怪、荷叶边小白袜"
-                     aria-label="想要的造型描述">
-              <button class="maibot-button" type="button" id="wardrobe-ai-btn">AI 推荐</button>
+              <textarea id="wardrobe-ai-desc" rows="4" maxlength="2000" autocomplete="off"
+                     placeholder="描述你想要的造型，例如：萝莉，银色双麻花辫，古灵精怪的人设。"
+                     aria-label="想要的造型描述"></textarea>
+              <button class="maibot-button" type="button" id="wardrobe-ai-btn">AI 添加造型</button>
             </div>
             <div class="wardrobe-form" id="wardrobe-form">
               <div class="wardrobe-row">
@@ -654,7 +654,7 @@
         </div>
 
         <!-- 2026-12-29：人格页 —— 管理带名字的人格预设（需求文档-人格-2026-12-29 §4）：
-             只做配置（增 / 改 / 删 / 许愿池），不显示任何 Bot 的使用情况；
+             只做配置（增 / 改 / 删 / 许愿池：AI 添加·修改），不显示任何 Bot 的使用情况；
              套用与查看角色当前人格在聊天室「身份与人格」弹窗里。 -->
         <div id="settings-personality" hidden>
           <section class="wardrobe-card" id="personality-card">
@@ -667,10 +667,10 @@
               <button class="maibot-button maibot-button-plain" type="button" id="personality-delete">删除人格</button>
             </div>
             <div class="wardrobe-ai" id="personality-ai">
-              <input type="text" id="personality-ai-desc" maxlength="2000" autocomplete="off"
-                     placeholder="描述你想要的人格，例如：嘴硬心软的傲娇妹妹，说话爱带“哼”，其实很依赖爸爸"
-                     aria-label="想要的人格描述">
-              <button class="maibot-button" type="button" id="personality-ai-btn">AI 推荐</button>
+              <textarea id="personality-ai-desc" rows="4" maxlength="2000" autocomplete="off"
+                     placeholder="描述你想要的人格，例如：嘴硬心软的傲娇妹妹，说话爱带“哼”，其实很依赖爸爸。"
+                     aria-label="想要的人格描述"></textarea>
+              <button class="maibot-button" type="button" id="personality-ai-btn">AI 添加人格</button>
             </div>
             <div class="wardrobe-form" id="personality-form">
               <div class="wardrobe-row personality-row">

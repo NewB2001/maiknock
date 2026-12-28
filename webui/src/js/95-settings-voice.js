@@ -1400,6 +1400,7 @@
         if (wardrobeReadForm().name === payload.name) { wardrobeState.selectedId = savedId; }
       }
       renderWardrobeSelect();
+      wardrobeSyncAiButton();
       setWardrobeStatus("", false);
       return res;
     }).catch(function (error) {
@@ -1450,22 +1451,30 @@
     }
   }
 
+  // 2026-12-29：按钮文案直接点明渠道与对象——选中已有造型=「AI 修改造型」，未选中=「AI 添加造型」
+  function wardrobeAiLabel() {
+    return wardrobeState.selectedId ? "AI 修改造型" : "AI 添加造型";
+  }
+
   function wardrobeSyncAiButton() {
     var btn = $("wardrobe-ai-btn");
     var descEl = $("wardrobe-ai-desc");
     if (!btn) { return; }
     if (wardrobeState.aiBusy) { btn.disabled = true; return; }
+    btn.textContent = wardrobeAiLabel();
     btn.disabled = !(descEl && String(descEl.value || "").trim());
   }
 
-  // AI 推荐：选中了已有造型 = 修改老内容；没选中 = 添加新内容（等同先点添加造型再跑模型）
+  // AI 推荐（按钮显示「AI 修改 / AI 添加」）：选中了已有造型 = 修改老内容；没选中 = 添加新内容
   function wardrobeAiRecommend() {
     var descEl = $("wardrobe-ai-desc");
     var btn = $("wardrobe-ai-btn");
     var description = descEl ? String(descEl.value || "").trim() : "";
     if (!description || wardrobeState.aiBusy) { return; }
+    var editing = !!wardrobeState.selectedId;
+    var aiLabel = wardrobeAiLabel();
     wardrobeState.aiBusy = true;
-    if (btn) { btn.textContent = "推荐中…"; }
+    if (btn) { btn.textContent = editing ? "修改中…" : "添加中…"; }
     wardrobeSyncAiButton();
     setWardrobeStatus("AI 正在想造型…", false);
     // 防抖中的改动先落盘（修改模式后端按库里现有五要素为底，别漏了刚改的）
@@ -1477,7 +1486,7 @@
         outfit_id: targetId
       });
     }).then(function (res) {
-      if (!res || !res.ok) { throw new Error((res && res.error) || "AI 推荐失败"); }
+      if (!res || !res.ok) { throw new Error((res && res.error) || (aiLabel + "失败")); }
       // 回填操作区（修改模式：名字不变；新增模式：新名字已本地去重）
       wardrobeFillForm({
         name: res.name, gender: res.gender, age: res.age,
@@ -1487,10 +1496,9 @@
       // 填完即走自动保存：造型名字有值 → 落盘（新增为新造型 / 写回当前造型）
       return wardrobeSave();
     }).catch(function (error) {
-      setWardrobeStatus("AI 推荐失败：" + (error && error.message ? error.message : error), true);
+      setWardrobeStatus(aiLabel + "失败：" + (error && error.message ? error.message : error), true);
     }).then(function () {
       wardrobeState.aiBusy = false;
-      if (btn) { btn.textContent = "AI 推荐"; }
       wardrobeSyncAiButton();
     });
   }
@@ -1712,6 +1720,7 @@
         if (personalityReadForm().name === payload.name) { personalityState.selectedId = savedId; }
       }
       renderPersonalitySelect();
+      personalitySyncAiButton();
       setPersonalityStatus("", false);
       return res;
     }).catch(function (error) {
@@ -1762,22 +1771,30 @@
     }
   }
 
+  // 2026-12-29：按钮文案直接点明渠道与对象——选中已有人格=「AI 修改人格」，未选中=「AI 添加人格」
+  function personalityAiLabel() {
+    return personalityState.selectedId ? "AI 修改人格" : "AI 添加人格";
+  }
+
   function personalitySyncAiButton() {
     var btn = $("personality-ai-btn");
     var descEl = $("personality-ai-desc");
     if (!btn) { return; }
     if (personalityState.aiBusy) { btn.disabled = true; return; }
+    btn.textContent = personalityAiLabel();
     btn.disabled = !(descEl && String(descEl.value || "").trim());
   }
 
-  // 许愿池：选中了已有人格 = 修改老内容（名字不变）；没选中 = 添加新内容（新名字已本地去重）
+  // 许愿池（按钮显示「AI 修改 / AI 添加」）：选中了已有人格 = 修改老内容（名字不变）；没选中 = 添加新内容
   function personalityAiRecommend() {
     var descEl = $("personality-ai-desc");
     var btn = $("personality-ai-btn");
     var description = descEl ? String(descEl.value || "").trim() : "";
     if (!description || personalityState.aiBusy) { return; }
+    var editing = !!personalityState.selectedId;
+    var aiLabel = personalityAiLabel();
     personalityState.aiBusy = true;
-    if (btn) { btn.textContent = "推荐中…"; }
+    if (btn) { btn.textContent = editing ? "修改中…" : "添加中…"; }
     personalitySyncAiButton();
     setPersonalityStatus("AI 正在写人格…", false);
     // 防抖中的改动先落盘（修改模式后端按库里现有七要素为底，别漏了刚改的）
@@ -1791,7 +1808,7 @@
         preset_id: targetId
       });
     }).then(function (res) {
-      if (!res || !res.ok) { throw new Error((res && res.error) || "AI 推荐失败"); }
+      if (!res || !res.ok) { throw new Error((res && res.error) || (aiLabel + "失败")); }
       // 回填操作区（修改模式：名字不变；新增模式：新名字已本地去重）
       personalityFillForm({
         name: res.name, nickname: res.nickname, persona: res.persona,
@@ -1802,10 +1819,9 @@
       // 填完即走自动保存：当前人设有值 → 落盘（新增为新人格 / 写回当前人格）
       return personalitySave();
     }).catch(function (error) {
-      setPersonalityStatus("AI 推荐失败：" + (error && error.message ? error.message : error), true);
+      setPersonalityStatus(aiLabel + "失败：" + (error && error.message ? error.message : error), true);
     }).then(function () {
       personalityState.aiBusy = false;
-      if (btn) { btn.textContent = "AI 推荐"; }
       personalitySyncAiButton();
     });
   }

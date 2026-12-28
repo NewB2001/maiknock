@@ -2272,12 +2272,12 @@
   :is(#settings-wardrobe, #settings-personality) input[type="text"]:focus,
   :is(#settings-wardrobe, #settings-personality) select:focus,
   :is(#settings-wardrobe, #settings-personality) textarea:focus { border-color: var(--primary); outline: none; }
-  /* AI 推荐栏：操作区开头（描述框 + 按钮），描述只是草稿、不保存 */
+  /* 许愿池栏：操作区开头（描述框 + 按钮）；2026-12-29 改为多行文本框（宽度 50%、高度同「人格设定」），按钮移到下方 */
   :is(#settings-wardrobe, #settings-personality) .wardrobe-ai {
-    display: flex; align-items: center; gap: 8px; margin-bottom: 14px;
+    display: flex; flex-direction: column; align-items: flex-start; gap: 8px; margin-bottom: 14px;
     padding: 10px; border: 1px dashed var(--border); border-radius: 4px;
   }
-  :is(#settings-wardrobe, #settings-personality) .wardrobe-ai input { flex: 1 1 auto; min-width: 0; }
+  :is(#settings-wardrobe, #settings-personality) .wardrobe-ai textarea { width: 50%; min-width: 0; resize: vertical; }
   :is(#settings-wardrobe, #settings-personality) .wardrobe-form { display: flex; flex-direction: column; gap: 10px; }
   /* 造型名字 / 性别 / 年龄：标题在上、操作项在下（三列等宽底对齐） */
   :is(#settings-wardrobe, #settings-personality) .wardrobe-row {

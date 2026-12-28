@@ -2279,12 +2279,12 @@
   :is(#settings-wardrobe, #settings-personality) input[type="text"]:focus,
   :is(#settings-wardrobe, #settings-personality) select:focus,
   :is(#settings-wardrobe, #settings-personality) textarea:focus { border-color: var(--primary); outline: none; }
-  /* AI 推荐栏：操作区开头（描述框 + 按钮），描述只是草稿、不保存 */
+  /* 许愿池栏：操作区开头（描述框 + 按钮）；2026-12-29 改为多行文本框（宽度 50%、高度同「人格设定」），按钮移到下方 */
   :is(#settings-wardrobe, #settings-personality) .wardrobe-ai {
-    display: flex; align-items: center; gap: 8px; margin-bottom: 14px;
+    display: flex; flex-direction: column; align-items: flex-start; gap: 8px; margin-bottom: 14px;
     padding: 10px; border: 1px dashed var(--border); border-radius: 4px;
   }
-  :is(#settings-wardrobe, #settings-personality) .wardrobe-ai input { flex: 1 1 auto; min-width: 0; }
+  :is(#settings-wardrobe, #settings-personality) .wardrobe-ai textarea { width: 50%; min-width: 0; resize: vertical; }
   :is(#settings-wardrobe, #settings-personality) .wardrobe-form { display: flex; flex-direction: column; gap: 10px; }
   /* 造型名字 / 性别 / 年龄：标题在上、操作项在下（三列等宽底对齐） */
   :is(#settings-wardrobe, #settings-personality) .wardrobe-row {
@@ -4839,7 +4839,7 @@
         </div>
 
         <!-- 2026-12-29：衣橱页 —— 管理带名字的人物造型预设（需求文档 §15）：
-             只做配置（增 / 改 / 删 / AI 推荐），不显示任何 Bot 的使用情况；
+             只做配置（增 / 改 / 删 / AI 添加·修改），不显示任何 Bot 的使用情况；
              套用与查看角色当前造型在聊天室「人物造型」弹窗里。 -->
         <div id="settings-wardrobe" hidden>
           <section class="wardrobe-card" id="wardrobe-card">
@@ -4850,10 +4850,10 @@
               <button class="maibot-button maibot-button-plain" type="button" id="wardrobe-delete">删除造型</button>
             </div>
             <div class="wardrobe-ai" id="wardrobe-ai">
-              <input type="text" id="wardrobe-ai-desc" maxlength="2000" autocomplete="off"
-                     placeholder="描述你想要的造型，例如：银发双麻花辫、古灵精怪、荷叶边小白袜"
-                     aria-label="想要的造型描述">
-              <button class="maibot-button" type="button" id="wardrobe-ai-btn">AI 推荐</button>
+              <textarea id="wardrobe-ai-desc" rows="4" maxlength="2000" autocomplete="off"
+                     placeholder="描述你想要的造型，例如：萝莉，银色双麻花辫，古灵精怪的人设。"
+                     aria-label="想要的造型描述"></textarea>
+              <button class="maibot-button" type="button" id="wardrobe-ai-btn">AI 添加造型</button>
             </div>
             <div class="wardrobe-form" id="wardrobe-form">
               <div class="wardrobe-row">
@@ -4888,7 +4888,7 @@
         </div>
 
         <!-- 2026-12-29：人格页 —— 管理带名字的人格预设（需求文档-人格-2026-12-29 §4）：
-             只做配置（增 / 改 / 删 / 许愿池），不显示任何 Bot 的使用情况；
+             只做配置（增 / 改 / 删 / 许愿池：AI 添加·修改），不显示任何 Bot 的使用情况；
              套用与查看角色当前人格在聊天室「身份与人格」弹窗里。 -->
         <div id="settings-personality" hidden>
           <section class="wardrobe-card" id="personality-card">
@@ -4901,10 +4901,10 @@
               <button class="maibot-button maibot-button-plain" type="button" id="personality-delete">删除人格</button>
             </div>
             <div class="wardrobe-ai" id="personality-ai">
-              <input type="text" id="personality-ai-desc" maxlength="2000" autocomplete="off"
-                     placeholder="描述你想要的人格，例如：嘴硬心软的傲娇妹妹，说话爱带“哼”，其实很依赖爸爸"
-                     aria-label="想要的人格描述">
-              <button class="maibot-button" type="button" id="personality-ai-btn">AI 推荐</button>
+              <textarea id="personality-ai-desc" rows="4" maxlength="2000" autocomplete="off"
+                     placeholder="描述你想要的人格，例如：嘴硬心软的傲娇妹妹，说话爱带“哼”，其实很依赖爸爸。"
+                     aria-label="想要的人格描述"></textarea>
+              <button class="maibot-button" type="button" id="personality-ai-btn">AI 添加人格</button>
             </div>
             <div class="wardrobe-form" id="personality-form">
               <div class="wardrobe-row personality-row">
@@ -20123,6 +20123,7 @@
         if (wardrobeReadForm().name === payload.name) { wardrobeState.selectedId = savedId; }
       }
       renderWardrobeSelect();
+      wardrobeSyncAiButton();
       setWardrobeStatus("", false);
       return res;
     }).catch(function (error) {
@@ -20173,22 +20174,30 @@
     }
   }
 
+  // 2026-12-29：按钮文案直接点明渠道与对象——选中已有造型=「AI 修改造型」，未选中=「AI 添加造型」
+  function wardrobeAiLabel() {
+    return wardrobeState.selectedId ? "AI 修改造型" : "AI 添加造型";
+  }
+
   function wardrobeSyncAiButton() {
     var btn = $("wardrobe-ai-btn");
     var descEl = $("wardrobe-ai-desc");
     if (!btn) { return; }
     if (wardrobeState.aiBusy) { btn.disabled = true; return; }
+    btn.textContent = wardrobeAiLabel();
     btn.disabled = !(descEl && String(descEl.value || "").trim());
   }
 
-  // AI 推荐：选中了已有造型 = 修改老内容；没选中 = 添加新内容（等同先点添加造型再跑模型）
+  // AI 推荐（按钮显示「AI 修改 / AI 添加」）：选中了已有造型 = 修改老内容；没选中 = 添加新内容
   function wardrobeAiRecommend() {
     var descEl = $("wardrobe-ai-desc");
     var btn = $("wardrobe-ai-btn");
     var description = descEl ? String(descEl.value || "").trim() : "";
     if (!description || wardrobeState.aiBusy) { return; }
+    var editing = !!wardrobeState.selectedId;
+    var aiLabel = wardrobeAiLabel();
     wardrobeState.aiBusy = true;
-    if (btn) { btn.textContent = "推荐中…"; }
+    if (btn) { btn.textContent = editing ? "修改中…" : "添加中…"; }
     wardrobeSyncAiButton();
     setWardrobeStatus("AI 正在想造型…", false);
     // 防抖中的改动先落盘（修改模式后端按库里现有五要素为底，别漏了刚改的）
@@ -20200,7 +20209,7 @@
         outfit_id: targetId
       });
     }).then(function (res) {
-      if (!res || !res.ok) { throw new Error((res && res.error) || "AI 推荐失败"); }
+      if (!res || !res.ok) { throw new Error((res && res.error) || (aiLabel + "失败")); }
       // 回填操作区（修改模式：名字不变；新增模式：新名字已本地去重）
       wardrobeFillForm({
         name: res.name, gender: res.gender, age: res.age,
@@ -20210,10 +20219,9 @@
       // 填完即走自动保存：造型名字有值 → 落盘（新增为新造型 / 写回当前造型）
       return wardrobeSave();
     }).catch(function (error) {
-      setWardrobeStatus("AI 推荐失败：" + (error && error.message ? error.message : error), true);
+      setWardrobeStatus(aiLabel + "失败：" + (error && error.message ? error.message : error), true);
     }).then(function () {
       wardrobeState.aiBusy = false;
-      if (btn) { btn.textContent = "AI 推荐"; }
       wardrobeSyncAiButton();
     });
   }
@@ -20435,6 +20443,7 @@
         if (personalityReadForm().name === payload.name) { personalityState.selectedId = savedId; }
       }
       renderPersonalitySelect();
+      personalitySyncAiButton();
       setPersonalityStatus("", false);
       return res;
     }).catch(function (error) {
@@ -20485,22 +20494,30 @@
     }
   }
 
+  // 2026-12-29：按钮文案直接点明渠道与对象——选中已有人格=「AI 修改人格」，未选中=「AI 添加人格」
+  function personalityAiLabel() {
+    return personalityState.selectedId ? "AI 修改人格" : "AI 添加人格";
+  }
+
   function personalitySyncAiButton() {
     var btn = $("personality-ai-btn");
     var descEl = $("personality-ai-desc");
     if (!btn) { return; }
     if (personalityState.aiBusy) { btn.disabled = true; return; }
+    btn.textContent = personalityAiLabel();
     btn.disabled = !(descEl && String(descEl.value || "").trim());
   }
 
-  // 许愿池：选中了已有人格 = 修改老内容（名字不变）；没选中 = 添加新内容（新名字已本地去重）
+  // 许愿池（按钮显示「AI 修改 / AI 添加」）：选中了已有人格 = 修改老内容（名字不变）；没选中 = 添加新内容
   function personalityAiRecommend() {
     var descEl = $("personality-ai-desc");
     var btn = $("personality-ai-btn");
     var description = descEl ? String(descEl.value || "").trim() : "";
     if (!description || personalityState.aiBusy) { return; }
+    var editing = !!personalityState.selectedId;
+    var aiLabel = personalityAiLabel();
     personalityState.aiBusy = true;
-    if (btn) { btn.textContent = "推荐中…"; }
+    if (btn) { btn.textContent = editing ? "修改中…" : "添加中…"; }
     personalitySyncAiButton();
     setPersonalityStatus("AI 正在写人格…", false);
     // 防抖中的改动先落盘（修改模式后端按库里现有七要素为底，别漏了刚改的）
@@ -20514,7 +20531,7 @@
         preset_id: targetId
       });
     }).then(function (res) {
-      if (!res || !res.ok) { throw new Error((res && res.error) || "AI 推荐失败"); }
+      if (!res || !res.ok) { throw new Error((res && res.error) || (aiLabel + "失败")); }
       // 回填操作区（修改模式：名字不变；新增模式：新名字已本地去重）
       personalityFillForm({
         name: res.name, nickname: res.nickname, persona: res.persona,
@@ -20525,10 +20542,9 @@
       // 填完即走自动保存：当前人设有值 → 落盘（新增为新人格 / 写回当前人格）
       return personalitySave();
     }).catch(function (error) {
-      setPersonalityStatus("AI 推荐失败：" + (error && error.message ? error.message : error), true);
+      setPersonalityStatus(aiLabel + "失败：" + (error && error.message ? error.message : error), true);
     }).then(function () {
       personalityState.aiBusy = false;
-      if (btn) { btn.textContent = "AI 推荐"; }
       personalitySyncAiButton();
     });
   }
