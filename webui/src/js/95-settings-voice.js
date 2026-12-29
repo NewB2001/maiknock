@@ -1186,8 +1186,10 @@
     saveTimer: null, aiBusy: false, aiSaveDeferred: false
   };
 
+  // 2026-12-29：与聊天室「人物造型」弹窗同口径 —— 衣橱性别/年龄前端恒显示中文，
+  // wardrobeState.language 仍由后端 prompt_language 刷新、写入仍用英文 value，后端口径不变。
   function wardrobeLabelDict() {
-    return APPEARANCE_IDENTITY_LABELS[wardrobeState.language] || APPEARANCE_IDENTITY_LABELS.en;
+    return APPEARANCE_IDENTITY_LABELS.zh;
   }
 
   // 2026-12-29：kind 支持 "ok"（绿色 ✓）/ true（红色 ✗）/ false（普通灰字）；非空提示带轻弹入动画
@@ -1205,7 +1207,7 @@
     }
   }
 
-  // 性别下拉：空白 + 女 / 男（显示文本随提示词最终语言）
+  // 性别下拉：空白 + 女 / 男（2026-12-29 恒显示中文，value 恒为英文 female/male）
   function fillWardrobeGender(current) {
     var select = $("wardrobe-gender");
     if (!select) { return; }
@@ -1213,7 +1215,7 @@
     select.innerHTML = "";
     var blank = document.createElement("option");
     blank.value = "";
-    blank.textContent = wardrobeState.language === "zh" ? "空白" : "blank";
+    blank.textContent = "空白";
     select.appendChild(blank);
     APPEARANCE_GENDER_VALUES.forEach(function (value, i) {
       var opt = document.createElement("option");
@@ -1224,16 +1226,17 @@
     select.value = APPEARANCE_GENDER_VALUES.indexOf(current) >= 0 ? current : "";
   }
 
-  // 年龄下拉：自动跟随剧情 + 五档；非档位写法（如「二十出头」）原样作为特殊选项显示
+  // 年龄下拉：空白（value 空 = 不指定）+ 五档；非档位写法（如「二十出头」）原样作为特殊选项显示
+  // 2026-12-29：「自动跟随剧情」是聊天室造型弹窗用语，衣橱里用「空白」与性别下拉同口径
   function fillWardrobeAge(current) {
     var select = $("wardrobe-age");
     if (!select) { return; }
     var dict = wardrobeLabelDict();
     select.innerHTML = "";
-    var auto = document.createElement("option");
-    auto.value = "";
-    auto.textContent = dict.auto;
-    select.appendChild(auto);
+    var blank = document.createElement("option");
+    blank.value = "";
+    blank.textContent = "空白";
+    select.appendChild(blank);
     var raw = String(current || "").trim();
     var picked = APPEARANCE_AGE_VALUES.indexOf(raw) >= 0 ? raw : "";
     if (raw && !picked) {
@@ -2768,17 +2771,25 @@
       };
     }
     // 2026-12-20：最终提示词语言 —— 与配置同步，切换即写入配置（img_save 带 prompt_language）
+    // 2026-12-29：文本框 placeholder 随语言切换；英文不用中文直译，换成美式民主风味的英文
+    var IMG_PROMPT_PLACEHOLDER = {
+      zh: "画一个爱国敬业好青年！鼓足干劲，力争上游，为祖国繁荣富强而奋斗！",
+      en: "Draw a free-spirited young citizen before the Capitol at dawn, Stars and Stripes waving overhead, \"We the People\" carved in stone — liberty, hope, and cinematic Americana."
+    };
     function imgSyncLangRadios() {
       var value = imgState.promptLanguage === "zh" ? "zh" : "en";
       var radios = document.querySelectorAll('input[name="img-prompt-language"]');
       for (var i = 0; i < radios.length; i += 1) {
         radios[i].checked = radios[i].value === value;
       }
+      var promptEl = $("img-prompt");
+      if (promptEl) { promptEl.placeholder = IMG_PROMPT_PLACEHOLDER[value]; }
     }
     Array.prototype.forEach.call(document.querySelectorAll('input[name="img-prompt-language"]'), function (radio) {
       radio.onchange = function () {
         if (!radio.checked) { return; }
         imgState.promptLanguage = radio.value === "zh" ? "zh" : "en";
+        imgSyncLangRadios();
         if (typeof imgSyncIdentitySelects === "function") { imgSyncIdentitySelects(); }
         imgChanged();
       };

@@ -2260,7 +2260,13 @@
   }
   :is(#settings-wardrobe, #settings-personality) .wardrobe-title { font-size: 16px; font-weight: 600; margin: 0 0 12px; }
   :is(#settings-wardrobe, #settings-personality) .wardrobe-manage { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
-  :is(#settings-wardrobe, #settings-personality) .wardrobe-manage select { flex: 1 1 auto; min-width: 0; }
+  /* 2026-12-29 修正：选项多为 2~10 字短语，下拉不撑满整行（否则空绿条假填满且把按钮顶到最右），
+     固定 180px 克制宽度覆盖原生 select 与宿主 .wx-select 包装层，按钮紧跟其后 */
+  :is(#settings-wardrobe, #settings-personality) .wardrobe-manage select,
+  :is(#settings-wardrobe, #settings-personality) .wardrobe-manage .wx-select {
+    flex: 0 0 180px; width: 180px; min-width: 0; box-sizing: border-box;
+  }
+  :is(#settings-wardrobe, #settings-personality) .wardrobe-manage .wx-select-trigger { width: 100%; box-sizing: border-box; }
   :is(#settings-wardrobe, #settings-personality) input[type="text"],
   :is(#settings-wardrobe, #settings-personality) select,
   :is(#settings-wardrobe, #settings-personality) textarea {
@@ -2272,12 +2278,13 @@
   :is(#settings-wardrobe, #settings-personality) input[type="text"]:focus,
   :is(#settings-wardrobe, #settings-personality) select:focus,
   :is(#settings-wardrobe, #settings-personality) textarea:focus { border-color: var(--primary); outline: none; }
-  /* 许愿池栏：操作区开头（描述框 + 按钮）；2026-12-29 改为多行文本框（宽度 50%、高度同「人格设定」），按钮移到下方 */
+  /* 2026-12-29 美化：许愿池改为全宽实线浅底框，与下方字段列同宽，去掉 50% 半截留白和虚线临时感 */
   :is(#settings-wardrobe, #settings-personality) .wardrobe-ai {
-    display: flex; flex-direction: column; align-items: flex-start; gap: 8px; margin-bottom: 14px;
-    padding: 10px; border: 1px dashed var(--border); border-radius: 4px;
+    display: flex; flex-direction: column; align-items: stretch; gap: 8px; margin-bottom: 16px;
+    padding: 12px 14px; border: 1px solid var(--border); border-radius: 6px;
+    background: rgba(127, 127, 127, .04);
   }
-  :is(#settings-wardrobe, #settings-personality) .wardrobe-ai textarea { width: 50%; min-width: 0; resize: vertical; }
+  :is(#settings-wardrobe, #settings-personality) .wardrobe-ai textarea { width: 100%; min-width: 0; resize: vertical; }
   /* 2026-12-29：按钮 + 状态提示同一行（提示紧贴按钮右侧） */
   :is(#settings-wardrobe, #settings-personality) .wardrobe-ai-row {
     display: flex; align-items: center; gap: 10px; flex-wrap: wrap; width: 100%;
@@ -2318,6 +2325,33 @@
   /* 2026-12-29：人格页「当前人设 + 机器人昵称」两列一行 */
   #settings-personality .personality-row {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+  /* 2026-12-29 美化：按钮分主次 —— AI 生成用主题绿主按钮，删除降为二阶文字按钮（仅 hover 转危险红） */
+  :is(#settings-wardrobe, #settings-personality) .wardrobe-ai-row button.maibot-button {
+    background: var(--primary);
+    border-color: var(--primary);
+    color: var(--primary-fg);
+    font-weight: 600;
+  }
+  :is(#settings-wardrobe, #settings-personality) .wardrobe-ai-row button.maibot-button:hover:not(:disabled) {
+    border-color: var(--fg);
+    filter: brightness(1.1);
+  }
+  :is(#settings-wardrobe, #settings-personality) .wardrobe-ai-row button.maibot-button:disabled {
+    background: var(--soft);
+    border-color: var(--border);
+    color: var(--fg);
+    filter: none;
+  }
+  #settings-wardrobe #wardrobe-delete,
+  #settings-personality #personality-delete {
+    background: transparent;
+    color: var(--muted);
+  }
+  #settings-wardrobe #wardrobe-delete:hover:not(:disabled),
+  #settings-personality #personality-delete:hover:not(:disabled) {
+    color: var(--danger);
+    border-color: var(--danger);
   }
   /* 私聊 Bot 行：头像 + 名字合并成一个块，双击开角色弹窗 */
   #private-peers > li > .peer-identity {
@@ -4250,4 +4284,23 @@
   #members-user .icon-btn.icon-btn:hover,
   #members-bot .icon-btn.icon-btn:hover {
     color: #fff !important;
+  }
+  /* 2026-12-29：衣橱 / 人格页按钮主次豁免 —— 压过上面 4040 起的通用
+     button.maibot-button-plain / button:hover 的 #3A3A3B / #454547 !important 灰底与白字覆盖。
+     只改配色，圆角维持控制台现行方角风格。 */
+  :is(#settings-wardrobe, #settings-personality) .wardrobe-ai-row button.maibot-button:not(:disabled),
+  :is(#settings-wardrobe, #settings-personality) .wardrobe-ai-row button.maibot-button:not(:disabled):hover {
+    background: var(--primary) !important;
+    border-color: var(--primary) !important;
+    color: var(--primary-fg) !important;
+  }
+  :is(#settings-wardrobe, #settings-personality) .wardrobe-manage button.maibot-button-plain,
+  :is(#settings-wardrobe, #settings-personality) .wardrobe-manage button.maibot-button-plain:hover {
+    background: transparent !important;
+    border-color: var(--border) !important;
+    color: var(--muted) !important;
+  }
+  :is(#settings-wardrobe, #settings-personality) .wardrobe-manage button.maibot-button-plain:not(:disabled):hover {
+    color: var(--danger) !important;
+    border-color: var(--danger) !important;
   }
