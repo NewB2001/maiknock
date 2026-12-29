@@ -4217,11 +4217,18 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         outfits = await self._alread(ledger.list_wardrobe_outfits) or []
         return {"ok": True, "deleted": deleted, "outfits": outfits}
 
-    async def shell_wardrobe_recommend(self, description: str = "", outfit_id: str = "") -> Dict[str, Any]:
+    async def shell_wardrobe_recommend(
+        self, description: str = "", outfit_id: str = "", prompt_style: str = "sfw",
+        gender: str = "", age: str = "",
+    ) -> Dict[str, Any]:
         """衣橱「AI 推荐」：按用户描述填出造型五项（+ 新造型名字）。
 
         - outfit_id 非空 = 修改老内容：以该造型现有五要素为底，结合描述补充 / 改写，名字不变；
         - outfit_id 为空 = 添加新内容：新起一个名字，与衣橱现有名字重名时本地加数字后缀。
+        - prompt_style = 控制台衣橱尺度单选（sfw / nsfw）：sfw 读 SFW 模板、nsfw 读 NSFW 模板
+          （两份完整模板，互不拼接）；与聊天室页面的 18禁总阀严格分流、互不影响。
+        - gender / age = 控制台衣橱 AI 行性别 / 年龄下拉的偏好（"" = 未指定）：让用户专心描述气质，
+          不用在描述里反复提性别年龄；传给模型并按 prefs 优先，解析后本地再兜底对齐。
         只返回建议值，不直接落库；前端回填操作区后走自动保存。
         """
         from .wardrobe_optimizer import recommend_outfit
@@ -4246,6 +4253,9 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
             mode="update" if existing else "create",
             existing=existing,
             existing_names=names,
+            prompt_style=prompt_style,
+            gender=gender,
+            age=age,
         )
         if not ok:
             return {"ok": False, "error": payload}
@@ -4345,11 +4355,14 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         presets = await self._alread(ledger.list_personality_presets) or []
         return {"ok": True, "deleted": deleted, "presets": presets}
 
-    async def shell_personality_recommend(self, description: str = "", preset_id: str = "") -> Dict[str, Any]:
+    async def shell_personality_recommend(
+        self, description: str = "", preset_id: str = "", prompt_style: str = "sfw"
+    ) -> Dict[str, Any]:
         """人格「许愿池」：按用户描述写出一套七要素人格。
 
         - preset_id 非空 = 修改老内容：以该人格现有七要素为底，结合描述改写，名字不变；
-        - preset_id 为空 = 添加新内容：新起一个名字，与人格库现有名字重名时本地加数字后缀。
+        - preset_id 为空 = 添加新内容：新起一个名字，与人格库现有名字重名时本地加数字后缀；
+        - prompt_style = 随机区风格下拉（sfw / nsfw）：nsfw 时给大模型追加「NSFW 尺度补充」，sfw 维持现状。
         只返回建议值，不直接落库；前端回填操作区后走自动保存。
         """
         from .personality_optimizer import recommend_personality
@@ -4374,6 +4387,7 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
             mode="update" if existing else "create",
             existing=existing,
             existing_names=names,
+            prompt_style=prompt_style,
         )
         if not ok:
             return {"ok": False, "error": payload}

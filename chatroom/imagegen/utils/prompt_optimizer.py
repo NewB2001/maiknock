@@ -651,17 +651,11 @@ _DEFAULT_PERSONA_KEYWORDS: Dict[str, Dict[str, Any]] = {
         },
     },
     "hair": {
+        # 2026-12-29：发型不设 NSFW 区（nsfw 短语带「被…」额外主语易出鬼图，整区删除）；sfw / nsfw 都从这里取
         "keywords": ["乌黑长直发", "浅棕大波浪", "栗色侧麻花辫", "亚麻金羊毛卷", "樱花粉双马尾"],
-        # 2026-12-21：与 persona_keywords.toml 的 hair.nsfw_keywords 同步（TOML 加载失败时的兜底）
-        "nsfw_keywords": [
-            "被汗水打湿贴在脸颊的长发", "被弄得凌乱散落的黑发", "被扯散的双马尾",
-            "湿透后完全贴在后背的长发", "被汗水浸透的银白长发", "被弄乱的公主头",
-            "被从后面拽住的高马尾", "被汗水打湿后贴在锁骨上的发尾", "被弄湿后半透明的发梢",
-        ],
         # 2026-12-22：男性随机区（性别分流；占位，与 persona_keywords.toml 的 [hair.male] 一致）
         "male": {
             "keywords": ["黑色短发", "利落的寸头", "深棕微卷短发", "银白短发", "黑色背头"],
-            "nsfw_keywords": [],
         },
     },
     "clothing": {

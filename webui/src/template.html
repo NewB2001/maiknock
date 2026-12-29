@@ -622,6 +622,17 @@
               <!-- 2026-12-29：按钮 + 状态提示同一行（提示紧贴按钮右侧，成功/失败更醒目） -->
               <div class="wardrobe-ai-row">
                 <button class="maibot-button" type="button" id="wardrobe-ai-btn">AI 添加造型</button>
+                <!-- 2026-12-29：衣橱尺度单选（SFW / NSFW）：控制台衣橱专用，与聊天室页面的 18禁开关严格分流、互不影响；
+                     选 NSFW 时「AI 添加 / 修改造型」按钮变粉红 #DB5E86，选回 SFW 恢复主题绿；AI 推荐与「随机」按钮都按它选模板 / 词区 -->
+                <span class="wardrobe-ai-style-choice" id="wardrobe-ai-style-choice" role="radiogroup" aria-label="衣橱尺度">
+                  <span class="wardrobe-ai-style-label">尺度</span>
+                  <label><input type="radio" name="wardrobe-ai-style" value="sfw" checked>SFW</label>
+                  <label><input type="radio" name="wardrobe-ai-style" value="nsfw">NSFW</label>
+                </span>
+                <!-- 2026-12-29：AI 行性别 / 年龄下拉（与表单里的性别 / 年龄同一份值、双向同步；没有「随机」按钮）：
+                     它们让用户专心描述气质 / 风格，不用在描述里反复提尺度、性别、年龄；点 AI 时作为偏好传给大模型 -->
+                <select id="wardrobe-ai-gender" aria-label="衣橱性别"></select>
+                <select id="wardrobe-ai-age" aria-label="衣橱年龄"></select>
                 <div class="wardrobe-status" id="wardrobe-status" role="status" aria-live="polite"></div>
               </div>
             </div>
@@ -684,19 +695,22 @@
                 <div class="wardrobe-status" id="personality-status" role="status" aria-live="polite"></div>
                 <!-- 2026-12-29：随机区（纯前端）：按风格（SFW/NSFW）/ 性别 / 年龄过滤词表抽一句填进描述框 -->
                 <div class="personality-random-zone" id="personality-random-zone" title="随机区：按风格、性别、年龄抽一句想法">
-                  <select id="personality-random-style" aria-label="随机区风格">
-                    <option value="sfw">SFW</option>
-                    <option value="nsfw">NSFW</option>
-                  </select>
+                  <!-- 2026-12-29：尺度由下拉改单选框，样式参考「图片-快速绘图」的提示词风格 -->
+                  <span class="personality-random-style-choice" id="personality-random-style-choice" role="radiogroup" aria-label="随机区尺度">
+                    <span class="personality-random-style-label">尺度</span>
+                    <label><input type="radio" name="personality-random-style" value="sfw" checked>SFW</label>
+                    <label><input type="radio" name="personality-random-style" value="nsfw">NSFW</label>
+                  </span>
+                  <!-- 2026-12-29：性别 / 年龄默认选中 女 / 少年（仍可切回不限或其它档位） -->
                   <select id="personality-random-gender" aria-label="随机区性别">
                     <option value="">性别不限</option>
-                    <option value="female">女</option>
+                    <option value="female" selected>女</option>
                     <option value="male">男</option>
                   </select>
                   <select id="personality-random-age" aria-label="随机区年龄">
                     <option value="">年龄不限</option>
                     <option value="child">儿童</option>
-                    <option value="teen">少年</option>
+                    <option value="teen" selected>少年</option>
                     <option value="young">青年</option>
                     <option value="middle">中年</option>
                     <option value="elder">老年</option>

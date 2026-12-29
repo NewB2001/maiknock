@@ -699,8 +699,18 @@ class ChatroomApiMixin:
         return await self._svc_call("shell_wardrobe_delete", outfit_id=outfit_id)
 
     @API("shell_wardrobe_recommend", description="衣橱 AI 推荐：按描述填出造型五项（选中已有造型=修改，未选中=新增）", version="1")
-    async def shell_wardrobe_recommend(self, description: str = "", outfit_id: str = "") -> Dict[str, Any]:
-        return await self._svc_call("shell_wardrobe_recommend", description=description, outfit_id=outfit_id)
+    async def shell_wardrobe_recommend(
+        self, description: str = "", outfit_id: str = "", prompt_style: str = "sfw",
+        gender: str = "", age: str = "",
+    ) -> Dict[str, Any]:
+        return await self._svc_call(
+            "shell_wardrobe_recommend",
+            description=description,
+            outfit_id=outfit_id,
+            prompt_style=prompt_style,
+            gender=gender,
+            age=age,
+        )
 
     # ── 人格库（2026-12-29）：七要素人格预设（全局一份，所有 Bot 共用） ──────
     # ⚠️ 不进 _MUTATING —— 只写账本自己的 personality_preset 表，不碰房间 / 群员。
@@ -717,8 +727,15 @@ class ChatroomApiMixin:
         return await self._svc_call("shell_personality_delete", preset_id=preset_id)
 
     @API("shell_personality_recommend", description="人格许愿池：按描述写出七要素人格（选中已有人格=修改，未选中=新增）", version="1")
-    async def shell_personality_recommend(self, description: str = "", preset_id: str = "") -> Dict[str, Any]:
-        return await self._svc_call("shell_personality_recommend", description=description, preset_id=preset_id)
+    async def shell_personality_recommend(
+        self, description: str = "", preset_id: str = "", prompt_style: str = "sfw"
+    ) -> Dict[str, Any]:
+        return await self._svc_call(
+            "shell_personality_recommend",
+            description=description,
+            preset_id=preset_id,
+            prompt_style=prompt_style,
+        )
 
     # ── 每只 Bot 的当前人格（2026-12-29）：聊天室「身份与人格」页读写 ──────
     # ⚠️ 写接口不进 _MUTATING —— 它只改该 Bot 的 bot_config.toml（+ 自己同步成员显示名），

@@ -1752,6 +1752,21 @@
               "type": "string",
               "required": false,
               "max_length": 64
+            },
+            "prompt_style": {
+              "type": "string",
+              "required": false,
+              "max_length": 16
+            },
+            "gender": {
+              "type": "string",
+              "required": false,
+              "max_length": 16
+            },
+            "age": {
+              "type": "string",
+              "required": false,
+              "max_length": 16
             }
           }
         },
@@ -1792,6 +1807,11 @@
               "type": "string",
               "required": false,
               "max_length": 64
+            },
+            "prompt_style": {
+              "type": "string",
+              "required": false,
+              "max_length": 16
             }
           }
         },

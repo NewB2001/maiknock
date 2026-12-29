@@ -1,8 +1,15 @@
 """衣橱「AI 自动推荐」（2026-12-29）：按用户一句「想要的描述」填出人物造型五项。
 
-需求文档《人物造型-2026-12-22》§15.2「AI 自动推荐」：
-- 独立提示词模板：chatroom/prompts/wardrobe/templates/wardrobe_recommend.txt（按 mtime 热读）；
-- 不做 SFW / NSFW 分支：尺度中性，严格遵从描述框里用户的「许愿」；
+需求文档《人物造型-2026-12-22》§12.2「AI 自动推荐」：
+- 独立提示词模板（按 mtime 热读，与人格 / 旁白同一套约定，SFW / NSFW 各一份完整模板、互相独立可单独改）：
+  chatroom/prompts/wardrobe/templates/wardrobe_recommend.txt（SFW 全年龄向）
+  chatroom/prompts/wardrobe/templates/NSFW/wardrobe_recommend.txt（NSFW 成人向）
+- 尺度分支（2026-12-29）：控制台衣橱页的尺度单选（sfw / nsfw）决定读哪份模板；sfw（默认）读 SFW 那份、
+  nsfw 读 NSFW 那份；两份都是完整模板，不拼接、不加标记，SFW 永远不会带上 NSFW 的内容；
+  NSFW 模板缺失直接报错、不调模型、不悄悄退回 SFW；与聊天室页面的 18禁总阀严格分流（互不影响）；
+- 性别 / 年龄偏好（2026-12-29）：控制台衣橱 AI 行的性别 / 年龄下拉（与表单里的性别 / 年龄同一份值）作为
+  payload.prefs 传给模型（gender 决定 body / hair / clothing 的男女取向；age 档位只表示几岁、男女通用）；
+  解析后本地再兜底对齐一次（模型不听话也按用户选的性别 / 年龄）；与「随机」按钮无关（衣橱没有随机按钮）；
 - 名字撞车本地兜底：不把现有名字塞进提示词、不让模型加随机后缀；模型只起简短基础名，
   重名时本地自动加数字后缀 2、3…；
 - 修改模式（outfit_id 非空）：以现有五要素为底，结合描述补充 / 改写，名字保持不变；
@@ -37,7 +44,12 @@ _TOKEN_LIMIT_MESSAGE = "模型把输出额度全花在思考上了，造型没�
 _LLM_ATTEMPTS = 2
 
 _TEMPLATES_DIR = Path(__file__).resolve().parent / "prompts" / "wardrobe" / "templates"
-_TEMPLATE_FILE = "wardrobe_recommend.txt"
+#: 2026-12-29：与人格 / 旁白同一套约定，SFW / NSFW 各一份完整模板，互不拼接。
+_TEMPLATE_FILES = {
+    "sfw": "wardrobe_recommend.txt",
+    "nsfw": "NSFW/wardrobe_recommend.txt",
+}
+_STYLE_LABELS = {"sfw": "SFW", "nsfw": "NSFW"}
 _TEMPLATE_CACHE: Dict[str, Dict[str, Any]] = {}
 
 GENDER_VALUES = ("female", "male")
@@ -58,27 +70,30 @@ _AGE_ALIASES = {
 }
 
 
-def template_path() -> Path:
-    return _TEMPLATES_DIR / _TEMPLATE_FILE
+def template_path(style: str = "sfw") -> Path:
+    """对应风格的衣橱模板文件路径（不校验是否存在）。"""
+    key = "nsfw" if str(style or "").strip().lower() == "nsfw" else "sfw"
+    return _TEMPLATES_DIR / _TEMPLATE_FILES[key]
 
 
-def load_wardrobe_template() -> Tuple[str, str]:
-    """按 mtime 热读衣橱推荐模板，返回 (内容, 错误信息)。"""
-    path = template_path()
+def load_wardrobe_template(style: str = "sfw") -> Tuple[str, str]:
+    """按 mtime 热读衣橱推荐模板，返回 (内容, 错误信息)；sfw 读 SFW 那份、nsfw 读 NSFW 那份。"""
+    key = "nsfw" if str(style or "").strip().lower() == "nsfw" else "sfw"
+    path = template_path(key)
     try:
         mtime = path.stat().st_mtime
     except OSError:
-        return "", f"衣橱推荐模板文件不存在：{path}"
-    cached = _TEMPLATE_CACHE.get("tpl")
+        return "", f"{_STYLE_LABELS[key]} 衣橱推荐模板文件不存在：{path}"
+    cached = _TEMPLATE_CACHE.get(key)
     if cached and cached["path"] == str(path) and cached["mtime"] == mtime:
         return cached["content"], ""
     try:
         content = path.read_text(encoding="utf-8").strip()
     except Exception as exc:  # noqa: BLE001
-        return "", f"读取衣橱推荐模板失败：{exc}"
+        return "", f"读取 {_STYLE_LABELS[key]} 衣橱推荐模板失败：{exc}"
     if not content:
-        return "", f"衣橱推荐模板内容为空，请先填写：{path}"
-    _TEMPLATE_CACHE["tpl"] = {"path": str(path), "mtime": mtime, "content": content}
+        return "", f"{_STYLE_LABELS[key]} 衣橱推荐模板内容为空，请先填写：{path}"
+    _TEMPLATE_CACHE[key] = {"path": str(path), "mtime": mtime, "content": content}
     return content, ""
 
 
@@ -157,20 +172,30 @@ async def recommend_outfit(
     existing_names: Optional[Iterable[str]] = None,
     log_prefix: str = "[衣橱AI推荐]",
     timeout_seconds: float = LLM_TIMEOUT_SECONDS,
+    prompt_style: str = "sfw",
+    gender: str = "",
+    age: str = "",
 ) -> Tuple[bool, Any]:
     """按描述推荐一套造型，返回 (成功, 字段字典 或 错误文案)。
 
     字段字典：{"mode", "outfit_id", "name", "gender", "age", "body", "hair", "clothing"}。
     修改模式名字沿用 existing.name；新增模式名字已按 existing_names 本地去重。
+    prompt_style：控制台衣橱尺度单选 sfw / nsfw；sfw 读 SFW 模板、nsfw 读 NSFW 模板（两份完整模板，互不拼接）。
+    gender / age：控制台衣橱 AI 行下拉选的性别 / 年龄偏好（"" = 用户没指定）：写进 payload.prefs 让模型按它写
+    （性别决定 body / hair / clothing 的男女取向，年龄档只表示几岁、男女通用）；解析后再本地兜底对齐一次。
     """
     raw = str(description or "").strip()
     if not raw:
         return False, "先写一句你想要的造型描述，再点 AI 推荐"
     if len(raw) > MAX_INPUT_CHARS:
         return False, f"描述太长了（{len(raw)} 字，上限 {MAX_INPUT_CHARS} 字），精简一下再试"
-    template, template_error = load_wardrobe_template()
+    style = "nsfw" if str(prompt_style or "sfw").strip().lower() == "nsfw" else "sfw"
+    template, template_error = load_wardrobe_template(style)
     if template_error:
         return False, template_error
+    # 2026-12-29：性别 / 年龄偏好规范化（非法值当未指定；中文别名也认，如 女 / 少年）
+    pref_gender = _normalize_gender(gender)
+    pref_age = _normalize_age(age)
 
     is_update = str(mode or "").strip().lower() == "update" and isinstance(existing, Mapping)
     current = {
@@ -180,6 +205,7 @@ async def recommend_outfit(
     payload = {
         "mode": "update" if is_update else "create",
         "description": raw,
+        "prefs": {"gender": pref_gender, "age": pref_age},
         "existing": current,
     }
     messages = [
@@ -192,7 +218,10 @@ async def recommend_outfit(
     if llm is None or not hasattr(llm, "generate"):
         return False, "当前宿主不支持 llm.generate 能力，没法帮你推荐造型"
 
-    logger.info("%s 开始（模式=%s，描述%d字）", log_prefix, payload["mode"], len(raw))
+    logger.info(
+        "%s 开始（模式=%s，尺度=%s，偏好=%s/%s，描述%d字）",
+        log_prefix, payload["mode"], style, pref_gender or "-", pref_age or "-", len(raw),
+    )
     last_error = ""
     for attempt in range(_LLM_ATTEMPTS):
         # 第二次降温度，减少空响应 / 格式漂移。
@@ -217,6 +246,19 @@ async def recommend_outfit(
             parsed = parse_response(response)
             if parsed is None:
                 raise ValueError("模型输出不完整或没按格式给出造型，换个描述再试一次")
+            # 2026-12-29：prefs 本地兜底——模型没照下拉选的性别 / 年龄写时，按用户选的值强制对齐（造型文本仍靠模板）
+            if pref_gender and parsed["gender"] != pref_gender:
+                logger.info(
+                    "%s 模型给的性别与 prefs 不一致，按 prefs 对齐（%s → %s）",
+                    log_prefix, parsed["gender"], pref_gender,
+                )
+                parsed["gender"] = pref_gender
+            if pref_age and parsed["age"] != pref_age:
+                logger.info(
+                    "%s 模型给的年龄与 prefs 不一致，按 prefs 对齐（%s → %s）",
+                    log_prefix, parsed["age"], pref_age,
+                )
+                parsed["age"] = pref_age
             if is_update:
                 # 修改老内容：名字保持不变（用户想改名自己去名字框改）
                 parsed["name"] = str(existing.get("name") or "").strip() or parsed["name"]

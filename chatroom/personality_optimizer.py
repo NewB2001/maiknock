@@ -1,12 +1,15 @@
 """人格「许愿池 / AI 推荐」（2026-12-29）：按用户一句想法写出一套七要素人格。
 
 需求文档《人格功能说明》§4.3：
-- 独立提示词模板：chatroom/prompts/personality/templates/personality_recommend.txt（按 mtime 热读）；
+- 独立提示词模板（按 mtime 热读，与旁白 / 台词同一套约定，SFW / NSFW 各一份、互相独立可单独改）：
+  chatroom/prompts/personality/templates/personality_recommend.txt（SFW）
+  chatroom/prompts/personality/templates/NSFW/personality_recommend.txt（NSFW）
 - 七要素：name（当前人设）/ nickname（机器人昵称）/ persona（人格设定）/ behavior_style（行为风格）/
   reply_style（表达风格）/ group_chat_prompt（群聊提示词）/ private_chat_prompt（私聊提示词）；
 - 另输出一段「简单造型描述」appearance_hint（性别、年龄、气质，约 15~40 字）：只用来交给衣橱 AI
   生成造型，不属于七要素、不保存进人格库、不写进 persona（2026-12-29：人格不再内嵌【】造型）；
-- 不做 SFW / NSFW 分支：尺度中性，严格遵从描述框里用户的「许愿」；
+- 尺度分支（2026-12-29）：随机区风格下拉选 nsfw → 读 NSFW 那份模板；选 sfw（默认）→ 读 SFW 那份模板；
+  两份都是完整模板，不拼接、不加标记，SFW 永远不会带上 NSFW 的内容；
 - 名字撞车本地兜底：不把现有名字塞进提示词；模型只起简短基础名，重名时本地加数字后缀 2、3…；
 - 修改模式（preset_id 非空）：以现有七要素为底，结合描述改写，名字保持不变；
 - 新增模式：填出七要素 + 新名字（本地去重）；
@@ -41,7 +44,12 @@ _TOKEN_LIMIT_MESSAGE = "模型把输出额度全花在思考上了，人格没�
 _LLM_ATTEMPTS = 2
 
 _TEMPLATES_DIR = Path(__file__).resolve().parent / "prompts" / "personality" / "templates"
-_TEMPLATE_FILE = "personality_recommend.txt"
+#: 2026-12-29：与旁白 / 台词同一套约定，SFW / NSFW 各一份完整模板，互不拼接。
+_TEMPLATE_FILES = {
+    "sfw": "personality_recommend.txt",
+    "nsfw": "NSFW/personality_recommend.txt",
+}
+_STYLE_LABELS = {"sfw": "SFW", "nsfw": "NSFW"}
 _TEMPLATE_CACHE: Dict[str, Dict[str, Any]] = {}
 
 #: 七要素（界面字段名，顺序即界面顺序）
@@ -61,27 +69,30 @@ _CONTENT_FIELDS = ("persona", "behavior_style", "reply_style", "group_chat_promp
 MAX_HINT_CHARS = 500
 
 
-def template_path() -> Path:
-    return _TEMPLATES_DIR / _TEMPLATE_FILE
+def template_path(style: str = "sfw") -> Path:
+    """对应风格的人格模板文件路径（不校验是否存在）。"""
+    key = "nsfw" if str(style or "").strip().lower() == "nsfw" else "sfw"
+    return _TEMPLATES_DIR / _TEMPLATE_FILES[key]
 
 
-def load_personality_template() -> Tuple[str, str]:
-    """按 mtime 热读人格推荐模板，返回 (内容, 错误信息)。"""
-    path = template_path()
+def load_personality_template(style: str = "sfw") -> Tuple[str, str]:
+    """按 mtime 热读人格模板，返回 (内容, 错误信息)；sfw 读 SFW 那份、nsfw 读 NSFW 那份。"""
+    key = "nsfw" if str(style or "").strip().lower() == "nsfw" else "sfw"
+    path = template_path(key)
     try:
         mtime = path.stat().st_mtime
     except OSError:
-        return "", f"人格推荐模板文件不存在：{path}"
-    cached = _TEMPLATE_CACHE.get("tpl")
+        return "", f"{_STYLE_LABELS[key]} 人格模板文件不存在：{path}"
+    cached = _TEMPLATE_CACHE.get(key)
     if cached and cached["path"] == str(path) and cached["mtime"] == mtime:
         return cached["content"], ""
     try:
         content = path.read_text(encoding="utf-8").strip()
     except Exception as exc:  # noqa: BLE001
-        return "", f"读取人格推荐模板失败：{exc}"
+        return "", f"读取 {_STYLE_LABELS[key]} 人格模板失败：{exc}"
     if not content:
-        return "", f"人格推荐模板内容为空，请先填写：{path}"
-    _TEMPLATE_CACHE["tpl"] = {"path": str(path), "mtime": mtime, "content": content}
+        return "", f"{_STYLE_LABELS[key]} 人格模板内容为空，请先填写：{path}"
+    _TEMPLATE_CACHE[key] = {"path": str(path), "mtime": mtime, "content": content}
     return content, ""
 
 
@@ -152,6 +163,7 @@ async def recommend_personality(
     existing_names: Optional[Iterable[str]] = None,
     log_prefix: str = "[人格AI推荐]",
     timeout_seconds: float = LLM_TIMEOUT_SECONDS,
+    prompt_style: str = "sfw",
 ) -> Tuple[bool, Any]:
     """按描述生成一套人格，返回 (成功, 字段字典 或 错误文案)。
 
@@ -159,13 +171,15 @@ async def recommend_personality(
     "reply_style", "group_chat_prompt", "private_chat_prompt", "appearance_hint"}。
     修改模式名字沿用 existing.name；新增模式名字已按 existing_names 本地去重。
     appearance_hint 是给衣橱 LLM 的简单造型描述，不属于七要素（不落人格库）。
+    prompt_style：随机区风格下拉 sfw / nsfw；sfw 读 SFW 模板、nsfw 读 NSFW 模板（两份完整模板，互不拼接）。
     """
     raw = str(description or "").strip()
     if not raw:
         return False, "先写一句你想要的人格描述，再点 AI 推荐"
     if len(raw) > MAX_INPUT_CHARS:
         return False, f"描述太长了（{len(raw)} 字，上限 {MAX_INPUT_CHARS} 字），精简一下再试"
-    template, template_error = load_personality_template()
+    style = "nsfw" if str(prompt_style or "sfw").strip().lower() == "nsfw" else "sfw"
+    template, template_error = load_personality_template(style)
     if template_error:
         return False, template_error
 
@@ -186,7 +200,7 @@ async def recommend_personality(
     if llm is None or not hasattr(llm, "generate"):
         return False, "当前宿主不支持 llm.generate 能力，没法帮你写人格"
 
-    logger.info("%s 开始（模式=%s，描述%d字）", log_prefix, payload["mode"], len(raw))
+    logger.info("%s 开始（模式=%s，尺度=%s，描述%d字）", log_prefix, payload["mode"], style, len(raw))
     last_error = ""
     for attempt in range(_LLM_ATTEMPTS):
         # 第二次降温度，减少空响应 / 格式漂移。

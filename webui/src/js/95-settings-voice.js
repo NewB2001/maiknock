@@ -1208,8 +1208,8 @@
   }
 
   // 性别下拉：空白 + 女 / 男（2026-12-29 恒显示中文，value 恒为英文 female/male）
-  function fillWardrobeGender(current) {
-    var select = $("wardrobe-gender");
+  // 2026-12-29：性别下拉同时填两处——表单里的 #wardrobe-gender 与 AI 行的 #wardrobe-ai-gender（同一份值，双向同步）
+  function fillWardrobeGenderSelect(select, current) {
     if (!select) { return; }
     var dict = wardrobeLabelDict();
     select.innerHTML = "";
@@ -1226,10 +1226,15 @@
     select.value = APPEARANCE_GENDER_VALUES.indexOf(current) >= 0 ? current : "";
   }
 
+  function fillWardrobeGender(current) {
+    fillWardrobeGenderSelect($("wardrobe-gender"), current);
+    fillWardrobeGenderSelect($("wardrobe-ai-gender"), current);
+  }
+
   // 年龄下拉：空白（value 空 = 不指定）+ 五档；非档位写法（如「二十出头」）原样作为特殊选项显示
   // 2026-12-29：「自动跟随剧情」是聊天室造型弹窗用语，衣橱里用「空白」与性别下拉同口径
-  function fillWardrobeAge(current) {
-    var select = $("wardrobe-age");
+  // 2026-12-29：同样同时填两处——表单里的 #wardrobe-age 与 AI 行的 #wardrobe-ai-age
+  function fillWardrobeAgeSelect(select, current) {
     if (!select) { return; }
     var dict = wardrobeLabelDict();
     select.innerHTML = "";
@@ -1255,6 +1260,11 @@
     select.value = raw ? (picked || raw) : "";
   }
 
+  function fillWardrobeAge(current) {
+    fillWardrobeAgeSelect($("wardrobe-age"), current);
+    fillWardrobeAgeSelect($("wardrobe-ai-age"), current);
+  }
+
   function wardrobeReadForm() {
     var ageEl = $("wardrobe-age");
     var ageOpt = ageEl && ageEl.options ? ageEl.options[ageEl.selectedIndex] : null;
@@ -1270,6 +1280,38 @@
       hair: String(($("wardrobe-hair") || {}).value || "").trim(),
       clothing: String(($("wardrobe-clothing") || {}).value || "").trim()
     };
+  }
+
+  // 2026-12-29：衣橱表单（空白 / 添加造型 / 删除后重置）的性别、年龄默认选中 女 / 少年；
+  // 选中已有造型时按它自己的值回显（旧造型是「空白」就显示空白，不篡改）。
+  var WARDROBE_DEFAULT_GENDER = "female";
+  var WARDROBE_DEFAULT_AGE = "teen";
+
+  function wardrobeApplyDefaultIdentity() {
+    ["wardrobe-gender", "wardrobe-ai-gender"].forEach(function (id) {
+      var el = $(id);
+      if (el) { el.value = WARDROBE_DEFAULT_GENDER; }
+    });
+    ["wardrobe-age", "wardrobe-ai-age"].forEach(function (id) {
+      var el = $(id);
+      if (el) { el.value = WARDROBE_DEFAULT_AGE; }
+    });
+  }
+
+  // 2026-12-29：AI 行性别 / 年龄下拉与表单里的性别 / 年龄是同一份值（改一边另一边跟着变）
+  function wardrobeSyncIdentity(sourceId, targetId) {
+    var src = $(sourceId);
+    var dst = $(targetId);
+    if (!src || !dst) { return; }
+    var v = String(src.value || "");
+    dst.value = v;
+    if (dst.value !== v) { dst.value = ""; }   // 目标下拉没有这个选项时退回空白（极端情况）
+  }
+
+  // AI 推荐时带给大模型的性别 / 年龄偏好（取 AI 行下拉；空串 = 用户没指定）
+  function wardrobeAiIdentityValue(field) {
+    var el = $("wardrobe-ai-" + field);
+    return el ? String(el.value || "") : "";
   }
 
   // 只改 DOM 值、不触发 input 事件（不会反过来触发自动保存）
@@ -1341,9 +1383,10 @@
       wardrobeState.outfits = Array.isArray(res.outfits) ? res.outfits : [];
       wardrobeState.language = res.prompt_language === "zh" ? "zh" : "en";
       wardrobeState.loaded = true;
-      // 构建性别 / 年龄选项（初始无选中 → 空白表单）
+      // 构建性别 / 年龄选项（初始无选中 → 空白表单，默认选中 女 / 少年）
       fillWardrobeGender("");
       fillWardrobeAge("");
+      wardrobeApplyDefaultIdentity();
       renderWardrobeSelect();
       wardrobeSyncAiButton();
       setWardrobeStatus("", false);
@@ -1364,6 +1407,7 @@
     var outfit = wardrobeFindOutfit(id);
     wardrobeState.selectedId = outfit ? id : "";
     wardrobeFillForm(outfit || {});
+    if (!outfit) { wardrobeApplyDefaultIdentity(); }
     var descEl = $("wardrobe-ai-desc");
     if (descEl) { descEl.value = ""; }   // 描述框是草稿：切换造型即清空
     setWardrobeStatus("", false);
@@ -1376,6 +1420,7 @@
     wardrobeFlushPendingSave();
     wardrobeState.selectedId = "";
     wardrobeFillForm({});
+    wardrobeApplyDefaultIdentity();
     var descEl = $("wardrobe-ai-desc");
     if (descEl) { descEl.value = ""; }
     setWardrobeStatus("", false);
@@ -1438,6 +1483,7 @@
       wardrobeState.outfits = Array.isArray(res.outfits) ? res.outfits : [];
       wardrobeState.selectedId = "";
       wardrobeFillForm({});
+      wardrobeApplyDefaultIdentity();
       var descEl = $("wardrobe-ai-desc");
       if (descEl) { descEl.value = ""; }
       renderWardrobeSelect();
@@ -1470,10 +1516,18 @@
     return wardrobeState.selectedId ? "AI 修改造型" : "AI 添加造型";
   }
 
+  // 2026-12-29：衣橱尺度单选当前值（SFW / NSFW），缺省 SFW；控制台衣橱专用，与聊天室 18禁总阀严格分流
+  function wardrobeAiStyleValue() {
+    var checked = document.querySelector('#settings-wardrobe input[name="wardrobe-ai-style"]:checked');
+    return checked ? String(checked.value || "sfw") : "sfw";
+  }
+
   function wardrobeSyncAiButton() {
     var btn = $("wardrobe-ai-btn");
     var descEl = $("wardrobe-ai-desc");
     if (!btn) { return; }
+    // 2026-12-29：尺度选 NSFW 时 AI 按钮变粉红（#DB5E86），选 SFW 恢复主题绿
+    btn.classList.toggle("is-nsfw", wardrobeAiStyleValue() === "nsfw");
     if (wardrobeState.aiBusy) { btn.disabled = true; return; }
     btn.textContent = wardrobeAiLabel();
     btn.disabled = !(descEl && String(descEl.value || "").trim());
@@ -1500,7 +1554,10 @@
       // 直连会被宿主 WebUI 单次插件调用 10 秒硬限掐断（同人格许愿池）。
       return runLlmJob("wardrobe_recommend", {
         description: description,
-        outfit_id: targetId
+        outfit_id: targetId,
+        prompt_style: wardrobeAiStyleValue(),
+        gender: wardrobeAiIdentityValue("gender"),
+        age: wardrobeAiIdentityValue("age")
       });
     }).then(function (res) {
       if (!res || !res.ok) { throw new Error((res && res.error) || (aiLabel + "失败")); }
@@ -1546,13 +1603,30 @@
     });
     ["gender", "age"].forEach(function (field) {
       var el = $("wardrobe-" + field);
-      if (el) { el.onchange = function () { scheduleWardrobeSave(); }; }
+      if (el) {
+        el.onchange = function () {
+          scheduleWardrobeSave();
+          wardrobeSyncIdentity("wardrobe-" + field, "wardrobe-ai-" + field);
+        };
+      }
+      // 2026-12-29：AI 行下拉改值 = 改表单同一项（触发自动保存），两边始终一致
+      var aiEl = $("wardrobe-ai-" + field);
+      if (aiEl) {
+        aiEl.onchange = function () {
+          wardrobeSyncIdentity("wardrobe-ai-" + field, "wardrobe-" + field);
+          scheduleWardrobeSave();
+        };
+      }
     });
     var descEl = $("wardrobe-ai-desc");
     if (descEl) { descEl.oninput = function () { wardrobeSyncAiButton(); }; }
     var aiBtn = $("wardrobe-ai-btn");
     if (aiBtn) { aiBtn.onclick = wardrobeAiRecommend; }
-    // 随机按钮：沿用人物造型窗口同一个接口（按当前性别 + 18禁总阀分流），填完走自动保存
+    // 2026-12-29：衣橱尺度单选切换时同步 AI 按钮颜色（NSFW 粉红 / SFW 主题绿）
+    Array.prototype.forEach.call(document.querySelectorAll('#settings-wardrobe input[name="wardrobe-ai-style"]'), function (radio) {
+      radio.onchange = function () { wardrobeSyncAiButton(); };
+    });
+    // 随机按钮：沿用人物造型窗口同一个接口（按当前性别 + 衣橱尺度单选分流，不再受聊天室 18禁总阀影响），填完走自动保存
     Array.prototype.forEach.call(document.querySelectorAll("#settings-wardrobe .wardrobe-random-btn"), function (btn) {
       btn.onclick = function () {
         var field = btn.getAttribute("data-wardrobe-random") || "";
@@ -1560,8 +1634,7 @@
         if (!el || btn.disabled) { return; }
         btn.disabled = true;
         var genderEl = $("wardrobe-gender");
-        var style = "sfw";
-        try { style = appearancePromptStyle(); } catch (e) { style = "sfw"; }
+        var style = wardrobeAiStyleValue();
         enqueueQuery("bot_appearance_random", {
           field: field,
           gender: genderEl ? genderEl.value : "",
@@ -1842,9 +1915,17 @@
     // 2026-12-29：随机按钮与 AI 在途互斥（生成期间不让描述被换掉）
     if (randomBtn) { randomBtn.disabled = !!personalityState.aiBusy; }
     if (!btn) { return; }
+    // 2026-12-29：尺度选 NSFW 时 AI 按钮变粉红（#DB5E86），选 SFW 恢复主题绿
+    btn.classList.toggle("is-nsfw", personalityRandomStyleValue() === "nsfw");
     if (personalityState.aiBusy) { btn.disabled = true; return; }
     btn.textContent = personalityAiLabel();
     btn.disabled = !(descEl && String(descEl.value || "").trim());
+  }
+
+  // 2026-12-29：随机区尺度单选框当前值（SFW / NSFW），缺省 SFW
+  function personalityRandomStyleValue() {
+    var checked = document.querySelector('#personality-random-zone input[name="personality-random-style"]:checked');
+    return checked ? String(checked.value || "sfw") : "sfw";
   }
 
   // 2026-12-29：随机区取池：按 风格(SFW/NSFW) / 性别 / 年龄 筛选词表（不选=不限，跨全部；选一项=只取该分区）
@@ -1884,10 +1965,9 @@
   function personalityRandomDesc() {
     var descEl = $("personality-ai-desc");
     if (!descEl || personalityState.aiBusy) { return; }
-    var styleEl = $("personality-random-style");
+    var style = personalityRandomStyleValue();
     var genderEl = $("personality-random-gender");
     var ageEl = $("personality-random-age");
-    var style = styleEl ? String(styleEl.value || "sfw") : "sfw";
     var gender = genderEl ? String(genderEl.value || "") : "";
     var age = ageEl ? String(ageEl.value || "") : "";
     var pool = personalityRandomPool(style, gender, age);
@@ -1935,6 +2015,8 @@
     // 2026-12-29：随机区选了性别 / 年龄就在喂给大模型的描述前拼上「女，少年，」前缀（没选不拼）；
     // 描述框保持干净，词表短语本身也不再写性别、年龄。
     var llmDescription = personalityRandomIdentityPrefix() + description;
+    // 2026-12-29：随机区尺度单选决定是否给大模型追加「NSFW 尺度补充」（nsfw 注入 / sfw 维持现状）
+    var promptStyle = personalityRandomStyleValue();
     var editing = !!personalityState.selectedId;
     var aiLabel = personalityAiLabel();
     var genOutfit = !!(genOutfitEl && genOutfitEl.checked);
@@ -1953,7 +2035,8 @@
       // 思考型模型写完整七要素经常超过 10 秒，直连会被「插件调用超时」掐断。
       return runLlmJob("personality_recommend", {
         description: llmDescription,
-        preset_id: targetId
+        preset_id: targetId,
+        prompt_style: promptStyle
       });
     }).then(function (res) {
       if (!res || !res.ok) { throw new Error((res && res.error) || (aiLabel + "失败")); }
@@ -1984,7 +2067,7 @@
         return null;
       }
       setPersonalityStatus("人格已生成，AI 正在想造型…", false);
-      return runLlmJob("wardrobe_recommend", { description: hint, outfit_id: "" }).then(function (outfitRes) {
+      return runLlmJob("wardrobe_recommend", { description: hint, outfit_id: "", prompt_style: personalityRandomStyleValue() }).then(function (outfitRes) {
         if (!outfitRes || !outfitRes.ok) { throw new Error((outfitRes && outfitRes.error) || "模型没返回造型"); }
         return enqueueAction("wardrobe_save", {
           outfit_id: "",
@@ -2037,6 +2120,10 @@
     if (aiBtn) { aiBtn.onclick = personalityAiRecommend; }
     var randomBtn = $("personality-random-btn");
     if (randomBtn) { randomBtn.onclick = personalityRandomDesc; }
+    // 2026-12-29：尺度单选切换时同步 AI 按钮颜色（NSFW 粉红 / SFW 主题绿）
+    Array.prototype.forEach.call(document.querySelectorAll('#personality-random-zone input[name="personality-random-style"]'), function (radio) {
+      radio.onchange = function () { personalitySyncAiButton(); };
+    });
     renderPersonalitySelect();
     personalitySyncAiButton();
     personalitySyncCounts();

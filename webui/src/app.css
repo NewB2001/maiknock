@@ -2304,6 +2304,33 @@
   :is(#settings-wardrobe, #settings-personality) .personality-random-zone button.maibot-button {
     padding: 6px 10px; font-size: 13px;
   }
+  /* 2026-12-29：尺度单选框（对齐「图片-快速绘图」的提示词风格单选样式） */
+  :is(#settings-wardrobe, #settings-personality) .personality-random-zone .personality-random-style-choice {
+    display: inline-flex; align-items: center; gap: 8px;
+    color: var(--muted); font-size: 12px; white-space: nowrap;
+  }
+  :is(#settings-wardrobe, #settings-personality) .personality-random-zone .personality-random-style-choice label {
+    display: inline-flex; align-items: center; gap: 4px; color: var(--fg); cursor: pointer; user-select: none;
+  }
+  :is(#settings-wardrobe, #settings-personality) .personality-random-zone input[type="radio"] {
+    width: auto; margin: 0; accent-color: var(--primary); cursor: pointer;
+  }
+  /* 2026-12-29：衣橱页尺度单选（在「AI 添加 / 修改造型」按钮右侧，样式同人格随机区尺度单选；控制台衣橱专用，与聊天室 18禁开关严格分流） */
+  #settings-wardrobe .wardrobe-ai-row .wardrobe-ai-style-choice {
+    display: inline-flex; align-items: center; gap: 8px; flex: 0 0 auto;
+    color: var(--muted); font-size: 12px; white-space: nowrap;
+  }
+  #settings-wardrobe .wardrobe-ai-row .wardrobe-ai-style-choice label {
+    display: inline-flex; align-items: center; gap: 4px; color: var(--fg); cursor: pointer; user-select: none;
+  }
+  #settings-wardrobe .wardrobe-ai-row .wardrobe-ai-style-choice input[type="radio"] {
+    width: auto; margin: 0; accent-color: var(--primary); cursor: pointer;
+  }
+  /* 2026-12-29：衣橱 AI 行性别 / 年龄下拉（样式同人格随机区下拉；AI 行没有「随机」按钮，与表单里的性别 / 年龄同一份值） */
+  #settings-wardrobe .wardrobe-ai-row select {
+    width: auto; min-width: 0; flex: 0 0 auto; padding: 6px 6px; font-size: 12px; height: 32px;
+  }
+  #settings-wardrobe .wardrobe-ai-row .wx-select { flex: 0 0 auto; }
   /* 2026-12-29：人格许愿池「生成对应造型」勾选框（在 AI 按钮右侧，勾选后人格生成成功时顺带调衣橱 AI 生成造型） */
   :is(#settings-wardrobe, #settings-personality) .wardrobe-ai-check {
     display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto; white-space: nowrap;
@@ -4314,6 +4341,22 @@
     background: var(--primary) !important;
     border-color: var(--primary) !important;
     color: var(--primary-fg) !important;
+  }
+  /* 2026-12-29：人格页尺度单选选 NSFW 时，「AI 添加 / 修改人格」按钮变粉红 #DB5E86（提示当前尺度模式不同），
+     压过上面带 !important 的绿色主按钮；选回 SFW 自动恢复主题绿；按钮禁用（AI 在途 / 描述为空）时仍是灰底。 */
+  #settings-personality .wardrobe-ai-row button#personality-ai-btn.is-nsfw:not(:disabled),
+  #settings-personality .wardrobe-ai-row button#personality-ai-btn.is-nsfw:not(:disabled):hover {
+    background: #DB5E86 !important;
+    border-color: #DB5E86 !important;
+    color: #fff !important;
+  }
+  /* 2026-12-29：衣橱页尺度单选选 NSFW 时，「AI 添加 / 修改造型」按钮同样变粉红 #DB5E86（控制台衣橱专用尺度，与聊天室 18禁开关严格分流）；
+     压过上面带 !important 的绿色主按钮；选回 SFW 自动恢复主题绿；按钮禁用（AI 在途 / 描述为空）时仍是灰底。 */
+  #settings-wardrobe .wardrobe-ai-row button#wardrobe-ai-btn.is-nsfw:not(:disabled),
+  #settings-wardrobe .wardrobe-ai-row button#wardrobe-ai-btn.is-nsfw:not(:disabled):hover {
+    background: #DB5E86 !important;
+    border-color: #DB5E86 !important;
+    color: #fff !important;
   }
   /* 2026-12-29：许愿池「随机」是辅助按钮，压过上面 .wardrobe-ai-row 统一绿色主按钮，降为二阶灰按钮 */
   :is(#settings-wardrobe, #settings-personality) .wardrobe-ai-row button#personality-random-btn:not(:disabled) {
