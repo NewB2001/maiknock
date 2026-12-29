@@ -2285,13 +2285,34 @@
     background: rgba(127, 127, 127, .04);
   }
   :is(#settings-wardrobe, #settings-personality) .wardrobe-ai textarea { width: 100%; min-width: 0; resize: vertical; }
-  /* 2026-12-29：按钮 + 状态提示同一行（提示紧贴按钮右侧） */
+  /* 2026-12-29：按钮 +（人格页勾选框）+ 状态提示同一行（提示紧贴其右侧，长提示在剩余宽度内自行折行，不另起一行） */
   :is(#settings-wardrobe, #settings-personality) .wardrobe-ai-row {
-    display: flex; align-items: center; gap: 10px; flex-wrap: wrap; width: 100%;
+    display: flex; align-items: center; gap: 10px; flex-wrap: nowrap; width: 100%;
   }
+  :is(#settings-wardrobe, #settings-personality) .wardrobe-ai-row > .maibot-button { flex: 0 0 auto; }
   :is(#settings-wardrobe, #settings-personality) .wardrobe-ai-row .wardrobe-status {
     margin-top: 0; min-height: 0; font-size: 13px; line-height: 1.5;
+    flex: 1 1 auto; min-width: 0;
   }
+  /* 2026-12-29：随机区（靠行右侧）：性别 / 年龄下拉 + 随机按钮 */
+  :is(#settings-wardrobe, #settings-personality) .personality-random-zone {
+    display: flex; align-items: center; gap: 6px; flex: 0 0 auto; margin-left: auto;
+  }
+  :is(#settings-wardrobe, #settings-personality) .personality-random-zone select {
+    width: auto; min-width: 0; flex: 0 0 auto; padding: 6px 6px; font-size: 12px; height: 32px;
+  }
+  :is(#settings-wardrobe, #settings-personality) .personality-random-zone button.maibot-button {
+    padding: 6px 10px; font-size: 13px;
+  }
+  /* 2026-12-29：人格许愿池「生成对应造型」勾选框（在 AI 按钮右侧，勾选后人格生成成功时顺带调衣橱 AI 生成造型） */
+  :is(#settings-wardrobe, #settings-personality) .wardrobe-ai-check {
+    display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto; white-space: nowrap;
+    color: var(--muted); font-size: 13px; line-height: 1.4; cursor: pointer; user-select: none;
+  }
+  :is(#settings-wardrobe, #settings-personality) .wardrobe-ai-check input[type="checkbox"] {
+    margin: 0; accent-color: var(--primary); cursor: pointer;
+  }
+  :is(#settings-wardrobe, #settings-personality) .wardrobe-ai-check:hover { color: var(--fg); }
   :is(#settings-wardrobe, #settings-personality) .wardrobe-form { display: flex; flex-direction: column; gap: 10px; }
   /* 造型名字 / 性别 / 年龄：标题在上、操作项在下（三列等宽底对齐） */
   :is(#settings-wardrobe, #settings-personality) .wardrobe-row {
@@ -4293,6 +4314,18 @@
     background: var(--primary) !important;
     border-color: var(--primary) !important;
     color: var(--primary-fg) !important;
+  }
+  /* 2026-12-29：许愿池「随机」是辅助按钮，压过上面 .wardrobe-ai-row 统一绿色主按钮，降为二阶灰按钮 */
+  :is(#settings-wardrobe, #settings-personality) .wardrobe-ai-row button#personality-random-btn:not(:disabled) {
+    background: #3A3A3B !important;
+    border-color: transparent !important;
+    color: #fff !important;
+    font-weight: 500;
+  }
+  :is(#settings-wardrobe, #settings-personality) .wardrobe-ai-row button#personality-random-btn:not(:disabled):hover {
+    background: #454547 !important;
+    border-color: transparent !important;
+    color: #fff !important;
   }
   :is(#settings-wardrobe, #settings-personality) .wardrobe-manage button.maibot-button-plain,
   :is(#settings-wardrobe, #settings-personality) .wardrobe-manage button.maibot-button-plain:hover {

@@ -4527,7 +4527,7 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         🔴 2026-12-21 用户拍板的红线：**纯我的角色的造型只能由用户在弹窗里手动改**。
         她不是 Bot，可以同时跟任意多只 Bot 私聊 / 群聊 —— 若允许任何一条会话自动改她的
         造型，A Bot 改一次、B Bot 再改一次就乱套了。所以聊天自动更新（source='chat'）
-        与人设【】提取 / 词表兜底两条通道都必须按 kind=user_role 排除。
+        与生图 LLM 提取这条通道都必须按 kind=user_role 排除。
         """
         member = (self._member_map() or {}).get(str(member_id or "").strip()) or {}
         return str(member.get("kind") or "") == "user_role"

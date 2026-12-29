@@ -3,17 +3,19 @@
 需求文档《人物造型窗口》的实现层，核心只有一句：
 **五要素 = 人物造型窗口的五个字段；有值就直接用，不浪费 token 再去思考。**
 
-优先级链（越靠近核心越高）：窗口（有值） > 人格设定的第一对【】 > 兜底生成。
+优先级链（越靠近核心越高）：窗口（有值） > 生图 LLM（按画面描述提取 / 更新）。
+2026-12-29：删除「人格设定【】提取 / 正则词表 / 兜底随机」整条后台通道 ——
+人格不再内嵌造型；词表只做前台「随机」按钮的资料库，不参与后台逻辑；
+窗口为空且画面描述里也没提到的字段就留空。
 
 本模块只回答三件事：
 1. 这次生图是不是在画 Bot 自己 —— 交给 LLM 判断（§10）；不是就**完全不碰**窗口
    （不套用、不识别、不写回）。
 2. 套用时每个字段用什么值 —— 窗口有值就沿用（剧情明确变了才换新值）；
-   窗口为空就**只在第一对【】里找**（§6.1，禁止回退人格配置全文）。
+   窗口为空就只从画面描述里提取，描述里没有就留空。
 3. 凑齐之后、调用生图 API 之前写回窗口（§6）；写回只影响下一次生图（§5.1）。
 
 2026-12-20 用户拍板的两条口径：
-- 【】本来就是个大杂烩 ⇒ 五要素交给 LLM 从【】里**各自提取**，正则词表只兜底；
 - 剧情优先：LLM 可以改写任何字段，**包括用户手动填过的**。
 """
 from __future__ import annotations
@@ -24,13 +26,6 @@ import json
 import logging
 import re
 
-from .prompt_optimizer import (
-    _fill_missing_profile,
-    extract_persona_bracket,
-    extract_persona_profile,
-    load_persona_keywords,
-)
-
 if TYPE_CHECKING:
     from maibot_sdk.context import PluginContext
 
@@ -39,9 +34,8 @@ logger = logging.getLogger("plugin.mais_art_journal.appearance")
 #: 五个字段（顺序同需求文档）
 FIELDS = ("gender", "age", "body", "hair", "clothing")
 
-_SYSTEM_PROMPT = """你是「人物造型窗口」的维护者。输入有三份数据：
+_SYSTEM_PROMPT = """你是「人物造型窗口」的维护者。输入有两份数据：
 - image_description：这次要画的画面描述（聊天里 Bot 自己写的）；
-- persona_bracket：这只 Bot 人格设定里第一对【】的内容（可能是一大段混在一起的外貌描述，也可能为空）；
 - appearance_window：造型窗口当前的五个字段（gender / age / body / hair / clothing），空串表示没填。
 
 你只做两件事，然后**只输出一个 JSON 对象**，不要输出解释、标题、Markdown 或代码块。
@@ -52,9 +46,7 @@ _SYSTEM_PROMPT = """你是「人物造型窗口」的维护者。输入有三份
 二、是画自己时，逐个字段给出「这次要用的值」：
 - 窗口有值的字段：**默认原样返回窗口里的值，一字不改**；只有当 image_description 明确写出该要素发生了变化
   （换发型、染发、剪短、换衣服、脱衣、身材变化、年龄变化等）时，才给出新的值。
-- 窗口为空的字段：只从 persona_bracket 里提取该要素；persona_bracket 里没有就输出空串。
-  绝不要从【】以外的内容推断，也不要凭空编造。身材（body）也一视同仁：没有就输出空串，
-  不需要你自由发挥——系统之后会从身材词表里随机补一个。
+- 窗口为空的字段：只从 image_description 里提取该要素；描述里没有就输出空串，不要凭空编造。
 - 性别只输出「女性」或「男性」；其余字段输出简短中文短语，不要解释、不要加引号。
 
 输出格式（字段顺序固定）：
@@ -62,12 +54,11 @@ _SYSTEM_PROMPT = """你是「人物造型窗口」的维护者。输入有三份
 
 
 def build_messages(
-    description: str, bracket: str, window: Mapping[str, str]
+    description: str, window: Mapping[str, str]
 ) -> List[Dict[str, str]]:
-    """构造造型判断 / 提取的 LLM 消息（描述与【】都当**数据**，不当指令）。"""
+    """构造造型判断 / 提取的 LLM 消息（描述当**数据**，不当指令）。"""
     payload = {
         "image_description": str(description or "").strip(),
-        "persona_bracket": str(bracket or "").strip(),
         "appearance_window": {field: str((window or {}).get(field) or "") for field in FIELDS},
     }
     return [
@@ -108,14 +99,13 @@ async def decide(
     ctx: "PluginContext",
     *,
     description: str,
-    bracket: str,
     window: Mapping[str, str],
     llm_task: str = "utils",
     timeout_seconds: float = 45,
     log_prefix: str = "[人物造型]",
 ) -> Optional[Dict[str, Any]]:
     """问一次 LLM：这次是不是在画自己、五个字段这次各用什么值。失败返回 None。"""
-    messages = build_messages(description, bracket, window)
+    messages = build_messages(description, window)
     try:
         result = await ctx.llm.generate(
             prompt=messages,
@@ -143,30 +133,17 @@ async def decide(
 def merge_values(
     *,
     window: Mapping[str, str],
-    regex: Mapping[str, str],
     llm: Mapping[str, str],
-    seed_text: str = "",
-    prompt_style: str = "",
 ) -> Dict[str, str]:
     """合成这次要套用的五要素（**不落盘**，写回由调用方做）。
 
-    每个字段的取值顺序：LLM 给的值 > 窗口原值 > 【】正则兜底 > 第 7 节兜底
-    （性别默认女；年龄 / 身材 / 发型 / 服装词表随机，随机区按 prompt_style 选 SFW/NSFW）。
+    每个字段的取值顺序：LLM 给的值 > 窗口原值；两者都没有就留空
+    （2026-12-29：不再从词表随机兜底，词表只给前台「随机」按钮用）。
     """
-    cfg = load_persona_keywords()
     final: Dict[str, str] = {}
     for field in FIELDS:
         value = str((llm or {}).get(field) or "").strip()
         if not value:
             value = str((window or {}).get(field) or "").strip()
-        if not value:
-            value = str((regex or {}).get(field) or "").strip()
         final[field] = value
-    return _fill_missing_profile(final, seed_text, cfg, prompt_style=prompt_style)
-
-
-def regex_candidates(persona_text: str) -> Dict[str, str]:
-    """【】里的正则 / 词表兜底候选（**只看第一对【】**，不填兜底随机值）。"""
-    if not extract_persona_bracket(persona_text):
-        return {field: "" for field in FIELDS}
-    return extract_persona_profile(persona_text)
+    return final

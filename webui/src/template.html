@@ -673,10 +673,36 @@
               <textarea id="personality-ai-desc" rows="4" maxlength="2000" autocomplete="off"
                      placeholder="描述你想要的人格，例如：嘴硬心软的傲娇妹妹，说话爱带“哼”，其实很依赖爸爸。"
                      aria-label="想要的人格描述"></textarea>
-              <!-- 2026-12-29：按钮 + 状态提示同一行（提示紧贴按钮右侧，成功/失败更醒目） -->
+              <!-- 2026-12-29：AI 按钮 + 勾选框 + 状态提示在左；随机区（性别 / 年龄下拉 + 随机按钮）靠行右侧 -->
               <div class="wardrobe-ai-row">
                 <button class="maibot-button" type="button" id="personality-ai-btn">AI 添加人格</button>
+                <!-- 2026-12-29：勾选后人格生成成功时，按造型描述让衣橱 AI 再生成一套造型存入衣橱 -->
+                <label class="wardrobe-ai-check" title="人格生成成功后，按造型描述让衣橱 AI 再生成一套造型存入衣橱">
+                  <input type="checkbox" id="personality-gen-outfit">
+                  <span>生成对应造型</span>
+                </label>
                 <div class="wardrobe-status" id="personality-status" role="status" aria-live="polite"></div>
+                <!-- 2026-12-29：随机区（纯前端）：按风格（SFW/NSFW）/ 性别 / 年龄过滤词表抽一句填进描述框 -->
+                <div class="personality-random-zone" id="personality-random-zone" title="随机区：按风格、性别、年龄抽一句想法">
+                  <select id="personality-random-style" aria-label="随机区风格">
+                    <option value="sfw">SFW</option>
+                    <option value="nsfw">NSFW</option>
+                  </select>
+                  <select id="personality-random-gender" aria-label="随机区性别">
+                    <option value="">性别不限</option>
+                    <option value="female">女</option>
+                    <option value="male">男</option>
+                  </select>
+                  <select id="personality-random-age" aria-label="随机区年龄">
+                    <option value="">年龄不限</option>
+                    <option value="child">儿童</option>
+                    <option value="teen">少年</option>
+                    <option value="young">青年</option>
+                    <option value="middle">中年</option>
+                    <option value="elder">老年</option>
+                  </select>
+                  <button class="maibot-button maibot-button-plain" type="button" id="personality-random-btn" title="随机填一句想法（等同手写）">随机</button>
+                </div>
               </div>
             </div>
             <div class="wardrobe-form" id="personality-form">

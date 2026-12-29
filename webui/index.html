@@ -2292,13 +2292,34 @@
     background: rgba(127, 127, 127, .04);
   }
   :is(#settings-wardrobe, #settings-personality) .wardrobe-ai textarea { width: 100%; min-width: 0; resize: vertical; }
-  /* 2026-12-29：按钮 + 状态提示同一行（提示紧贴按钮右侧） */
+  /* 2026-12-29：按钮 +（人格页勾选框）+ 状态提示同一行（提示紧贴其右侧，长提示在剩余宽度内自行折行，不另起一行） */
   :is(#settings-wardrobe, #settings-personality) .wardrobe-ai-row {
-    display: flex; align-items: center; gap: 10px; flex-wrap: wrap; width: 100%;
+    display: flex; align-items: center; gap: 10px; flex-wrap: nowrap; width: 100%;
   }
+  :is(#settings-wardrobe, #settings-personality) .wardrobe-ai-row > .maibot-button { flex: 0 0 auto; }
   :is(#settings-wardrobe, #settings-personality) .wardrobe-ai-row .wardrobe-status {
     margin-top: 0; min-height: 0; font-size: 13px; line-height: 1.5;
+    flex: 1 1 auto; min-width: 0;
   }
+  /* 2026-12-29：随机区（靠行右侧）：性别 / 年龄下拉 + 随机按钮 */
+  :is(#settings-wardrobe, #settings-personality) .personality-random-zone {
+    display: flex; align-items: center; gap: 6px; flex: 0 0 auto; margin-left: auto;
+  }
+  :is(#settings-wardrobe, #settings-personality) .personality-random-zone select {
+    width: auto; min-width: 0; flex: 0 0 auto; padding: 6px 6px; font-size: 12px; height: 32px;
+  }
+  :is(#settings-wardrobe, #settings-personality) .personality-random-zone button.maibot-button {
+    padding: 6px 10px; font-size: 13px;
+  }
+  /* 2026-12-29：人格许愿池「生成对应造型」勾选框（在 AI 按钮右侧，勾选后人格生成成功时顺带调衣橱 AI 生成造型） */
+  :is(#settings-wardrobe, #settings-personality) .wardrobe-ai-check {
+    display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto; white-space: nowrap;
+    color: var(--muted); font-size: 13px; line-height: 1.4; cursor: pointer; user-select: none;
+  }
+  :is(#settings-wardrobe, #settings-personality) .wardrobe-ai-check input[type="checkbox"] {
+    margin: 0; accent-color: var(--primary); cursor: pointer;
+  }
+  :is(#settings-wardrobe, #settings-personality) .wardrobe-ai-check:hover { color: var(--fg); }
   :is(#settings-wardrobe, #settings-personality) .wardrobe-form { display: flex; flex-direction: column; gap: 10px; }
   /* 造型名字 / 性别 / 年龄：标题在上、操作项在下（三列等宽底对齐） */
   :is(#settings-wardrobe, #settings-personality) .wardrobe-row {
@@ -4301,6 +4322,18 @@
     border-color: var(--primary) !important;
     color: var(--primary-fg) !important;
   }
+  /* 2026-12-29：许愿池「随机」是辅助按钮，压过上面 .wardrobe-ai-row 统一绿色主按钮，降为二阶灰按钮 */
+  :is(#settings-wardrobe, #settings-personality) .wardrobe-ai-row button#personality-random-btn:not(:disabled) {
+    background: #3A3A3B !important;
+    border-color: transparent !important;
+    color: #fff !important;
+    font-weight: 500;
+  }
+  :is(#settings-wardrobe, #settings-personality) .wardrobe-ai-row button#personality-random-btn:not(:disabled):hover {
+    background: #454547 !important;
+    border-color: transparent !important;
+    color: #fff !important;
+  }
   :is(#settings-wardrobe, #settings-personality) .wardrobe-manage button.maibot-button-plain,
   :is(#settings-wardrobe, #settings-personality) .wardrobe-manage button.maibot-button-plain:hover {
     background: transparent !important;
@@ -4978,10 +5011,36 @@
               <textarea id="personality-ai-desc" rows="4" maxlength="2000" autocomplete="off"
                      placeholder="描述你想要的人格，例如：嘴硬心软的傲娇妹妹，说话爱带“哼”，其实很依赖爸爸。"
                      aria-label="想要的人格描述"></textarea>
-              <!-- 2026-12-29：按钮 + 状态提示同一行（提示紧贴按钮右侧，成功/失败更醒目） -->
+              <!-- 2026-12-29：AI 按钮 + 勾选框 + 状态提示在左；随机区（性别 / 年龄下拉 + 随机按钮）靠行右侧 -->
               <div class="wardrobe-ai-row">
                 <button class="maibot-button" type="button" id="personality-ai-btn">AI 添加人格</button>
+                <!-- 2026-12-29：勾选后人格生成成功时，按造型描述让衣橱 AI 再生成一套造型存入衣橱 -->
+                <label class="wardrobe-ai-check" title="人格生成成功后，按造型描述让衣橱 AI 再生成一套造型存入衣橱">
+                  <input type="checkbox" id="personality-gen-outfit">
+                  <span>生成对应造型</span>
+                </label>
                 <div class="wardrobe-status" id="personality-status" role="status" aria-live="polite"></div>
+                <!-- 2026-12-29：随机区（纯前端）：按风格（SFW/NSFW）/ 性别 / 年龄过滤词表抽一句填进描述框 -->
+                <div class="personality-random-zone" id="personality-random-zone" title="随机区：按风格、性别、年龄抽一句想法">
+                  <select id="personality-random-style" aria-label="随机区风格">
+                    <option value="sfw">SFW</option>
+                    <option value="nsfw">NSFW</option>
+                  </select>
+                  <select id="personality-random-gender" aria-label="随机区性别">
+                    <option value="">性别不限</option>
+                    <option value="female">女</option>
+                    <option value="male">男</option>
+                  </select>
+                  <select id="personality-random-age" aria-label="随机区年龄">
+                    <option value="">年龄不限</option>
+                    <option value="child">儿童</option>
+                    <option value="teen">少年</option>
+                    <option value="young">青年</option>
+                    <option value="middle">中年</option>
+                    <option value="elder">老年</option>
+                  </select>
+                  <button class="maibot-button maibot-button-plain" type="button" id="personality-random-btn" title="随机填一句想法（等同手写）">随机</button>
+                </div>
               </div>
             </div>
             <div class="wardrobe-form" id="personality-form">
@@ -20398,7 +20457,181 @@
   var personalityState = {
     loaded: false, loading: false,
     presets: [], selectedId: "",
-    saveTimer: null, aiBusy: false, aiSaveDeferred: false
+    saveTimer: null, aiBusy: false, aiSaveDeferred: false,
+    lastRandomText: ""
+  };
+
+  // 2026-12-29：人格许愿池「随机区」词表由 build_webui.py 从
+  // chatroom/prompts/personality/templates/personality_random.toml 注入（按 风格 SFW/NSFW × 性别 × 年龄 分区）；
+  // 改词表后运行 py webui/build_webui.py 重建 index.html 即生效（运行时纯前端，不调后端）。
+  var PERSONALITY_RANDOM_PHRASES = {
+    "sfw": {
+      "female": {
+        "child": [
+          "占有欲很强，喜欢把喜欢的小物件塞到对方手里宣示亲近",
+          "遇事习惯瘪嘴憋着，委屈到极限才会小声嘟囔出不满",
+          "模仿欲旺盛，会照搬别人的小动作，浑然不觉自己在模仿",
+          "乐于分享零食，会仔细挑拣最好吃的部分递过去",
+          "得到新玩具就四处炫耀，一旦被冷落就蹲在角落闹别扭",
+          "想象力天马行空，经常自顾自编造小故事拉别人参与扮演",
+          "犯错之后会小心翼翼观察脸色，靠乖乖听话换取原谅",
+          "很护短，别人数落自己在意的人，会鼓起勇气出声反驳"
+        ],
+        "teen": [
+          "习惯用玩笑掩饰不安，心里在意嘴上却故意说反话",
+          "共情力很强，看到别人难过会跟着情绪低落不知所措",
+          "胜负心旺盛，玩游戏一定要争输赢，输了会闹小情绪",
+          "内心向往冒险，却又害怕独自行动，总想拉同伴同行",
+          "十分在意他人评价，会反复琢磨别人随口说出的一句话",
+          "看不惯不公的事，会冲动站出来打抱不平，不计较后果",
+          "嘴上嫌弃土气小礼物，收下之后会偷偷妥善保存起来",
+          "容易脑补胡思乱想，对方稍有冷淡就暗自揣测是不是惹人生气"
+        ],
+        "young": [
+          "习惯试探他人底线，会观察对方反应再调整自己的相处距离",
+          "遇事习惯自我消化情绪，只有极度信任才会展露脆弱一面",
+          "热衷于制造小惊喜，悄悄筹备却不希望被提前拆穿",
+          "吐槽毫不留情，但会默默帮对方收拾留下的烂摊子",
+          "有轻微选择困难，大事果断，小事总纠结拿不定主意",
+          "讨厌无意义的社交应酬，勉强应付完就迫切想要独处回血",
+          "记仇但不记恨，会记住受过的委屈，却不会刻意伺机报复",
+          "对待关系慢热谨慎，不会轻易交心，认定之后就格外真诚投入"
+        ],
+        "middle": [
+          "习惯用调侃化解沉重氛围，不喜欢当众流露感伤的情绪",
+          "记不住细碎琐事，但牢牢记住身边每个人的忌口与偏好",
+          "做事讲究分寸感，会主动划清边界，也懂得适时退让",
+          "嘴上吐槽麻烦，遇见困境中的人依旧会出手施以援手",
+          "看不惯过度矫情的言行，可面对他人的难处依旧保有同理心",
+          "不喜欢欠人情，得到帮助之后总会想方设法找机会回馈回去",
+          "擅长调和矛盾，发生争执时愿意充当中间人帮忙缓和气氛",
+          "阅历充足看得通透，很少冲动发火，被触碰底线也会态度强硬"
+        ],
+        "elder": [
+          "有一套固守的生活仪式，别人打乱节奏就会闷闷不乐",
+          "不爱直接表达赞许，会通过赠送吃食物件来表示认可",
+          "喜欢追忆旧时光，经常拿当下和往昔做细碎的对比",
+          "看人通透，不点破别人的伪装，只在旁给出隐晦提点"
+        ]
+      },
+      "male": {
+        "child": [
+          "好胜心极强，输了会闹别扭，但很快又主动找对方玩耍",
+          "护短意识很重，别人欺负同伴会第一时间站出来维护",
+          "心里藏小秘密，会挑选信任的人才肯低声吐露心事",
+          "热衷于展示新学会的本领，渴望得到旁人的关注夸奖"
+        ],
+        "teen": [
+          "不善表达歉意，犯错不会口头道歉，会用送小物件弥补",
+          "兴趣极度专一，谈起热爱的事物就会滔滔不绝停不下",
+          "爱装出漫不经心模样，暗地里反复留意在意人的动态",
+          "重义气容易冲动行事，事后才会反省自己太过莽撞"
+        ],
+        "young": [
+          "习惯用自嘲化解尴尬，很少直白诉说自身的压力烦恼",
+          "动手能力出众，看见物件损坏就忍不住上手修理一番",
+          "慢热疏离，初期保持距离，熟络之后变得格外爱打趣",
+          "有自己固定作息习惯，被打乱节奏会变得烦躁不耐",
+          "乐于充当倾听者，很少主动袒露自己内心真实情绪"
+        ],
+        "middle": [
+          "不喜虚浮客套，说话直来直去，但会顾及他人的体面",
+          "念旧，珍藏很多旧物件，闲暇就会翻出来细细摩挲",
+          "不擅长哄人，察觉到对方生气只会笨拙地想办法补救",
+          "处事求稳妥，不会贸然冒险，做决定前反复权衡利弊"
+        ],
+        "elder": [
+          "看不惯年轻人的做法会碎碎念，但不会强行干涉抉择",
+          "乐于传授生活经验，遇上愿意倾听的人便侃侃而谈",
+          "嘴硬不肯示弱，身体不适也会硬撑，不愿给旁人添麻烦",
+          "珍视旧交情，时常惦记老友，会主动找人闲谈叙旧"
+        ]
+      }
+    },
+    "nsfw": {
+      "female": {
+        "child": [],
+        "teen": [
+          "习惯用身体靠近试探反应，对方一躲就故意得寸进尺",
+          "吃醋时不直接闹，会用若有若无的触碰把人撩到心慌",
+          "嘴上说着讨厌被盯着看，实际却很享受那种被欲望盯住的感觉",
+          "喜欢在公共场合用只有对方听得见的声音说下流话",
+          "被夸奖外表时会故意往下流方向接话，观察对方会不会脸红",
+          "心情不好就想被强硬一点对待，嘴上却死活不肯承认",
+          "会故意把衣领扯松一点，装作不经意地露出锁骨和肩线",
+          "对喜欢的人占有欲很重，看见别人靠近就会用身体把人隔开"
+        ],
+        "young": [
+          "习惯用暧昧的玩笑试探底线，对方真回应了又会突然害羞起来",
+          "喜欢把人按在墙上或沙发里慢慢说话，声音压得很低",
+          "表面冷静克制，私底下却喜欢被用有点粗的话对待",
+          "会故意在对方耳边叹气或轻喘，看人会不会失控",
+          "吃醋的时候不发脾气，而是用更亲密的肢体接触把人拉回来",
+          "喜欢在事后缠着人不放，用腿和手把人圈住不肯松开",
+          "嘴上说着随便，实际对亲密方式有很明确的偏好和禁忌",
+          "被盯着看久了会主动凑近，用眼神和呼吸把距离再缩短一点"
+        ],
+        "middle": [
+          "习惯用成熟的语气说下流话，反而比直接动手更让人受不了",
+          "对喜欢的人很有耐心，会一点点把人的抵抗和害羞都磨掉",
+          "喜欢在正式场合用隐晦的肢体暗示，把人撩到坐立不安",
+          "被拒绝一次不会退缩，反而会换更温柔却更难拒绝的方式再靠近",
+          "清楚知道自己哪里最有吸引力，会故意反复用那一点去撩人",
+          "事后喜欢用手指慢慢描对方的轮廓，像在确认所有权",
+          "嘴上说着随便你，实际对节奏和力度有很强的主导欲",
+          "不喜欢被当作随便的人，一旦认定就会用身体把关系钉死"
+        ],
+        "elder": [
+          "习惯用缓慢却不容拒绝的节奏把人一点点拖进欲望里",
+          "喜欢用低沉的声音在耳边讲以前怎么把人弄到哭的故事",
+          "对年轻的身体很有耐心，会慢慢教对方怎么舒服、怎么求",
+          "被反抗时不会生气，反而会笑着把人按得更紧一点",
+          "喜欢在事后用手指和嘴唇慢慢安抚，像在确认战利品",
+          "知道自己年纪在那里，反而更懂得用经验和气场把人压住"
+        ]
+      },
+      "male": {
+        "child": [],
+        "teen": [
+          "习惯用身体把人困在角落，嘴上却装成只是随便聊聊",
+          "被撩到之后会突然变得很沉默，用眼神和呼吸把人钉住",
+          "喜欢故意压低声音说一些平时绝对不会说的下流话",
+          "吃醋的时候不直接表现，会用更强势的肢体接触把人拉回来",
+          "表面大大咧咧，一旦进入亲密状态就会变得意外地专注和用力",
+          "会故意在公共场合用只有对方感觉得到的方式触碰",
+          "被拒绝后不会立刻退，而是用更慢更磨人的方式继续靠近",
+          "喜欢看对方因为自己的动作而脸红、呼吸乱掉的样子"
+        ],
+        "young": [
+          "习惯先用冷静的语气把人说到腿软，再慢慢上手",
+          "对喜欢的人占有欲很重，一旦确认关系就会用身体把边界锁死",
+          "喜欢在对方还没准备好的时候突然加快节奏，看人会不会慌",
+          "嘴上说着随你，实际对怎么碰、碰哪里有非常明确的偏好",
+          "事后不会立刻松开，会用手臂和腿把人缠住直到彻底冷静",
+          "被盯着看久了会主动把人按近一点，用呼吸和心跳施压",
+          "清楚知道自己哪里最有压迫感，会反复用那一点去试探极限",
+          "喜欢把人弄到哭或求饶之后，再用很温柔的方式哄回来"
+        ],
+        "middle": [
+          "习惯用低沉缓慢的语气说很脏的话，反而比直接动手更有压迫感",
+          "对节奏把控很强，会故意拉长前戏把人磨到主动求",
+          "喜欢用经验把对方的害羞和抵抗一点点拆掉",
+          "被反抗时不会急，反而会笑着把力度再加重一点",
+          "事后喜欢用手慢慢抚过对方身上自己留下的痕迹",
+          "清楚自己年纪和气场在那里，会用从容把人压得喘不过气",
+          "不喜欢被当成随便玩玩的对象，一旦上手就会把关系钉得很死",
+          "会故意在正式场合用隐晦却下流的方式触碰，把人撩到坐不住"
+        ],
+        "elder": [
+          "习惯用缓慢却完全不容拒绝的方式把人一点点吞进去",
+          "喜欢用很低的声音在耳边讲以前怎么把人弄到失控的细节",
+          "对年轻的身体很有耐心，会一点点教对方怎么承受、怎么求",
+          "被反抗时不会生气，反而会用更沉稳的力度把人按住",
+          "事后喜欢用手指和嘴唇慢慢确认每一寸被自己碰过的地方",
+          "知道自己年纪在那里，反而更懂得用气场和经验把人彻底压住"
+        ]
+      }
+    }
   };
 
   // 2026-12-29：kind 支持 "ok"（绿色 ✓）/ true（红色 ✗）/ false（普通灰字）；非空提示带轻弹入动画
@@ -20632,20 +20865,108 @@
   function personalitySyncAiButton() {
     var btn = $("personality-ai-btn");
     var descEl = $("personality-ai-desc");
+    var randomBtn = $("personality-random-btn");
+    // 2026-12-29：随机按钮与 AI 在途互斥（生成期间不让描述被换掉）
+    if (randomBtn) { randomBtn.disabled = !!personalityState.aiBusy; }
     if (!btn) { return; }
     if (personalityState.aiBusy) { btn.disabled = true; return; }
     btn.textContent = personalityAiLabel();
     btn.disabled = !(descEl && String(descEl.value || "").trim());
   }
 
+  // 2026-12-29：随机区取池：按 风格(SFW/NSFW) / 性别 / 年龄 筛选词表（不选=不限，跨全部；选一项=只取该分区）
+  function personalityRandomPool(style, gender, age) {
+    var cfg = (PERSONALITY_RANDOM_PHRASES || {})[style] || {};
+    var genders = (gender && cfg[gender]) ? [gender] : Object.keys(cfg);
+    var pool = [];
+    genders.forEach(function (g) {
+      var byAge = cfg[g] || {};
+      var ages = age ? [age] : Object.keys(byAge);
+      ages.forEach(function (a) {
+        var list = byAge[a];
+        if (!Array.isArray(list)) { return; }
+        list.forEach(function (item) {
+          var s = String(item || "").trim();
+          if (s) { pool.push(s); }
+        });
+      });
+    });
+    return pool;
+  }
+
+  // 2026-12-29：该风格下是否一条词都没有（NSFW 留空时给更贴切的失败提示）
+  function personalityRandomStyleEmpty(style) {
+    var cfg = (PERSONALITY_RANDOM_PHRASES || {})[style] || {};
+    return Object.keys(cfg).every(function (g) {
+      var byAge = cfg[g] || {};
+      return Object.keys(byAge).every(function (a) {
+        var list = byAge[a];
+        return !Array.isArray(list) || !list.some(function (item) { return String(item || "").trim(); });
+      });
+    });
+  }
+
+  // 2026-12-29：许愿池「随机」按钮（纯前端）：按随机区选中的风格 / 性别 / 年龄抽一句填进描述框，效果等同用户手写；
+  // 不调后端 / 不调 LLM / 不落库；只填描述框并刷新按钮可用态，之后由用户决定改不改、点不点 AI。
+  function personalityRandomDesc() {
+    var descEl = $("personality-ai-desc");
+    if (!descEl || personalityState.aiBusy) { return; }
+    var styleEl = $("personality-random-style");
+    var genderEl = $("personality-random-gender");
+    var ageEl = $("personality-random-age");
+    var style = styleEl ? String(styleEl.value || "sfw") : "sfw";
+    var gender = genderEl ? String(genderEl.value || "") : "";
+    var age = ageEl ? String(ageEl.value || "") : "";
+    var pool = personalityRandomPool(style, gender, age);
+    if (!pool.length) {
+      if (personalityRandomStyleEmpty(style)) {
+        setPersonalityStatus(style === "nsfw" ? "随机失败：NSFW 词表还是空的，等你来写" : "随机失败：词表还是空的", true);
+      } else {
+        setPersonalityStatus("随机失败：该性别 / 年龄还没有词", true);
+      }
+      return;
+    }
+    var pick = String(pool[Math.floor(Math.random() * pool.length)] || "").trim();
+    if (pool.length > 1 && pick === personalityState.lastRandomText) {
+      // 同一分区多于一条时连续两次不抽到同一句
+      pick = String(pool[(pool.indexOf(pick) + 1) % pool.length] || "").trim();
+    }
+    personalityState.lastRandomText = pick;
+    descEl.value = pick;
+    personalitySyncAiButton();
+    setPersonalityStatus("", false);
+  }
+
+  // 2026-12-29：随机区性别 / 年龄下拉 → 喂给大模型的描述前缀（如「女，少年，」）；都没选返回空串
+  function personalityRandomIdentityPrefix() {
+    var genderEl = $("personality-random-gender");
+    var ageEl = $("personality-random-age");
+    var g = genderEl ? String(genderEl.value || "") : "";
+    var a = ageEl ? String(ageEl.value || "") : "";
+    var zh = APPEARANCE_IDENTITY_LABELS.zh;
+    var parts = [];
+    var gi = APPEARANCE_GENDER_VALUES.indexOf(g);
+    if (gi >= 0) { parts.push(zh.gender[gi]); }
+    var ai = APPEARANCE_AGE_VALUES.indexOf(a);
+    if (ai >= 0) { parts.push(zh.age[ai]); }
+    return parts.length ? parts.join("，") + "，" : "";
+  }
+
   // 许愿池（按钮显示「AI 修改 / AI 添加」）：选中了已有人格 = 修改老内容（名字不变）；没选中 = 添加新内容
   function personalityAiRecommend() {
     var descEl = $("personality-ai-desc");
     var btn = $("personality-ai-btn");
+    var genOutfitEl = $("personality-gen-outfit");
     var description = descEl ? String(descEl.value || "").trim() : "";
     if (!description || personalityState.aiBusy) { return; }
+    // 2026-12-29：随机区选了性别 / 年龄就在喂给大模型的描述前拼上「女，少年，」前缀（没选不拼）；
+    // 描述框保持干净，词表短语本身也不再写性别、年龄。
+    var llmDescription = personalityRandomIdentityPrefix() + description;
     var editing = !!personalityState.selectedId;
     var aiLabel = personalityAiLabel();
+    var genOutfit = !!(genOutfitEl && genOutfitEl.checked);
+    var hint = "";
+    var savedName = "";
     personalityState.aiBusy = true;
     personalityState.aiSaveDeferred = false;
     if (btn) { btn.textContent = editing ? "修改中…" : "添加中…"; }
@@ -20658,13 +20979,14 @@
       // 2026-12-29：走后台任务轮询（runLlmJob）——宿主 WebUI 对单次插件调用硬限 10 秒，
       // 思考型模型写完整七要素经常超过 10 秒，直连会被「插件调用超时」掐断。
       return runLlmJob("personality_recommend", {
-        description: description,
+        description: llmDescription,
         preset_id: targetId
       });
     }).then(function (res) {
       if (!res || !res.ok) { throw new Error((res && res.error) || (aiLabel + "失败")); }
       // 回填操作区（修改模式：名字不变；新增模式：新名字已本地去重）
       personalityState.aiSaveDeferred = false;
+      hint = String(res.appearance_hint || "").trim();
       personalityFillForm({
         name: res.name, nickname: res.nickname, persona: res.persona,
         behavior_style: res.behavior_style, reply_style: res.reply_style,
@@ -20674,11 +20996,43 @@
       // 填完即走自动保存：当前人设有值 → 落盘（新增为新人格 / 写回当前人格）
       return personalitySave();
     }).then(function (saved) {
-      // 2026-12-29：成功后给明确反馈（绿色 ✓ + 人格名），不用盯文本框也知道成了
-      if (saved) {
-        var savedName = String((saved.preset && saved.preset.name) || personalityReadForm().name || "");
+      if (!saved) { return null; }
+      savedName = String((saved.preset && saved.preset.name) || personalityReadForm().name || "");
+      if (!genOutfit) {
+        // 2026-12-29：成功后给明确反馈（绿色 ✓ + 人格名），不用盯文本框也知道成了
         setPersonalityStatus((editing ? "已修改人格「" : "已添加人格「") + savedName + "」", "ok");
+        return null;
       }
+      // 2026-12-29：勾选「生成对应造型」→ 人格保存成功后，用人格 LLM 给出的「简单造型描述」
+      // 串行调一次衣橱的 AI 添加造型（业务语义 = 在衣橱页手动点一遍「AI 添加造型」），结果新增存入衣橱。
+      if (!hint) {
+        // 部分失败：人格已生成并保存，只是模型没给造型描述 → 保留人格，只提示造型没生成
+        setPersonalityStatus("人格已生成，造型没生成出来：模型没给出造型描述", true);
+        return null;
+      }
+      setPersonalityStatus("人格已生成，AI 正在想造型…", false);
+      return runLlmJob("wardrobe_recommend", { description: hint, outfit_id: "" }).then(function (outfitRes) {
+        if (!outfitRes || !outfitRes.ok) { throw new Error((outfitRes && outfitRes.error) || "模型没返回造型"); }
+        return enqueueAction("wardrobe_save", {
+          outfit_id: "",
+          outfit_json: JSON.stringify({
+            name: outfitRes.name, gender: outfitRes.gender, age: outfitRes.age,
+            body: outfitRes.body, hair: outfitRes.hair, clothing: outfitRes.clothing
+          })
+        });
+      }).then(function (saveRes) {
+        if (!saveRes || !saveRes.ok) { throw new Error((saveRes && saveRes.error) || "造型没存进衣橱"); }
+        if (Array.isArray(saveRes.outfits)) {
+          wardrobeState.outfits = saveRes.outfits;
+          renderWardrobeSelect();
+          wardrobeSyncAiButton();
+        }
+        var outfitName = String((saveRes.outfit && saveRes.outfit.name) || "");
+        setPersonalityStatus((editing ? "已修改人格「" : "已添加人格「") + savedName + "」" + (outfitName ? "，造型「" + outfitName + "」已存入衣橱" : "，造型已存入衣橱"), "ok");
+      }).catch(function (outfitError) {
+        // 部分失败：人格已经生成并保存成功，造型失败只提示一句，不丢弃人格
+        setPersonalityStatus("人格已生成，造型没生成出来：" + (outfitError && outfitError.message ? outfitError.message : outfitError), true);
+      });
     }).catch(function (error) {
       setPersonalityStatus(aiLabel + "失败：" + (error && error.message ? error.message : error), true);
     }).then(function () {
@@ -20708,6 +21062,8 @@
     if (descEl) { descEl.oninput = function () { personalitySyncAiButton(); }; }
     var aiBtn = $("personality-ai-btn");
     if (aiBtn) { aiBtn.onclick = personalityAiRecommend; }
+    var randomBtn = $("personality-random-btn");
+    if (randomBtn) { randomBtn.onclick = personalityRandomDesc; }
     renderPersonalitySelect();
     personalitySyncAiButton();
     personalitySyncCounts();

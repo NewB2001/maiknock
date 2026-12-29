@@ -4,6 +4,8 @@
 - 独立提示词模板：chatroom/prompts/personality/templates/personality_recommend.txt（按 mtime 热读）；
 - 七要素：name（当前人设）/ nickname（机器人昵称）/ persona（人格设定）/ behavior_style（行为风格）/
   reply_style（表达风格）/ group_chat_prompt（群聊提示词）/ private_chat_prompt（私聊提示词）；
+- 另输出一段「简单造型描述」appearance_hint（性别、年龄、气质，约 15~40 字）：只用来交给衣橱 AI
+  生成造型，不属于七要素、不保存进人格库、不写进 persona（2026-12-29：人格不再内嵌【】造型）；
 - 不做 SFW / NSFW 分支：尺度中性，严格遵从描述框里用户的「许愿」；
 - 名字撞车本地兜底：不把现有名字塞进提示词；模型只起简短基础名，重名时本地加数字后缀 2、3…；
 - 修改模式（preset_id 非空）：以现有七要素为底，结合描述改写，名字保持不变；
@@ -55,6 +57,8 @@ PERSONALITY_FIELDS = (
 
 #: 生成结果必须非空的正文五项
 _CONTENT_FIELDS = ("persona", "behavior_style", "reply_style", "group_chat_prompt", "private_chat_prompt")
+#: 2026-12-29：人格 LLM 另给的「简单造型描述」（给衣橱 LLM 用，不进七要素）；宽松提取，缺了不算人格失败
+MAX_HINT_CHARS = 500
 
 
 def template_path() -> Path:
@@ -134,6 +138,8 @@ def parse_response(response: str, *, require_name: bool = True) -> Optional[Dict
         if not value:
             return None
         out[field] = value[:MAX_FIELD_CHARS]
+    # 2026-12-29：简单造型描述（给衣橱 LLM 当描述用，不进七要素）；缺失不拦人格，交给前端按造型失败提示
+    out["appearance_hint"] = str(raw.get("appearance_hint") or "").strip()[:MAX_HINT_CHARS]
     return out
 
 
@@ -150,8 +156,9 @@ async def recommend_personality(
     """按描述生成一套人格，返回 (成功, 字段字典 或 错误文案)。
 
     字段字典：{"mode", "preset_id", "name", "nickname", "persona", "behavior_style",
-    "reply_style", "group_chat_prompt", "private_chat_prompt"}。
+    "reply_style", "group_chat_prompt", "private_chat_prompt", "appearance_hint"}。
     修改模式名字沿用 existing.name；新增模式名字已按 existing_names 本地去重。
+    appearance_hint 是给衣橱 LLM 的简单造型描述，不属于七要素（不落人格库）。
     """
     raw = str(description or "").strip()
     if not raw:

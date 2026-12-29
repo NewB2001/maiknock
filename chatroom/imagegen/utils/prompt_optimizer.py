@@ -7,7 +7,6 @@
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 import asyncio
-import hashlib
 import json
 import logging
 import random
@@ -634,28 +633,6 @@ def _clean_response(response: str) -> str:
         result = result[1:-1]
     return " ".join(result.split())
 
-
-_CN_DIGITS = {"零": 0, "〇": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
-
-
-def _parse_cn_age(token: str) -> int | None:
-    """解析人设文本里的常见中文年龄（十八 / 二十 / 四十），不识别的返回 None。"""
-    if not token:
-        return None
-    if "十" in token:
-        left, _, right = token.partition("十")
-        tens = 1 if left == "" else _CN_DIGITS.get(left)
-        ones = _CN_DIGITS.get(right, 0) if right else 0
-        if tens is None or (right and right not in _CN_DIGITS):
-            return None
-        return tens * 10 + ones
-    if len(token) == 1:
-        return _CN_DIGITS.get(token)
-    return None
-
-
-_CN_NUM_CHARS = "零〇一二两三四五六七八九十"
-
 # 兜底词表文件（2026-12-20 归位：从作废的画图插件迁到聊天室插件自己的 templates 目录，
 # 方便直接编辑；缺失或格式错时用内置默认词表）
 _PERSONA_KEYWORDS_PATH = (
@@ -664,36 +641,16 @@ _PERSONA_KEYWORDS_PATH = (
 )
 
 _DEFAULT_PERSONA_KEYWORDS: Dict[str, Dict[str, Any]] = {
-    "age": {
-        "prefix": ["年龄", "年纪"],
-        "suffix": ["岁左右", "岁上下", "岁出头", "岁数", "周岁", "多岁", "来岁", "几岁", "出头", "岁"],
-        "fuzzy": ["左右", "上下", "出头", "多岁", "来岁", "几岁", "岁数"],
-        "cn_digits": _CN_NUM_CHARS,
-        "random_pool": ["18岁", "19岁", "20岁", "21岁", "22岁", "23岁", "24岁", "25岁", "26岁", "27岁", "28岁",
-                        "二十出头", "二十多岁", "二十二三岁", "二十五六岁", "三十出头", "三十多岁", "三十岁左右"],
-    },
-    "gender": {
-        "female": ["女孩", "少女", "女性", "女生", "女子", "姑娘", "女郎", "女王", "女仆", "女人", "妇人", "少妇", "女青年", "女学生"],
-        "male": ["男孩", "少年", "男性", "男生", "男子", "小伙", "少男", "男人", "男青年", "男学生"],
-        "single_char": True,
-    },
     "body": {
-        # 匹配区（散词）：兜底正则从这里抓词
-        "match_keywords": ["身高", "体重", "三围", "罩杯", "胸围", "腰围", "臀围", "体型", "体态", "身材", "苗条", "纤细", "丰满", "娇小", "高挑", "微胖", "偏瘦", "偏胖", "匀称", "曲线"],
-        # 随机区（短语）：风格由 prompt_style 决定，nsfw 区空则回退本区
+        # 随机区（短语）：身材不设 NSFW 区，sfw / nsfw 都从这里取
         # 2026-12-21：每条自带主语（身形/身段/体态），串进整句能一眼认出是身材；与 persona_keywords.toml 一致。
         "keywords": ["纤细高挑的身形", "苗条匀称的身形", "修长匀称的体态", "娇小玲珑的身段", "高挑纤瘦的身形"],
-        "nsfw_keywords": [],
         # 2026-12-22：男性随机区（性别分流；占位，与 persona_keywords.toml 的 [body.male] 一致）
         "male": {
             "keywords": ["清瘦修长的身形", "肩宽腰窄的挺拔身形", "匀称结实的体魄", "高挑精瘦的身形", "偏瘦的挺拔体态"],
-            "nsfw_keywords": [],
         },
     },
     "hair": {
-        "match_keywords": ["乌黑", "漆黑", "浅棕", "深棕", "栗棕", "香槟金", "铂金色", "樱花粉", "香芋紫", "雾蓝",
-                           "酒红", "银白", "雾灰", "长发", "短发", "齐肩发", "及腰发", "大波浪", "羊毛卷",
-                           "齐刘海", "空气刘海", "高马尾", "双马尾", "丸子头", "盘发", "麻花辫", "公主切", "波波头"],
         "keywords": ["乌黑长直发", "浅棕大波浪", "栗色侧麻花辫", "亚麻金羊毛卷", "樱花粉双马尾"],
         # 2026-12-21：与 persona_keywords.toml 的 hair.nsfw_keywords 同步（TOML 加载失败时的兜底）
         "nsfw_keywords": [
@@ -708,9 +665,6 @@ _DEFAULT_PERSONA_KEYWORDS: Dict[str, Dict[str, Any]] = {
         },
     },
     "clothing": {
-        "match_keywords": ["连衣裙", "短裙", "长裙", "衬衫", "卫衣", "毛衣", "外套", "风衣", "大衣", "夹克",
-                           "牛仔裤", "休闲裤", "短裤", "运动服", "校服", "制服", "西装", "女仆装", "护士服",
-                           "和服", "旗袍", "汉服", "古装", "洛丽塔", "水手服", "JK制服", "丝袜", "黑丝", "蕾丝"],
         "keywords": ["白色碎花连衣裙", "浅蓝色衬衫配牛仔裤", "米色针织开衫配短裙", "黑色高领毛衣", "深蓝水手服"],
         "nsfw_keywords": [],
         # 2026-12-22：男性随机区（性别分流；占位，与 persona_keywords.toml 的 [clothing.male] 一致）
@@ -821,160 +775,6 @@ def load_persona_keywords() -> Dict[str, Dict[str, Any]]:
     return _load_persona_keywords()
 
 
-def extract_persona_age(text: str, keywords: Dict[str, Any] | None = None) -> str:
-    """从「人格设定」文本里提取年龄，返回规范化短语（如 18岁 / 40岁左右）；没提到返回空串。
-    支持 18岁 / 十八岁 / 年龄18 / 年纪十八 / 二十岁数 / 四十出头 等写法；
-    文本里多处提到年龄时，只取最先出现的那个。词表来自 persona_keywords.toml。
-    """
-    if not isinstance(text, str) or not text.strip():
-        return ""
-    cfg = (keywords or _load_persona_keywords()).get("age", {})
-    prefix = [str(word) for word in cfg.get("prefix", []) if str(word)]
-    suffix = sorted([str(word) for word in cfg.get("suffix", []) if str(word)], key=len, reverse=True)
-    fuzzy_words = [str(word) for word in cfg.get("fuzzy", []) if str(word)]
-    cn_chars = str(cfg.get("cn_digits") or "").strip()
-    if not suffix or not cn_chars:
-        return ""
-    suffix_re = "|".join(re.escape(word) for word in suffix)
-    cn_re = f"[{re.escape(cn_chars)}]"
-    patterns: List[Tuple[str, Any]] = [
-        (rf"(?<!\d)(\d{{1,3}})\s*(?:{suffix_re})", lambda m: int(m.group(1))),
-        (rf"({cn_re}{{1,3}})\s*(?:{suffix_re})", lambda m: _parse_cn_age(m.group(1))),
-    ]
-    if prefix:
-        prefix_re = "|".join(re.escape(word) for word in prefix)
-        patterns.append((rf"(?:{prefix_re})\s*[：:是为]?\s*(\d{{1,3}})(?!\d)\s*(?:(?:{suffix_re}))?", lambda m: int(m.group(1))))
-        patterns.append((rf"(?:{prefix_re})\s*[：:是为]?\s*({cn_re}{{1,3}})\s*(?:(?:{suffix_re}))?", lambda m: _parse_cn_age(m.group(1))))
-    found: List[Tuple[int, int, int, bool]] = []  # (起始位置, 结束位置, 年龄, 是否约数)
-    for pattern, parse in patterns:
-        for match in re.finditer(pattern, text):
-            age = parse(match)
-            if age is None or not (1 <= age <= 120):
-                continue
-            approx = any(word in match.group(0) for word in fuzzy_words)
-            found.append((match.start(), match.end(), age, approx))
-    if not found:
-        return ""
-    _, _, age, approx = min(found, key=lambda item: (item[0], -item[1]))
-    return f"{age}岁左右" if approx else f"{age}岁"
-
-
-def extract_persona_gender(text: str, keywords: Dict[str, Any] | None = None) -> str:
-    """从「人格设定」文本里提取性别，返回「女性」/「男性」；没提到返回空串。
-    支持 性别：女 / 12岁女孩 / 少年 / ，女， / ，男， / 12岁女 等写法；
-    先看「性别：」标注与明确的性别称谓，再看单独一个字的写法，同类取最先出现的。
-    词表来自 persona_keywords.toml。
-    """
-    if not isinstance(text, str) or not text.strip():
-        return ""
-    cfg = (keywords or _load_persona_keywords()).get("gender", {})
-    female_words = [str(word) for word in cfg.get("female", []) if str(word)]
-    male_words = [str(word) for word in cfg.get("male", []) if str(word)]
-    single_char = bool(cfg.get("single_char", True))
-    # 1) 显式标注：性别：女 / 性别是男
-    match = re.search(r"性别\s*[：:是为]?\s*([男女])", text)
-    if match:
-        return "女性" if match.group(1) == "女" else "男性"
-    # 2) 明确的性别称谓
-    words = [(word, "女性") for word in female_words] + [(word, "男性") for word in male_words]
-    word_hits = []
-    for word, gender in words:
-        for hit in re.finditer(re.escape(word), text):
-            word_hits.append((hit.start(), gender))
-    if word_hits:
-        return min(word_hits)[1]
-    # 3) 单独一个字的写法：，女， / （男） / 12岁女 / 女。
-    if single_char:
-        single_hits = []
-        for hit in re.finditer(r"(?<![A-Za-z\u4e00-\u9fff])([男女])(?![A-Za-z\u4e00-\u9fff])", text):
-            single_hits.append((hit.start(), "女性" if hit.group(1) == "女" else "男性"))
-        for hit in re.finditer(r"岁\s*([男女])(?![A-Za-z\u4e00-\u9fff])", text):
-            single_hits.append((hit.start(1), "女性" if hit.group(1) == "女" else "男性"))
-        if single_hits:
-            return min(single_hits)[1]
-    return ""
-
-
-_PERSONA_BRACKET_RE = re.compile(r"【([^【】]+)】")
-_BODY_CLAUSE_SPLIT_RE = re.compile(r"[，,。；;！!？?\n\r]+")
-_BODY_MAX_CLAUSES = 4
-_BODY_MAX_LENGTH = 200
-
-
-def extract_persona_bracket(text: str) -> str:
-    """取「人格设定」文本里第一对【】的内容；没有返回空串。"""
-    if not isinstance(text, str) or not text.strip():
-        return ""
-    match = _PERSONA_BRACKET_RE.search(text)
-    return match.group(1).strip() if match else ""
-
-
-def extract_persona_body(text: str, keywords: Dict[str, Any] | None = None) -> str:
-    """兜底提取身材：把人格设定切成短句，含身材关键词的短句用「，」拼起来；没命中返回空串。"""
-    if not isinstance(text, str) or not text.strip():
-        return ""
-    cfg = (keywords or _load_persona_keywords()).get("body", {})
-    words = [str(word) for word in cfg.get("match_keywords", []) if str(word)]
-    if not words:
-        return ""
-    clauses: List[str] = []
-    for clause in _BODY_CLAUSE_SPLIT_RE.split(text):
-        clause = clause.strip()
-        if not clause or clause in clauses:
-            continue
-        if any(word in clause for word in words):
-            clauses.append(clause)
-            if len(clauses) >= _BODY_MAX_CLAUSES:
-                break
-    return "，".join(clauses)[:_BODY_MAX_LENGTH]
-
-
-def extract_persona_hair(text: str, keywords: Dict[str, Any] | None = None) -> str:
-    """兜底提取发型/发色：把文本切成短句，含发型/发色词的短句用「，」拼起来；没命中返回空串。
-
-    与身材走同一套短句切分逻辑，词表来自 persona_keywords.toml 的 [hair]。
-    """
-    if not isinstance(text, str) or not text.strip():
-        return ""
-    cfg = (keywords or _load_persona_keywords()).get("hair", {})
-    words = [str(word) for word in cfg.get("match_keywords", []) if str(word)]
-    if not words:
-        return ""
-    clauses: List[str] = []
-    for clause in _BODY_CLAUSE_SPLIT_RE.split(text):
-        clause = clause.strip()
-        if not clause or clause in clauses:
-            continue
-        if any(word in clause for word in words):
-            clauses.append(clause)
-            if len(clauses) >= _BODY_MAX_CLAUSES:
-                break
-    return "，".join(clauses)[:_BODY_MAX_LENGTH]
-
-
-def extract_persona_clothing(text: str, keywords: Dict[str, Any] | None = None) -> str:
-    """兜底提取服装：把文本切成短句，含服装词的短句用「，」拼起来；没命中返回空串。
-
-    与身材/发型走同一套短句切分逻辑，词表来自 persona_keywords.toml 的 [clothing]。
-    """
-    if not isinstance(text, str) or not text.strip():
-        return ""
-    cfg = (keywords or _load_persona_keywords()).get("clothing", {})
-    words = [str(word) for word in cfg.get("match_keywords", []) if str(word)]
-    if not words:
-        return ""
-    clauses: List[str] = []
-    for clause in _BODY_CLAUSE_SPLIT_RE.split(text):
-        clause = clause.strip()
-        if not clause or clause in clauses:
-            continue
-        if any(word in clause for word in words):
-            clauses.append(clause)
-            if len(clauses) >= _BODY_MAX_CLAUSES:
-                break
-    return "，".join(clauses)[:_BODY_MAX_LENGTH]
-
-
 def _is_male_gender(gender: str) -> bool:
     """性别值归一：男性（male / 男性 / 男 / 他）→ True；其余（含空串、女性）→ False。"""
     return str(gender or "").strip().lower() in {"male", "男性", "男", "m", "他"}
@@ -1008,7 +808,7 @@ def _random_pool(section: str, cfg: Dict[str, Any], prompt_style: str, gender: s
 def _random_pool_all(
     section: str, cfg: Dict[str, Any], prompt_style: str, gender: str = ""
 ) -> list[str]:
-    """身材 / 发型 / 服装的**后台兜底随机**：
+    """控制台「随机生成提示词」用的词表随机区（2026-12-29 起只做随机资料库，不再后台兜底）：
 
     - NSFW 模式：SFW + NSFW 两区合并、去重、保序（底模在 nsfw 下喂 sfw 词也画得很色，
       分流反而限制丰富度，所以两区一起随机）；
@@ -1022,79 +822,6 @@ def _random_pool_all(
     if str(prompt_style or "").strip().lower() == "nsfw":
         pool += [str(w) for w in (sec.get("nsfw_keywords") or []) if str(w).strip()]
     return list(dict.fromkeys(pool))
-
-
-def _fill_missing_profile(
-    profile: Dict[str, str], text: str, cfg: Dict[str, Any], *, prompt_style: str = ""
-) -> Dict[str, str]:
-    """人设里没识别到的要素按规则兜底（2026-12-20 用户拍板）：
-
-    - 年龄：从 age.random_pool 随机取一个现成短语；
-    - 身材：NSFW 模式从 body 的 SFW+NSFW 两区合并随机（保丰富度），SFW 模式只走 SFW 区；
-    - 发型/发色：从 hair 的随机区取一个现成短语（按 prompt_style 选区，NSFW 区空则回退 SFW）；
-    - 服装：NSFW 模式从 clothing 的 SFW+NSFW 两区合并随机，SFW 模式只走 SFW 区；
-    - 性别：默认「女性」；2026-12-22 起身材/发型/服装按性别分流，男性走各节 male 子表（不回落女池）。
-
-    身材 / 服装只在 NSFW 模式放开两区；SFW 模式保持干净。前台「随机」按钮始终按风格分流。
-
-    「随机」= 用户懒得自己写、系统帮忙填一个，**不是**每次都要换一个：填出来的值
-    由调用方写回人物造型窗口，之后一直套用（见 utils/appearance.py）。
-    随机以「人设文本哈希」为种子 —— 万一写回窗口失败，同一份人设也不会每次重抽。
-    """
-    seed = int.from_bytes(hashlib.sha256((text or "").encode("utf-8")).digest()[:8], "big")
-    rng = random.Random(seed)
-    # 2026-12-22：性别分流——先看已识别的性别，男性走男池，女性/未识别走女池
-    gender = str(profile.get("gender") or "").strip()
-
-    if not profile.get("age"):
-        pool = [str(w) for w in cfg.get("age", {}).get("random_pool", []) if str(w).strip()]
-        if pool:
-            profile["age"] = rng.choice(pool)
-    if not profile.get("body"):
-        pool = _random_pool_all("body", cfg, prompt_style, gender=gender)
-        if pool:
-            profile["body"] = rng.choice(pool)
-    if not profile.get("hair"):
-        # 2026-12-21：发型与身材/服装一致——NSFW 两区合并、SFW 只走 SFW 区
-        pool = _random_pool_all("hair", cfg, prompt_style, gender=gender)
-        if pool:
-            profile["hair"] = rng.choice(pool)
-    if not profile.get("clothing"):
-        pool = _random_pool_all("clothing", cfg, prompt_style, gender=gender)
-        if pool:
-            profile["clothing"] = rng.choice(pool)
-    if not profile.get("gender"):
-        profile["gender"] = "女性"
-    return profile
-
-
-def extract_persona_profile(
-    text: str, keywords: Dict[str, Any] | None = None, *, fill_missing: bool = False,
-) -> Dict[str, str]:
-    """从「人格设定」（personality 字段）提取角色要素：年龄、性别、身材、发型发色、服装。
-
-    ⚠️ 2026-12-20《人物造型窗口》§6.1：**检索范围严格限定在第一对【】里，
-    绝不回退人格配置全文**。没有【】就等于什么都没写 ⇒ 五项全空，交给兜底。
-    【】里没写某一项，同样不回退全文（【】外的内容不是造型依据）。
-
-    身材（body）与发型发色（hair）、服装（clothing）同一套口径：把【】切成短句，
-    含对应词表的短句用「，」拼起来 —— 不再把整段【】原样当身材。
-
-    ``fill_missing=True`` 时，识别不到的要素按 ``_fill_missing_profile`` 兜底
-    （年龄/身材/发型/服装从词表随机、性别默认女）。
-    """
-    cfg = keywords or _load_persona_keywords()
-    profile = {"age": "", "gender": "", "body": "", "hair": "", "clothing": ""}
-    bracket = extract_persona_bracket(text) if isinstance(text, str) else ""
-    if bracket:
-        profile = {
-            "age": extract_persona_age(bracket, cfg),
-            "gender": extract_persona_gender(bracket, cfg),
-            "body": extract_persona_body(bracket, cfg),
-            "hair": extract_persona_hair(bracket, cfg),
-            "clothing": extract_persona_clothing(bracket, cfg),
-        }
-    return _fill_missing_profile(profile, text, cfg) if fill_missing else profile
 
 
 def _build_optimizer_messages(

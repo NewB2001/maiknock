@@ -1598,8 +1598,14 @@
   var personalityState = {
     loaded: false, loading: false,
     presets: [], selectedId: "",
-    saveTimer: null, aiBusy: false, aiSaveDeferred: false
+    saveTimer: null, aiBusy: false, aiSaveDeferred: false,
+    lastRandomText: ""
   };
+
+  // 2026-12-29：人格许愿池「随机区」词表由 build_webui.py 从
+  // chatroom/prompts/personality/templates/personality_random.toml 注入（按 风格 SFW/NSFW × 性别 × 年龄 分区）；
+  // 改词表后运行 py webui/build_webui.py 重建 index.html 即生效（运行时纯前端，不调后端）。
+  var PERSONALITY_RANDOM_PHRASES = /*__PERSONALITY_RANDOM_PHRASES__*/{};
 
   // 2026-12-29：kind 支持 "ok"（绿色 ✓）/ true（红色 ✗）/ false（普通灰字）；非空提示带轻弹入动画
   function setPersonalityStatus(text, kind) {
@@ -1832,20 +1838,108 @@
   function personalitySyncAiButton() {
     var btn = $("personality-ai-btn");
     var descEl = $("personality-ai-desc");
+    var randomBtn = $("personality-random-btn");
+    // 2026-12-29：随机按钮与 AI 在途互斥（生成期间不让描述被换掉）
+    if (randomBtn) { randomBtn.disabled = !!personalityState.aiBusy; }
     if (!btn) { return; }
     if (personalityState.aiBusy) { btn.disabled = true; return; }
     btn.textContent = personalityAiLabel();
     btn.disabled = !(descEl && String(descEl.value || "").trim());
   }
 
+  // 2026-12-29：随机区取池：按 风格(SFW/NSFW) / 性别 / 年龄 筛选词表（不选=不限，跨全部；选一项=只取该分区）
+  function personalityRandomPool(style, gender, age) {
+    var cfg = (PERSONALITY_RANDOM_PHRASES || {})[style] || {};
+    var genders = (gender && cfg[gender]) ? [gender] : Object.keys(cfg);
+    var pool = [];
+    genders.forEach(function (g) {
+      var byAge = cfg[g] || {};
+      var ages = age ? [age] : Object.keys(byAge);
+      ages.forEach(function (a) {
+        var list = byAge[a];
+        if (!Array.isArray(list)) { return; }
+        list.forEach(function (item) {
+          var s = String(item || "").trim();
+          if (s) { pool.push(s); }
+        });
+      });
+    });
+    return pool;
+  }
+
+  // 2026-12-29：该风格下是否一条词都没有（NSFW 留空时给更贴切的失败提示）
+  function personalityRandomStyleEmpty(style) {
+    var cfg = (PERSONALITY_RANDOM_PHRASES || {})[style] || {};
+    return Object.keys(cfg).every(function (g) {
+      var byAge = cfg[g] || {};
+      return Object.keys(byAge).every(function (a) {
+        var list = byAge[a];
+        return !Array.isArray(list) || !list.some(function (item) { return String(item || "").trim(); });
+      });
+    });
+  }
+
+  // 2026-12-29：许愿池「随机」按钮（纯前端）：按随机区选中的风格 / 性别 / 年龄抽一句填进描述框，效果等同用户手写；
+  // 不调后端 / 不调 LLM / 不落库；只填描述框并刷新按钮可用态，之后由用户决定改不改、点不点 AI。
+  function personalityRandomDesc() {
+    var descEl = $("personality-ai-desc");
+    if (!descEl || personalityState.aiBusy) { return; }
+    var styleEl = $("personality-random-style");
+    var genderEl = $("personality-random-gender");
+    var ageEl = $("personality-random-age");
+    var style = styleEl ? String(styleEl.value || "sfw") : "sfw";
+    var gender = genderEl ? String(genderEl.value || "") : "";
+    var age = ageEl ? String(ageEl.value || "") : "";
+    var pool = personalityRandomPool(style, gender, age);
+    if (!pool.length) {
+      if (personalityRandomStyleEmpty(style)) {
+        setPersonalityStatus(style === "nsfw" ? "随机失败：NSFW 词表还是空的，等你来写" : "随机失败：词表还是空的", true);
+      } else {
+        setPersonalityStatus("随机失败：该性别 / 年龄还没有词", true);
+      }
+      return;
+    }
+    var pick = String(pool[Math.floor(Math.random() * pool.length)] || "").trim();
+    if (pool.length > 1 && pick === personalityState.lastRandomText) {
+      // 同一分区多于一条时连续两次不抽到同一句
+      pick = String(pool[(pool.indexOf(pick) + 1) % pool.length] || "").trim();
+    }
+    personalityState.lastRandomText = pick;
+    descEl.value = pick;
+    personalitySyncAiButton();
+    setPersonalityStatus("", false);
+  }
+
+  // 2026-12-29：随机区性别 / 年龄下拉 → 喂给大模型的描述前缀（如「女，少年，」）；都没选返回空串
+  function personalityRandomIdentityPrefix() {
+    var genderEl = $("personality-random-gender");
+    var ageEl = $("personality-random-age");
+    var g = genderEl ? String(genderEl.value || "") : "";
+    var a = ageEl ? String(ageEl.value || "") : "";
+    var zh = APPEARANCE_IDENTITY_LABELS.zh;
+    var parts = [];
+    var gi = APPEARANCE_GENDER_VALUES.indexOf(g);
+    if (gi >= 0) { parts.push(zh.gender[gi]); }
+    var ai = APPEARANCE_AGE_VALUES.indexOf(a);
+    if (ai >= 0) { parts.push(zh.age[ai]); }
+    return parts.length ? parts.join("，") + "，" : "";
+  }
+
   // 许愿池（按钮显示「AI 修改 / AI 添加」）：选中了已有人格 = 修改老内容（名字不变）；没选中 = 添加新内容
   function personalityAiRecommend() {
     var descEl = $("personality-ai-desc");
     var btn = $("personality-ai-btn");
+    var genOutfitEl = $("personality-gen-outfit");
     var description = descEl ? String(descEl.value || "").trim() : "";
     if (!description || personalityState.aiBusy) { return; }
+    // 2026-12-29：随机区选了性别 / 年龄就在喂给大模型的描述前拼上「女，少年，」前缀（没选不拼）；
+    // 描述框保持干净，词表短语本身也不再写性别、年龄。
+    var llmDescription = personalityRandomIdentityPrefix() + description;
     var editing = !!personalityState.selectedId;
     var aiLabel = personalityAiLabel();
+    var genOutfit = !!(genOutfitEl && genOutfitEl.checked);
+    var hint = "";
+    var savedName = "";
     personalityState.aiBusy = true;
     personalityState.aiSaveDeferred = false;
     if (btn) { btn.textContent = editing ? "修改中…" : "添加中…"; }
@@ -1858,13 +1952,14 @@
       // 2026-12-29：走后台任务轮询（runLlmJob）——宿主 WebUI 对单次插件调用硬限 10 秒，
       // 思考型模型写完整七要素经常超过 10 秒，直连会被「插件调用超时」掐断。
       return runLlmJob("personality_recommend", {
-        description: description,
+        description: llmDescription,
         preset_id: targetId
       });
     }).then(function (res) {
       if (!res || !res.ok) { throw new Error((res && res.error) || (aiLabel + "失败")); }
       // 回填操作区（修改模式：名字不变；新增模式：新名字已本地去重）
       personalityState.aiSaveDeferred = false;
+      hint = String(res.appearance_hint || "").trim();
       personalityFillForm({
         name: res.name, nickname: res.nickname, persona: res.persona,
         behavior_style: res.behavior_style, reply_style: res.reply_style,
@@ -1874,11 +1969,43 @@
       // 填完即走自动保存：当前人设有值 → 落盘（新增为新人格 / 写回当前人格）
       return personalitySave();
     }).then(function (saved) {
-      // 2026-12-29：成功后给明确反馈（绿色 ✓ + 人格名），不用盯文本框也知道成了
-      if (saved) {
-        var savedName = String((saved.preset && saved.preset.name) || personalityReadForm().name || "");
+      if (!saved) { return null; }
+      savedName = String((saved.preset && saved.preset.name) || personalityReadForm().name || "");
+      if (!genOutfit) {
+        // 2026-12-29：成功后给明确反馈（绿色 ✓ + 人格名），不用盯文本框也知道成了
         setPersonalityStatus((editing ? "已修改人格「" : "已添加人格「") + savedName + "」", "ok");
+        return null;
       }
+      // 2026-12-29：勾选「生成对应造型」→ 人格保存成功后，用人格 LLM 给出的「简单造型描述」
+      // 串行调一次衣橱的 AI 添加造型（业务语义 = 在衣橱页手动点一遍「AI 添加造型」），结果新增存入衣橱。
+      if (!hint) {
+        // 部分失败：人格已生成并保存，只是模型没给造型描述 → 保留人格，只提示造型没生成
+        setPersonalityStatus("人格已生成，造型没生成出来：模型没给出造型描述", true);
+        return null;
+      }
+      setPersonalityStatus("人格已生成，AI 正在想造型…", false);
+      return runLlmJob("wardrobe_recommend", { description: hint, outfit_id: "" }).then(function (outfitRes) {
+        if (!outfitRes || !outfitRes.ok) { throw new Error((outfitRes && outfitRes.error) || "模型没返回造型"); }
+        return enqueueAction("wardrobe_save", {
+          outfit_id: "",
+          outfit_json: JSON.stringify({
+            name: outfitRes.name, gender: outfitRes.gender, age: outfitRes.age,
+            body: outfitRes.body, hair: outfitRes.hair, clothing: outfitRes.clothing
+          })
+        });
+      }).then(function (saveRes) {
+        if (!saveRes || !saveRes.ok) { throw new Error((saveRes && saveRes.error) || "造型没存进衣橱"); }
+        if (Array.isArray(saveRes.outfits)) {
+          wardrobeState.outfits = saveRes.outfits;
+          renderWardrobeSelect();
+          wardrobeSyncAiButton();
+        }
+        var outfitName = String((saveRes.outfit && saveRes.outfit.name) || "");
+        setPersonalityStatus((editing ? "已修改人格「" : "已添加人格「") + savedName + "」" + (outfitName ? "，造型「" + outfitName + "」已存入衣橱" : "，造型已存入衣橱"), "ok");
+      }).catch(function (outfitError) {
+        // 部分失败：人格已经生成并保存成功，造型失败只提示一句，不丢弃人格
+        setPersonalityStatus("人格已生成，造型没生成出来：" + (outfitError && outfitError.message ? outfitError.message : outfitError), true);
+      });
     }).catch(function (error) {
       setPersonalityStatus(aiLabel + "失败：" + (error && error.message ? error.message : error), true);
     }).then(function () {
@@ -1908,6 +2035,8 @@
     if (descEl) { descEl.oninput = function () { personalitySyncAiButton(); }; }
     var aiBtn = $("personality-ai-btn");
     if (aiBtn) { aiBtn.onclick = personalityAiRecommend; }
+    var randomBtn = $("personality-random-btn");
+    if (randomBtn) { randomBtn.onclick = personalityRandomDesc; }
     renderPersonalitySelect();
     personalitySyncAiButton();
     personalitySyncCounts();

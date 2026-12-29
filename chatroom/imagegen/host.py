@@ -21,8 +21,7 @@ from .config.models import MaisArtConfig
 from .config.ui_schema import build_config_ui
 from .utils.appearance import FIELDS as APPEARANCE_FIELDS
 from .utils.appearance import decide as decide_appearance
-from .utils.appearance import merge_values, regex_candidates
-from .utils.prompt_optimizer import extract_persona_bracket
+from .utils.appearance import merge_values
 from .webui.trial import TrialManager
 
 if TYPE_CHECKING:
@@ -201,17 +200,6 @@ class ImageGenHost:
 
     # ── 人物造型窗口（2026-12-20）：五要素按 Bot 一套 ──────────────
 
-    async def _read_persona_text(self) -> str:
-        """读宿主「人格设定」的 personality 字段（只取这一个字段，不扫别的）。"""
-        try:
-            profile = await self.ctx.personality.get_current()
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("读取当前人设失败，本次只能靠造型窗口里的值：%s", exc)
-            return ""
-        if isinstance(profile, Mapping):
-            return str(profile.get("personality") or "")
-        return ""
-
     async def _self_member(self) -> tuple:
         """本 Bot 在成员表里的成员 (member_id, display_name)；找不到 ⇒ ("", "")。
 
@@ -244,14 +232,15 @@ class ImageGenHost:
 
         口径（需求文档《人物造型窗口》）：
         - 是不是画自己交给 LLM 判断（§10）；不是 / 判断失败 ⇒ 完全不碰窗口。
-        - 窗口有值就沿用，剧情明确变了才换新值；窗口为空的字段**只在第一对【】里找**（§6.1）。
+        - 窗口有值就沿用，剧情明确变了才换新值；窗口为空的字段由 LLM 从画面描述里提取
+          （2026-12-29：不再从人格设定【】里提取，也不再从词表随机兜底）。
         - 凑齐后、调用生图 API 之前写回窗口（§6）；写回只影响下一次生图（§5.1）。
 
         2026-12-21：读写统一走 ``character_appearance``（member_id 主键）——
         弹窗手动改 / 聊天自动更新写的是新表，这里若还读旧表 bot_appearance，
         用户在弹窗里改的造型生图链路就读不到（两边只在启动时迁移一次）。
         🔴 本函数只服务**本 Bot 自己**（kind=bot 的本体成员），纯我的角色（kind=user_role）
-        永远进不来 ⇒ 人设【】提取 / 词表兜底天然碰不到她的造型。
+        永远进不来 ⇒ 生图 LLM 提取天然碰不到她的造型。
         """
         ledger = getattr(self._plugin, "_chatroom_ledger", None)
         mid, self_name = await self._self_member()
@@ -262,19 +251,6 @@ class ImageGenHost:
         window = await ledger.run(ledger.get_character_appearance, mid)
         if not isinstance(window, dict):
             window = {field: "" for field in APPEARANCE_FIELDS}
-        # 2026-12-24：造型补齐/兜底随机的尺度只认本角色造型窗口自己保存的「提示词风格」，
-        #   不再跟随生图提示词风格（造型不是生图专属；入参 prompt_style 保留兼容但不采用）。
-        appearance_style = str(window.get("prompt_style") or "").strip().lower()
-        if appearance_style not in {"sfw", "nsfw"}:
-            appearance_style = "sfw"
-
-        # 窗口五个字段都有值 ⇒ 根本不用读人设（省一次宿主调用）。
-        need_persona = any(not str(window.get(field) or "").strip() for field in APPEARANCE_FIELDS)
-        persona_text = await self._read_persona_text() if need_persona else ""
-        bracket = extract_persona_bracket(persona_text)
-        regex = regex_candidates(persona_text) if need_persona else {
-            field: "" for field in APPEARANCE_FIELDS
-        }
 
         basic = getattr(self.config, "basic", None)
         llm_task = str(getattr(basic, "llm_task_name", "") or "utils")
@@ -287,7 +263,6 @@ class ImageGenHost:
             decision = await decide_appearance(
                 self.ctx,
                 description=description,
-                bracket=bracket,
                 window=window,
                 llm_task=llm_task,
                 timeout_seconds=timeout_seconds,
@@ -301,15 +276,9 @@ class ImageGenHost:
             logger.info("本次生图不是在画 Bot 自己，不套用人物造型窗口")
             return None
 
-        values = merge_values(
-            window=window,
-            regex=regex,
-            llm=decision.get("values") or {},
-            seed_text=persona_text or bracket,
-            prompt_style=appearance_style,
-        )
+        values = merge_values(window=window, llm=decision.get("values") or {})
         try:
-            # source='auto'：人设【】提取 / 词表兜底这一路写回（与 manual / chat 区分）。
+            # source='auto'：生图 LLM 提取这一路写回（与 manual / chat 区分）。
             await ledger.run(ledger.set_character_appearance, mid, values, "auto")
         except Exception:  # noqa: BLE001
             # 写回失败只影响「下次要不要重新凑」；本次仍按上面的值套用。
