@@ -8089,8 +8089,10 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         if not isinstance(fields, dict):
             return
         # 纯拼接：gender,age,body,hair,clothing 五值，跳过空值，逗号连接。
-        values = [str(fields.get(k) or "").strip() for k in
-                  ("gender", "age", "body", "hair", "clothing")]
+        # 2026-12-30：新版服装是「每个单品一行」的多行文本 ⇒ 行间用「；」压成一行再拼，
+        # 免得换行把注入给聊天 LLM 的这句造型提示截断成好几行。
+        values = ["；".join(ln.strip() for ln in str(fields.get(k) or "").splitlines() if ln.strip())
+                  for k in ("gender", "age", "body", "hair", "clothing")]
         note = "，".join(v for v in values if v)
         if note:
             note = self._APPEARANCE_PREFIX + note + self._APPEARANCE_SUFFIX

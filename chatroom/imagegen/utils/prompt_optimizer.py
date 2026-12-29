@@ -130,6 +130,16 @@ def _collect_locked_fields(
     return out
 
 
+def _inline_lines(text: Any, sep: str = "；") -> str:
+    """把多行造型文本压成一行（2026-12-30 新版服装每个单品一行）。
+
+    名单行 / 中文前缀都是单行文本，直接拼多行 clothing 会把换行带进第一行名单，
+    把「**画面人物：** …」截成好几行、破坏分段格式 ⇒ 行间统一用「；」连接。
+    """
+    lines = [ln.strip() for ln in str(text or "").splitlines() if ln.strip()]
+    return sep.join(lines)
+
+
 def _identity_prefix(
     *,
     identity_gender: str = "", identity_age: str = "",
@@ -180,11 +190,11 @@ def _identity_prefix(
             if ca:
                 parts.append(_ZH_AGE.get(a_key, ca))
         if character_body:
-            parts.append(character_body)
+            parts.append(_inline_lines(character_body))
         if character_hair:
-            parts.append(character_hair)
+            parts.append(_inline_lines(character_hair))
         if character_clothing:
-            parts.append(character_clothing)
+            parts.append(_inline_lines(character_clothing))
     return sep.join(parts)
 
 
@@ -609,7 +619,7 @@ def _cast_clause(item: Dict[str, str], prompt_language: str) -> str:
         attrs = [age_word] if age_word else []
     else:
         attrs = [_cast_age(item, prompt_language)]
-        attrs += [str(item.get(field) or "").strip() for field in ("body", "hair", "clothing")]
+        attrs += [_inline_lines(item.get(field)) for field in ("body", "hair", "clothing")]
         attrs = [value for value in attrs if value]
     if name and pronoun:
         head = f"{name} ({pronoun})" if en else f"{name}（{pronoun}）"
