@@ -1119,6 +1119,80 @@
 
   function label(opt) { return opt ? (opt.textContent || opt.value || "") : ""; }
 
+  /* 2026-12-30：管理区搜索框（衣橱 / 人格）——鼠标移出搜索框时，按下拉选项文字做 like（不区分大小写的包含）
+     过滤：只显示名字里包含关键字的选项；关键字为空恢复全部。过滤只动菜单显示（wrap._wxFilter），
+     不改原生 select 的 options，原有取值 / 保存 / 选中逻辑完全不受影响。 */
+  function applyFilter(sel) {
+    var wrap = sel && sel.parentNode;
+    if (!wrap || !wrap.classList.contains("wx-select")) { return; }
+    var menu = wrap.querySelector(".wx-select-menu");
+    if (!menu) { return; }
+    var key = String(wrap._wxFilter || "");
+    var oldHint = menu.querySelector(".wx-empty-hint");
+    if (oldHint && oldHint.parentNode) { oldHint.parentNode.removeChild(oldHint); }
+    var items = menu.querySelectorAll(".wx-option");
+    var opts = sel.options || [];
+    var visible = 0;
+    for (var idx = 0; idx < items.length; idx += 1) {
+      var it = items[idx];
+      if (it.classList.contains("wx-empty-hint")) { continue; }
+      // 2026-12-30：选项带 data-wx-search（如生图记录 = 最终提示词）时按它搜，否则按选项显示文字搜
+      var opt = opts[idx];
+      var hay = (opt && opt.hasAttribute && opt.hasAttribute("data-wx-search"))
+        ? String(opt.getAttribute("data-wx-search") || "")
+        : String(it.textContent || "");
+      var hit = !key || hay.toLowerCase().indexOf(key) >= 0;
+      it.classList.toggle("is-filtered-out", !hit);
+      it.style.display = hit ? "" : "none";
+      if (hit) { visible += 1; }
+    }
+    if (key && visible === 0) {
+      var hint = document.createElement("div");
+      hint.className = "wx-option wx-empty-hint disabled";
+      hint.textContent = "无匹配项";
+      menu.appendChild(hint);
+    }
+    // 当前键盘焦点项被过滤掉 ⇒ 焦点落到第一个可见项（没有可见项则清空焦点）
+    if (key && typeof wrap._wxFocus === "number" && optionFilteredOut(wrap, wrap._wxFocus)) {
+      var first = firstVisibleOption(wrap);
+      wrap._wxFocus = first;
+      Array.prototype.forEach.call(menu.querySelectorAll(".wx-option.is-focused"), function (it) {
+        it.classList.remove("is-focused");
+      });
+      menu.classList.remove("has-focus");
+    }
+  }
+
+  // 第 i 个选项（对应菜单里第 i 个非提示项）是否被搜索过滤隐藏
+  function optionFilteredOut(wrap, i) {
+    var menu = wrap.querySelector(".wx-select-menu");
+    if (!menu) { return false; }
+    var items = menu.querySelectorAll(".wx-option:not(.wx-empty-hint)");
+    return !!(items[i] && items[i].classList.contains("is-filtered-out"));
+  }
+
+  // 第一个「没被禁用、没被过滤掉」的选项索引；没有返回 -1
+  function firstVisibleOption(wrap) {
+    var n = wrap._wxCount || 0;
+    for (var i = 0; i < n; i += 1) {
+      if (!selOptionDisabled(wrap, i) && !optionFilteredOut(wrap, i)) { return i; }
+    }
+    return -1;
+  }
+
+  // 把搜索框绑到对应 select：鼠标从搜索框移出（mouseleave）时才过滤
+  function bindFilterInput(inputId, selectId) {
+    var input = document.getElementById(inputId);
+    var sel = document.getElementById(selectId);
+    if (!input || !sel) { return; }
+    input.addEventListener("mouseleave", function () {
+      var wrap = sel.parentNode;
+      if (!wrap || !wrap.classList.contains("wx-select")) { return; }
+      wrap._wxFilter = String(input.value || "").trim().toLowerCase();
+      applyFilter(sel);
+    });
+  }
+
   function closeMenus() {
     var menus = document.querySelectorAll(".wx-select-menu.open");
     for (var i = 0; i < menus.length; i += 1) {
@@ -1150,11 +1224,12 @@
   function focusOption(wrap, i) {
     var menu = wrap.querySelector(".wx-select-menu");
     if (!menu) { return; }
-    var items = menu.querySelectorAll(".wx-option:not(.disabled)");
-    // i 是 options 索引，items 里只含非 disabled ⇒ 需要换算
+    // 2026-12-30：被搜索过滤隐藏的选项不参与键盘高亮
+    var items = menu.querySelectorAll(".wx-option:not(.disabled):not(.is-filtered-out)");
+    // i 是 options 索引，items 里只含非 disabled 且未被过滤的 ⇒ 需要换算
     var pos = 0;
     for (var k = 0; k < i && k < wrap._wxCount; k += 1) {
-      if (!selOptionDisabled(wrap, k)) { pos += 1; }
+      if (!selOptionDisabled(wrap, k) && !optionFilteredOut(wrap, k)) { pos += 1; }
     }
     Array.prototype.forEach.call(items, function (it) { it.classList.remove("is-focused"); });
     menu.classList.remove("has-focus");   // 2026-12-07：先撤旧焦点标记
@@ -1179,7 +1254,7 @@
     var i = from;
     for (var step = 0; step < n; step += 1) {
       i = (i + dir + n) % n;
-      if (!selOptionDisabled(wrap, i)) { return i; }
+      if (!selOptionDisabled(wrap, i) && !optionFilteredOut(wrap, i)) { return i; }
     }
     return -1;
   }
@@ -1205,6 +1280,7 @@
       menu.appendChild(item);
     });
     wrap._wxCount = sel.options.length;
+    applyFilter(sel);   // 2026-12-30：重建菜单后按当前搜索关键字重新过滤（新增 / 删除后仍保持过滤）
   }
 
   function sync(sel) {
@@ -1260,7 +1336,16 @@
       if (!menu || sel.disabled) return;
       var isOpen = menu.classList.contains("open");
       closeMenus();
-      if (!isOpen) { menu.classList.add("open"); placeMenu(menu, wrap); focusOption(wrap, sel.selectedIndex); }
+      if (!isOpen) {
+        applyFilter(sel);
+        // 2026-12-30：选中项被搜索过滤掉时，打开后高亮落到第一个可见项
+        var fi = sel.selectedIndex;
+        if (fi < 0 || optionFilteredOut(wrap, fi)) {
+          var fv = firstVisibleOption(wrap);
+          fi = fv >= 0 ? fv : sel.selectedIndex;
+        }
+        menu.classList.add("open"); placeMenu(menu, wrap); focusOption(wrap, fi);
+      }
     });
     // 2026-12-05：键盘控制 —— 上下键移动高亮 / 关闭态直接切项，回车空格确认
     trig.addEventListener("keydown", function (e) {
@@ -1302,6 +1387,9 @@
   }
 
   /* 用轮询而非 MutationObserver：避免自定义菜单重建 DOM 让观察者自触发死循环 */
+  bindFilterInput("wardrobe-search", "wardrobe-select");
+  bindFilterInput("personality-search", "personality-select");
+  bindFilterInput("img-history-search", "img-history-select");
   setInterval(function () {
     // 2026-12-26：页面不可见（切到别的宿主页面 / 浏览器标签在后台）时直接跳过，
     // 省掉每 150ms 一次的全文档 select 扫描；回到前台后下一拍自然补上。

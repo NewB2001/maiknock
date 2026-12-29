@@ -698,10 +698,22 @@ class ChatroomApiMixin:
     async def shell_wardrobe_delete(self, outfit_id: str = "") -> Dict[str, Any]:
         return await self._svc_call("shell_wardrobe_delete", outfit_id=outfit_id)
 
-    @API("shell_wardrobe_recommend", description="衣橱 AI 推荐：按描述填出造型五项（选中已有造型=修改，未选中=新增）", version="1")
+    @API("shell_wardrobe_image_push", description="衣橱逆向区图片分片上传（单张上限 5MB，按 upload_id 拼装；不回传整串）", version="1")
+    async def shell_wardrobe_image_push(
+        self, upload_id: str, index: int = 0, total: int = 1, chunk: str = "",
+    ) -> Dict[str, Any]:
+        return await self._svc_call(
+            "shell_wardrobe_image_push",
+            upload_id=upload_id,
+            index=index,
+            total=total,
+            chunk=chunk,
+        )
+
+    @API("shell_wardrobe_recommend", description="衣橱 AI 推荐：按描述和 / 或图片填出造型五项（选中已有造型=修改，未选中=新增）", version="1")
     async def shell_wardrobe_recommend(
         self, description: str = "", outfit_id: str = "", prompt_style: str = "sfw",
-        gender: str = "", age: str = "",
+        gender: str = "", age: str = "", preset_name: str = "", image_upload_id: str = "",
     ) -> Dict[str, Any]:
         return await self._svc_call(
             "shell_wardrobe_recommend",
@@ -710,6 +722,8 @@ class ChatroomApiMixin:
             prompt_style=prompt_style,
             gender=gender,
             age=age,
+            preset_name=preset_name,
+            image_upload_id=image_upload_id,
         )
 
     # ── 人格库（2026-12-29）：七要素人格预设（全局一份，所有 Bot 共用） ──────

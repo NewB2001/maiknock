@@ -4,12 +4,16 @@ import re
 
 
 def uses_weighted_tags(api_format: str, prompt_syntax: str = "auto") -> bool:
-    """提示词优化器输出的语法：ComfyUI 工作流默认按标签（tags）语法整理。"""
+    """提示词优化器输出的语法：ComfyUI 工作流默认按分段自然语言（natural）整理。
+
+    2026-12-30：用户拍板改成结构化分段格式（名单行 / 每人一段 / 环境与动作），
+    不再默认 tags 长串；只有显式 prompt_syntax="tags" 才走标签语法。
+    """
     if prompt_syntax not in {"auto", "natural", "tags"}:
         raise ValueError(f"未知提示词语法: {prompt_syntax}")
     if prompt_syntax != "auto":
         return prompt_syntax == "tags"
-    return api_format in {"comfyui"}
+    return False
 
 
 def strip_prompt_weights(text: str) -> str:

@@ -99,6 +99,13 @@ EXPORT_PREVIEW_MAX_CHARS = 60_000
 #: 纯图片消息行的 content 形如「（图N）」——重放校验时不算「有可重放内容」
 #: （2026-12-05：图片在重投范围里，但**旁白带图先不开发**，见 replay 相关注释）
 _IMAGE_ONLY_RE = re.compile(r"^（图\d+）$")
+#: 宿主 registry 的 bot_id 形如 32 位小写十六进制（2026-12-30：界面绝不能把它当名字显示）
+_BOT_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+
+
+def _looks_like_bot_id(value: Any) -> bool:
+    """看起来像不像原始 bot_id（32 位十六进制）。"""
+    return bool(_BOT_ID_RE.match(str(value or "").strip().lower()))
 
 # 聊天室子模块自己的版本号（插件总版本见 plugin.py 的 VERSION 常量）
 CHATROOM_VERSION = "0.1.0"
@@ -117,6 +124,12 @@ MAX_UPLOAD_CHUNK_CHARS = 60_000
 MAX_UPLOAD_CHUNKS = 220
 #: 同时在暂存里的 upload 个数上限（防内存膨胀）
 MAX_UPLOADS_LIVE = 24
+
+# ── 衣橱逆向区图片（2026-12-30）：单张上限 5MB，分片上传暂存 ──────────
+#: 单张图片原始字节上限 5MB（需求文档《人物造型-2026-12-22》§12.2 逆向区）
+MAX_WARDROBE_IMAGE_BYTES = 5 * 1024 * 1024
+#: data URI 字符数上限（5MB 原图 base64 后约 6.99M 字符，留点余量；超过直接按「图片太大」拒绝）
+MAX_WARDROBE_IMAGE_DATA_CHARS = 7_000_000
 
 # ── 原生「另存为」窗口（2026-12-23）：语音下载复用图片保存那套 ─────────
 # 2026-12-23 提速：不再每次冷启动 PowerShell 跑 WinForms（约 1.2 秒），改由
@@ -293,9 +306,10 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         basic = getattr(getattr(host, "config", None), "basic", None)
         llm_task = str(getattr(basic, "llm_task_name", "") or "utils")
         try:
-            timeout_seconds = float(getattr(basic, "llm_timeout_seconds", 45) or 45)
+            # 2026-12-30：辅助 LLM 超时默认 45 → 60 秒（与衣橱 / 人格推荐统一上限）。
+            timeout_seconds = float(getattr(basic, "llm_timeout_seconds", 60) or 60)
         except (TypeError, ValueError):
-            timeout_seconds = 45.0
+            timeout_seconds = 60.0
         try:
             return await optimize_prompt(
                 host.ctx,
@@ -403,32 +417,47 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         result = await asyncio.to_thread(
             self._imagegen().trial_history, limit, source_bot, source_chat, bot_id
         )
-        return self._apply_trial_bot_labels(result)
+        return await self._apply_trial_bot_labels(result)
 
-    def _apply_trial_bot_labels(self, result: Dict[str, Any]) -> Dict[str, Any]:
-        """生图历史来源 Bot 的显示标签 = 此刻的「人设名-实例名」（键始终是 bot_id）。
+    async def _apply_trial_bot_labels(self, result: Dict[str, Any]) -> Dict[str, Any]:
+        """生图历史来源 Bot 的显示标签 = 此刻的「角色名-实例名」（键始终是 bot_id）。
 
         2026-12-28：``sources.bots`` / ``by_bot`` 的键是宿主 registry 的 ``bot_id``；
-        这里从账本 member 表实时取显示名，Bot 改名后下拉框/列表自动跟着变，
-        不再依赖 trial_history 里写入时的名字快照（快照只当 Bot 已不在册时的兜底）。
+        改名后下拉框/列表要自动跟着变，不能靠 trial_history 里写入时的名字快照。
+        2026-12-30：原实现查账本 ``member`` 表取 ``bot_name``，但该表根本没有这一列
+        （实例名只在宿主 registry 的 ``name`` 里）⇒ SQL 报错被吞、``bot_labels`` 缺失，
+        前端兜底把 32 位 bot_id 直接显示出来。现改为与「Bot 的生图模型使用情况」同一份
+        实时名单（``_settings_bot_roster``：角色名 = Bot 自己的 nickname，实例名 = registry
+        的 name），Bot 改名后下次刷新即跟随；快照只作 Bot 已不在名单时的兜底。
         """
         try:
             sources = result.get("sources") if isinstance(result, dict) else None
             if not isinstance(sources, dict):
                 return result
-            labels: Dict[str, str] = dict(sources.get("bot_names") or {})
-            ledger = self._ledger()
-            if ledger is not None:
-                with ledger.read() as conn:
-                    for row in conn.execute(
-                        "SELECT bot_id, display_name, bot_name FROM member"
-                        " WHERE COALESCE(bot_id, '') <> ''"
-                    ):
-                        bid = str(row["bot_id"] or "").strip()
-                        dn = str(row["display_name"] or "").strip()
-                        bn = str(row["bot_name"] or "").strip()
-                        if bid and (dn or bn):
-                            labels[bid] = f"{dn}-{bn}" if dn and bn else (dn or bn)
+            labels: Dict[str, str] = {}
+            # ① 写入时快照兜底（仅取「非原始 bot_id」的友好名字）
+            for key, val in (sources.get("bot_names") or {}).items():
+                k = str(key or "").strip()
+                v = str(val or "").strip()
+                if k and v and v != k and not _looks_like_bot_id(v):
+                    labels[k] = v
+            # ② 实时名单：与「Bot 的生图模型使用情况」同一口径（角色名-实例名）
+            try:
+                roster = await self._settings_bot_roster()
+            except Exception:  # noqa: BLE001
+                roster = []
+            for bot in roster or []:
+                bid = str(bot.get("bot_id") or "").strip()
+                if not bid:
+                    continue
+                peer = str(bot.get("peer_name") or "").strip()
+                inst = str(bot.get("bot_name") or "").strip()
+                parts = [x for x in (peer, inst) if x]
+                if len(parts) == 2 and parts[0] == parts[1]:
+                    parts = parts[:1]
+                label = "-".join(parts)
+                if label:
+                    labels[bid] = label
             labels["__console__"] = "控制台"
             sources["bot_labels"] = labels
         except Exception:  # noqa: BLE001
@@ -4217,25 +4246,111 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         outfits = await self._alread(ledger.list_wardrobe_outfits) or []
         return {"ok": True, "deleted": deleted, "outfits": outfits}
 
+    async def shell_wardrobe_image_push(
+        self, upload_id: str, index: int = 0, total: int = 1, chunk: str = "",
+    ) -> Dict[str, Any]:
+        """衣橱逆向区图片的**分片上传**（2026-12-30）。
+
+        同 shell_push_media 的约定：前端把 data URI 按 60K 字符切片逐条推过来
+        （args JSON 总量 ≤ 65536 字节），这里拼装进 ``self._wardrobe_image_uploads`` 暂存，
+        逆向推荐时按 upload_id 取用（成功才消费、失败保留以便重试）；响应只报进度、不回传整串。
+        单张原始字节上限 5MB（MAX_WARDROBE_IMAGE_BYTES）。
+        """
+        uid = str(upload_id or "").strip()
+        if not uid or len(uid) > 64:
+            return {"ok": False, "error": "upload_id 不合法"}
+        if not isinstance(total, int) or isinstance(total, bool) or not (1 <= total <= MAX_UPLOAD_CHUNKS):
+            return {"ok": False, "error": f"total 必须是 1..{MAX_UPLOAD_CHUNKS} 的整数"}
+        if not isinstance(index, int) or isinstance(index, bool) or not (0 <= index < total):
+            return {"ok": False, "error": "index 越界"}
+        piece = str(chunk or "")
+        if not piece:
+            return {"ok": False, "error": "chunk 不能为空"}
+        if len(piece) > MAX_UPLOAD_CHUNK_CHARS:
+            return {"ok": False, "error": f"单片超长（上限 {MAX_UPLOAD_CHUNK_CHARS} 字符）"}
+        store = getattr(self, "_wardrobe_image_uploads", None)
+        if not isinstance(store, dict):
+            store = {}
+            self._wardrobe_image_uploads = store
+        now = time.time()
+        for key in [k for k, v in store.items() if now - float(v.get("at") or 0) > 1800]:
+            store.pop(key, None)
+        entry = store.get(uid)
+        if entry is None and len(store) >= MAX_UPLOADS_LIVE:
+            return {"ok": False, "error": "暂存的上传太多，请稍后再试"}
+        if entry is None:
+            entry = {"chunks": {}, "total": total, "at": now}
+            store[uid] = entry
+        if int(entry.get("total") or 0) != total:
+            return {"ok": False, "error": "total 与首片不一致"}
+        entry["chunks"][index] = piece
+        entry["at"] = now
+        done = len(entry["chunks"]) >= total
+        if done:
+            assembled = "".join(entry["chunks"].get(i, "") for i in range(total))
+            if not assembled.startswith("data:image/") or ";base64," not in assembled:
+                store.pop(uid, None)
+                return {"ok": False, "error": "拼出来的不是图片上传"}
+            if len(assembled) > MAX_WARDROBE_IMAGE_DATA_CHARS:
+                store.pop(uid, None)
+                return {"ok": False, "error": "图片太大（最大 5MB）"}
+            try:
+                raw_bytes = base64.b64decode(assembled.split(";base64,", 1)[1], validate=False)
+            except Exception:  # noqa: BLE001
+                store.pop(uid, None)
+                return {"ok": False, "error": "图片数据损坏，请重新选择"}
+            if not raw_bytes or len(raw_bytes) > MAX_WARDROBE_IMAGE_BYTES:
+                store.pop(uid, None)
+                return {"ok": False, "error": "图片太大（最大 5MB）"}
+            entry["data"] = assembled
+            entry["bytes"] = len(raw_bytes)
+        return {"ok": True, "done": done, "received": len(entry["chunks"]), "total": total}
+
+    def _wardrobe_image_take(self, upload_id: str) -> Tuple[str, str, str]:
+        """取逆向区暂存图片：返回 (格式, base64, 错误文案)。不在这里删，由调用方成功后消费。"""
+        uid = str(upload_id or "").strip()
+        if not uid:
+            return "", "", ""
+        store = getattr(self, "_wardrobe_image_uploads", None)
+        entry = store.get(uid) if isinstance(store, dict) else None
+        if not entry or not entry.get("data"):
+            return "", "", "图片上传没完成或已过期，请重新选择图片"
+        data_uri = str(entry["data"])
+        prefix, _, b64 = data_uri.partition(";base64,")
+        fmt = prefix[len("data:image/"):].strip().lower() if prefix.startswith("data:image/") else ""
+        if fmt == "jpg":
+            fmt = "jpeg"
+        if fmt not in ("jpeg", "png", "webp") or not b64:
+            return "", "", "只支持 JPG / PNG / WebP 图片"
+        return fmt, b64, ""
+
     async def shell_wardrobe_recommend(
         self, description: str = "", outfit_id: str = "", prompt_style: str = "sfw",
-        gender: str = "", age: str = "",
+        gender: str = "", age: str = "", preset_name: str = "", image_upload_id: str = "",
     ) -> Dict[str, Any]:
-        """衣橱「AI 推荐」：按用户描述填出造型五项（+ 新造型名字）。
+        """衣橱「AI 推荐」：按用户描述（和 / 或逆向区图片）填出造型五项（+ 新造型名字）。
 
-        - outfit_id 非空 = 修改老内容：以该造型现有五要素为底，结合描述补充 / 改写，名字不变；
+        - outfit_id 非空 = 修改老内容：以该造型现有五要素为底，结合描述 / 图片补充改写；
         - outfit_id 为空 = 添加新内容：新起一个名字，与衣橱现有名字重名时本地加数字后缀。
         - prompt_style = 控制台衣橱尺度单选（sfw / nsfw）：sfw 读 SFW 模板、nsfw 读 NSFW 模板
           （两份完整模板，互不拼接）；与聊天室页面的 18禁总阀严格分流、互不影响。
-        - gender / age = 控制台衣橱 AI 行性别 / 年龄下拉的偏好（"" = 未指定）：让用户专心描述气质，
-          不用在描述里反复提性别年龄；传给模型并按 prefs 优先，解析后本地再兜底对齐。
+        - gender / age = 控制台衣橱 AI 行性别 / 年龄下拉的偏好（"" = 未指定）：文字模式传给模型并按 prefs 优先、
+          解析后本地再兜底对齐；图片模式不交给模型分析，直接作为结果的性别 / 年龄（空白即空白）。
+        - preset_name = 逆向区「预设造型名字」输入框（"" = 没填）：有值严格照搬（修改模式等于改名），
+          没值修改模式保持原名、新增模式由模型起名并本地去重。
+        - image_upload_id = 逆向区图片分片上传后的 upload_id（"" = 纯文字模式）：取暂存图片一起发给模型，
+          只分析身材 / 发型 / 服装三要素；成功才消费暂存、失败保留以便直接重试。
         只返回建议值，不直接落库；前端回填操作区后走自动保存。
         """
         from .wardrobe_optimizer import recommend_outfit
 
         desc = str(description or "").strip()
-        if not desc:
-            return {"ok": False, "error": "先写一句你想要的造型描述，再点 AI 推荐"}
+        img_uid = str(image_upload_id or "").strip()
+        image_fmt, image_b64, image_err = self._wardrobe_image_take(img_uid)
+        if image_err:
+            return {"ok": False, "error": image_err}
+        if not desc and not image_b64:
+            return {"ok": False, "error": "先写一句你想要的造型描述，或者选一张图片，再点 AI 推荐"}
         ledger = self._ledger()
         if ledger is None:
             return {"ok": False, "error": "共享账本没开，读不到衣橱"}
@@ -4256,9 +4371,16 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
             prompt_style=prompt_style,
             gender=gender,
             age=age,
+            preset_name=preset_name,
+            image_base64=image_b64,
+            image_format=image_fmt,
         )
         if not ok:
             return {"ok": False, "error": payload}
+        if img_uid:
+            store = getattr(self, "_wardrobe_image_uploads", None)
+            if isinstance(store, dict):
+                store.pop(img_uid, None)
         return {"ok": True, **payload}
 
     # ── 人格库（2026-12-29）：七要素人格预设（全局一份，所有 Bot 共用） ──
@@ -4612,9 +4734,10 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
             basic = getattr(getattr(plugin, "config", None), "basic", None)
             llm_task = str(getattr(basic, "llm_task_name", "") or "utils")
             try:
-                timeout = float(getattr(basic, "llm_timeout_seconds", 20) or 20)
+                # 2026-12-30：造型变化判断超时 20 → 60 秒（与其余辅助 LLM 统一上限）。
+                timeout = float(getattr(basic, "llm_timeout_seconds", 60) or 60)
             except (TypeError, ValueError):
-                timeout = 20.0
+                timeout = 60.0
             decision = await decide_change(
                 ctx, text=text, speaker_name=speaker_name, window=window,
                 llm_task=llm_task, timeout_seconds=timeout,

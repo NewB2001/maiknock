@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional
 
 from .appearance import FIELDS
+from ...appearance_guard import fix_swapped_body_hair
 
 if TYPE_CHECKING:
     from maibot_sdk.context import PluginContext
@@ -112,6 +113,8 @@ def _parse_decision(response: str) -> Optional[Dict[str, Any]]:
         for field in FIELDS
         if str(raw.get(field) or "").strip()
     }
+    # 2026-12-30：同一次台词里 body / hair 都给了且写反时换回来（只给了单个字段不判）。
+    fix_swapped_body_hair(fields, log_prefix="[造型更新]")
     return {"changed": True, "fields": fields}
 
 
@@ -122,7 +125,7 @@ async def decide_change(
     speaker_name: str,
     window: Mapping[str, str],
     llm_task: str = "utils",
-    timeout_seconds: float = 20,
+    timeout_seconds: float = 60.0,
 ) -> Optional[Dict[str, Any]]:
     """问一次 LLM：这段台词是否明确改变了说话人的造型。失败返回 None。"""
     payload = {
@@ -137,8 +140,10 @@ async def decide_change(
         {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
     ]
     try:
+        # 2026-12-30：不再单独传 max_tokens（原 400，思考型模型易撞额度），跟随宿主 utils 上限；
+        # 超时默认 20 秒 → 60 秒（实测 20 秒常被 RPC 掐断：12-26 04:54、12-27 16:33）。
         result = await ctx.llm.generate(
-            prompt=messages, model=llm_task, temperature=0.2, max_tokens=400,
+            prompt=messages, model=llm_task, temperature=0.2,
             timeout_ms=int(float(timeout_seconds) * 1000),
         )
     except Exception as exc:  # noqa: BLE001

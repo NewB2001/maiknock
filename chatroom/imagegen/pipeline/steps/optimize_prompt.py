@@ -35,9 +35,10 @@ class OptimizePrompt(BaseStep):
 
         llm_task = str(getattr(basic, "llm_task_name", "") or "utils")
         try:
-            timeout_seconds = float(getattr(basic, "llm_timeout_seconds", 45) or 45)
+            # 2026-12-30：辅助 LLM 超时默认 45 → 60 秒（与衣橱 / 人格推荐统一上限）。
+            timeout_seconds = float(getattr(basic, "llm_timeout_seconds", 60) or 60)
         except (TypeError, ValueError):
-            timeout_seconds = 45.0
+            timeout_seconds = 60.0
         prompt_language = req.prompt_language if req.prompt_language in {"zh", "en"} else "en"
 
         logger.info(
@@ -79,7 +80,7 @@ class OptimizePrompt(BaseStep):
         # 2026-12-21 方案三：多人场景——读出所有已配置造型的角色（含纯我的角色），
         # 让 LLM 知道每个出场角色的性别/造型，避免「男女对话画成两个女人」。
         # 2026-12-22：Bot 级「多人场景优化」开关——关掉时不读其他角色，scene_characters
-        # 为空 ⇒ LLM 不写【出场】声明、代码侧只锚当前 Bot 自己（只画自己）。纯参数控制，
+        # 为空 ⇒ LLM 名单行不列其他角色、代码侧只锚当前 Bot 自己（只画自己）。纯参数控制，
         # 不动任何模板文件。
         scene_characters: List[Dict[str, str]] = []
         multi_scene = True

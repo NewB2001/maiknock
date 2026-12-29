@@ -36,7 +36,8 @@ LLM_TEMPERATURE = 0.7
 # 2026-12-28：与精简替我想 / 语气导演统一对齐到 1536（日志实测旁白最高 338，
 # 余量超过 4 倍；不降到 1024 是给思考型模型留双倍安全垫）。
 LLM_MAX_TOKENS = 1536
-LLM_TIMEOUT_SECONDS = 40.0
+# 2026-12-30：辅助 LLM 超时统一 60 秒上限（原 40 秒）。
+LLM_TIMEOUT_SECONDS = 60.0
 _TOKEN_LIMIT_MESSAGE = "模型把输出额度全花在思考上了，旁白没写完整，再点一次试试"
 MAX_NARRATION_OUTPUT_CHARS = 4000
 

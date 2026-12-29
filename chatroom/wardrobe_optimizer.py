@@ -26,6 +26,8 @@ import re
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
+from .appearance_guard import fix_swapped_body_hair, normalize_copy
+
 logger = logging.getLogger("plugin.maiknock.webui_companion")
 
 LLM_TASK = "utils"
@@ -36,7 +38,9 @@ LLM_TEMPERATURE = 0.8
 #: 单次超时 60s（思考时间较长；插件后台任务总轮询上限 150s，60s×2 次重试在范围内）。
 LLM_TIMEOUT_SECONDS = 60.0
 MAX_INPUT_CHARS = 2000
-MAX_FIELD_CHARS = 300
+#: 2026-12-30 造型模板客观化：clothing 改为「每个单品独占一行、按层次排列」，件数多时容易超过 300 字，
+#: 截断会把后面的鞋袜 / 配饰整行切掉（静默丢内容）⇒ 上限由 300 放宽到 600。
+MAX_FIELD_CHARS = 600
 MAX_NAME_CHARS = 24
 #: 撞输出额度时的用户可见说法（与替我想 / 旁白同款口径）
 _TOKEN_LIMIT_MESSAGE = "模型把输出额度全花在思考上了，造型没写完整，再点一次试试"
@@ -49,12 +53,20 @@ _TEMPLATE_FILES = {
     "sfw": "wardrobe_recommend.txt",
     "nsfw": "NSFW/wardrobe_recommend.txt",
 }
+#: 2026-12-30 逆向区（图片反推造型，只分析三要素）：同样 SFW / NSFW 各一份完整模板、互不拼接。
+_REVERSE_TEMPLATE_FILES = {
+    "sfw": "wardrobe_reverse.txt",
+    "nsfw": "NSFW/wardrobe_reverse.txt",
+}
 _STYLE_LABELS = {"sfw": "SFW", "nsfw": "NSFW"}
 _TEMPLATE_CACHE: Dict[str, Dict[str, Any]] = {}
 
 GENDER_VALUES = ("female", "male")
 AGE_VALUES = ("", "child", "teen", "young", "middle", "elder")
 TEXT_FIELDS = ("body", "hair", "clothing")
+#: 逆向区图片格式（与宿主 OpenAI 兼容客户端支持的图片格式一致）与单张字节上限（需求：5MB）
+IMAGE_FORMATS = ("jpeg", "png", "webp")
+MAX_IMAGE_BYTES = 5 * 1024 * 1024
 
 _GENDER_ALIASES = {
     "female": "female", "女": "female", "女性": "female", "girl": "female", "woman": "female",
@@ -70,30 +82,38 @@ _AGE_ALIASES = {
 }
 
 
-def template_path(style: str = "sfw") -> Path:
-    """对应风格的衣橱模板文件路径（不校验是否存在）。"""
+def template_path(style: str = "sfw", kind: str = "text") -> Path:
+    """对应风格 / 用途的衣橱模板文件路径（不校验是否存在）。kind: text=文字推荐，reverse=图片逆向。"""
     key = "nsfw" if str(style or "").strip().lower() == "nsfw" else "sfw"
-    return _TEMPLATES_DIR / _TEMPLATE_FILES[key]
+    table = _REVERSE_TEMPLATE_FILES if str(kind or "text").strip().lower() == "reverse" else _TEMPLATE_FILES
+    return _TEMPLATES_DIR / table[key]
 
 
-def load_wardrobe_template(style: str = "sfw") -> Tuple[str, str]:
-    """按 mtime 热读衣橱推荐模板，返回 (内容, 错误信息)；sfw 读 SFW 那份、nsfw 读 NSFW 那份。"""
+def load_wardrobe_template(style: str = "sfw", kind: str = "text") -> Tuple[str, str]:
+    """按 mtime 热读衣橱推荐模板，返回 (内容, 错误信息)；sfw 读 SFW 那份、nsfw 读 NSFW 那份。
+
+    kind="text" 读文字推荐模板（wardrobe_recommend.txt），kind="reverse" 读图片逆向模板（wardrobe_reverse.txt）；
+    两种用途、两种尺度各读各的文件，互不拼接，缺哪份就报哪份的错、不悄悄换用另一份。
+    """
     key = "nsfw" if str(style or "").strip().lower() == "nsfw" else "sfw"
-    path = template_path(key)
+    is_reverse = str(kind or "text").strip().lower() == "reverse"
+    path = template_path(key, kind)
+    label = ("逆向" if is_reverse else "") + _STYLE_LABELS[key]
     try:
         mtime = path.stat().st_mtime
     except OSError:
-        return "", f"{_STYLE_LABELS[key]} 衣橱推荐模板文件不存在：{path}"
-    cached = _TEMPLATE_CACHE.get(key)
+        return "", f"{label} 衣橱推荐模板文件不存在：{path}"
+    cache_key = ("reverse:" if is_reverse else "text:") + key
+    cached = _TEMPLATE_CACHE.get(cache_key)
     if cached and cached["path"] == str(path) and cached["mtime"] == mtime:
         return cached["content"], ""
     try:
         content = path.read_text(encoding="utf-8").strip()
     except Exception as exc:  # noqa: BLE001
-        return "", f"读取 {_STYLE_LABELS[key]} 衣橱推荐模板失败：{exc}"
+        return "", f"读取 {label} 衣橱推荐模板失败：{exc}"
     if not content:
-        return "", f"{_STYLE_LABELS[key]} 衣橱推荐模板内容为空，请先填写：{path}"
-    _TEMPLATE_CACHE[key] = {"path": str(path), "mtime": mtime, "content": content}
+        return "", f"{label} 衣橱推荐模板内容为空，请先填写：{path}"
+    _TEMPLATE_CACHE[cache_key] = {"path": str(path), "mtime": mtime, "content": content}
     return content, ""
 
 
@@ -160,7 +180,42 @@ def parse_response(response: str) -> Optional[Dict[str, str]]:
         if not value:
             return None
         out[field] = value[:MAX_FIELD_CHARS]
+    # 2026-12-30：防写反——模型偶尔把 body（身材）和 hair（发型发色）填反
+    # （12-30 02:40 的「尔尔1」、04:28 的「尔尔2」就是这么存进衣橱的），当场换回并记日志。
+    fix_swapped_body_hair(out, log_prefix="[衣橱AI推荐]")
     return out
+
+
+def parse_image_response(response: str) -> Tuple[Optional[Dict[str, str]], str]:
+    """解析「逆向区」图片反推的返回：返回 (字段字典 或 None, 失败时给用户的人话提示)。
+
+    图片模式只要求 body / hair / clothing 三项文本非空（name 可空，系统会按预设名字 / 原名 / 本地去重兜底）；
+    性别、年龄不从图片分析，由调用方直接取界面下拉框当前值。
+    图里没人像 / 看不清时，模板会让模型输出 {"error": ...} ⇒ 按失败处理、不编造造型。
+    """
+    text = str(response or "").strip()
+    if not text:
+        return None, "模型没有返回内容，再点一次试试"
+    text = re.sub(r"^```[a-zA-Z_-]*\s*|\s*```$", "", text).strip()
+    match = re.search(r"\{.*\}", text, re.DOTALL)
+    if not match:
+        return None, "这张图没认出造型，换一张清楚点的试试"
+    try:
+        raw = json.loads(match.group(0))
+    except (ValueError, TypeError):
+        return None, "这张图没认出造型，换一张清楚点的试试"
+    if not isinstance(raw, dict):
+        return None, "这张图没认出造型，换一张清楚点的试试"
+    if str(raw.get("error") or "").strip():
+        return None, "这张图没认出造型，换一张清楚点、人物更完整的图试试"
+    out: Dict[str, str] = {"name": _clean_name(raw.get("name"))}
+    for field in TEXT_FIELDS:
+        value = str(raw.get(field) or "").strip()
+        if not value:
+            return None, "模型没把造型写完整，再点一次试试"
+        out[field] = value[:MAX_FIELD_CHARS]
+    fix_swapped_body_hair(out, log_prefix="[衣橱逆向]")
+    return out, ""
 
 
 async def recommend_outfit(
@@ -175,42 +230,71 @@ async def recommend_outfit(
     prompt_style: str = "sfw",
     gender: str = "",
     age: str = "",
+    preset_name: str = "",
+    image_base64: str = "",
+    image_format: str = "",
 ) -> Tuple[bool, Any]:
-    """按描述推荐一套造型，返回 (成功, 字段字典 或 错误文案)。
+    """按描述（和 / 或图片）推荐一套造型，返回 (成功, 字段字典 或 错误文案)。
 
     字段字典：{"mode", "outfit_id", "name", "gender", "age", "body", "hair", "clothing"}。
-    修改模式名字沿用 existing.name；新增模式名字已按 existing_names 本地去重。
+    名字规则（2026-12-30 逆向区）：preset_name 有值 → 严格照搬（修改模式等于把当前造型改成这个名字）；
+    没值 → 修改模式沿用 existing.name，新增模式按 existing_names 本地去重。
     prompt_style：控制台衣橱尺度单选 sfw / nsfw；sfw 读 SFW 模板、nsfw 读 NSFW 模板（两份完整模板，互不拼接）。
-    gender / age：控制台衣橱 AI 行下拉选的性别 / 年龄偏好（"" = 用户没指定）：写进 payload.prefs 让模型按它写
-    （性别决定 body / hair / clothing 的男女取向，年龄档只表示几岁、男女通用）；解析后再本地兜底对齐一次。
+    gender / age：控制台衣橱 AI 行下拉选的性别 / 年龄偏好（"" = 用户没指定）：文字模式写进 payload.prefs 让模型按它写
+    （性别决定 body / hair / clothing 的男女取向，年龄档只表示几岁、男女通用），解析后再本地兜底对齐一次。
+    image_base64 / image_format：逆向区选的图片（非空 = 图片模式）：读 wardrobe_reverse 模板，只让模型分析
+    身材 / 发型 / 服装三要素；性别、年龄不交给模型猜，直接取 gender / age 下拉值（空白即空白）。
     """
     raw = str(description or "").strip()
-    if not raw:
-        return False, "先写一句你想要的造型描述，再点 AI 推荐"
+    has_image = bool(str(image_base64 or "").strip())
+    if not raw and not has_image:
+        return False, "先写一句你想要的造型描述，或者选一张图片，再点 AI 推荐"
     if len(raw) > MAX_INPUT_CHARS:
         return False, f"描述太长了（{len(raw)} 字，上限 {MAX_INPUT_CHARS} 字），精简一下再试"
     style = "nsfw" if str(prompt_style or "sfw").strip().lower() == "nsfw" else "sfw"
-    template, template_error = load_wardrobe_template(style)
+    template, template_error = load_wardrobe_template(style, "reverse" if has_image else "text")
     if template_error:
         return False, template_error
     # 2026-12-29：性别 / 年龄偏好规范化（非法值当未指定；中文别名也认，如 女 / 少年）
     pref_gender = _normalize_gender(gender)
     pref_age = _normalize_age(age)
+    # 2026-12-30：预设造型名字（逆向区输入框；空 = 没填，交给模型 / 原名）
+    preset = _clean_name(preset_name)
+    if has_image:
+        log_prefix = "[衣橱逆向]"
 
     is_update = str(mode or "").strip().lower() == "update" and isinstance(existing, Mapping)
     current = {
         field: str((existing or {}).get(field) or "").strip()
         for field in ("gender", "age", "body", "hair", "clothing")
     }
+    # 2026-12-30：选中的老造型如果 body / hair 本身就是反的（历史脏数据），发给模型前先纠正，
+    # 免得「以现有为底」把错误再抄一遍。
+    current = normalize_copy(current, log_prefix=log_prefix)
     payload = {
         "mode": "update" if is_update else "create",
         "description": raw,
         "prefs": {"gender": pref_gender, "age": pref_age},
         "existing": current,
     }
+    user_text = json.dumps(payload, ensure_ascii=False)
+    if has_image:
+        fmt = str(image_format or "png").strip().lower()
+        if fmt == "jpg":
+            fmt = "jpeg"
+        if fmt not in IMAGE_FORMATS:
+            return False, "只支持 JPG / PNG / WebP 图片"
+        b64 = str(image_base64 or "").strip()
+        # 2026-12-30：图片以 OpenAI 兼容的多模态片段随用户消息发给宿主 utils 模型（Data URL 形式）
+        user_content: Any = [
+            {"type": "text", "text": user_text},
+            {"type": "image_url", "image_url": {"url": f"data:image/{fmt};base64,{b64}"}},
+        ]
+    else:
+        user_content = user_text
     messages = [
         {"role": "system", "content": template},
-        {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
+        {"role": "user", "content": user_content},
     ]
 
     ctx = getattr(plugin, "ctx", None)
@@ -219,8 +303,10 @@ async def recommend_outfit(
         return False, "当前宿主不支持 llm.generate 能力，没法帮你推荐造型"
 
     logger.info(
-        "%s 开始（模式=%s，尺度=%s，偏好=%s/%s，描述%d字）",
-        log_prefix, payload["mode"], style, pref_gender or "-", pref_age or "-", len(raw),
+        "%s 开始（模式=%s，尺度=%s，%s，偏好=%s/%s，描述%d字%s）",
+        log_prefix, payload["mode"], style, "图片逆向" if has_image else "文字推荐",
+        pref_gender or "-", pref_age or "-", len(raw),
+        f"，预设名字={preset}" if preset else "",
     )
     last_error = ""
     for attempt in range(_LLM_ATTEMPTS):
@@ -243,24 +329,35 @@ async def recommend_outfit(
                 if reasoning_only:
                     raise ValueError(_TOKEN_LIMIT_MESSAGE)
                 raise ValueError("模型没有返回内容，再点一次试试")
-            parsed = parse_response(response)
-            if parsed is None:
-                raise ValueError("模型输出不完整或没按格式给出造型，换个描述再试一次")
-            # 2026-12-29：prefs 本地兜底——模型没照下拉选的性别 / 年龄写时，按用户选的值强制对齐（造型文本仍靠模板）
-            if pref_gender and parsed["gender"] != pref_gender:
-                logger.info(
-                    "%s 模型给的性别与 prefs 不一致，按 prefs 对齐（%s → %s）",
-                    log_prefix, parsed["gender"], pref_gender,
-                )
+            if has_image:
+                parsed, parse_err = parse_image_response(response)
+                if parsed is None:
+                    raise ValueError(parse_err or "这张图没认出造型，换一张清楚点的试试")
+                # 2026-12-30 图片模式：性别 / 年龄不交给模型分析，直接取界面下拉框当前值（空白即空白）
                 parsed["gender"] = pref_gender
-            if pref_age and parsed["age"] != pref_age:
-                logger.info(
-                    "%s 模型给的年龄与 prefs 不一致，按 prefs 对齐（%s → %s）",
-                    log_prefix, parsed["age"], pref_age,
-                )
                 parsed["age"] = pref_age
-            if is_update:
-                # 修改老内容：名字保持不变（用户想改名自己去名字框改）
+            else:
+                parsed = parse_response(response)
+                if parsed is None:
+                    raise ValueError("模型输出不完整或没按格式给出造型，换个描述再试一次")
+                # 2026-12-29：prefs 本地兜底——模型没照下拉选的性别 / 年龄写时，按用户选的值强制对齐（造型文本仍靠模板）
+                if pref_gender and parsed["gender"] != pref_gender:
+                    logger.info(
+                        "%s 模型给的性别与 prefs 不一致，按 prefs 对齐（%s → %s）",
+                        log_prefix, parsed["gender"], pref_gender,
+                    )
+                    parsed["gender"] = pref_gender
+                if pref_age and parsed["age"] != pref_age:
+                    logger.info(
+                        "%s 模型给的年龄与 prefs 不一致，按 prefs 对齐（%s → %s）",
+                        log_prefix, parsed["age"], pref_age,
+                    )
+                    parsed["age"] = pref_age
+            # 2026-12-30：名字——有预设严格照搬；没预设时修改沿用原名、新增由模型起名并本地去重
+            if preset:
+                parsed["name"] = preset
+            elif is_update:
+                # 修改老内容且没填预设名字：名字保持不变（用户想改名自己去名字框改）
                 parsed["name"] = str(existing.get("name") or "").strip() or parsed["name"]
             else:
                 parsed["name"] = dedupe_outfit_name(parsed["name"], existing_names or [])

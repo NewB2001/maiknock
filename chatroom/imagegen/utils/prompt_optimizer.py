@@ -25,10 +25,11 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("plugin.mais_art_journal.optimizer")
 
-# 2026-12-28：思考型模型（如 qwen4-35b-abliterated）先输出思考再写正文，
-# 原 2048 的上限会被长模板/复杂场景的思考吃光 ⇒ 正文为空、整单生图失败（44 次里只中 1 次）。
-# 放宽到 3072（用户拍板的折中值）；仍只出思考没有正文时，再补一次「直接给最终提示词」的重问。
-OPTIMIZER_MAX_TOKENS = 3072
+# 2026-12-30（用户拍板）：取消生图提示词优化 LLM 的单独额度限制——调用时**不传 max_tokens**，
+# 自动跟随宿主侧 utils（工具岗）任务配置的上限（当前 model_config.toml 里 utils max_tokens = 8192）。
+# 历史：曾写死 2048 → 4096 → 3072（2026-12-28 折中值）；3072 仍出现思考型模型把输出额度全花在
+# 思考上、正文为空（日志 completion_tokens=2048，两次重问都空）。宿主 utils 上限调大时这里自动跟着变。
+# 仍只出思考没有正文时，再补一次「直接给最终提示词」的重问。
 OPTIMIZER_EMPTY_RETRY_HINT = (
     "上一次只输出了思考内容，没有给出最终提示词。请停止进一步分析，直接输出最终提示词正文。"
 )
@@ -322,7 +323,7 @@ def _untranslated_cjk_tokens(appearance: Dict[str, str], optimized: str) -> List
 # ── 多人场景：出场角色硬锚定（2026-12-21）─────────────────────────────
 # 病根：LLM 拿到「两人，一人…另一人…」这种无性别指代，底模就把两个人都画成女的，
 # 甚至肢体串位。模板规则是「软的」，这里补一道「硬的」：
-#   1. 模板要求 LLM 在输出**第一行**声明本图出场角色（【出场】爸爸、雏田 / 【出场】无）；
+#   1. 模板要求 LLM 在输出**第一行**写人物名单（**People in the scene:** 爸爸 (he), …; 雏田 (she), …; two people. / none）；
 #   2. 代码解析声明 → 把这些角色的造型要素（含性别）硬拼到提示词开头，
 #      CLIP 直接拿到明确性别，不依赖 LLM 自觉。
 # 判定口径（用户 2026-12-21 拍板）：**按 LLM 声明出场**——单人场景声明一个就只锚一个，
@@ -331,16 +332,30 @@ def _untranslated_cjk_tokens(appearance: Dict[str, str], optimized: str) -> List
 
 #: 声明行前缀（容忍 LLM 先写 Output:/Prompt:/输出： 再写声明）
 _CAST_LABEL_RE = re.compile(r"^\s*(?:output|prompt|输出|提示词)\s*[:：]\s*", re.IGNORECASE)
-#: 声明行本体：【出场】/【登场】/【cast】
-_CAST_LINE_RE = re.compile(
-    r"^\s*[【\[](?:出场|登场|出场角色|登场角色|cast)\s*[】\]]\s*(?P<body>.*)$", re.IGNORECASE
+#: 名单行标题：新分段格式「**People in the scene:** / **画面人物：**」，兼容旧【出场】/【cast】
+_CAST_HEAD_LABELS = (
+    r"people\s+in\s+the\s+scene|cast|画面中的人物|画面人物|出场角色|登场角色|出场人物|出场|登场"
 )
-#: 只抹标记本身（声明与正文挤在同一行时用，正文要留着）
-_CAST_MARKER_RE = re.compile(r"^\s*[【\[](?:出场|登场|出场角色|登场角色|cast)\s*[】\]]\s*", re.IGNORECASE)
+#: 名单行本体（容忍 ** 加粗标记、方括号、冒号在加粗内或外）
+_CAST_LINE_RE = re.compile(
+    r"^\s*\*{0,2}\s*[【\[]?\s*(?:" + _CAST_HEAD_LABELS + r")\s*[】\]]?\s*\*{0,2}\s*[:：]?\s*\*{0,2}\s*(?P<body>.*)$",
+    re.IGNORECASE,
+)
+#: 只抹标记本身（名单与正文挤在同一行时用，正文要留着）
+_CAST_MARKER_RE = re.compile(
+    r"^\s*\*{0,2}\s*[【\[]?\s*(?:" + _CAST_HEAD_LABELS + r")\s*[】\]]?\s*\*{0,2}\s*[:：]?\s*\*{0,2}\s*",
+    re.IGNORECASE,
+)
 _CAST_SPLIT_RE = re.compile(r"[、,，;；/]+")
 _CAST_EMPTY = {"无", "没有", "无角色", "没有人", "none", "null", "n/a", "nil", "-", "—"}
-#: 声明正文超过这个长度就认定「整行都是正文」，不当声明（防止把整条提示词吃掉）
-_CAST_MAX_BODY = 60
+#: 人数词（名单行结尾的 one person / two people / 单人 / 两人…），不当角色名
+_CAST_COUNT_RE = re.compile(
+    r"^(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|several|multiple|a\s+group|"
+    r"单人|两人|三人|四人|五人|多人|一群人?)\s*(?:people|persons?|人|个人)?$",
+    re.IGNORECASE,
+)
+#: 名单正文超过这个长度就认定「整行都是正文」，不当名单（防止把整条提示词吃掉）
+_CAST_MAX_BODY = 240
 
 #: 性别 → 代词。性别用自然叙述带出（「他/她」），不写「男性爸爸」这种标签式废话。
 _ZH_PRONOUN = {"female": "她", "male": "他"}
@@ -370,11 +385,39 @@ _DEV_TERM_RE = re.compile(
 )
 
 
-def _split_cast_declaration(text: str) -> Tuple[str, Optional[List[str]]]:
-    """从 LLM 原始输出里剥掉出场声明行。
+def _cast_names_from_body(body: str) -> List[str]:
+    """从名单行正文里取出角色名（新分段格式 + 旧【出场】格式都认）。
 
-    返回 ``(剩余正文, 声明的角色名列表)``；**没有声明行 ⇒ 第二个值是 None**（调用方据此
-    决定要不要退回「按名字出现」判定）。声明了「无 / none」⇒ 返回空列表（认它，别硬塞人）。
+    新格式：``尔尔 (she), teenage girl; 达不刘 (he), middle-aged man; two people.``
+    —— 人物之间用分号隔开，取分号前、括号/逗号前的名字；人数词（two people / 两人）忽略。
+    旧格式：``伊伊, 达不刈`` —— 没有分号时按顿号/逗号拆，每个词就是一个名字。
+    """
+    text = str(body or "").strip().strip("。.！!？?；;：: 　")
+    if not text:
+        return []
+    if re.search(r"[;；]", text):
+        tokens = re.split(r"[;；]+", text)
+    else:
+        tokens = _CAST_SPLIT_RE.split(text)
+        # 「one person, teenage girl」这类以人数开头的单人名单（没有分号）⇒ 没有角色名
+        first = re.split(r"[（(,，、/]", tokens[0], maxsplit=1)[0].strip("。.！!？?；;：: 　 ") if tokens else ""
+        if first and _CAST_COUNT_RE.match(first):
+            return []
+    names: List[str] = []
+    for token in tokens:
+        name = re.split(r"[（(,，、/]", token, maxsplit=1)[0].strip("。.！!？?；;：: 　 ")
+        if not name or name.lower() in _CAST_EMPTY or _CAST_COUNT_RE.match(name):
+            continue
+        names.append(name)
+    return names
+
+
+def _split_cast_declaration(text: str) -> Tuple[str, Optional[List[str]], str]:
+    """从 LLM 原始输出里剥掉人物名单行（第一行）。
+
+    返回 ``(剩余正文, 声明的角色名列表, 清洗后的名单行)``；**没有名单行 ⇒ 第二个值是 None**
+    （调用方据此决定要不要退回「按名字出现」判定）。声明了「无 / none」⇒ 返回空列表
+    （认它，别硬塞人）。第三个值是名单行原文：代码侧没有可锚定的角色时原样保留它。
     """
     raw = str(text or "")
     lines = raw.split("\n")
@@ -388,18 +431,13 @@ def _split_cast_declaration(text: str) -> Tuple[str, Optional[List[str]]]:
             continue
         rest = "\n".join(lines[:idx] + lines[idx + 1:])
         if len(rest.strip()) < 4:
-            # ⚠️ 剥掉这一行正文就没了 ⇒ LLM 把「声明 + 正文」挤在同一行（没换行）。
+            # ⚠️ 剥掉这一行正文就没了 ⇒ LLM 把「名单 + 正文」挤在同一行（没换行）。
             #   这时**不能整行吃掉**（提示词会被清空 ⇒ 本次生图直接失败），
             #   只抹掉标记本身、正文原样保留，并按「没有声明」处理（退回按名字出现判定）。
             cleaned = _CAST_MARKER_RE.sub("", candidate, count=1)
-            return "\n".join([cleaned] + lines[idx + 1:]), None
-        names: List[str] = []
-        for token in _CAST_SPLIT_RE.split(body):
-            name = token.strip().strip("。.！!？?；;：: 　")
-            if name and name.lower() not in _CAST_EMPTY:
-                names.append(name)
-        return rest, names
-    return raw, None
+            return "\n".join([cleaned] + lines[idx + 1:]), None, ""
+        return rest, _cast_names_from_body(body), candidate
+    return raw, None, ""
 
 
 def _cast_key(item: Dict[str, str]) -> str:
@@ -581,16 +619,41 @@ def _cast_clause(item: Dict[str, str], prompt_language: str) -> str:
     return (", " if en else "，").join(parts)
 
 
+#: 名单行行尾的人数词（2026-12-30 分段格式：two people / 两人…）
+_EN_COUNT_WORD = {1: "one person", 2: "two people", 3: "three people", 4: "four people"}
+_ZH_COUNT_WORD = {1: "单人", 2: "两人", 3: "三人", 4: "四人"}
+
+
+def _cast_count_word(count: int, prompt_language: str) -> str:
+    if str(prompt_language).lower() == "en":
+        return _EN_COUNT_WORD.get(count, f"{count} people")
+    return _ZH_COUNT_WORD.get(count, f"{count}人")
+
+
 def _scene_cast_prefix(
     cast: List[Dict[str, str]] | None, prompt_language: str = "en"
 ) -> str:
-    """出场角色硬锚定前缀（**不带句末标点**，由调用方统一加分隔符，避免 `。，` 撞车）。"""
+    """人物名单行（2026-12-30 分段格式第一行：**加粗标题** + 每人锚定短语 + 行尾人数）。"""
     clauses = [clause for clause in (_cast_clause(item, prompt_language) for item in (cast or [])) if clause]
     if not clauses:
         return ""
+    count_word = _cast_count_word(len(clauses), prompt_language)
     if str(prompt_language).lower() == "en":
-        return "People in the scene: " + "; ".join(clauses)
-    return "画面中的人物：" + "；".join(clauses)
+        return f"**People in the scene:** {'; '.join(clauses)}; {count_word}."
+    return f"**画面人物：** {'；'.join(clauses)}；{count_word}。"
+
+
+def _identity_scene_header(prefix: str, prompt_language: str = "en") -> str:
+    """控制台主角色（没有角色清单）：把锁定的身份词放进名单行。
+
+    ⚠️ 不写人数：控制台性别/年龄下拉只锁定主角色的身份，不决定画面人数（描述里可能是两人）。
+    """
+    text = str(prefix or "").strip()
+    if not text:
+        return ""
+    if str(prompt_language).lower() == "en":
+        return f"**People in the scene:** {text}."
+    return f"**画面人物：** {text}。"
 
 
 # ── 多人场景：人数一致性兜底（2026-12-22 反馈）─────────────────────────
@@ -622,7 +685,7 @@ OPTIMIZER_SYSTEM_PROMPT = "You are a professional visual prompt editor. Preserve
 
 
 def _clean_response(response: str) -> str:
-    """移除常见输出前缀、外层引号和多余空白，保留画面文字。"""
+    """移除常见输出前缀、外层引号和多余空白，保留画面文字与分段换行。"""
     result = response.strip()
     result = re.sub(r"^```[a-zA-Z_-]*\s*|\s*```$", "", result).strip()
     for prefix in ("Output:", "output:", "Prompt:", "prompt:"):
@@ -631,7 +694,15 @@ def _clean_response(response: str) -> str:
             break
     if len(result) >= 2 and result[0] == result[-1] and result[0] in {"\"", "'"}:
         result = result[1:-1]
-    return " ".join(result.split())
+    # 2026-12-30：分段格式要保留换行（名单行 / 每人一段 / 环境与动作），
+    # 只压平每行内部多余空白，并去掉零宽字符（BOM 等）；空行丢弃。
+    lines: List[str] = []
+    for line in result.splitlines():
+        cleaned = line.replace("\ufeff", "").replace("\u200b", "")
+        cleaned = " ".join(cleaned.split())
+        if cleaned:
+            lines.append(cleaned)
+    return "\n".join(lines)
 
 # 兜底词表文件（2026-12-20 归位：从作废的画图插件迁到聊天室插件自己的 templates 目录，
 # 方便直接编辑；缺失或格式错时用内置默认词表）
@@ -868,7 +939,7 @@ def _build_optimizer_messages(
             payload["character_appearance"] = appearance
     else:
         # 2026-12-21：中文模式有值的要素不送值给 LLM（不让它读、也不让它写），
-        # 只传「这些维度已锁定、别思考」的信号，最终由代码在提示词开头拼接。
+        # 只传「这些维度已锁定、别思考」的信号，最终由代码写进第一行人物名单。
         locked = _collect_locked_fields(
             identity_gender=identity_gender, identity_age=identity_age,
             character_age=character_age, character_gender=character_gender,
@@ -877,6 +948,11 @@ def _build_optimizer_messages(
         )
         if locked:
             payload["locked_fields"] = locked
+        # 2026-12-30：分段格式要按角色名做段落标题；中文模式造型值锁定不发，
+        # 但名字要告诉 LLM，才能写「**尔尔：**」而不是「**主体：**」。
+        name = str(self_name or "").strip()
+        if name:
+            payload["character_name"] = name
     # 2026-12-21 方案三：多人场景——把已配置造型的角色清单交给 LLM（含性别），
     # 让它在画面里出现多个人时按角色性别/造型写，避免「男女对话画成两个女人」。
     # ⚠️ 「画自己」那只不进这份清单：它的造型走 character_appearance（英文）或
@@ -903,7 +979,7 @@ async def optimize_prompt(
     scene_only: bool = False,
     solo_mode: bool = False,
     llm_task: str = "utils",
-    timeout_seconds: float = 45,
+    timeout_seconds: float = 60,
     *,
     api_format: str = "openai",
     prompt_syntax: str = "auto",
@@ -974,9 +1050,9 @@ async def optimize_prompt(
                     "role": "user",
                     "content": f"{ask_messages[-1].get('content', '')}\n\n{reminder}",
                 }
+            # 2026-12-30：不传 max_tokens —— 自动跟随宿主 utils 任务上限（当前 8192）。
             result = await ctx.llm.generate(
                 prompt=ask_messages, model=llm_task, temperature=0.3,
-                max_tokens=OPTIMIZER_MAX_TOKENS,
                 timeout_ms=int(timeout_seconds * 1000),
             )
             if not isinstance(result, dict) or result.get("success") is False:
@@ -990,10 +1066,10 @@ async def optimize_prompt(
                 raise ValueError("提示词优化 LLM 返回空响应" + suffix)
             return response
 
-        def _parse_optimized(raw_response: str) -> Tuple[str, Optional[List[str]]]:
-            # 2026-12-21：出场声明必须在 _clean_response **之前**剥 —— 它会把换行压平，
-            #   压平后就分不清「声明行」和「正文」了。
-            body, declared_cast = _split_cast_declaration(raw_response)
+        def _parse_optimized(raw_response: str) -> Tuple[str, Optional[List[str]], str]:
+            # 2026-12-21：名单行必须在 _clean_response 之前剥 —— 它会把每行压平，
+            #   压平后就分不清「名单行」和「正文」了。
+            body, declared_cast, header_line = _split_cast_declaration(raw_response)
             text = _clean_response(body)
             if not text or text.startswith(("{", "[")) or len(text) > 6000:
                 raise ValueError("提示词优化 LLM 返回无效提示词")
@@ -1001,7 +1077,7 @@ async def optimize_prompt(
                 text = strip_prompt_weights(text)
             if not text.strip():
                 raise ValueError("提示词优化 LLM 返回无效提示词")
-            return text, declared_cast
+            return text, declared_cast, header_line
 
         try:
             response = await _ask_llm()
@@ -1015,7 +1091,7 @@ async def optimize_prompt(
                 log_prefix, message,
             )
             response = await _ask_llm(reminder=OPTIMIZER_EMPTY_RETRY_HINT)
-        optimized, declared_cast = _parse_optimized(response)
+        optimized, declared_cast, header_line = _parse_optimized(response)
         if is_english and appearance_llm:
             # 2026-12-27：英文模式兜底 —— 若输出原样残留造型数据里的中文片段，让 LLM 重译一次。
             leaks = _untranslated_cjk_tokens(appearance_llm, optimized)
@@ -1031,13 +1107,12 @@ async def optimize_prompt(
                     "from character_appearance faithfully into natural English. Output only the final prompt."
                 )
                 response = await _ask_llm(reminder, response)
-                optimized, declared_cast = _parse_optimized(response)
+                optimized, declared_cast, header_line = _parse_optimized(response)
                 leaks = _untranslated_cjk_tokens(appearance_llm, optimized)
                 if leaks:
                     logger.warning(
                         "%s 重试后英文提示词仍残留中文：%s", log_prefix, "、".join(leaks[:4]),
                     )
-        separator = "，" if prompt_language != "en" else ", "
         # 「画自己」的那只（Bot 本体）：已解析好的五要素，包成一条出场角色。
         # 2026-12-22 用户反馈：多人场景里不能「一套锚定清单 + 一套裸拼的五要素」两套叠加，
         # 所有出场角色必须进同一个清单、同一套格式，只拼一次。
@@ -1051,20 +1126,21 @@ async def optimize_prompt(
         cast, how = _resolve_cast(scene_characters, optimized, declared_cast, self_item)
         # 画自己时自己一定出场 ⇒ 排在最前（正文里的主语通常就是她）
         full_cast = ([self_item] if self_item is not None else []) + cast
-        if len(full_cast) >= 2 or (len(full_cast) == 1 and self_item is None):
-            # 多人（或单个**非自己**的角色）：统一走出场角色锚定，只拼这一套。
-            cast_prefix = _scene_cast_prefix(full_cast, prompt_language)
-            if cast_prefix:
+        # 2026-12-30：分段格式 —— 第一行人物名单由代码按已锚定清单重写（性别/年龄硬锚定不变），
+        # LLM 自己写的名单行已在 _split_cast_declaration 里剥掉，不会出现两套名单。
+        header = ""
+        if full_cast:
+            header = _scene_cast_prefix(full_cast, prompt_language)
+            if header and (len(full_cast) >= 2 or self_item is None):
                 logger.info(
                     "%s [多人锚定] %s：锚定 %d 个角色（%s）",
                     log_prefix, how, len(full_cast),
                     "、".join(str(item.get("name") or "") or "（无名字）" for item in full_cast),
                 )
-                optimized = f"{cast_prefix}{separator}{optimized}"
         else:
-            # 单人场景（只有自己）/ 没有可锚定角色：锁定要素按页面顺序拼开头。
-            # 英文模式只拼性别/年龄（映射后的英文词组，硬锚定）；身材/发型/服装已交 LLM
-            # 翻译并写在正文开头，这里不再拼（否则中英混排）。
+            # 单人场景（只有自己）/ 没有可锚定角色：锁定要素按页面顺序放进名单行。
+            # 英文模式只放性别/年龄（映射后的英文词组，硬锚定）；身材/发型/服装已交 LLM
+            # 翻译并写在该角色自己的段落里，这里不再拼（否则中英混排）。
             if is_english:
                 prefix = prefix_en
             else:
@@ -1075,7 +1151,12 @@ async def optimize_prompt(
                     character_clothing=character_clothing, prompt_language=prompt_language,
                 )
             if prefix:
-                optimized = f"{prefix}{separator}{optimized}"
+                header = _identity_scene_header(prefix, prompt_language)
+        if not header and header_line and not uses_weighted_tags(api_format, prompt_syntax):
+            # 代码没有可锚定的角色/身份（如控制台未选性别年龄）：保留 LLM 自己写的名单行。
+            header = header_line
+        if header:
+            optimized = f"{header}\n{optimized}"
         # 2026-12-22：多人场景的人数一致性兜底 —— 清单 >= 2 人时正文不许再写「单人」。
         optimized = _fix_solo_mismatch(optimized, full_cast)
         logger.info("%s 提示词优化完成，语法=%s", log_prefix, "tags" if uses_weighted_tags(api_format, prompt_syntax) else "natural")

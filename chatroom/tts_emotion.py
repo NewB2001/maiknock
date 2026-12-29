@@ -35,6 +35,9 @@ _INSTRUCTION_PROMPT_PATH = _PROMPTS_DIR / "tts_emotion_instruction.txt"
 # 2026-12-28：与精简替我想 / 旁白优化统一对齐到 1536（Qwen 语气导演一次产出逐句
 # instruction JSON，是三个 2k 功能里输出最长的，保留 1536 而非继续下调到 1024）。
 DIRECTOR_MAX_TOKENS = 1536
+# 2026-12-30：辅助 LLM 超时统一 60 秒上限（原 15 秒）——只是「最多等多久」，
+# 模型正常返回不受影响；模型卡住时最多多等一会儿再退回不指定情绪。
+LLM_TIMEOUT_SECONDS = 60.0
 
 # 情绪优先级（同分时靠前者胜出）。
 # 前 9 个是 MiniMax 全集，后 23 个是 Qwen-Audio-TTS 行内标签。
@@ -357,7 +360,7 @@ async def analyze_emotion(
     spoken: str,
     allowed: Sequence[str],
     llm_task: str = "utils",
-    timeout_seconds: float = 15.0,
+    timeout_seconds: float = LLM_TIMEOUT_SECONDS,
 ) -> Tuple[str, str]:
     """判定本次朗读的情绪，返回 (emotion, source)。
 
@@ -501,7 +504,7 @@ async def analyze_emotions(
     spoken: str,
     allowed: Sequence[str],
     llm_task: str = "utils",
-    timeout_seconds: float = 15.0,
+    timeout_seconds: float = LLM_TIMEOUT_SECONDS,
 ) -> List[Dict[str, str]]:
     """逐句判定，返回 [{text, emotion, source, tags}, ...]。
 
@@ -609,7 +612,7 @@ async def analyze_instructions(
     spoken: str,
     allowed: Sequence[str],
     llm_task: str = "utils",
-    timeout_seconds: float = 15.0,
+    timeout_seconds: float = LLM_TIMEOUT_SECONDS,
 ) -> List[Dict[str, str]]:
     """Qwen 专用：纯 LLM 语气导演，不走正则词表。
 

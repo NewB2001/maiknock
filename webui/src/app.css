@@ -333,6 +333,14 @@
   /* 2026-12-24：来源Bot / 来源聊天 / 生图记录一行并排，两个短筛选按内容收窄，生图记录吃满剩余宽度 */
   #settings-image .img-history { display: grid; grid-template-columns: 148px 180px minmax(0, 1fr); gap: 8px 12px; align-items: end; margin-top: 14px; }
   #settings-image .img-history > button { justify-self: start; }
+  /* 2026-12-30：生图记录 + 右侧搜索框同一行（搜索框按「最终提示词」like 过滤记录下拉，与下拉框等高） */
+  #settings-image .img-history-pick { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  #settings-image .img-history-pick .wx-select { flex: 1 1 auto; min-width: 0; }
+  #settings-image .img-history-pick .wx-select-trigger { width: 100%; box-sizing: border-box; }
+  #settings-image .img-field .img-history-pick input.img-history-search {
+    flex: 0 0 200px; width: 200px; height: 30px; box-sizing: border-box;
+    padding: 4px 10px; font-size: 12px;
+  }
   #settings-image .img-preview {
     display: block; width: auto; height: auto; max-width: 100%; max-height: 480px;
     margin: 0 auto; border-radius: 6px;
@@ -2009,6 +2017,8 @@
     padding: 20px;
     background: rgba(0, 0, 0, .55);
   }
+  /* 2026-12-30：详情弹窗（角色详情 / 重置插件数据）里弹出的确认框要盖在详情弹窗上面 */
+  #confirm-overlay { z-index: 1100; }
   .confirm-card {
     width: 100%;
     max-width: 320px;
@@ -2267,6 +2277,15 @@
     flex: 0 0 180px; width: 180px; min-width: 0; box-sizing: border-box;
   }
   :is(#settings-wardrobe, #settings-personality) .wardrobe-manage .wx-select-trigger { width: 100%; box-sizing: border-box; }
+  /* 2026-12-30：衣橱 / 人格管理区搜索框（下拉框右侧）：输入关键字后鼠标移出搜索框，下拉选项按名字 like 过滤 */
+  :is(#settings-wardrobe, #settings-personality) .wardrobe-manage input.wardrobe-search {
+    flex: 0 1 160px; width: 160px; min-width: 90px; height: 32px; box-sizing: border-box;
+    padding: 5px 9px; font-size: 13px;
+  }
+  /* 2026-12-30：下拉菜单里被搜索过滤掉的选项不显示；无匹配时的提示项不可点 */
+  .wx-select-menu .wx-option.is-filtered-out { display: none; }
+  .wx-select-menu .wx-option.wx-empty-hint { color: var(--muted); cursor: default; }
+  .wx-select-menu .wx-option.wx-empty-hint:hover { background: transparent; }
   :is(#settings-wardrobe, #settings-personality) input[type="text"],
   :is(#settings-wardrobe, #settings-personality) select,
   :is(#settings-wardrobe, #settings-personality) textarea {
@@ -2331,6 +2350,20 @@
     width: auto; min-width: 0; flex: 0 0 auto; padding: 6px 6px; font-size: 12px; height: 32px;
   }
   #settings-wardrobe .wardrobe-ai-row .wx-select { flex: 0 0 auto; }
+  /* 2026-12-30 逆向区：AI 行里按钮右侧的「选择图片」文件框 + 「预设造型名字」输入框（尺度 / 性别 / 年龄整体右移） */
+  #settings-wardrobe .wardrobe-ai-row #wardrobe-ai-image {
+    flex: 0 0 auto; width: 158px; max-width: 158px; height: 32px; box-sizing: border-box;
+    font-size: 12px; color: var(--muted); cursor: pointer;
+  }
+  #settings-wardrobe .wardrobe-ai-row #wardrobe-ai-image::file-selector-button {
+    height: 32px; margin-right: 6px; padding: 0 8px; font: inherit; font-size: 12px;
+    border: 1px solid var(--border); border-radius: 4px; background: var(--soft); color: var(--fg); cursor: pointer;
+  }
+  #settings-wardrobe .wardrobe-ai-row #wardrobe-ai-name {
+    flex: 0 1 120px; width: 120px; min-width: 84px; height: 32px; box-sizing: border-box;
+    padding: 5px 8px; font-size: 12px;
+  }
+  #settings-wardrobe .wardrobe-ai-row #wardrobe-ai-name.is-dup { border-color: #ff6b6b; }
   /* 2026-12-29：人格许愿池「生成对应造型」勾选框（在 AI 按钮右侧，勾选后人格生成成功时顺带调衣橱 AI 生成造型） */
   :is(#settings-wardrobe, #settings-personality) .wardrobe-ai-check {
     display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto; white-space: nowrap;

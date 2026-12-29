@@ -553,7 +553,11 @@
       if (event.target === $("confirm-overlay")) { closeConfirm(); }
     };
     document.addEventListener("keydown", function (event) {
-      if (event.key === "Escape" && !$("confirm-overlay").hidden) { closeConfirm(); }
+      // 2026-12-30：标记已处理，避免详情弹窗的 ESC 监听同时把底下的弹窗也关掉
+      if (event.key === "Escape" && !$("confirm-overlay").hidden) {
+        event.preventDefault();
+        closeConfirm();
+      }
     });
   }
 
@@ -604,13 +608,15 @@
 
   function initCleanup() {
     $("cleanup-ok").onclick = function () {
+      // ⚠️ 2026-12-30：「开始重置」按钮不是立刻执行（统计/预检在打开重置页时已展示）；
+      //   它只触发确认框，真正清理必须由用户在确认框里点「确认重置」。
       // 2026-12-15：入群态硬拦截（即使按钮被别处误启用也不放行）
       if (isCleanupLocked()) {
         showError("该 Bot 已加入群聊，退出群聊-房间后才可重置插件数据");
         return;
       }
+      // 2026-12-30：不清空 cleanupAction ——「开始重置」只弹确认框，取消/ESC 后还能再点
       var action = cleanupAction;
-      cleanupAction = null;
       if (action) { action(); }
     };
     $("cleanup-overlay").onclick = function (event) {

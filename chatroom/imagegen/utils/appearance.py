@@ -26,6 +26,8 @@ import json
 import logging
 import re
 
+from ...appearance_guard import fix_swapped_body_hair
+
 if TYPE_CHECKING:
     from maibot_sdk.context import PluginContext
 
@@ -34,9 +36,19 @@ logger = logging.getLogger("plugin.mais_art_journal.appearance")
 #: 五个字段（顺序同需求文档）
 FIELDS = ("gender", "age", "body", "hair", "clothing")
 
+#: 2026-12-30：辅助 LLM 统一 60 秒上限（与衣橱 / 人格推荐一致）。
+DEFAULT_LLM_TIMEOUT_SECONDS = 60.0
+
 _SYSTEM_PROMPT = """你是「人物造型窗口」的维护者。输入有两份数据：
 - image_description：这次要画的画面描述（聊天里 Bot 自己写的）；
 - appearance_window：造型窗口当前的五个字段（gender / age / body / hair / clothing），空串表示没填。
+
+五个字段的含义（不要混淆，尤其别把 body 和 hair 写反）：
+- gender：性别，只输出「女性」或「男性」；
+- age：年龄档位（儿童 / 少年 / 青年 / 中年 / 老年）；
+- body：身材——只写身体特征（体型、胸部、腰、腿、肩颈、肤色等），**不要写头发**；
+- hair：发型 / 发色——只写头发（长短、发色、刘海、马尾、辫子、盘发、发饰等），**不要写身材**；
+- clothing：服装——衣服、袜子、鞋子、配饰。
 
 你只做两件事，然后**只输出一个 JSON 对象**，不要输出解释、标题、Markdown 或代码块。
 
@@ -47,7 +59,8 @@ _SYSTEM_PROMPT = """你是「人物造型窗口」的维护者。输入有两份
 - 窗口有值的字段：**默认原样返回窗口里的值，一字不改**；只有当 image_description 明确写出该要素发生了变化
   （换发型、染发、剪短、换衣服、脱衣、身材变化、年龄变化等）时，才给出新的值。
 - 窗口为空的字段：只从 image_description 里提取该要素；描述里没有就输出空串，不要凭空编造。
-- 性别只输出「女性」或「男性」；其余字段输出简短中文短语，不要解释、不要加引号。
+- 其余字段输出简短中文短语，不要解释、不要加引号。
+- 再次强调：body 只写身材、hair 只写发型发色，两个字段的内容绝不能互换。
 
 输出格式（字段顺序固定）：
 {"is_self": true, "gender": "", "age": "", "body": "", "hair": "", "clothing": ""}"""
@@ -92,6 +105,8 @@ def parse_response(response: str) -> Optional[Dict[str, Any]]:
     if not raw["is_self"]:
         return {"is_self": False, "values": {}}
     values = {field: str(raw.get(field) or "").strip() for field in FIELDS}
+    # 2026-12-30：防写反——LLM 偶尔把 body / hair 填反，这里当场换回并记日志。
+    fix_swapped_body_hair(values, log_prefix="[人物造型]")
     return {"is_self": True, "values": values}
 
 
@@ -101,17 +116,18 @@ async def decide(
     description: str,
     window: Mapping[str, str],
     llm_task: str = "utils",
-    timeout_seconds: float = 45,
+    timeout_seconds: float = DEFAULT_LLM_TIMEOUT_SECONDS,
     log_prefix: str = "[人物造型]",
 ) -> Optional[Dict[str, Any]]:
     """问一次 LLM：这次是不是在画自己、五个字段这次各用什么值。失败返回 None。"""
     messages = build_messages(description, window)
     try:
+        # 2026-12-30：不再单独传 max_tokens（原写死 600，思考型模型常把额度全花在思考上，
+        # 04:12:46 实测 完成=600 撞上限、正文为空 ⇒ 造型判断失败），改为自动跟随宿主 utils 任务上限。
         result = await ctx.llm.generate(
             prompt=messages,
             model=llm_task,
             temperature=0.2,
-            max_tokens=600,
             timeout_ms=int(float(timeout_seconds) * 1000),
         )
     except Exception:  # noqa: BLE001
@@ -146,4 +162,6 @@ def merge_values(
         if not value:
             value = str((window or {}).get(field) or "").strip()
         final[field] = value
+    # 2026-12-30：合并后再兜一次防写反（比如 LLM 只给了其中一个字段、另一个沿用窗口旧值）。
+    fix_swapped_body_hair(final, log_prefix="[人物造型]")
     return final

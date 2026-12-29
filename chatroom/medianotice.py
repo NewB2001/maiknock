@@ -200,7 +200,7 @@ def describe_image_failure(error: Any) -> str:
     """把绘卷返回的失败整理成一句人能看懂的话（**完整版**，挂在通知栏的悬停提示上）。
 
     ⚠️ 只描述**现象 + 去哪儿调**，不猜原因：
-    辅助 LLM 超时是这一类失败里最常见的（绘卷 ``basic.llm_timeout_seconds`` 默认 45 秒）。
+    辅助 LLM 超时是这一类失败里最常见的（绘卷 ``basic.llm_timeout_seconds`` 默认 60 秒）。
     """
     raw = str(error or "").strip()
     kind = _classify_failure(raw)

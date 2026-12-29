@@ -255,9 +255,10 @@ class ImageGenHost:
         basic = getattr(self.config, "basic", None)
         llm_task = str(getattr(basic, "llm_task_name", "") or "utils")
         try:
-            timeout_seconds = float(getattr(basic, "llm_timeout_seconds", 45) or 45)
+            # 2026-12-30：辅助 LLM 超时默认 45 → 60 秒（与衣橱 / 人格推荐统一上限）。
+            timeout_seconds = float(getattr(basic, "llm_timeout_seconds", 60) or 60)
         except (TypeError, ValueError):
-            timeout_seconds = 45.0
+            timeout_seconds = 60.0
 
         async with self._appearance_lock:
             decision = await decide_appearance(

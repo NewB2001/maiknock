@@ -568,7 +568,12 @@
               </div>
               <div class="img-field">
                 <label for="img-history-select" id="img-label-history">生图记录</label>
-                <select id="img-history-select"><option value="">加载中…</option></select>
+                <!-- 2026-12-30：生图记录右侧搜索框：输入关键字后鼠标移出搜索框，记录下拉按「最终提示词」like 过滤、只显示匹配的记录 -->
+                <div class="img-history-pick">
+                  <select id="img-history-select"><option value="">加载中…</option></select>
+                  <input type="text" id="img-history-search" class="img-history-search" maxlength="60" autocomplete="off"
+                         placeholder="搜索最终提示词" aria-label="搜索最终提示词" title="输入关键字，鼠标移出后生图记录只显示最终提示词包含该关键字的记录">
+                </div>
               </div>
             </div>
             <p id="img-status" role="status" aria-live="polite"></p>
@@ -612,6 +617,9 @@
             <h2 class="wardrobe-title" id="wardrobe-title">人物造型</h2>
             <div class="wardrobe-manage" id="wardrobe-manage">
               <select id="wardrobe-select" aria-label="已有的人物造型"></select>
+              <!-- 2026-12-30：管理区搜索框（下拉框右侧）：输入关键字后鼠标移出搜索框，下拉选项按名字 like 过滤、只显示匹配项 -->
+              <input type="text" id="wardrobe-search" class="wardrobe-search" maxlength="40" autocomplete="off"
+                     placeholder="搜索造型" aria-label="搜索已有造型" title="输入关键字，鼠标移出后下拉框只显示名字包含该关键字的造型">
               <button class="maibot-button" type="button" id="wardrobe-add">添加造型</button>
               <button class="maibot-button maibot-button-plain" type="button" id="wardrobe-delete">删除造型</button>
             </div>
@@ -622,6 +630,12 @@
               <!-- 2026-12-29：按钮 + 状态提示同一行（提示紧贴按钮右侧，成功/失败更醒目） -->
               <div class="wardrobe-ai-row">
                 <button class="maibot-button" type="button" id="wardrobe-ai-btn">AI 添加造型</button>
+                <!-- 2026-12-30 逆向区：选图片（一次一张，JPG/PNG/WebP，单张 ≤5MB）+ 预设造型名字（只是本次生成的临时预设、不保存；
+                     鼠标离开时校验重名，重名则禁用 AI 按钮；有则严格照搬、无则自由发挥）；尺度单选 / 性别 / 年龄整体右移 -->
+                <input type="file" id="wardrobe-ai-image" class="wardrobe-ai-image" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+                       aria-label="选择造型图片（一次一张，最大 5MB）" title="选一张模特 / 穿搭图片，让 AI 逆向反推身材、发型、服装（一次一张，JPG/PNG/WebP，最大 5MB）">
+                <input type="text" id="wardrobe-ai-name" class="wardrobe-ai-preset-name" maxlength="24" autocomplete="off"
+                       placeholder="预设造型名字" aria-label="预设造型名字" title="填了就按这个名字保存，否则就让随机。">
                 <!-- 2026-12-29：衣橱尺度单选（SFW / NSFW）：控制台衣橱专用，与聊天室页面的 18禁开关严格分流、互不影响；
                      选 NSFW 时「AI 添加 / 修改造型」按钮变粉红 #DB5E86，选回 SFW 恢复主题绿；AI 推荐与「随机」按钮都按它选模板 / 词区 -->
                 <span class="wardrobe-ai-style-choice" id="wardrobe-ai-style-choice" role="radiogroup" aria-label="衣橱尺度">
@@ -677,6 +691,9 @@
               <select id="personality-select" aria-label="已有的人格">
                 <option value="">请选择已有人格</option>
               </select>
+              <!-- 2026-12-30：管理区搜索框（下拉框右侧）：输入关键字后鼠标移出搜索框，下拉选项按名字 like 过滤、只显示匹配项 -->
+              <input type="text" id="personality-search" class="wardrobe-search" maxlength="40" autocomplete="off"
+                     placeholder="搜索人格" aria-label="搜索已有人格" title="输入关键字，鼠标移出后下拉框只显示名字包含该关键字的人格">
               <button class="maibot-button" type="button" id="personality-add">添加人格</button>
               <button class="maibot-button maibot-button-plain" type="button" id="personality-delete">删除人格</button>
             </div>
