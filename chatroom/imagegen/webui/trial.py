@@ -3,7 +3,7 @@
 from dataclasses import dataclass, field
 from io import BytesIO
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
 from typing import Literal
 
 import asyncio
@@ -181,6 +181,9 @@ class TrialJob:
     prompt_language: str = "en"
     prompt_style: str = "sfw"
     prompt_optimized: bool = False
+    # 2026-12-30：控制台「快速绘图」角色栏的固定出场角色（冻结造型快照）；
+    # 不放进 TrialRequest（避免每秒轮询的 snapshot 携带大段造型文本）。
+    console_characters: List[Dict[str, str]] = field(default_factory=list)
     output_sha256: str = ""
     output_path: str = ""
     # 2026-12-24：重制后实际写入的历史记录 job_id（覆盖成功=旧图 job_id；否则=本次任务 id）
@@ -774,7 +777,7 @@ class TrialManager:
         return {"success": True, "items": items,
                 "sources": {"bots": bot_keys, "bot_names": bot_names, "chats": chats, "by_bot": by_bot}}
 
-    def start(self, payload: str, request_id: str) -> Dict[str, Any]:
+    def start(self, payload: str, request_id: str, characters: str = "") -> Dict[str, Any]:
         if self.closed:
             return {"success": False, "error": "绘图页面已停止。"}
         if len(request_id) != 32 or any(char not in "0123456789abcdef" for char in request_id):
@@ -785,6 +788,11 @@ class TrialManager:
             return {"success": True, "job": self.job.snapshot()}
         if self.job and self.job.state == "running":
             return {"success": False, "error": "已有一项绘图正在生成。", "job": self.job.snapshot()}
+        from ..console_characters import parse_console_characters
+
+        console_cast, cast_error = parse_console_characters(characters)
+        if cast_error:
+            return {"success": False, "error": cast_error}
         try:
             if len(payload.encode("utf-8")) > 16384:
                 raise ValueError("绘图描述过长。")
@@ -810,6 +818,7 @@ class TrialManager:
             request_id, request, original_prompt=request.prompt, final_prompt="",
             prompt_language=request.prompt_language, prompt_style=request.prompt_style,
             replace_job_id=request.replace_job_id,
+            console_characters=console_cast,
         )
         # 2026-12-20：不再在启动时先写一条空图片记录；只有拿到图片才入账（见 _generate）。
         self.task = asyncio.create_task(self._generate(self.job), name=f"mais-art:trial:{request_id}")
@@ -841,6 +850,7 @@ class TrialManager:
                     prompt_gender=job.request.prompt_gender,
                     prompt_age=job.request.prompt_age,
                     wait_seconds=job.request.wait_seconds,
+                    console_characters=list(job.console_characters or []),
                     record_history=False,
                 )
                 if not result.get("success"):
@@ -1070,7 +1080,7 @@ class TrialManager:
         self._ensure_history()
         with sqlite3.connect(self.history_path, timeout=5) as conn:
             row = conn.execute(
-                "SELECT image_ref FROM trial_history WHERE job_id = ? "
+                "SELECT image_ref, output_sha256 FROM trial_history WHERE job_id = ? "
                 "AND (length(image_ref) > 0 OR length(image_data) > 0)",
                 (job_id,),
             ).fetchone()
@@ -1078,11 +1088,22 @@ class TrialManager:
                 return {"success": False, "error": "这条记录没有可删除的图片。"}
             conn.execute("DELETE FROM trial_history WHERE job_id = ?", (job_id,))
         self._unlink_image_ref(row[0])
+        # 2026-12-30：来自 Bot 的生图记录被删时，同步撤下聊天账本里引用同一张图
+        # （output_sha256 == 聊天消息 emoji_media_id）的图片气泡，避免「控制台删了、
+        # 聊天窗口还挂着」。控制台自己生成的图不在聊天账本里，removed=0 属正常。
+        chat_removed = 0
+        digest = str(row[1] or "").strip().lower()
+        if len(digest) == 64:
+            try:
+                removed = self.plugin.remove_chat_image_messages(digest) or {}
+                chat_removed = int(removed.get("removed") or 0)
+            except Exception:  # noqa: BLE001
+                logger.exception("同步删除聊天图片气泡失败，job_id=%s", job_id)
         if self.job and (self.job.id == job_id or self.job.history_job_id == job_id):
             self.job.image_base64 = ""
             self.job.mime = ""
             self.job.size_bytes = 0
-        return {"success": True}
+        return {"success": True, "chat_removed": chat_removed}
 
     def history_item(self, job_id: str) -> Dict[str, Any]:
         if not job_id or len(job_id) > 40 or any(char not in "abcdefghijklmnopqrstuvwxyz0123456789-" for char in job_id):

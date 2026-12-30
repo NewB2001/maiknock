@@ -6362,6 +6362,83 @@ class ChatroomLedger(ReadStateMixin):
                 )
         return mids
 
+    def _timeline_epoch_of(self, conn: sqlite3.Connection) -> int:
+        """2026-12-30：聊天时间线「就地修改」代次（删图撤气泡等时 +1），供前端整页重拉。"""
+        try:
+            row = conn.execute(
+                "SELECT value FROM meta WHERE key = 'timeline_epoch'"
+            ).fetchone()
+            return int(row[0] or 0) if row else 0
+        except (sqlite3.Error, TypeError, ValueError):
+            return 0
+
+    def delete_image_messages(self, media_id: str) -> Dict[str, Any]:
+        """2026-12-30：删除聊天账本里引用某张图片哈希的气泡（控制台删生图记录时同步）。
+
+        聊天窗口的图片是发出时外置进 ``media_blob`` 的副本（``emoji_media_id`` = 图片
+        SHA-256），与生图总账 ``trial_history`` 不是同一张表。用户在控制台删掉来自
+        Bot 的生图记录时，这里把账本里对应的图片消息一并删掉（物理删，不是置灰），
+        清理引用它们的关联行、空的幕、该图提示词记录，回收无引用的媒体文件，并把
+        ``timeline_epoch`` +1（聊天页面下次轮询看到代次变化会整页重拉，旧画面里的
+        气泡随之消失）。
+
+        找不到对应消息时 ``removed=0``（控制台自己生成的图不在聊天里，属正常）。
+        """
+        digest = str(media_id or "").strip().lower()
+        if len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+            return {"ok": False, "error": "图片指纹无效。", "removed": 0,
+                    "message_ids": [], "rooms": [], "segments": []}
+        with self.write() as conn:
+            rows = conn.execute(
+                "SELECT message_id, room_id, segment_id FROM message"
+                " WHERE lower(emoji_media_id) = ?",
+                (digest,),
+            ).fetchall()
+            ids = [str(r[0] or "") for r in rows if str(r[0] or "")]
+            rooms = list(dict.fromkeys(str(r[1] or "") for r in rows if str(r[1] or "")))
+            segs = list(dict.fromkeys(str(r[2] or "") for r in rows if str(r[2] or "")))
+            if not ids:
+                return {"ok": True, "removed": 0, "message_ids": [], "rooms": [], "segments": []}
+            marks = ",".join("?" for _ in ids)
+            conn.execute(f"DELETE FROM message WHERE message_id IN ({marks})", ids)
+            # 合并气泡 / 回合回复里引用到这些消息的关联行一并清掉，避免悬空引用
+            for table in ("merged_message", "turn_reply"):
+                exists = conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+                ).fetchone()
+                if not exists:
+                    continue
+                if table == "merged_message":
+                    conn.execute(
+                        f"DELETE FROM merged_message WHERE message_id IN ({marks})"
+                        f" OR target_id IN ({marks})",
+                        ids + ids,
+                    )
+                else:
+                    conn.execute(
+                        f"DELETE FROM turn_reply WHERE message_id IN ({marks})", ids
+                    )
+            # 只清「被删空」的幕（同一幕还有文字/别的消息就保留）
+            for seg_id in segs:
+                conn.execute(
+                    "DELETE FROM segment WHERE segment_id = ?"
+                    " AND NOT EXISTS (SELECT 1 FROM message WHERE segment_id = ?)",
+                    (seg_id, seg_id),
+                )
+            conn.execute("DELETE FROM image_prompt_record WHERE image_hash = ?", (digest,))
+            epoch = self._timeline_epoch_of(conn) + 1
+            conn.execute(
+                "INSERT OR REPLACE INTO meta(key, value) VALUES ('timeline_epoch', ?)",
+                (str(epoch),),
+            )
+            try:
+                gc_unreferenced_media(conn, self.media_root, min_age_sec=0.0)
+            except Exception:  # noqa: BLE001 - 回收失败不影响删消息本身
+                pass
+        self._drop_uri_cache(digest)
+        return {"ok": True, "removed": len(ids), "message_ids": ids,
+                "rooms": rooms, "segments": segs}
+
     def get_image_prompt(self, image_hash: str) -> str:
         digest = str(image_hash or "").strip().lower()
         if len(digest) != 64:
@@ -6502,6 +6579,8 @@ class ChatroomLedger(ReadStateMixin):
                 "SELECT COUNT(*) FROM segment WHERE room_id = ?", (room_id,)
             ).fetchone()
             total = int(total_row[0] or 0) if total_row else 0
+            # 2026-12-30：时间线代次（删图撤气泡等就地修改时 +1，前端据此整页重拉）
+            epoch = self._timeline_epoch_of(conn)
             sql = "SELECT * FROM segment WHERE room_id = ?"
             params: List[Any] = [room_id]
             if not include_voided:
@@ -6548,6 +6627,7 @@ class ChatroomLedger(ReadStateMixin):
             "has_more": has_more,
             "next_before_seq": next_before,
             "total": total,
+            "epoch": epoch,
         }
 
     def list_timeline_delta(
@@ -6578,6 +6658,7 @@ class ChatroomLedger(ReadStateMixin):
             ).fetchone()
             total = int(stat[0] or 0) if stat else 0
             latest_seq = int(stat[1] or 0) if stat and stat[1] is not None else 0
+            epoch = self._timeline_epoch_of(conn)  # 2026-12-30：时间线代次
             sql = "SELECT * FROM segment WHERE room_id = ? AND seq >= ?"
             params: List[Any] = [room_id, since]
             if not include_voided:
@@ -6616,6 +6697,7 @@ class ChatroomLedger(ReadStateMixin):
             "delta_has_more": delta_has_more,
             "total": total,
             "latest_seq": latest_seq,
+            "epoch": epoch,
         }
 
     # ── 聊天室状态快照（房间 / 群员 / 两个上游名单）────────────────────

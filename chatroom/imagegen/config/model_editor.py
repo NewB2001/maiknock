@@ -18,6 +18,7 @@ from .backup import backup_config_if_version_changed
 from .migration import _update_document, normalize_config_for_upgrade
 from .models import ModelConfig
 from .ui_schema import CHOICE_MEANINGS, MODEL_TEXT
+from ..console_characters import normalize_console_store
 
 
 DEFAULT_FIELDS = ("default_txt2img_model",)
@@ -71,6 +72,12 @@ def _validation_message(error: ValidationError) -> str:
     )
 
 
+def _console_characters_from(config: Dict[str, Any]) -> str:
+    """读取角色栏持久化数据；配置损坏时按空角色栏处理，不阻塞页面加载。"""
+    stored, error = normalize_console_store(config["basic"].get("console_characters", "[]"))
+    return stored if not error else "[]"
+
+
 def load_editor(path: Path, schema: Dict[str, Any]) -> Dict[str, Any]:
     try:
         with _SAVE_LOCK:
@@ -89,6 +96,7 @@ def load_editor(path: Path, schema: Dict[str, Any]) -> Dict[str, Any]:
         "prompt_gender": config["basic"].get("prompt_gender", ""),
         "prompt_age": config["basic"].get("prompt_age", ""),
         "console_wait_seconds": config["basic"].get("console_wait_seconds"),
+        "console_characters": _console_characters_from(config),
         "decrypt": {
             "model_id": config.get("decrypt", {}).get("model_id", ""),
             "save_dir": config.get("decrypt", {}).get("save_dir", ""),
@@ -106,10 +114,10 @@ def save_editor(path: Path, payload: str, revision: str) -> Dict[str, Any]:
     ValidateModelConfig 在使用时校验，避免自动保存被必填项打断。
     """
     try:
-        if len(payload.encode("utf-8")) > 60000:
-            raise ModelEditorError("模型配置过大，请减少模型数量或提示词长度。")
+        if len(payload.encode("utf-8")) > 65000:
+            raise ModelEditorError("模型配置过大，请减少模型数量或角色数量。")
         patch = json.loads(payload)
-        if not isinstance(patch, dict) or not {"items", "defaults"} <= set(patch) or set(patch) - {"items", "defaults", "decrypt", "prompt_language", "prompt_style", "prompt_gender", "prompt_age", "console_wait_seconds"}:
+        if not isinstance(patch, dict) or not {"items", "defaults"} <= set(patch) or set(patch) - {"items", "defaults", "decrypt", "prompt_language", "prompt_style", "prompt_gender", "prompt_age", "console_wait_seconds", "console_characters"}:
             raise ModelEditorError("模型配置结构无效。")
         if not isinstance(patch["items"], list) or not patch["items"]:
             raise ModelEditorError("请至少保留一个模型。")
@@ -134,6 +142,16 @@ def save_editor(path: Path, payload: str, revision: str) -> Dict[str, Any]:
                 raise ModelEditorError("控制台出图等待上限必须是整数（留空=跟随模型卡片，0=无限制）。")
             if console_wait_seconds < 0 or console_wait_seconds > 600:
                 raise ModelEditorError("控制台出图等待上限必须在 0–600 秒之间（0=无限制）。")
+        # 2026-12-30：控制台「快速绘图」角色栏。缺省（未传）时保留配置文件里的旧值；
+        # 传了就必须是合法 JSON 数组字符串，由 normalize_console_store 统一归一化。
+        console_characters = None
+        if "console_characters" in patch:
+            raw_characters = patch.get("console_characters")
+            if not isinstance(raw_characters, str):
+                raise ModelEditorError("角色栏数据无效，请重新选择角色。")
+            console_characters, console_error = normalize_console_store(raw_characters)
+            if console_error:
+                raise ModelEditorError(console_error)
         decrypt_patch = patch.get("decrypt")
         decrypt_model_id = ""
         decrypt_save_dir = ""
@@ -196,6 +214,8 @@ def save_editor(path: Path, payload: str, revision: str) -> Dict[str, Any]:
             config["basic"]["prompt_gender"] = prompt_gender
             config["basic"]["prompt_age"] = prompt_age
             config["basic"]["console_wait_seconds"] = console_wait_seconds
+            if console_characters is not None:
+                config["basic"]["console_characters"] = console_characters
             if decrypt_patch is not None:
                 config["decrypt"] = {"model_id": decrypt_model_id, "save_dir": decrypt_save_dir}
             normalized, _ = normalize_config_for_upgrade(config)
@@ -249,6 +269,7 @@ def save_editor(path: Path, payload: str, revision: str) -> Dict[str, Any]:
                 "prompt_gender": normalized["basic"].get("prompt_gender", ""),
                 "prompt_age": normalized["basic"].get("prompt_age", ""),
                 "console_wait_seconds": normalized["basic"].get("console_wait_seconds"),
+                "console_characters": _console_characters_from(normalized),
                 "decrypt": {
                     "model_id": normalized["decrypt"]["model_id"],
                     "save_dir": normalized["decrypt"]["save_dir"],

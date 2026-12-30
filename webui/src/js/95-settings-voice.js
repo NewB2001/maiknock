@@ -2402,6 +2402,8 @@
     ];
     var imgState = {
       loaded: false, busy: false, saving: false, dirty: false, promptBusy: false,
+      // 2026-12-30：当前正在跑的提示词任务类型（"random" | "optimize"）与取消令牌（执行中再点=取消）
+      promptKind: "", promptToken: null,
       items: [], defaults: { default_txt2img_model: "" },
       decrypt: { model_id: "", save_dir: "" },
       promptLanguage: "en",
@@ -2409,6 +2411,8 @@
       promptGender: "",
       promptAge: "",
       consoleWaitSeconds: null,
+      // 2026-12-30：快速绘图角色栏 —— 标签列表（来源 + 冻结造型快照 + 角色名）、造型来源缓存、当前页
+      consoleCharacters: [], roleSources: { outfits: [], bots: [] }, roleSeq: 0, rolePage: 0,
       fields: {}, newModel: {},
       revision: "", workflowFiles: [],
       bots: [], botRoutes: {},
@@ -2428,6 +2432,29 @@
       if (!el) { return; }
       el.textContent = text || "";
       el.className = isError ? "is-error" : "";
+    }
+    // 2026-12-30：操作运行时长提示 —— 开始绘图 / 提示词优化 / 随机生成提示词 运行中在按钮行显示「已执行 N 秒」，结束隐藏
+    var imgElapsed = { startAt: 0, timer: null };
+    function imgElapsedRender() {
+      var el = $("img-elapsed");
+      if (!el) { return; }
+      if (!imgElapsed.startAt) { el.textContent = ""; el.hidden = true; return; }
+      var sec = Math.max(0, Math.floor((Date.now() - imgElapsed.startAt) / 1000));
+      el.textContent = "已执行 " + sec + " 秒";
+      el.hidden = false;
+    }
+    function imgElapsedStart() {
+      if (imgElapsed.startAt) { return; }
+      imgElapsed.startAt = Date.now();
+      imgElapsedRender();
+      clearInterval(imgElapsed.timer);
+      imgElapsed.timer = setInterval(imgElapsedRender, 250);
+    }
+    function imgElapsedStop() {
+      clearInterval(imgElapsed.timer);
+      imgElapsed.timer = null;
+      imgElapsed.startAt = 0;
+      imgElapsedRender();
     }
     // 2026-12-22：出图等待上限输入解析（0=无限制；>600 或负数/小数视为非法；空串单独标记）
     function imgParseWaitSeconds(raw) {
@@ -3010,6 +3037,7 @@
       listBox.replaceChildren();
       imgState.items.forEach(function (item, index) { listBox.append(imgModelCard(item, index)); });
       imgRenderDefaults();
+      imgRenderRoleBar();
       imgRenderDecrypt();
       imgRenderBotRoutes();
       imgApplyImageConfigured();
@@ -3030,6 +3058,7 @@
         prompt_gender: imgState.promptGender,
         prompt_age: imgState.promptAge,
         console_wait_seconds: imgState.consoleWaitSeconds,
+        console_characters: imgRoleSerialize(),
         decrypt: imgState.decrypt
       });
       imgState.saving = true;
@@ -3045,6 +3074,7 @@
           prompt_gender: imgState.promptGender,
           prompt_age: imgState.promptAge,
           console_wait_seconds: imgState.consoleWaitSeconds,
+          console_characters: imgRoleSerialize(),
           decrypt: imgState.decrypt
         });
         if (localNow === snapshot) { imgState.dirty = false; }
@@ -3066,12 +3096,14 @@
           enqueueQuery("img_load"),
           enqueueQuery("img_workflow_files"),
           enqueueQuery("bot_image_routes"),
-          enqueueQuery("shell_general_config_get")
+          enqueueQuery("shell_general_config_get"),
+          enqueueQuery("img_role_sources")
         ]);
         var result = results[0] || {};
         var wfResult = results[1] || {};
         var botsResult = results[2] || {};
         var genResult = results[3] || {};
+        var roleSourcesResult = results[4] || {};
         if (!result.success) { throw new Error(result.error || "加载失败"); }
         imgState.items = result.items || [];
         imgState.defaults = result.defaults || { default_txt2img_model: "" };
@@ -3081,6 +3113,12 @@
         imgState.promptGender = result.prompt_gender || "";
         imgState.promptAge = result.prompt_age || "";
         imgState.consoleWaitSeconds = (typeof result.console_wait_seconds === "number") ? result.console_wait_seconds : null;
+        imgState.consoleCharacters = imgRoleParseStore(result.console_characters);
+        imgState.rolePage = 0;
+        imgState.roleSources = {
+          outfits: (roleSourcesResult && roleSourcesResult.ok && Array.isArray(roleSourcesResult.outfits)) ? roleSourcesResult.outfits : [],
+          bots: (roleSourcesResult && roleSourcesResult.ok && Array.isArray(roleSourcesResult.bots)) ? roleSourcesResult.bots : []
+        };
         var consoleWaitEl = $("img-console-wait");
         if (consoleWaitEl) {
           consoleWaitEl.value = imgState.consoleWaitSeconds == null ? "" : String(imgState.consoleWaitSeconds);
@@ -3252,6 +3290,346 @@
     if (ageSel) {
       ageSel.onchange = function () { imgState.promptAge = ageSel.value; imgChanged(); };
     }
+
+    // ── 角色栏（2026-12-30）：快速绘图多人角色的模块化造型选择 ──────────────
+    // 每个标签带一份「冻结快照」（性别/年龄/身材/发型/服装）+ 来源 + 角色名；
+    // 选项来自衣橱已有造型 + 各 Bot 的私人造型（随剧情变化）。只在重新选择造型时刷新快照。
+    var ROLE_TABS_PER_PAGE = 5;
+    var ROLE_GROUP_LABELS = { wardrobe: "衣橱已有造型", bot: "Bot 私人造型（随剧情变化）" };
+    var roleMenuToken = 0;
+    function imgRoleText(value) { return String(value == null ? "" : value); }
+    function imgRoleKey() {
+      imgState.roleSeq += 1;
+      return "rc" + Date.now().toString(36) + "_" + imgState.roleSeq;
+    }
+    function imgRoleTagFrom(raw) {
+      var it = (raw && typeof raw === "object") ? raw : {};
+      return {
+        key: imgRoleKey(),
+        source: imgRoleText(it.source).trim(),
+        source_id: imgRoleText(it.source_id).trim(),
+        source_label: imgRoleText(it.source_label).trim(),
+        default_name: imgRoleText(it.default_name).trim(),
+        name: imgRoleText(it.name),
+        gender: imgRoleText(it.gender).trim(),
+        age: imgRoleText(it.age).trim(),
+        body: imgRoleText(it.body).trim(),
+        hair: imgRoleText(it.hair).trim(),
+        clothing: imgRoleText(it.clothing).trim()
+      };
+    }
+    function imgRoleParseStore(raw) {
+      var data = [];
+      try { data = typeof raw === "string" ? JSON.parse(raw || "[]") : (raw || []); } catch (e) { data = []; }
+      if (!Array.isArray(data)) { data = []; }
+      var out = [];
+      data.forEach(function (item) {
+        if (item && typeof item === "object") { out.push(imgRoleTagFrom(item)); }
+      });
+      return out.slice(0, 50);
+    }
+    function imgRoleSerialize() {
+      var arr = (imgState.consoleCharacters || []).map(function (tag) {
+        return {
+          source: imgRoleText(tag.source).trim(),
+          source_id: imgRoleText(tag.source_id).trim(),
+          source_label: imgRoleText(tag.source_label).trim(),
+          default_name: imgRoleText(tag.default_name).trim(),
+          name: imgRoleText(tag.name),
+          gender: imgRoleText(tag.gender).trim(),
+          age: imgRoleText(tag.age).trim(),
+          body: imgRoleText(tag.body).trim(),
+          hair: imgRoleText(tag.hair).trim(),
+          clothing: imgRoleText(tag.clothing).trim()
+        };
+      });
+      return JSON.stringify(arr);
+    }
+    function imgRoleTagCount() { return (imgState.consoleCharacters || []).length; }
+    function imgRoleSyncIdentityVisibility() {
+      var hasTags = imgRoleTagCount() > 0;
+      var gField = $("img-identity-gender-field");
+      var aField = $("img-identity-age-field");
+      if (gField) { gField.hidden = hasTags; }
+      if (aField) { aField.hidden = hasTags; }
+    }
+    function imgRoleCloseMenus() {
+      roleMenuToken += 1;
+      var menus = document.querySelectorAll("#img-role-tabs .img-role-menu");
+      Array.prototype.forEach.call(menus, function (menu) { menu.hidden = true; });
+      var trigs = document.querySelectorAll("#img-role-tabs .img-role-trigger");
+      Array.prototype.forEach.call(trigs, function (trig) { trig.setAttribute("aria-expanded", "false"); });
+    }
+    function imgRoleMenuOption(tag, source, sourceId, labelText) {
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "img-role-option" + (tag.source === source && tag.source_id === sourceId ? " is-selected" : "");
+      btn.setAttribute("role", "option");
+      btn.textContent = labelText;
+      btn.title = labelText;
+      btn.onclick = function (ev) {
+        ev.stopPropagation();
+        imgRoleChoose(tag, source, sourceId);
+      };
+      return btn;
+    }
+    function imgRoleFillMenu(tag, menu) {
+      menu.replaceChildren();
+      var sources = imgState.roleSources || {};
+      var outfits = Array.isArray(sources.outfits) ? sources.outfits : [];
+      var bots = Array.isArray(sources.bots) ? sources.bots : [];
+      var any = false;
+      if (outfits.length) {
+        var g1 = document.createElement("div");
+        g1.className = "img-role-group"; g1.textContent = ROLE_GROUP_LABELS.wardrobe;
+        menu.append(g1);
+        outfits.forEach(function (o) {
+          var oid = imgRoleText(o && o.outfit_id).trim();
+          if (!oid) { return; }
+          var nm = imgRoleText(o && o.name).trim() || oid;
+          menu.append(imgRoleMenuOption(tag, "wardrobe", oid, nm));
+          any = true;
+        });
+      }
+      if (bots.length) {
+        var g2 = document.createElement("div");
+        g2.className = "img-role-group"; g2.textContent = ROLE_GROUP_LABELS.bot;
+        menu.append(g2);
+        bots.forEach(function (b) {
+          var mid = imgRoleText(b && b.member_id).trim();
+          if (!mid) { return; }
+          var lb = imgRoleText(b && b.label).trim() || imgRoleText(b && b.default_name).trim() || mid;
+          menu.append(imgRoleMenuOption(tag, "bot", mid, lb));
+          any = true;
+        });
+      }
+      if (!any) {
+        var empty = document.createElement("div");
+        empty.className = "img-role-empty"; empty.textContent = "暂无可选造型";
+        menu.append(empty);
+      }
+    }
+    function imgRoleOpenMenu(tag, trig, menu) {
+      imgRoleCloseMenus();
+      var token = roleMenuToken;
+      trig.setAttribute("aria-expanded", "true");
+      menu.hidden = false;
+      menu.replaceChildren();
+      var loading = document.createElement("div");
+      loading.className = "img-role-empty"; loading.textContent = "正在读取最新造型…";
+      menu.append(loading);
+      // 每次展开都读最新：衣橱新增 / 修改、Bot 新变化出来的造型都会出现；失败时沿用上次来源
+      enqueueQuery("img_role_sources").then(function (res) {
+        if (res && res.ok) {
+          imgState.roleSources = {
+            outfits: Array.isArray(res.outfits) ? res.outfits : [],
+            bots: Array.isArray(res.bots) ? res.bots : []
+          };
+        }
+      }).catch(function () { /* 沿用上次来源 */ }).then(function () {
+        if (token !== roleMenuToken || menu.hidden) { return; }
+        imgRoleFillMenu(tag, menu);
+      });
+    }
+    function imgRoleChoose(tag, source, sourceId) {
+      var sources = imgState.roleSources || {};
+      var labelText = "";
+      var defaultName = "";
+      var snap = null;
+      if (source === "wardrobe") {
+        var outfits = Array.isArray(sources.outfits) ? sources.outfits : [];
+        for (var i = 0; i < outfits.length; i += 1) {
+          if (imgRoleText(outfits[i] && outfits[i].outfit_id).trim() === sourceId) { snap = outfits[i]; break; }
+        }
+        if (!snap) { imgMessage("这个造型在衣橱里已经找不到了，请重新选择。", true); imgRoleCloseMenus(); return; }
+        labelText = imgRoleText(snap.name).trim() || sourceId;
+        defaultName = labelText;
+      } else if (source === "bot") {
+        var bots = Array.isArray(sources.bots) ? sources.bots : [];
+        for (var j = 0; j < bots.length; j += 1) {
+          if (imgRoleText(bots[j] && bots[j].member_id).trim() === sourceId) { snap = bots[j]; break; }
+        }
+        if (!snap) { imgMessage("这只 Bot 的私人造型已经找不到了，请重新选择。", true); imgRoleCloseMenus(); return; }
+        labelText = imgRoleText(snap.label).trim() || imgRoleText(snap.default_name).trim() || sourceId;
+        defaultName = imgRoleText(snap.default_name).trim() || labelText;
+        snap = snap.dynamic || {};
+      } else {
+        return;
+      }
+      var same = tag.source === source && tag.source_id === sourceId;
+      tag.source = source;
+      tag.source_id = sourceId;
+      tag.source_label = labelText;
+      tag.default_name = defaultName;
+      // 切换成别的造型 → 角色名重置为新默认名；同一造型只是刷新快照 → 保留用户已改过的角色名
+      if (!same) { tag.name = defaultName; }
+      ["gender", "age", "body", "hair", "clothing"].forEach(function (field) {
+        tag[field] = imgRoleText(snap[field]).trim();
+      });
+      imgRoleCloseMenus();
+      imgRenderRoleBar();
+      imgChanged();
+    }
+    function imgRoleDelete(tag) {
+      var list = imgState.consoleCharacters || [];
+      var idx = list.indexOf(tag);
+      if (idx < 0) { return; }
+      list.splice(idx, 1);
+      var total = list.length;
+      var pages = Math.max(1, Math.ceil(total / ROLE_TABS_PER_PAGE));
+      if (imgState.rolePage > pages - 1) { imgState.rolePage = pages - 1; }
+      if (imgState.rolePage < 0) { imgState.rolePage = 0; }
+      if (total <= ROLE_TABS_PER_PAGE) { imgState.rolePage = 0; }
+      imgRoleCloseMenus();
+      imgRenderRoleBar();
+      imgChanged();
+    }
+    function imgRoleTagEl(tag) {
+      var el = document.createElement("div");
+      el.className = "img-role-tag";
+      el.setAttribute("data-role-key", tag.key);
+
+      var pick = document.createElement("div");
+      pick.className = "img-role-pick";
+      var trig = document.createElement("button");
+      trig.type = "button";
+      trig.className = "img-role-trigger" + (tag.source ? "" : " is-placeholder");
+      trig.setAttribute("aria-haspopup", "listbox");
+      trig.setAttribute("aria-expanded", "false");
+      var labelText = tag.source ? (tag.source_label || tag.default_name || "已选造型") : "选择造型";
+      trig.title = labelText;
+      var trigText = document.createElement("span");
+      trigText.className = "img-role-trigger-text";
+      trigText.textContent = labelText;
+      trig.append(trigText);
+      var menu = document.createElement("div");
+      menu.className = "img-role-menu";
+      menu.setAttribute("role", "listbox");
+      menu.hidden = true;
+      trig.onclick = function (ev) {
+        ev.stopPropagation();
+        var wasOpen = !menu.hidden;
+        imgRoleCloseMenus();
+        if (wasOpen) { return; }
+        imgRoleOpenMenu(tag, trig, menu);
+      };
+      pick.append(trig, menu);
+
+      var nameInput = document.createElement("input");
+      nameInput.type = "text";
+      nameInput.className = "img-role-name";
+      nameInput.maxLength = 60;
+      nameInput.placeholder = "角色名字";
+      nameInput.value = tag.name || "";
+      nameInput.setAttribute("aria-label", "角色名字");
+      // 输入过程中不整栏重建（避免输入框失焦），只写回标签状态并触发自动保存
+      nameInput.oninput = function () { tag.name = nameInput.value; imgChanged(); };
+
+      var delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "img-role-del";
+      delBtn.title = "删除这个角色";
+      delBtn.setAttribute("aria-label", "删除这个角色");
+      delBtn.textContent = "×";
+      delBtn.onclick = function (ev) { ev.stopPropagation(); imgRoleDelete(tag); };
+
+      el.append(pick, nameInput, delBtn);
+      return el;
+    }
+    function imgRenderRoleBar() {
+      var tabsEl = $("img-role-tabs");
+      var stripEl = $("img-role-strip");
+      var prevBtn = $("img-role-page-prev");
+      var nextBtn = $("img-role-page-next");
+      if (!tabsEl || !stripEl) { return; }
+      imgRoleCloseMenus();
+      var list = imgState.consoleCharacters || [];
+      var total = list.length;
+      var pages = Math.max(1, Math.ceil(total / ROLE_TABS_PER_PAGE));
+      if (imgState.rolePage > pages - 1) { imgState.rolePage = pages - 1; }
+      if (imgState.rolePage < 0) { imgState.rolePage = 0; }
+      if (total <= ROLE_TABS_PER_PAGE) { imgState.rolePage = 0; }
+      imgRoleSyncIdentityVisibility();
+      if (!total) {
+        tabsEl.replaceChildren();
+        stripEl.hidden = true;
+        if (prevBtn) { prevBtn.hidden = true; }
+        if (nextBtn) { nextBtn.hidden = true; }
+        return;
+      }
+      stripEl.hidden = false;
+      var showPager = total > ROLE_TABS_PER_PAGE;
+      if (prevBtn) { prevBtn.hidden = !showPager; prevBtn.disabled = imgState.rolePage <= 0; }
+      if (nextBtn) { nextBtn.hidden = !showPager; nextBtn.disabled = imgState.rolePage >= pages - 1; }
+      var start = imgState.rolePage * ROLE_TABS_PER_PAGE;
+      tabsEl.replaceChildren();
+      list.slice(start, start + ROLE_TABS_PER_PAGE).forEach(function (tag) {
+        tabsEl.append(imgRoleTagEl(tag));
+      });
+    }
+    // 代码层校验 + 采集：未选造型 / 没填名字（含纯空格）/ 重名 全部在调用大模型或生图前拦下
+    function imgRoleCollect() {
+      var list = imgState.consoleCharacters || [];
+      if (!list.length) { return { characters: [], error: "" }; }
+      var seen = {};
+      var out = [];
+      for (var i = 0; i < list.length; i += 1) {
+        var tag = list[i] || {};
+        var source = imgRoleText(tag.source).trim();
+        if (source !== "wardrobe" && source !== "bot") {
+          return { characters: [], error: "第 " + (i + 1) + " 个角色还没选造型。" };
+        }
+        var name = imgRoleText(tag.name).trim();
+        if (!name) {
+          return { characters: [], error: "第 " + (i + 1) + " 个角色还没填角色名字。" };
+        }
+        if (name.length > 60) {
+          return { characters: [], error: "第 " + (i + 1) + " 个角色的名字太长了（最多 60 个字）。" };
+        }
+        if (Object.prototype.hasOwnProperty.call(seen, name)) {
+          return { characters: [], error: "角色名字不能重复：『" + name + "』已经用过了。" };
+        }
+        seen[name] = true;
+        out.push({
+          name: name, source: source,
+          gender: imgRoleText(tag.gender).trim(), age: imgRoleText(tag.age).trim(),
+          body: imgRoleText(tag.body).trim(), hair: imgRoleText(tag.hair).trim(),
+          clothing: imgRoleText(tag.clothing).trim()
+        });
+      }
+      return { characters: out, error: "" };
+    }
+    var roleAddBtn = $("img-role-add");
+    if (roleAddBtn) {
+      roleAddBtn.onclick = function () {
+        var tag = imgRoleTagFrom({});
+        imgState.consoleCharacters.push(tag);
+        imgState.rolePage = Math.floor((imgState.consoleCharacters.length - 1) / ROLE_TABS_PER_PAGE);
+        imgRenderRoleBar();
+        imgChanged();
+      };
+    }
+    var rolePrevBtn = $("img-role-page-prev");
+    if (rolePrevBtn) {
+      rolePrevBtn.onclick = function () {
+        if (imgState.rolePage > 0) { imgState.rolePage -= 1; imgRenderRoleBar(); }
+      };
+    }
+    var roleNextBtn = $("img-role-page-next");
+    if (roleNextBtn) {
+      roleNextBtn.onclick = function () {
+        var pages = Math.max(1, Math.ceil(imgRoleTagCount() / ROLE_TABS_PER_PAGE));
+        if (imgState.rolePage < pages - 1) { imgState.rolePage += 1; imgRenderRoleBar(); }
+      };
+    }
+    document.addEventListener("click", function (ev) {
+      if (!ev.target || !ev.target.closest || !ev.target.closest("#img-role-tabs .img-role-pick")) {
+        imgRoleCloseMenus();
+      }
+    });
+    document.addEventListener("keydown", function (ev) {
+      if (ev.key === "Escape") { imgRoleCloseMenus(); }
+    });
     var uploadBtn = $("img-workflow-upload");
     var fileInput = $("img-workflow-file");
     if (uploadBtn && fileInput) {
@@ -3363,16 +3741,25 @@
       var startBtn = $("img-start");
       var randomBtn = $("img-random-prompt");
       var optimizeBtn = $("img-optimize-prompt");
+      var running = !!imgTrial.running;
       var busy = imgTrial.running || imgTrial.cancelling || !!submitting;
       var promptBusy = !!imgState.promptBusy;
+      var promptKind = promptBusy ? String(imgState.promptKind || "") : "";
       var cancelRemakeBtn = $("img-cancel-remake");
       var remakeImgBtn = $("trial-image-remake");
       var remake = !!imgTrial.remakeJobId;
+      // 2026-12-30：三个操作（开始绘图 / 提示词优化 / 随机生成提示词）互斥——同一时刻只跑一个；
+      // 执行中的那个不禁用、加「取消」前缀，再点一次=取消操作；另外两个禁用。
       if (startBtn) {
         // 2026-12-22：两个「开始绘图」合并为一个；提示词优化已解耦成独立按钮
-        // 2026-12-24：重制模式下空闲态显示「开始重制」，运行时仍显示「停止绘图」
-        startBtn.textContent = imgTrial.running ? "停止绘图" : (remake ? "开始重制" : "开始绘图");
-        startBtn.disabled = imgTrial.cancelling || !!submitting || (promptBusy && !imgTrial.running);
+        // 2026-12-24：重制模式下空闲态显示「开始重制」
+        // 2026-12-30：执行中显示「取消开始绘图」/「取消开始重制」，点它=取消本次绘图
+        startBtn.textContent = running
+          ? (remake ? "取消开始重制" : "取消开始绘图")
+          : (remake ? "开始重制" : "开始绘图");
+        startBtn.disabled = running
+          ? !!imgTrial.cancelling
+          : (!!submitting || promptBusy);
       }
       if (cancelRemakeBtn) {
         cancelRemakeBtn.hidden = !remake;
@@ -3380,9 +3767,17 @@
       }
       // 2026-12-25：重制按钮不置灰——生成中点击由 imgBeginRemake 给出明确提示，避免「点了没反应」
       if (remakeImgBtn) { remakeImgBtn.disabled = false; }
-      // 随机/优化是写提示词的按钮：生图进行中、提交中或正在处理提示词时禁用
-      if (randomBtn) { randomBtn.disabled = busy || promptBusy; }
-      if (optimizeBtn) { optimizeBtn.disabled = busy || promptBusy; }
+      // 随机/优化是写提示词的按钮：一个在跑时另一个禁用；跑着的那个变「取消…」可点
+      if (randomBtn) {
+        var randomRunning = promptBusy && promptKind === "random";
+        randomBtn.textContent = randomRunning ? "取消随机生成提示词" : "随机生成提示词";
+        randomBtn.disabled = running || !!submitting || (promptBusy && !randomRunning);
+      }
+      if (optimizeBtn) {
+        var optimizeRunning = promptBusy && promptKind === "optimize";
+        optimizeBtn.textContent = optimizeRunning ? "取消提示词优化" : "提示词优化";
+        optimizeBtn.disabled = running || !!submitting || (promptBusy && !optimizeRunning);
+      }
     }
     function imgDecodeBlob(encoded, mime) {
       var content = atob(encoded);
@@ -3415,6 +3810,7 @@
       } catch (error) {
         imgMessage("读取图片失败：" + (error && error.message ? error.message : error), true);
       } finally {
+        imgElapsedStop();
         imgSyncTrialControls();
       }
     }
@@ -3427,15 +3823,21 @@
       imgTrial.running = job.state === "running";
       imgShowPromptRecord(job);
       if (imgTrial.running) {
-        imgMessage("正在生成，已等待 " + Math.floor(job.elapsed_seconds || 0) + " 秒…");
+        imgElapsedStart();
+        // 2026-12-30：去掉状态行的重复计时（秒数只在上方按钮行的「已执行 N 秒」显示）
+        imgMessage("正在生成，请稍候…");
         imgSchedulePoll();
       } else if (job.state === "ready") {
         imgMessage("生成完成，正在读取图片…");
         imgFetchTrialResult(job);
       } else if (job.state === "failed") {
+        imgElapsedStop();
         imgMessage(job.error || "绘图失败，请检查模型配置。", true);
       } else if (job.state === "cancelled") {
+        imgElapsedStop();
         imgMessage("已停止等待；服务商已开始的请求可能仍会消耗额度。");
+      } else {
+        imgElapsedStop();
       }
       imgSyncTrialControls();
     }
@@ -3447,7 +3849,7 @@
         var job = result.job || {};
         if (job.state === "running") {
           imgTrial.running = true;
-          imgMessage("正在生成，已等待 " + Math.floor(job.elapsed_seconds || 0) + " 秒…");
+          imgMessage("正在生成，请稍候…");
           imgSyncTrialControls();
           imgSchedulePoll();
           return;
@@ -3455,6 +3857,7 @@
         imgAcceptJob(job);
       } catch (error) {
         imgTrial.running = false;
+        imgElapsedStop();
         imgSyncTrialControls();
         imgMessage("读取绘图状态失败：" + (error && error.message ? error.message : error), true);
       }
@@ -3465,6 +3868,11 @@
       var promptEl = $("img-prompt");
       var prompt = promptEl ? promptEl.value.trim() : "";
       if (!prompt) { imgMessage("请先填写想画什么。", true); if (promptEl) { promptEl.focus(); } return; }
+      // 2026-12-30：角色栏代码层校验（未选造型 / 没填名字 / 重名先拦下，不出图、不调 LLM）
+      var rolePick = imgRoleCollect();
+      if (rolePick.error) { imgMessage(rolePick.error, true); return; }
+      var hasRoles = rolePick.characters.length > 0;
+      var roleJson = hasRoles ? JSON.stringify(rolePick.characters) : "";
       var langEl = document.querySelector('input[name="img-prompt-language"]:checked');
       var styleEl = document.querySelector('input[name="img-prompt-style"]:checked');
       var modelEl = $("img-default-model");
@@ -3476,23 +3884,27 @@
         optimize_prompt: !!optimize,
         prompt_language: langEl ? langEl.value : "en",
         prompt_style: styleEl ? styleEl.value : (imgState.promptStyle || "sfw"),
-        prompt_gender: imgState.promptGender || "",
-        prompt_age: imgState.promptAge || "",
+        // 2026-12-30：有角色标签时，隐藏的性别/年龄不参与生图
+        prompt_gender: hasRoles ? "" : (imgState.promptGender || ""),
+        prompt_age: hasRoles ? "" : (imgState.promptAge || ""),
         wait_seconds: imgState.consoleWaitSeconds == null ? null : imgState.consoleWaitSeconds
       };
       // 2026-12-24：重制模式 → 生成完成后用新图覆盖目标图片的历史记录
       if (imgTrial.remakeJobId) { request.replace_job_id = imgTrial.remakeJobId; }
       var requestId = imgRequestId();
       imgSyncTrialControls(true);
+      imgElapsedStart();
       imgMessage("正在提交绘图任务…");
       try {
-        var result = await enqueueAction("img_trial_start", {
-          payload: JSON.stringify(request), request_id: requestId
-        });
+        var startArgs = { payload: JSON.stringify(request), request_id: requestId };
+        // 角色栏数据单独传（不放进每秒轮询的任务快照，避免轮询载荷过大）
+        if (hasRoles) { startArgs.characters = roleJson; }
+        var result = await enqueueAction("img_trial_start", startArgs);
         if (!result || !result.success) { throw new Error((result && result.error) || "启动绘图失败"); }
         imgAcceptJob(result.job || {});
       } catch (error) {
         imgTrial.running = false; imgTrial.jobId = "";
+        imgElapsedStop();
         var errText = String((error && error.message) || error || "");
         // D-16：重制目标已被删除 → 退出重制模式，不卡在「开始重制」反复报同一错
         if (imgTrial.remakeJobId && (errText.indexOf("不存在") >= 0 || errText.indexOf("重新选择图片") >= 0)) {
@@ -3509,9 +3921,10 @@
       try {
         var result = await enqueueAction("img_trial_cancel", { job_id: imgTrial.jobId });
         if (result && result.success && result.job) { imgAcceptJob(result.job); }
-        else { imgTrial.running = false; imgMessage((result && result.error) || "停止绘图失败", true); }
+        else { imgTrial.running = false; imgElapsedStop(); imgMessage((result && result.error) || "停止绘图失败", true); }
       } catch (error) {
         imgTrial.running = false;
+        imgElapsedStop();
         imgMessage("停止绘图失败：" + (error && error.message ? error.message : error), true);
       } finally {
         imgTrial.cancelling = false;
@@ -3538,18 +3951,40 @@
         prompt_language: langEl ? langEl.value : "en"
       };
     }
-    function imgSetPromptBusy(busy) {
+    function imgSetPromptBusy(busy, kind) {
       imgState.promptBusy = !!busy;
+      imgState.promptKind = imgState.promptBusy ? String(kind || "") : "";
+      if (imgState.promptBusy) { imgElapsedStart(); } else { imgElapsedStop(); }
       imgSyncTrialControls();
+    }
+    // 2026-12-30：取消正在跑的「提示词优化 / 随机生成提示词」——
+    // 立即恢复按钮与计时、通知后端取消后台任务（runLlmJob 下一个轮询点退出等待）。
+    function imgCancelPromptJob() {
+      var token = imgState.promptToken;
+      if (!token || !imgState.promptBusy) { return; }
+      var label = imgState.promptKind === "random" ? "随机生成提示词" : "提示词优化";
+      token.cancelled = true;
+      imgState.promptToken = null;
+      imgSetPromptBusy(false);
+      if (token.jobId) {
+        try {
+          Promise.resolve(enqueueAction("llm_job_cancel", { job_id: token.jobId })).catch(function () {});
+        } catch (error) { /* 取消失败不阻塞界面恢复 */ }
+      }
+      imgMessage("已取消" + label + "。");
     }
     var randomPromptBtn = $("img-random-prompt");
     if (randomPromptBtn) {
       randomPromptBtn.onclick = function () {
+        // 2026-12-30：正在跑的就是「随机生成提示词」→ 再点一次=取消操作
+        if (imgState.promptBusy && imgState.promptKind === "random") { imgCancelPromptJob(); return; }
         if (imgState.promptBusy || imgTrial.running) { return; }
         var promptEl = $("img-prompt");
-        imgSetPromptBusy(true);
+        var token = { cancelled: false, jobId: "" };
+        imgState.promptToken = token;
+        imgSetPromptBusy(true, "random");
         imgMessage("正在从词表随机并交给 LLM 润色，请稍候…");
-        runLlmJob("img_random_prompt", imgPromptOptions()).then(function (res) {
+        runLlmJob("img_random_prompt", imgPromptOptions(), token).then(function (res) {
           if (!res || !res.success) { throw new Error((res && res.error) || "随机生成失败"); }
           if (promptEl) { promptEl.value = String(res.prompt || ""); }
           if (res.optimized === false) {
@@ -3558,19 +3993,29 @@
             imgMessage("已生成随机提示词并完成润色。");
           }
         }).catch(function (error) {
+          if (error && error.cancelled) { return; }   // 用户已取消：由 imgCancelPromptJob 提示并恢复界面
           imgMessage("随机生成失败：" + (error && error.message ? error.message : error), true);
         }).then(function () {
-          imgSetPromptBusy(false);
+          if (imgState.promptToken === token) {
+            imgState.promptToken = null;
+            imgSetPromptBusy(false);
+          }
         });
       };
     }
     var optimizePromptBtn = $("img-optimize-prompt");
     if (optimizePromptBtn) {
       optimizePromptBtn.onclick = function () {
+        // 2026-12-30：正在跑的就是「提示词优化」→ 再点一次=取消操作
+        if (imgState.promptBusy && imgState.promptKind === "optimize") { imgCancelPromptJob(); return; }
         if (imgState.promptBusy || imgTrial.running) { return; }
         var promptEl = $("img-prompt");
         var text = promptEl ? promptEl.value.trim() : "";
         if (!text) { imgMessage("请先填写想画什么。", true); if (promptEl) { promptEl.focus(); } return; }
+        // 2026-12-30：角色栏代码层校验（未选造型 / 没填名字 / 重名先拦下，不调 LLM）
+        var rolePick = imgRoleCollect();
+        if (rolePick.error) { imgMessage(rolePick.error, true); return; }
+        var hasRoles = rolePick.characters.length > 0;
         var modelEl = $("img-default-model");
         var opts = imgPromptOptions();
         // 注意参数名：img_optimize_prompt 声明的是 prompt_gender / prompt_age（img_random_prompt 才是 gender / age）
@@ -3578,20 +4023,28 @@
           prompt: text,
           prompt_language: opts.prompt_language,
           prompt_style: opts.prompt_style,
-          prompt_gender: opts.gender,
-          prompt_age: opts.age,
+          // 2026-12-30：有角色标签时，隐藏的性别/年龄不参与提示词优化
+          prompt_gender: hasRoles ? "" : opts.gender,
+          prompt_age: hasRoles ? "" : opts.age,
           model_id: modelEl ? modelEl.value : ""
         };
-        imgSetPromptBusy(true);
+        if (hasRoles) { payload.characters = JSON.stringify(rolePick.characters); }
+        var token = { cancelled: false, jobId: "" };
+        imgState.promptToken = token;
+        imgSetPromptBusy(true, "optimize");
         imgMessage("正在优化提示词，请稍候…");
-        runLlmJob("img_optimize_prompt", payload).then(function (res) {
+        runLlmJob("img_optimize_prompt", payload, token).then(function (res) {
           if (!res || !res.success) { throw new Error((res && res.error) || "提示词优化失败"); }
           if (promptEl) { promptEl.value = String(res.prompt || ""); }
           imgMessage("提示词优化完成。");
         }).catch(function (error) {
+          if (error && error.cancelled) { return; }   // 用户已取消：由 imgCancelPromptJob 提示并恢复界面
           imgMessage("提示词优化失败：" + (error && error.message ? error.message : error), true);
         }).then(function () {
-          imgSetPromptBusy(false);
+          if (imgState.promptToken === token) {
+            imgState.promptToken = null;
+            imgSetPromptBusy(false);
+          }
         });
       };
     }
@@ -3940,7 +4393,9 @@
         var result = await enqueueAction("img_trial_delete_image", { job_id: jobId });
         if (!result || !result.success) { throw new Error((result && result.error) || "删除失败"); }
         imgShowPreview("");
-        imgMessage("图片已删除。");
+        // 2026-12-30：来自 Bot 的图在聊天室也有气泡（后端同一张图一起撤下）
+        var chatRemoved = Number(result.chat_removed || 0);
+        imgMessage(chatRemoved > 0 ? "图片已删除，聊天室里的图片气泡也一起删掉了。" : "图片已删除。");
         await imgRefreshHistory();
       } catch (error) {
         imgMessage("删除失败：" + (error && error.message ? error.message : error), true);
@@ -4008,7 +4463,7 @@
       }
       imgSyncTrialControls();
       var modelTip = modelSwitched ? ("模型已切换为「" + imgModelDisplayName(recordModelId) + "」") : modelMissing;
-      imgMessage("已进入重制模式" + (modelTip ? "：" + modelTip : "") + "；修改提示词后点击「开始重制」，新图会覆盖原图（点取消会还原你原来的提示词和模型）。");
+      imgMessage("已进入重制模式" + (modelTip ? "：" + modelTip : "") + "；修改提示词后点击「开始重制」，新图会覆盖原图（点「退出重制」会还原你原来的提示词和模型）。");
     }
     function imgCancelRemake() {
       var bakPrompt = imgTrial.remakeBackupPrompt;

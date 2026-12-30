@@ -1122,6 +1122,14 @@ class ChatroomApiMixin:
         return await self._svc_call("shell_llm_job_status", job_id)
 
     @API(
+        "shell_llm_job_cancel",
+        description="取消后台 LLM 润色任务（已结束的任务幂等返回 cancelled=false）",
+        version="1",
+    )
+    async def shell_llm_job_cancel(self, job_id: str = "") -> Dict[str, Any]:
+        return await self._svc_call("shell_llm_job_cancel", job_id)
+
+    @API(
         "shell_update_member",
         description="改群员的名字 / 头像（只限我方角色，假数据）",
         version="1",
@@ -1323,8 +1331,13 @@ class ChatroomApiMixin:
     # ── 内置生图（2026-12-20 合并自画图插件，图片标签页 + 聊天室生图）────
 
     @API("img_load", description="读取图片标签页的模型配置（模型/默认模型/解密模型）", version="1")
+    @API("img_load", description="读取内置生图的模型配置", version="1")
     async def img_load(self) -> Dict[str, Any]:
         return await self._svc_call("img_load")
+
+    @API("shell_img_role_sources", description="控制台快速绘图角色栏的造型来源（衣橱造型 + 各 Bot 随剧情变化的私人造型）", version="1")
+    async def shell_img_role_sources(self) -> Dict[str, Any]:
+        return await self._svc_call("shell_img_role_sources")
 
     @API("img_workflow_files", description="列出内置生图可用的工作流 JSON 文件", version="1")
     async def img_workflow_files(self) -> Dict[str, Any]:
@@ -1343,11 +1356,12 @@ class ChatroomApiMixin:
     async def img_optimize_prompt(
         self, prompt: str = "", prompt_language: str = "en", prompt_style: str = "sfw",
         prompt_gender: str = "", prompt_age: str = "", model_id: str = "",
+        characters: str = "",
     ) -> Dict[str, Any]:
         return await self._svc_call(
             "img_optimize_prompt", prompt=prompt, prompt_language=prompt_language,
             prompt_style=prompt_style, prompt_gender=prompt_gender,
-            prompt_age=prompt_age, model_id=model_id,
+            prompt_age=prompt_age, model_id=model_id, characters=characters,
         )
 
     @API("img_save", description="保存图片标签页的模型配置（revision 乐观锁）", version="1")
@@ -1359,8 +1373,8 @@ class ChatroomApiMixin:
         return await self._svc_call("img_upload_workflow", filename, content_b64)
 
     @API("img_trial_start", description="启动内置生图的试画任务", version="1")
-    async def img_trial_start(self, payload: str, request_id: str) -> Dict[str, Any]:
-        return await self._svc_call("img_trial_start", payload, request_id)
+    async def img_trial_start(self, payload: str, request_id: str, characters: str = "") -> Dict[str, Any]:
+        return await self._svc_call("img_trial_start", payload, request_id, characters)
 
     @API("img_trial_status", description="查询内置生图试画任务状态", version="1")
     async def img_trial_status(self, job_id: str = "") -> Dict[str, Any]:

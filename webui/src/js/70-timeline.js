@@ -48,6 +48,9 @@
   // 2026-12-24 P2-4：会话时间线缓存按最近使用保留有限份数，切走很久的会话释放内存。
   var TIMELINE_CACHE_LIMIT = 12;
   var timelineCacheTouched = { room: {}, peer: {} };
+  // 2026-12-30：各房间/私聊对上次看到的时间线代次（账本 timeline_epoch）；
+  // 代次变了说明时间线被就地改过（如控制台删图撤下聊天气泡），下次轮询整页重拉。
+  var timelineEpochSeenByRoom = {};
   function touchTimelineCache(kind, key) {
     key = String(key || "");
     if (!key) { return; }
@@ -266,6 +269,21 @@
         var full = await enqueueQuery("timeline", timelineQueryArgs(roomId, 0, 0));
         if (full && full.segments) { data = full; isDelta = false; resetToLatest = true; }
       }
+      // 2026-12-30：时间线代次变了（控制台删图 → 账本删掉聊天图片气泡等就地修改）
+      // ⇒ 增量拿不到被改过的旧幕，这里整页重拉一次（按房间记上次看到的代次）。
+      var remoteEpoch = (data && data.epoch !== undefined && data.epoch !== null) ? Number(data.epoch) : null;
+      if (remoteEpoch !== null && isFinite(remoteEpoch)) {
+        var seenEpoch = Object.prototype.hasOwnProperty.call(timelineEpochSeenByRoom, roomId)
+          ? timelineEpochSeenByRoom[roomId] : null;
+        if (!force && !older && seenEpoch !== null && remoteEpoch !== seenEpoch) {
+          var whole = await enqueueQuery("timeline", timelineQueryArgs(roomId, 0, 0));
+          if (whole && Array.isArray(whole.segments)) {
+            data = whole; isDelta = false; resetToLatest = true;
+            if (whole.epoch !== undefined && whole.epoch !== null) { remoteEpoch = Number(whole.epoch); }
+          }
+        }
+        if (!older && isFinite(remoteEpoch)) { timelineEpochSeenByRoom[roomId] = remoteEpoch; }
+      }
       var incoming = (data && data.segments) || [];
       old = state.privateTimeline[key] || [];
       var firstPage = force || !wasInitialized || resetToLatest;
@@ -313,6 +331,21 @@
         // 增量超过 30 幕：退回最新一页整体替换，避免中间出现未加载的空洞
         var full = await enqueueQuery("timeline", timelineQueryArgs(roomId, 0, 0));
         if (full && full.segments) { data = full; isDelta = false; resetToLatest = true; }
+      }
+      // 2026-12-30：时间线代次变了（控制台删图 → 账本删掉聊天图片气泡等就地修改）
+      // ⇒ 增量拿不到被改过的旧幕，这里整页重拉一次（按房间记上次看到的代次）。
+      var remoteEpoch = (data && data.epoch !== undefined && data.epoch !== null) ? Number(data.epoch) : null;
+      if (remoteEpoch !== null && isFinite(remoteEpoch)) {
+        var seenEpoch = Object.prototype.hasOwnProperty.call(timelineEpochSeenByRoom, roomId)
+          ? timelineEpochSeenByRoom[roomId] : null;
+        if (!force && !older && seenEpoch !== null && remoteEpoch !== seenEpoch) {
+          var whole = await enqueueQuery("timeline", timelineQueryArgs(roomId, 0, 0));
+          if (whole && Array.isArray(whole.segments)) {
+            data = whole; isDelta = false; resetToLatest = true;
+            if (whole.epoch !== undefined && whole.epoch !== null) { remoteEpoch = Number(whole.epoch); }
+          }
+        }
+        if (!older && isFinite(remoteEpoch)) { timelineEpochSeenByRoom[roomId] = remoteEpoch; }
       }
       var incoming = (data && data.segments) || [];
       old = state.timeline[roomId] || [];
@@ -2858,23 +2891,45 @@
   // 宿主 WebUI action/query 网关硬超时 10 秒，LLM 常需 11~40 秒 ⇒ 点下立刻拿
   // job_id，后台跑原函数，页面每 0.6 秒查一次状态；不动宿主、不改原业务函数。
   // 返回原业务结果对象（ok/text 或 success/prompt 口径保持原样）。
-  async function runLlmJob(kind, args) {
+  // 2026-12-30：支持取消——第三个参数 token = {cancelled:false, jobId:""}。
+  // 取消后在后端 shell_llm_job_cancel 取消任务，并让本函数抛 cancelled 错误结束等待。
+  async function runLlmJob(kind, args, token) {
+    function jobCancelledError() {
+      var err = new Error("已取消");
+      err.cancelled = true;
+      return err;
+    }
+    function isCancelled() { return !!(token && token.cancelled); }
+    if (isCancelled()) { throw jobCancelledError(); }
     var started = await enqueueAction("llm_job_start", {
       kind: kind, payload: JSON.stringify(args || {})
     });
+    var startedId = (started && started.ok && started.job_id) ? String(started.job_id) : "";
+    if (isCancelled()) {
+      // 取消发生在「发起」途中：任务若已建好就顺手取消掉，避免后台白跑
+      if (startedId) {
+        try { await enqueueAction("llm_job_cancel", { job_id: startedId }); } catch (e) { /* 忽略 */ }
+      }
+      throw jobCancelledError();
+    }
     if (!started || !started.ok) {
       throw new Error((started && started.error) || "发起任务失败");
     }
-    var jobId = String(started.job_id || "");
+    var jobId = startedId;
     if (!jobId) { throw new Error("后端未返回任务编号"); }
+    if (token) { token.jobId = jobId; }
     var deadline = Date.now() + 150000;
     while (true) {
+      if (isCancelled()) { throw jobCancelledError(); }
       if (Date.now() > deadline) { throw new Error("任务等待超时，请稍后重试"); }
       await new Promise(function (r) { setTimeout(r, 600); });
+      if (isCancelled()) { throw jobCancelledError(); }
       var st = await enqueueAction("llm_job_status", { job_id: jobId });
+      if (isCancelled()) { throw jobCancelledError(); }
       if (!st || !st.ok) { throw new Error((st && st.error) || "查询任务状态失败"); }
       if (st.status === "done") { return st.result || {}; }
       if (st.status === "failed") { throw new Error(st.error || "生成失败"); }
+      if (st.status === "cancelled") { throw jobCancelledError(); }
     }
   }
 

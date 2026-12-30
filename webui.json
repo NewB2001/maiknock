@@ -303,6 +303,9 @@
         "img_load": {
           "api": "img_load"
         },
+        "img_role_sources": {
+          "api": "shell_img_role_sources"
+        },
         "img_workflow_files": {
           "api": "img_workflow_files"
         },
@@ -451,6 +454,11 @@
               "type": "string",
               "required": false,
               "max_length": 100
+            },
+            "characters": {
+              "type": "string",
+              "required": false,
+              "max_length": 32768
             }
           }
         },
@@ -1479,7 +1487,7 @@
             "payload": {
               "type": "string",
               "required": true,
-              "max_length": 60000
+              "max_length": 65000
             },
             "revision": {
               "type": "string",
@@ -1515,6 +1523,11 @@
               "type": "string",
               "required": true,
               "max_length": 32
+            },
+            "characters": {
+              "type": "string",
+              "required": false,
+              "max_length": 32768
             }
           }
         },
@@ -1701,12 +1714,22 @@
             "payload": {
               "type": "string",
               "required": true,
-              "max_length": 32768
+              "max_length": 65000
             }
           }
         },
         "llm_job_status": {
           "api": "shell_llm_job_status",
+          "parameters": {
+            "job_id": {
+              "type": "string",
+              "required": true,
+              "max_length": 80
+            }
+          }
+        },
+        "llm_job_cancel": {
+          "api": "shell_llm_job_cancel",
           "parameters": {
             "job_id": {
               "type": "string",

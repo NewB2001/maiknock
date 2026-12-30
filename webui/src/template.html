@@ -502,7 +502,7 @@
               </div>
               <div class="img-defaults-line">
                 <!-- 2026-12-21：控制台绘图性别/年龄（留空=交 LLM 自行判断；随提示词语言切换显示文本） -->
-                <div class="img-field img-identity-field">
+                <div class="img-field img-identity-field" id="img-identity-gender-field">
                   <label for="img-console-gender" id="img-label-console-gender">性别</label>
                   <select id="img-console-gender">
                     <option value="">空白</option>
@@ -510,7 +510,7 @@
                     <option value="male">男</option>
                   </select>
                 </div>
-                <div class="img-field img-identity-field">
+                <div class="img-field img-identity-field" id="img-identity-age-field">
                   <label for="img-console-age" id="img-label-console-age">年龄</label>
                   <select id="img-console-age">
                     <option value="">空白</option>
@@ -520,6 +520,19 @@
                     <option value="middle">中年</option>
                     <option value="elder">老年</option>
                   </select>
+                </div>
+                <!-- 2026-12-30：角色栏（位于性别/年龄右侧）：操作区「添加角色」+ 显示区（角色标签 + 翻页器，超过 5 个才出现）。
+                     有标签时性别/年龄隐藏，角色栏占满该行；造型来源 = 衣橱已有造型 + 各 Bot 私人造型（随剧情变化）。 -->
+                <div class="img-role-bar" id="img-role-bar">
+                  <div class="img-role-ops" id="img-role-ops">
+                    <span class="img-role-label" id="img-label-role-bar">角色栏</span>
+                    <button class="maibot-button" type="button" id="img-role-add">添加角色</button>
+                  </div>
+                  <div class="img-role-strip" id="img-role-strip" hidden>
+                    <button class="img-role-page-btn" type="button" id="img-role-page-prev" title="上一页角色" aria-label="上一页角色" hidden>‹</button>
+                    <div class="img-role-tabs" id="img-role-tabs"></div>
+                    <button class="img-role-page-btn" type="button" id="img-role-page-next" title="下一页角色" aria-label="下一页角色" hidden>›</button>
+                  </div>
                 </div>
               </div>
             </div>
@@ -531,9 +544,11 @@
             <div class="img-actions">
               <div class="img-actions-buttons" id="img-actions-buttons">
                 <button class="maibot-button" type="button" id="img-start">开始绘图</button>
-                <button class="maibot-button" type="button" id="img-cancel-remake" hidden>取消重制</button>
-                <button class="maibot-button" type="button" id="img-random-prompt" title="随机抽人物五要素，再让 LLM 润色">随机生成提示词</button>
+                <button class="maibot-button" type="button" id="img-cancel-remake" hidden>退出重制</button>
                 <button class="maibot-button" type="button" id="img-optimize-prompt" title="只润色提示词，不出图">提示词优化</button>
+                <button class="maibot-button" type="button" id="img-random-prompt" title="随机抽人物五要素，再让 LLM 润色">随机生成提示词</button>
+                <!-- 2026-12-30：操作运行时长提示（开始绘图 / 提示词优化 / 随机生成提示词 执行中显示「已执行 N 秒」，空闲隐藏） -->
+                <span class="img-elapsed" id="img-elapsed" role="timer" aria-live="off" hidden></span>
               </div>
               <div class="img-actions-options" id="img-actions-options">
                 <span class="img-language" id="img-prompt-language-choice">
@@ -557,6 +572,8 @@
                 </span>
               </div>
             </div>
+            <!-- 2026-12-30：结果提示（成功 / 失败）从「来源Bot」下方移到操作按钮正下方，贴近操作区 -->
+            <p id="img-status" role="status" aria-live="polite"></p>
             <div class="img-history">
               <div class="img-field">
                 <label for="img-history-bot" id="img-label-history-bot">来源Bot</label>
@@ -576,7 +593,6 @@
                 </div>
               </div>
             </div>
-            <p id="img-status" role="status" aria-live="polite"></p>
             <!-- 2026-12-20：生图记录两段提示词（原始提示词 / 最终提示词），标签不带括号说明；旁附复制按钮 -->
             <div class="img-prompt-record" id="img-prompt-record" hidden>
               <div class="img-field">

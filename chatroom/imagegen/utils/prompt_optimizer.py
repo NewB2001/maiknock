@@ -549,10 +549,13 @@ def _resolve_cast(
     text: str,
     declared: Optional[List[str]],
     self_item: Optional[Dict[str, str]] = None,
+    fixed_cast: bool = False,
 ) -> Tuple[List[Dict[str, str]], str]:
     """定出本图出场的**其他**角色（不含「画自己」那只，那只由调用方单独并进来）。
 
     顺序：LLM 声明 → 名字出现 → 代词唯一指代。返回 (角色列表, 判定方式说明)。
+    2026-12-30：``fixed_cast=True``（控制台角色栏）时 scene_characters 是必须全部出场的
+    固定清单，不再看 LLM 声明/名字出现。
     """
     known = [
         item for item in (scene_characters or [])
@@ -563,6 +566,8 @@ def _resolve_cast(
         known = [item for item in known if _cast_key(item) != self_key]
     if not known:
         return [], "无候选角色"
+    if fixed_cast:
+        return list(known), "角色栏固定"
     if declared is None:
         matched = _cast_by_mention(known, text)
         how = "按名字出现"
@@ -594,11 +599,13 @@ def _self_cast_item(
     }
 
 
-def _cast_clause(item: Dict[str, str], prompt_language: str) -> str:
+def _cast_clause(item: Dict[str, str], prompt_language: str, include_appearance: bool = True) -> str:
     """一个出场角色的锚定短语：名字（或自然身份）+ 代词 + 造型要素。
 
     性别用「他/她」自然带出，不写「男性XX」；名字里带开发术语（Bot/傀儡/我的角色）时
     **不写名字**，只留代词与造型，避免底模画出机器人。年龄走 `_cast_age` 映射表。
+    2026-12-30：``include_appearance=False`` 时名单行只写「名字（代词），年龄」，
+    造型留在该角色自己的段落里（控制台角色栏固定出场用）。
     """
     en = str(prompt_language).lower() == "en"
     name = str(item.get("name") or "").strip()
@@ -619,7 +626,8 @@ def _cast_clause(item: Dict[str, str], prompt_language: str) -> str:
         attrs = [age_word] if age_word else []
     else:
         attrs = [_cast_age(item, prompt_language)]
-        attrs += [_inline_lines(item.get(field)) for field in ("body", "hair", "clothing")]
+        if include_appearance:
+            attrs += [_inline_lines(item.get(field)) for field in ("body", "hair", "clothing")]
         attrs = [value for value in attrs if value]
     if name and pronoun:
         head = f"{name} ({pronoun})" if en else f"{name}（{pronoun}）"
@@ -641,10 +649,16 @@ def _cast_count_word(count: int, prompt_language: str) -> str:
 
 
 def _scene_cast_prefix(
-    cast: List[Dict[str, str]] | None, prompt_language: str = "en"
+    cast: List[Dict[str, str]] | None, prompt_language: str = "en",
+    include_appearance: bool = True,
 ) -> str:
     """人物名单行（2026-12-30 分段格式第一行：**加粗标题** + 每人锚定短语 + 行尾人数）。"""
-    clauses = [clause for clause in (_cast_clause(item, prompt_language) for item in (cast or [])) if clause]
+    clauses = [
+        clause for clause in (
+            _cast_clause(item, prompt_language, include_appearance=include_appearance)
+            for item in (cast or [])
+        ) if clause
+    ]
     if not clauses:
         return ""
     count_word = _cast_count_word(len(clauses), prompt_language)
@@ -917,6 +931,7 @@ def _build_optimizer_messages(
     scene_characters: List[Dict[str, str]] | None = None,
     self_member_id: str = "",
     self_name: str = "",
+    fixed_cast: bool = False,
 ) -> List[Dict[str, str]]:
     # utils 和 prompts 仍保留旧 re-export，在调用时加载模板以避免循环导入。
     from ..prompts.prompt_templates import load_prompt_template
@@ -968,6 +983,10 @@ def _build_optimizer_messages(
     # ⚠️ 「画自己」那只不进这份清单：它的造型走 character_appearance（英文）或
     #    locked_fields + 代码锚定（中文），再放进 scene_characters 会让 LLM 收到重复/矛盾指令。
     #    代码侧的锚定照样会把它算进出场角色。
+    if fixed_cast and scene_characters:
+        # 2026-12-30：控制台角色栏 —— scene_characters 是必须全部出场的固定清单，
+        # 模板据此不再按描述字数/「没有要求人物时不加人物」判断。
+        payload["fixed_cast"] = True
     if scene_characters:
         exclude = str(self_member_id or "").strip()
         payload["scene_characters"] = [
@@ -1009,10 +1028,12 @@ async def optimize_prompt(
     scene_characters: List[Dict[str, str]] | None = None,
     self_member_id: str = "",
     self_name: str = "",
+    fixed_cast: bool = False,
 ) -> Tuple[bool, str]:
     """返回 (成功, 提示词或错误)，新增后端/编辑参数不改变旧位置参数。"""
     if not user_description or not user_description.strip():
         return False, "描述不能为空"
+    fixed_cast = bool(fixed_cast and scene_characters)
 
     logger.info(
         "%s 开始优化提示词，backend=%s，img2img=%s，风格=%s",
@@ -1031,7 +1052,7 @@ async def optimize_prompt(
             character_hair=character_hair, character_clothing=character_clothing,
             identity_gender=identity_gender, identity_age=identity_age,
             scene_characters=scene_characters, self_member_id=self_member_id,
-            self_name=self_name,
+            self_name=self_name, fixed_cast=fixed_cast,
         )
         is_english = str(prompt_language).lower() == "en"
         # 英文模式（模型配置了英文提示词）造型分流：prefix_en = 代码直接拼开头的英文身份；
@@ -1102,9 +1123,19 @@ async def optimize_prompt(
             )
             response = await _ask_llm(reminder=OPTIMIZER_EMPTY_RETRY_HINT)
         optimized, declared_cast, header_line = _parse_optimized(response)
-        if is_english and appearance_llm:
+        # 2026-12-30：英文模式残留中文检查覆盖 character_appearance 与角色栏里的全部造型。
+        leak_fields = dict(appearance_llm or {})
+        if is_english and fixed_cast and scene_characters:
+            for index, item in enumerate(scene_characters):
+                if not isinstance(item, dict):
+                    continue
+                for field in ("body", "hair", "clothing"):
+                    value = str(item.get(field) or "").strip()
+                    if value:
+                        leak_fields[f"cast{index}_{field}"] = value
+        if is_english and leak_fields:
             # 2026-12-27：英文模式兜底 —— 若输出原样残留造型数据里的中文片段，让 LLM 重译一次。
-            leaks = _untranslated_cjk_tokens(appearance_llm, optimized)
+            leaks = _untranslated_cjk_tokens(leak_fields, optimized)
             if leaks:
                 logger.warning(
                     "%s 英文提示词仍残留未翻译的造型中文（%s），要求 LLM 重译一次",
@@ -1114,11 +1145,11 @@ async def optimize_prompt(
                     "Your previous output still contains untranslated Chinese: "
                     + ", ".join(leaks[:4])
                     + ". Rewrite the entire final prompt in English, and translate every appearance element "
-                    "from character_appearance faithfully into natural English. Output only the final prompt."
+                    "from character_appearance and scene_characters faithfully into natural English. Output only the final prompt."
                 )
                 response = await _ask_llm(reminder, response)
                 optimized, declared_cast, header_line = _parse_optimized(response)
-                leaks = _untranslated_cjk_tokens(appearance_llm, optimized)
+                leaks = _untranslated_cjk_tokens(leak_fields, optimized)
                 if leaks:
                     logger.warning(
                         "%s 重试后英文提示词仍残留中文：%s", log_prefix, "、".join(leaks[:4]),
@@ -1133,13 +1164,24 @@ async def optimize_prompt(
                 gender=character_gender, age=character_age, body=character_body,
                 hair=character_hair, clothing=character_clothing,
             )
-        cast, how = _resolve_cast(scene_characters, optimized, declared_cast, self_item)
+        cast, how = _resolve_cast(
+            scene_characters, optimized, declared_cast, self_item, fixed_cast=fixed_cast
+        )
         # 画自己时自己一定出场 ⇒ 排在最前（正文里的主语通常就是她）
         full_cast = ([self_item] if self_item is not None else []) + cast
         # 2026-12-30：分段格式 —— 第一行人物名单由代码按已锚定清单重写（性别/年龄硬锚定不变），
         # LLM 自己写的名单行已在 _split_cast_declaration 里剥掉，不会出现两套名单。
         header = ""
-        if full_cast:
+        if full_cast and fixed_cast:
+            # 角色栏固定清单：名单行只写「名字（代词），年龄 + 人数」，造型留给各自的段。
+            header = _scene_cast_prefix(full_cast, prompt_language, include_appearance=False)
+            if header:
+                logger.info(
+                    "%s [角色栏锚定] %s：固定 %d 个角色（%s）",
+                    log_prefix, how, len(full_cast),
+                    "、".join(str(item.get("name") or "") or "（无名字）" for item in full_cast),
+                )
+        elif full_cast:
             header = _scene_cast_prefix(full_cast, prompt_language)
             if header and (len(full_cast) >= 2 or self_item is None):
                 logger.info(

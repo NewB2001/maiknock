@@ -97,6 +97,13 @@ class BasicSection(PluginConfigBase):
         description="控制台「快速绘图」专用出图等待上限（秒）：留空=跟随模型卡片；0=无限制",
         json_schema_extra={"label": "控制台出图等待上限", "hidden": True, "order": 35},
     )
+    # 控制台「快速绘图」角色栏持久化（2026-12-30）：标签列表（来源、冻结造型快照、角色名、顺序）。
+    # TOML 不能存对象数组里混类型的情况，统一以 JSON 字符串保存，由前端读写、由后端校验。
+    console_characters: str = Field(
+        default="[]",
+        description="控制台「快速绘图」角色栏的标签列表（JSON 字符串），保存用户已选角色与冻结的造型快照",
+        json_schema_extra={"label": "控制台快速绘图角色栏", "hidden": True, "order": 36},
+    )
 
 
 # ==================== 模型管理 ====================

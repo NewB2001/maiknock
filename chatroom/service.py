@@ -265,11 +265,14 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         prompt_gender: str = "",
         prompt_age: str = "",
         model_id: str = "",
+        characters: Optional[List[Dict[str, str]]] = None,
         log_prefix: str = "[控制台][提示词优化]",
     ) -> Tuple[bool, str]:
         """控制台专用的纯提示词优化（不生图）：与生图流水线 OptimizePrompt 同参。
 
         2026-12-22：提示词优化从「开始绘图」解耦成独立按钮；随机生成提示词的第二层也走这里。
+        2026-12-30：``characters``（角色栏固定出场角色）非空时走固定出场分段格式，
+        隐藏的性别/年龄不再参与提示词优化。
         """
         from .imagegen.config import get_model_config
         from .imagegen.utils import optimize_prompt
@@ -310,6 +313,7 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
             timeout_seconds = float(getattr(basic, "llm_timeout_seconds", 60) or 60)
         except (TypeError, ValueError):
             timeout_seconds = 60.0
+        fixed_cast = bool(characters)
         try:
             return await optimize_prompt(
                 host.ctx,
@@ -325,8 +329,10 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
                 prompt_language=lang,
                 prompt_style=style,
                 workflow_guidance=guidance,
-                identity_gender=gender,
-                identity_age=age,
+                identity_gender="" if fixed_cast else gender,
+                identity_age="" if fixed_cast else age,
+                scene_characters=characters if fixed_cast else None,
+                fixed_cast=fixed_cast,
             )
         except Exception as exc:  # noqa: BLE001
             _log.warning("%s 提示词优化异常：%r", log_prefix, exc)
@@ -340,18 +346,25 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         prompt_gender: str = "",
         prompt_age: str = "",
         model_id: str = "",
+        characters: str = "",
     ) -> Dict[str, Any]:
         """控制台「提示词优化」独立按钮：把输入框里的提示词交给辅助 LLM 润色（不生图）。"""
         text = str(prompt or "").strip()
         if not text:
             return {"success": False, "error": "请先填写想画什么。"}
+        from .imagegen.console_characters import parse_console_characters
+
+        cast, cast_error = parse_console_characters(characters)
+        if cast_error:
+            return {"success": False, "error": cast_error}
         ok, result = await self._console_optimize_prompt(
             text,
             prompt_language=prompt_language,
             prompt_style=prompt_style,
-            prompt_gender=prompt_gender,
-            prompt_age=prompt_age,
+            prompt_gender="" if cast else prompt_gender,
+            prompt_age="" if cast else prompt_age,
             model_id=model_id,
+            characters=cast or None,
         )
         if not ok:
             return {"success": False, "error": result or "提示词优化失败"}
@@ -397,8 +410,8 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
     async def img_upload_workflow(self, filename: str = "", content_b64: str = "") -> Dict[str, Any]:
         return self._imagegen().upload_workflow(filename, content_b64)
 
-    async def img_trial_start(self, payload: str = "", request_id: str = "") -> Dict[str, Any]:
-        return self._imagegen().trial_start(payload, request_id)
+    async def img_trial_start(self, payload: str = "", request_id: str = "", characters: str = "") -> Dict[str, Any]:
+        return self._imagegen().trial_start(payload, request_id, characters)
 
     async def img_trial_status(self, job_id: str = "") -> Dict[str, Any]:
         return self._imagegen().trial_status(job_id)
@@ -4167,6 +4180,79 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         except Exception:
             pass
         return prompt_language
+
+    async def shell_img_role_sources(self) -> Dict[str, Any]:
+        """控制台「快速绘图」角色栏的造型来源（2026-12-30）。
+
+        两组：衣橱已有造型（全局静态预设）＋各 Bot 的「随剧情变化」私人造型
+        （正常 Bot + 傀儡 Bot，不含「我的角色」；五项全空的 Bot 不列出）。
+        每次调用都读当下最新，供下拉框展开 / 选择时刷新选项。
+        """
+        ledger = self._ledger()
+        if ledger is None:
+            return {"ok": False, "error": "共享账本没开，读不到造型"}
+        outfits_raw = await self._alread(ledger.list_wardrobe_outfits)
+        if not isinstance(outfits_raw, list):
+            return {"ok": False, "error": "读取衣橱失败"}
+        outfits: List[Dict[str, str]] = []
+        for item in outfits_raw:
+            if not isinstance(item, dict):
+                continue
+            oid = str(item.get("outfit_id") or "").strip()
+            if not oid:
+                continue
+            outfits.append({
+                "outfit_id": oid,
+                "name": str(item.get("name") or "").strip(),
+                "gender": str(item.get("gender") or "").strip(),
+                "age": str(item.get("age") or "").strip(),
+                "body": str(item.get("body") or "").strip(),
+                "hair": str(item.get("hair") or "").strip(),
+                "clothing": str(item.get("clothing") or "").strip(),
+            })
+        bots: List[Dict[str, Any]] = []
+        try:
+            roster = await self._settings_bot_roster()
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[聊天室][角色栏] 读取 Bot 名单失败：%r", exc)
+            roster = []
+        member_by_bot: Dict[str, str] = {}
+        for key, member in (self._member_map() or {}).items():
+            if not isinstance(member, dict):
+                continue
+            bid = str(member.get("bot_id") or "").strip()
+            mid = str(member.get("member_id") or key or "").strip()
+            is_bot = bool(member.get("puppet")) or member.get("kind") == "bot"
+            if bid and mid and is_bot:
+                member_by_bot.setdefault(bid, mid)
+        for entry in roster or []:
+            bid = str(entry.get("bot_id") or "").strip()
+            mid = member_by_bot.get(bid, "")
+            if not bid or not mid:
+                continue
+            dynamic = await self._alread(ledger.get_character_dynamic_appearance, mid)
+            if not isinstance(dynamic, dict):
+                continue
+            snapshot = {
+                field: str(dynamic.get(field) or "").strip()
+                for field in ("gender", "age", "body", "hair", "clothing")
+            }
+            if not any(snapshot.values()):
+                continue
+            peer = str(entry.get("peer_name") or "").strip()
+            inst = str(entry.get("bot_name") or "").strip()
+            parts = [part for part in (peer, inst) if part]
+            if len(parts) == 2 and parts[0] == parts[1]:
+                parts = parts[:1]
+            label = "-".join(parts) or peer or inst or bid
+            bots.append({
+                "member_id": mid,
+                "bot_id": bid,
+                "label": label,
+                "default_name": peer or inst or label,
+                "dynamic": snapshot,
+            })
+        return {"ok": True, "outfits": outfits, "bots": bots}
 
     async def shell_wardrobe_list(self) -> Dict[str, Any]:
         """读取衣橱里的全部造型（按创建顺序）+ 当前提示词语言。"""
@@ -9833,6 +9919,7 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
                 "delta_has_more": bool(delta.get("delta_has_more")),
                 "total": int(delta.get("total") or 0),
                 "latest_seq": int(delta.get("latest_seq") or 0),
+                "epoch": int(delta.get("epoch") or 0),
             }
         if ledger is not None:
             page = await self._alread(
@@ -9847,6 +9934,7 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
             "has_more": bool(page.get("has_more")),
             "next_before_seq": page.get("next_before_seq"),
             "total": int(page.get("total") or 0),
+            "epoch": int(page.get("epoch") or 0),
         }
 
     async def _timeline_for_page(self, first_only: bool = False) -> Dict[str, Any]:
@@ -11026,6 +11114,27 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
                 "ok": True, "status": row["status"],
                 "result": row["result"], "error": row["error"],
             }
+
+    async def shell_llm_job_cancel(self, job_id: str = "") -> Dict[str, Any]:
+        """取消后台 LLM 润色任务（控制台「提示词优化 / 随机生成提示词」的取消）。
+
+        还在跑就取消 asyncio 任务并把状态标成 ``cancelled``；已结束 / 找不到的
+        任务幂等返回 ``ok=True, cancelled=False``（双击取消不报错）。
+        """
+        jid = str(job_id or "")
+        if not jid:
+            return {"ok": False, "error": "任务编号为空"}
+        task = self._llm_job_tasks.get(jid)
+        cancelled = False
+        with self._llm_jobs_lock:
+            row = self._llm_jobs.get(jid)
+            if row is not None and row.get("status") == "running":
+                row["status"] = "cancelled"
+                row["error"] = "已取消"
+        if task is not None and not task.done():
+            task.cancel()
+            cancelled = True
+        return {"ok": True, "cancelled": cancelled}
 
     async def shell_narrator_optimize(
         self,

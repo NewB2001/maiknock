@@ -342,6 +342,7 @@ class ImageGenHost:
         include_image: bool = True,
         apply_appearance: bool = False,
         wait_seconds: Optional[int] = None,
+        console_characters: Any = None,
         **kwargs: Any,
     ) -> Dict[str, Any]:
         """生成图片并返回 base64，不发送到聊天流。
@@ -383,6 +384,15 @@ class ImageGenHost:
             if wait_seconds < 0 or wait_seconds > 600:
                 return _generation_failure("wait_seconds 必须在 0–600 秒之间（0=无限制）")
 
+        # 2026-12-30：控制台角色栏固定出场角色（冻结造型快照）。有角色时隐藏的性别/年龄不参与。
+        from .console_characters import parse_console_characters
+
+        console_cast, cast_error = parse_console_characters(console_characters)
+        if cast_error:
+            return _generation_failure(cast_error)
+        if console_cast:
+            prompt_gender = ""
+            prompt_age = ""
         if not prompt or not str(prompt).strip():
             return _generation_failure("prompt 不能为空")
 
@@ -406,6 +416,7 @@ class ImageGenHost:
             prompt_style=prompt_style,
             prompt_gender=prompt_gender,
             prompt_age=prompt_age,
+            console_characters=console_cast,
             apply_appearance=bool(apply_appearance),
             wait_seconds_override=wait_seconds,
         )
@@ -462,6 +473,21 @@ class ImageGenHost:
         if not callable(func):
             return []
         return list(func(old_sha256, raw, mime, prompt_json) or [])
+
+    def remove_chat_image_messages(self, media_id: str) -> Dict[str, Any]:
+        """2026-12-30：控制台删生图记录时，同步撤下聊天账本里对应的图片气泡。"""
+        plugin = getattr(self, "_plugin", None)
+        ledger = getattr(plugin, "_chatroom_ledger", None) if plugin is not None else None
+        if ledger is None:
+            return {"ok": False, "removed": 0}
+        func = getattr(ledger, "delete_image_messages", None)
+        if not callable(func):
+            return {"ok": False, "removed": 0}
+        try:
+            return func(media_id) or {"ok": False, "removed": 0}
+        except Exception:  # noqa: BLE001
+            logger.exception("删除聊天图片气泡失败：%s", media_id)
+            return {"ok": False, "removed": 0}
 
     async def close(self) -> None:
         try:
