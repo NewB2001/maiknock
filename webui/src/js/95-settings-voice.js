@@ -4331,6 +4331,9 @@
       var roleAdd = $("img-role-add");
       if (roleLabel) { roleLabel.hidden = refMode; }
       if (roleAdd) { roleAdd.hidden = refMode; }
+      // 2026-12-31：角色模式（有角色标签、非参考图模式）隐藏「添加图片」，避免夹在添加角色与角色标签中间
+      var refAdd = $("img-ref-add");
+      if (refAdd) { refAdd.hidden = !refMode && hasRoles; }
       var roleStrip = $("img-role-strip");
       if (roleStrip && refMode) { roleStrip.hidden = true; }
       var refStrip = $("img-ref-strip");

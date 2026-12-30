@@ -1985,7 +1985,7 @@
     //    完全绕过了重排和「每条带头像」。
     // 2026-12-06：只有这一幕里同时有「图/语音 + 文字」时才重排（让图跟着自己的文），
     // 纯文字幕保持原样，零影响。
-    var segMsgs = segment.messages || [];
+    var segMsgs = mergeAttachedStickers(segment.messages || []);
     var hasMedia = segMsgs.some(isMediaOnlyMessage);
     var hasText = segMsgs.some(function (m) {
       return m && !isMediaOnlyMessage(m)
@@ -4673,6 +4673,51 @@
     var map = (turn || {}).want_image_map;
     if (!map) { return true; }
     return map[memberId] === undefined ? true : !!map[memberId];
+  }
+
+  // 2026-12-31：文字 + 独立表情包合成一个气泡。
+  // 宿主有时把同一句回复拆成「文字气泡 + 纯表情包气泡」两条消息（同发言人、同秒、同一段），
+  // 账本里就是两行；旧渲染把表情包当媒体行单独画在气泡外面还带一个头像（像跑出了文字气泡）。
+  // 这里在渲染前把紧跟同发言人文字气泡的纯表情包并回去：表情包图挂在文字下面（与
+  // 「同一条消息里带 [表情包: …]」的显示一致），不再单独成行。
+  function isPureStickerMessage(m) {
+    if (!m) { return false; }
+    if (m.voice_id || m.voice_ref || m.voice_data) { return false; }
+    if (!(m.emoji_data || m.emoji_ref || m.emoji_chunks)) { return false; }
+    var raw = String(m.content || "");
+    if (raw.indexOf("表情包") < 0) { return false; }
+    if (stripImageCaption(raw)) { return false; }
+    return true;
+  }
+  function mergeAttachedStickers(messages) {
+    var list = Array.isArray(messages) ? messages : [];
+    var out = [];
+    list.forEach(function (m) {
+      var prev = out.length ? out[out.length - 1] : null;
+      var canAttach = false;
+      if (prev && isPureStickerMessage(m) && prev.kind !== "narrator" && m.kind !== "narrator") {
+        var pm = String(prev.speaker_member_id || "");
+        var mm = String(m.speaker_member_id || "");
+        var sameSpeaker = pm ? (pm === mm) : (!mm && !!prev.speaker_name && prev.speaker_name === m.speaker_name);
+        canAttach = sameSpeaker
+          && !prev.emoji_data && !prev.emoji_ref && !prev.emoji_chunks
+          && !prev.voice_id && !prev.voice_ref
+          && !!stripImageCaption(prev.content)
+          && (!prev.time || !m.time || String(prev.time) === String(m.time));
+      }
+      if (canAttach) {
+        var merged = Object.assign({}, prev);
+        var prevText = String(prev.content || "").replace(/\s+$/, "");
+        merged.content = prevText + (prevText ? "\n" : "") + String(m.content || "");
+        Object.keys(m).forEach(function (key) {
+          if (key.indexOf("emoji_") === 0) { merged[key] = m[key]; }
+        });
+        out[out.length - 1] = merged;
+        return;
+      }
+      out.push(m);
+    });
+    return out;
   }
 
   function reorderSegmentMessages(messages) {
