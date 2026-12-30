@@ -522,17 +522,26 @@
                   </select>
                 </div>
                 <!-- 2026-12-30：角色栏（位于性别/年龄右侧）：操作区「添加角色」+ 显示区（角色标签 + 翻页器，超过 5 个才出现）。
-                     有标签时性别/年龄隐藏，角色栏占满该行；造型来源 = 衣橱已有造型 + 各 Bot 私人造型（随剧情变化）。 -->
+                     有标签时性别/年龄隐藏，角色栏占满该行；造型来源 = 衣橱已有造型 + 各 Bot 私人造型（随剧情变化）。
+                     2026-12-30 图生图：「添加图片」在「添加角色」右侧；点它进入参考图模式（性别/年龄/添加角色/角色栏隐藏，
+                     该行由参考图标签占据；删光标签自动退出；参考图只存页面内存、不持久化）。 -->
                 <div class="img-role-bar" id="img-role-bar">
                   <div class="img-role-ops" id="img-role-ops">
-                    <span class="img-role-label" id="img-label-role-bar">角色栏</span>
-                    <button class="maibot-button" type="button" id="img-role-add">添加角色</button>
+                    <div class="img-role-btns" id="img-role-btns">
+                      <button class="maibot-button" type="button" id="img-role-add">添加角色</button>
+                      <button class="maibot-button" type="button" id="img-ref-add" title="进入参考图模式：造型交给手加的参考图（不持久化，删光自动退出）">添加图片</button>
+                    </div>
                   </div>
                   <div class="img-role-strip" id="img-role-strip" hidden>
                     <button class="img-role-page-btn" type="button" id="img-role-page-prev" title="上一页角色" aria-label="上一页角色" hidden>‹</button>
                     <div class="img-role-tabs" id="img-role-tabs"></div>
                     <button class="img-role-page-btn" type="button" id="img-role-page-next" title="下一页角色" aria-label="下一页角色" hidden>›</button>
                   </div>
+                  <div class="img-ref-strip" id="img-ref-strip" hidden>
+                    <div class="img-ref-list" id="img-ref-list"></div>
+                    <span class="img-ref-hint" id="img-ref-hint" hidden></span>
+                  </div>
+                  <input type="file" id="img-ref-file" accept="image/jpeg,image/png,image/webp" hidden>
                 </div>
               </div>
             </div>
@@ -693,6 +702,12 @@
                 <span class="wardrobe-label">服装<button type="button" class="wardrobe-random-btn" data-wardrobe-random="clothing" title="随机抽一个">随机</button></span>
                 <textarea id="wardrobe-clothing" rows="4" placeholder="生图时自动生成"></textarea>
               </label>
+              <!-- 2026-12-30 图生图：衣橱参考图区（服装字段正下方）：添加图片按钮 + 图片标签（同一行左右并排，最多 5 张） -->
+              <div class="wardrobe-ref-area" id="wardrobe-ref-area">
+                <span class="wardrobe-label">参考图<button class="maibot-button maibot-button-plain wardrobe-ref-add" type="button" id="wardrobe-ref-add" title="添加一张参考图（最多 5 张，第 1 张为主参考图；点图片标签选图，也支持直接粘贴）">添加图片</button></span>
+                <div class="wardrobe-ref-list" id="wardrobe-ref-list"></div>
+                <input type="file" id="wardrobe-ref-file" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" hidden>
+              </div>
             </div>
           </section>
         </div>
@@ -912,6 +927,16 @@
             <span class="appearance-label">服装<button type="button" class="appearance-random-btn" data-random-field="clothing" title="随机抽一个">随机</button></span>
             <textarea id="appearance-clothing" rows="2" placeholder="生图时自动生成" title="双击展开编辑"></textarea>
           </label>
+          <!-- 2026-12-30 图生图：参考图区（属于当前角色自己那一行造型数据，与五要素同一行）——
+               一行最多两个图片标签；点空标签选图 / Ctrl+V 粘贴 / 删除按钮悬浮右上角；改了就存。 -->
+          <div class="appearance-ref-area" id="appearance-ref-area">
+            <div class="appearance-ref-head">
+              <span class="appearance-label">参考图</span>
+              <button type="button" class="appearance-ref-add" id="appearance-ref-add" title="添加一张参考图（最多 5 张）">添加图片</button>
+            </div>
+            <div class="appearance-ref-list" id="appearance-ref-list"></div>
+            <input type="file" id="appearance-ref-file" accept="image/jpeg,image/png,image/webp" hidden>
+          </div>
           <div class="appearance-status" id="appearance-status"></div>
         </div>
       </div>

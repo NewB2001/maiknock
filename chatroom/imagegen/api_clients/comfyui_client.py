@@ -23,15 +23,18 @@ from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import unquote, urlencode, urlsplit, urlunsplit
 
 import base64
+import hashlib
 import io
 import ipaddress
 import json
 import os
 import random
+import re
 import socket
 import time
 import urllib.error
 import urllib.request
+import uuid
 
 from PIL import Image
 
@@ -39,6 +42,13 @@ from .base_client import BaseApiClient, NonRetryableError, logger
 from .client_context import DEFAULT_QUEUE_OWNER_ID
 
 _MAX_REMOTE_DOWNLOAD_BYTES = 64 * 1024 * 1024
+
+# 2026-12-31：参考图占位符。
+#   ${reference_image} / ${reference_image_1} …   必填槽位（没给图会报错）；
+#   ${reference_image_2:none} 这种带冒号默认值的 = 可选槽位（Bot 图不够时替换成 none）。
+_REF_OPTIONAL_TOKEN_RE = re.compile(r"\$\{reference_image(?:_([1-9][0-9]*))?:([^}]*)\}")
+_REF_REQUIRED_TOKEN_RE = re.compile(r"\$\{reference_image(?:_[1-9][0-9]*)?\}")
+_REF_ANY_TOKEN_RE = re.compile(r"\$\{reference_image[^}]*\}")
 
 
 def _remote_download_url_safe(url: str) -> bool:
@@ -255,8 +265,14 @@ class ComfyUIClient(BaseApiClient):
         model_config: Dict[str, Any],
         size: str = "",
         placeholders: Optional[Dict[str, Any]] = None,
+        reference_images: Optional[List[str]] = None,
     ) -> Tuple[bool, str]:
-        """通过 ComfyUI 工作流生成图片"""
+        """通过 ComfyUI 工作流生成图片
+
+        2026-12-30 图生图：``reference_images`` 是参考图 data URI 列表（按顺序，第 1 张主参考图）。
+        有参考图时先上传到绘图服务（/upload/image）拿到文件名，再按
+        「显式 ${reference_image} 占位符优先 → 自动找读图入口节点（LoadImage 系）按序填」写入工作流。
+        """
         del size  # 绘图尺寸由工作流 JSON 决定，插件不插手
         self.last_artifact = None
         self.last_seed = None
@@ -300,6 +316,35 @@ class ComfyUIClient(BaseApiClient):
             # [QUEUED] 标记：表示"排队中而非失败"，上层检测到直接返回、不触发重试（防堆积）
             return False, "[QUEUED] 当前已有画图任务在排队，请稍候"
 
+        # ---- 1.8 参考图（2026-12-30 图生图）：先上传到绘图服务，拿到服务端文件名 ----
+        ref_names: List[str] = []
+        if reference_images:
+            for data_uri in reference_images:
+                decoded = self._decode_reference_data_uri(str(data_uri or ""))
+                if not decoded:
+                    return False, "参考图格式无效（仅支持 JPG / PNG / WebP 图片）"
+                blob, mime, ext = decoded
+                uploaded_name, upload_err = self._upload_reference_image(
+                    base_url, opener, blob, mime, ext
+                )
+                if upload_err:
+                    logger.error(f"{self.log_prefix} (ComfyUI) {upload_err}")
+                    return False, upload_err
+                ref_names.append(uploaded_name)
+            logger.info(
+                f"{self.log_prefix} (ComfyUI) 参考图已上传 {len(ref_names)} 张: "
+                f"{', '.join(ref_names)}"
+            )
+
+        # 2026-12-31：参考图必需型工作流（模板里有不带默认值的 ${reference_image*}）在本次没拿到
+        # 参考图时提前给人话报错，别把没替换的占位符甩给 ComfyUI 吃 HTTP 400。
+        if not ref_names and _REF_REQUIRED_TOKEN_RE.search(workflow_template):
+            return (
+                False,
+                "当前绘图模型需要参考图才能运行：请在控制台的「添加图片」或「添加角色」里带上参考图；"
+                "聊天室里请先给这只 Bot 配置参考图。",
+            )
+
         # ---- 2. 替换占位符 ----
         # 插件只做桥梁：seed 每次随机（否则同一工作流反复出同一张图）；
         # 采样步数、引导强度等绘图细节已固化在工作流 JSON 的节点里，插件不再插手。
@@ -317,8 +362,33 @@ class ComfyUIClient(BaseApiClient):
             for key, value in (placeholders or {}).items()
             if value is not None
         }
+        # 图生图（2026-12-30）：显式占位符 —— ${reference_image}（第 1 张主参考图）、
+        # ${reference_image_1} … ${reference_image_5}（按顺序对应各张参考图）。
+        if ref_names:
+            placeholder_map["reference_image"] = ref_names[0]
+            for idx, name in enumerate(ref_names[:5], start=1):
+                placeholder_map[f"reference_image_{idx}"] = name
         for key, value in placeholder_map.items():
             workflow_str = workflow_str.replace("${" + key + "}", json.dumps(value)[1:-1])
+
+        # 可选参考图槽位（${reference_image_N:none}）：有第 N 张就填文件名，没有就替换成默认值。
+        def _sub_optional_ref(match: "re.Match") -> str:
+            idx = match.group(1) or ""
+            key = "reference_image" + (f"_{idx}" if idx else "")
+            value = placeholder_map.get(key)
+            if value is None:
+                value = match.group(2)
+            return json.dumps(str(value))[1:-1]
+
+        workflow_str = _REF_OPTIONAL_TOKEN_RE.sub(_sub_optional_ref, workflow_str)
+        # 还有没填上的必填占位符 ⇒ 图不够，提前给人话报错。
+        left_tokens = sorted(set(_REF_ANY_TOKEN_RE.findall(workflow_str)))
+        if left_tokens:
+            return (
+                False,
+                f"参考图数量不够：本次只给了 {len(ref_names)} 张，但工作流还需要填 "
+                f"{'、'.join(left_tokens)}，请给这只 Bot 补齐参考图后再试。",
+            )
 
         # ---- 3. 解析工作流 JSON ----
         try:
@@ -360,6 +430,46 @@ class ComfyUIClient(BaseApiClient):
                 ):
                     node["inputs"]["latent"] = latent_value
 
+        # 图生图（2026-12-30）：工作流没写 ${reference_image*} 占位符时，自动找接进出图流程的
+        # 读图入口节点（LoadImage 系）按顺序填服务端文件名；显式占位符优先（写了就不再覆盖）。
+        if ref_names:
+            if "${reference_image" in workflow_template:
+                logger.info(f"{self.log_prefix} (ComfyUI) 参考图走显式占位符写入工作流")
+            else:
+                from ..utils.workflow_image_input import wired_image_input_nodes
+
+                loader_ids = wired_image_input_nodes(workflow)
+                filled = 0
+                for nid, name in zip(loader_ids, ref_names):
+                    node = workflow.get(nid)
+                    if not isinstance(node, dict):
+                        continue
+                    inputs = node.get("inputs")
+                    if not isinstance(inputs, dict):
+                        continue
+                    key = ""
+                    if isinstance(inputs.get("image"), str):
+                        key = "image"
+                    elif isinstance(inputs.get("image_name"), str):
+                        key = "image_name"
+                    if key:
+                        inputs[key] = name
+                        filled += 1
+                if loader_ids:
+                    logger.info(
+                        f"{self.log_prefix} (ComfyUI) 参考图自动写入读图节点 {filled} 个"
+                        f"（入口 {len(loader_ids)} 个 / 参考图 {len(ref_names)} 张）"
+                    )
+                else:
+                    logger.warning(
+                        f"{self.log_prefix} (ComfyUI) 传入了参考图但工作流没有接进出图流程的读图节点，参考图未生效"
+                    )
+                if len(ref_names) > len(loader_ids):
+                    logger.warning(
+                        f"{self.log_prefix} (ComfyUI) 参考图（{len(ref_names)} 张）多于读图入口（{len(loader_ids)} 个），"
+                        f"多出的 {len(ref_names) - len(loader_ids)} 张已忽略"
+                    )
+
         # ---- 5. 提交任务 ----
         self.last_seed = int(seed)
         logger.info(f"{self.log_prefix} (ComfyUI) 提交任务, seed={seed}, prompt={prompt[:60]}...")
@@ -367,7 +477,10 @@ class ComfyUIClient(BaseApiClient):
         if not prompt_id:
             # ★ 2026-12-18：区分「连不上服务」「HTTP 报错」「服务已响应但拒收（HTTP 200 无任务号）」，
             #   旧文案一律报「请检查服务是否运行」，把 RunningHub 网关拒收误报成服务挂掉。
-            return False, submit_error or "提交任务到绘图服务失败"
+            err = submit_error or "提交任务到绘图服务失败"
+            if ref_names:
+                err = self._friendly_reference_error(err, len(ref_names))
+            return False, err
 
         logger.info(f"{self.log_prefix} (ComfyUI) 任务已提交, prompt_id={prompt_id}")
 
@@ -411,6 +524,108 @@ class ComfyUIClient(BaseApiClient):
     # ================================================================
     #  辅助方法
     # ================================================================
+
+    @staticmethod
+    def _decode_reference_data_uri(data_uri: str) -> Optional[Tuple[bytes, str, str]]:
+        """参考图 data URI → (原始字节, mime, 扩展名)；非法 / 非 JPG-PNG-WebP 返回 None。"""
+        raw = str(data_uri or "")
+        if not raw.startswith("data:") or ";base64," not in raw:
+            return None
+        head, _, b64 = raw.partition(";base64,")
+        mime = head[len("data:"):].split(";", 1)[0].strip().lower()
+        if mime == "image/jpg":
+            mime = "image/jpeg"
+        ext = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}.get(mime)
+        if not ext or not b64:
+            return None
+        try:
+            blob = base64.b64decode(b64, validate=False)
+        except Exception:  # noqa: BLE001
+            return None
+        if not blob:
+            return None
+        return blob, mime, ext
+
+    def _upload_reference_image(
+        self,
+        base_url: str,
+        opener: urllib.request.OpenerDirector,
+        blob: bytes,
+        mime: str,
+        ext: str,
+    ) -> Tuple[str, str]:
+        """上传一张参考图到绘图服务（POST /upload/image，multipart/form-data）。
+
+        返回 ``(服务端文件名, 错误文案)``：成功时错误文案为空串，文件名直接写进工作流的
+        LoadImage.image 输入。文件名按内容 sha256 生成（同图重传同名覆盖，不堆垃圾）。
+        """
+        sha16 = hashlib.sha256(blob).hexdigest()[:16]
+        filename = f"maiknock_ref_{sha16}.{ext}"
+        boundary = "----maiknock" + uuid.uuid4().hex
+        parts: List[bytes] = []
+
+        def _field(name: str, value: str) -> None:
+            parts.append((
+                f"--{boundary}\r\n"
+                f"Content-Disposition: form-data; name=\"{name}\"\r\n\r\n"
+                f"{value}\r\n"
+            ).encode("utf-8"))
+
+        _field("type", "input")
+        _field("overwrite", "true")
+        parts.append((
+            f"--{boundary}\r\n"
+            f"Content-Disposition: form-data; name=\"image\"; filename=\"{filename}\"\r\n"
+            f"Content-Type: {mime}\r\n\r\n"
+        ).encode("utf-8"))
+        parts.append(blob)
+        parts.append(f"\r\n--{boundary}--\r\n".encode("utf-8"))
+        body = b"".join(parts)
+        req = urllib.request.Request(f"{base_url}/upload/image", data=body, method="POST")
+        req.add_header("Content-Type", f"multipart/form-data; boundary={boundary}")
+        try:
+            with opener.open(req, timeout=30) as resp:
+                raw = resp.read()
+                status = int(getattr(resp, "status", 200) or 200)
+                if status != 200:
+                    snippet = raw.decode("utf-8", "replace").strip().replace("\n", " ")[:200]
+                    return "", f"参考图上传失败：绘图服务返回 HTTP {status}：{snippet or '空响应'}"
+        except urllib.error.HTTPError as exc:
+            try:
+                snippet = exc.read().decode("utf-8", "replace").strip().replace("\n", " ")[:200]
+            except Exception:  # noqa: BLE001
+                snippet = ""
+            return "", f"参考图上传失败：绘图服务返回 HTTP {exc.code}：{snippet or '空响应'}"
+        except Exception as exc:  # noqa: BLE001
+            return "", f"参考图上传失败：{type(exc).__name__}: {exc}"
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except Exception:  # noqa: BLE001
+            snippet = raw.decode("utf-8", "replace").strip().replace("\n", " ")[:200]
+            return "", f"参考图上传失败：绘图服务响应不是 JSON：{snippet or '空响应'}"
+        if not isinstance(data, dict) or not str(data.get("name") or "").strip():
+            snippet = raw.decode("utf-8", "replace").strip().replace("\n", " ")[:200]
+            return "", f"参考图上传失败：绘图服务未返回文件名：{snippet or '空响应'}"
+        name = str(data.get("name") or "").strip()
+        subfolder = str(data.get("subfolder") or "").strip().strip("/")
+        return (f"{subfolder}/{name}" if subfolder else name), ""
+
+    @staticmethod
+    def _friendly_reference_error(raw_error: str, ref_count: int) -> str:
+        """把「参考图写入工作流后提交失败」的原始报错翻成人话（保留原始原因供排查）。"""
+        raw = str(raw_error or "").strip()
+        low = raw.lower()
+        if any(key in low for key in (
+            "required input is missing", "missing", "not found", "invalid",
+            "validation", "value not in list", "failed validation", "bad request",
+        )):
+            hint = (
+                f"参考图写入工作流后绘图服务校验失败：可能是工作流的读图入口不止一个，"
+                f"而本次提供了 {ref_count} 张参考图（入口多于参考图时要补齐，或换用只有一个读图入口的工作流）。"
+            )
+        else:
+            hint = "参考图写入工作流后提交失败，请检查工作流的读图节点配置。"
+        return f"{hint}（原始报错：{raw[:300]}）"
 
     def _queue_prompt_sync(
         self, base_url: str, workflow: dict, opener: urllib.request.OpenerDirector

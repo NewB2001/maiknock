@@ -401,6 +401,22 @@
   /* 2026-12-21：选文件按钮按内容宽度，紧贴「上传工作流」；「添加模型」与上传工作流拉开距离 */
   #settings-image .img-row input[type=file] { flex: 0 0 auto; width: auto; min-width: 0; max-width: 260px; }
   #settings-image .img-row #img-add-model { margin-left: 28px; }
+  /* 2026-12-31：「添加模型」改绿色按钮 #0DA869（绿底白字，与发送消息同款） */
+  #settings-image #img-add-model {
+    background: #0DA869 !important;
+    border-color: #0DA869 !important;
+    color: #fff !important;
+  }
+  #settings-image #img-add-model:hover:not(:disabled) {
+    background: #0b915c !important;
+    border-color: #0b915c !important;
+    color: #fff !important;
+  }
+  #settings-image #img-add-model:disabled {
+    background: #2F2F30 !important;
+    border-color: #4a4a4a !important;
+    color: #9a9a9a !important;
+  }
   #settings-image .img-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 12px; }
   /* 2026-12-24：来源Bot / 来源聊天 / 生图记录一行并排，两个短筛选按内容收窄，生图记录吃满剩余宽度 */
   #settings-image .img-history { display: grid; grid-template-columns: 148px 180px minmax(0, 1fr); gap: 8px 12px; align-items: end; margin-top: 14px; }
@@ -4491,6 +4507,49 @@
     color: var(--danger) !important;
     border-color: var(--danger) !important;
   }
+/* 2026-12-30 图生图：衣橱「参考图区」（服装字段下方）—— 图片标签同一行左右并排、缩略图像聊天窗口图片、删除按钮悬浮右上角 */
+:is(#settings-wardrobe) .wardrobe-ref-area { display: flex; flex-direction: column; gap: 6px; }
+:is(#settings-wardrobe) .wardrobe-ref-area .wardrobe-label { display: inline-flex; align-items: center; gap: 8px; }
+:is(#settings-wardrobe) .wardrobe-ref-add { padding: 1px 10px; font-size: 12px; }
+:is(#settings-wardrobe) .wardrobe-ref-list { display: flex; flex-wrap: nowrap; gap: 10px; align-items: flex-start; overflow-x: auto; padding: 2px; }
+:is(#settings-wardrobe) .wardrobe-ref-tag { position: relative; flex: 0 0 calc(20% - 8px); width: calc(20% - 8px); aspect-ratio: 1 / 1; height: auto; border-radius: 10px; border: 1px dashed var(--border); background: var(--soft); cursor: pointer; overflow: hidden; display: flex; align-items: center; justify-content: center; }
+:is(#settings-wardrobe) .wardrobe-ref-tag.has-image { border-style: solid; cursor: default; }
+:is(#settings-wardrobe) .wardrobe-ref-tag.is-uploading { cursor: progress; opacity: .7; }
+:is(#settings-wardrobe) .wardrobe-ref-img { width: 100%; height: 100%; object-fit: cover; display: block; }
+:is(#settings-wardrobe) .wardrobe-ref-empty { color: var(--muted); font-size: 13px; text-align: center; padding: 0 8px; line-height: 1.4; }
+:is(#settings-wardrobe) .wardrobe-ref-del { position: absolute; top: 6px; right: 6px; width: 28px; height: 28px; line-height: 26px; padding: 0; border-radius: 50%; border: 0; background: rgba(0, 0, 0, .62); color: #fff; font-size: 18px; cursor: pointer; display: flex; align-items: center; justify-content: center; }
+:is(#settings-wardrobe) .wardrobe-ref-del:hover { background: #d9534f; }
+/* 2026-12-30 图生图：快速绘图「添加图片」参考图模式 —— 按钮与添加角色并排；参考图标签比衣橱小一档（64px）、同行并排、删除悬浮右上角；不支持提示 */
+#settings-image .img-role-btns { display: flex; gap: 6px; }
+#settings-image #img-role-add, #settings-image #img-ref-add { padding: 6px 12px; }
+#settings-image .img-ref-strip { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 10px; flex-wrap: nowrap; overflow-x: auto; }
+#settings-image .img-ref-strip[hidden] { display: none !important; }
+#settings-image .img-ref-list { display: flex; flex-wrap: nowrap; gap: 8px; align-items: center; }
+#settings-image .img-ref-tag { position: relative; flex: 0 0 auto; width: 128px; height: 128px; border-radius: 10px; border: 1px dashed var(--border); background: var(--soft); cursor: pointer; overflow: hidden; display: flex; align-items: center; justify-content: center; }
+#settings-image .img-ref-tag.has-image { border-style: solid; cursor: default; }
+#settings-image .img-ref-tag.is-uploading { cursor: progress; opacity: .7; }
+#settings-image .img-ref-img { width: 100%; height: 100%; object-fit: cover; display: block; }
+#settings-image .img-ref-empty { color: var(--muted); font-size: 13px; text-align: center; padding: 0 6px; line-height: 1.4; }
+#settings-image .img-ref-del { position: absolute; top: 4px; right: 4px; width: 24px; height: 24px; padding: 0; border-radius: 50%; border: 0; background: rgba(0, 0, 0, .62); color: #fff; font-size: 15px; line-height: 1; cursor: pointer; display: flex; align-items: center; justify-content: center; }
+#settings-image .img-ref-del:hover { background: #d9534f; }
+#settings-image .img-ref-hint { font-size: 12px; color: #d99a3a; white-space: nowrap; }
+#settings-image .img-ref-hint[hidden] { display: none !important; }
+/* 2026-12-30 图生图：人物造型弹窗参考图区（服装字段下方；一行最多两个标签、尺寸再小一档 56px、删除悬浮右上角） */
+#role-detail-overlay .appearance-ref-area { display: flex; flex-direction: column; gap: 6px; }
+#role-detail-overlay .appearance-ref-head { display: flex; align-items: center; gap: 8px; }
+#role-detail-overlay .appearance-ref-add { padding: 1px 10px; font-size: 12px; }
+#role-detail-overlay .appearance-ref-list { display: flex; flex-wrap: nowrap; gap: 8px; align-items: flex-start; overflow-x: auto; padding: 2px; }
+#role-detail-overlay .appearance-ref-list:empty { display: none; }
+#role-detail-overlay .appearance-ref-tag { position: relative; flex: 0 0 calc(20% - 8px); width: calc(20% - 8px); aspect-ratio: 1 / 1; height: auto; border-radius: 10px; border: 1px dashed var(--border); background: var(--soft); cursor: pointer; overflow: hidden; display: flex; align-items: center; justify-content: center; }
+#role-detail-overlay .appearance-ref-tag.has-image { border-style: solid; cursor: default; }
+#role-detail-overlay .appearance-ref-tag.is-uploading { cursor: progress; opacity: .7; }
+#role-detail-overlay .appearance-ref-img { width: 100%; height: 100%; object-fit: cover; display: block; }
+#role-detail-overlay .appearance-ref-empty { color: var(--muted); font-size: 13px; text-align: center; padding: 0 6px; line-height: 1.4; }
+#role-detail-overlay .appearance-ref-del { position: absolute; top: 4px; right: 4px; width: 24px; height: 24px; padding: 0; border-radius: 50%; border: 0; background: rgba(0, 0, 0, .62); color: #fff; font-size: 15px; line-height: 1; cursor: pointer; display: flex; align-items: center; justify-content: center; }
+#role-detail-overlay .appearance-ref-del:hover { background: #d9534f; }
+
+/* 2026-12-31：wx-select 下拉分组标题（与快速绘图角色下拉分组同款；不可点击、不参与键盘高亮） */
+.wx-select-menu .wx-group { padding: 6px 12px 2px; font-size: 11px; color: var(--muted); white-space: nowrap; cursor: default; user-select: none; }
 </style>
 </head>
 <body class="maibot-page">
@@ -5007,17 +5066,26 @@
                   </select>
                 </div>
                 <!-- 2026-12-30：角色栏（位于性别/年龄右侧）：操作区「添加角色」+ 显示区（角色标签 + 翻页器，超过 5 个才出现）。
-                     有标签时性别/年龄隐藏，角色栏占满该行；造型来源 = 衣橱已有造型 + 各 Bot 私人造型（随剧情变化）。 -->
+                     有标签时性别/年龄隐藏，角色栏占满该行；造型来源 = 衣橱已有造型 + 各 Bot 私人造型（随剧情变化）。
+                     2026-12-30 图生图：「添加图片」在「添加角色」右侧；点它进入参考图模式（性别/年龄/添加角色/角色栏隐藏，
+                     该行由参考图标签占据；删光标签自动退出；参考图只存页面内存、不持久化）。 -->
                 <div class="img-role-bar" id="img-role-bar">
                   <div class="img-role-ops" id="img-role-ops">
-                    <span class="img-role-label" id="img-label-role-bar">角色栏</span>
-                    <button class="maibot-button" type="button" id="img-role-add">添加角色</button>
+                    <div class="img-role-btns" id="img-role-btns">
+                      <button class="maibot-button" type="button" id="img-role-add">添加角色</button>
+                      <button class="maibot-button" type="button" id="img-ref-add" title="进入参考图模式：造型交给手加的参考图（不持久化，删光自动退出）">添加图片</button>
+                    </div>
                   </div>
                   <div class="img-role-strip" id="img-role-strip" hidden>
                     <button class="img-role-page-btn" type="button" id="img-role-page-prev" title="上一页角色" aria-label="上一页角色" hidden>‹</button>
                     <div class="img-role-tabs" id="img-role-tabs"></div>
                     <button class="img-role-page-btn" type="button" id="img-role-page-next" title="下一页角色" aria-label="下一页角色" hidden>›</button>
                   </div>
+                  <div class="img-ref-strip" id="img-ref-strip" hidden>
+                    <div class="img-ref-list" id="img-ref-list"></div>
+                    <span class="img-ref-hint" id="img-ref-hint" hidden></span>
+                  </div>
+                  <input type="file" id="img-ref-file" accept="image/jpeg,image/png,image/webp" hidden>
                 </div>
               </div>
             </div>
@@ -5178,6 +5246,12 @@
                 <span class="wardrobe-label">服装<button type="button" class="wardrobe-random-btn" data-wardrobe-random="clothing" title="随机抽一个">随机</button></span>
                 <textarea id="wardrobe-clothing" rows="4" placeholder="生图时自动生成"></textarea>
               </label>
+              <!-- 2026-12-30 图生图：衣橱参考图区（服装字段正下方）：添加图片按钮 + 图片标签（同一行左右并排，最多 5 张） -->
+              <div class="wardrobe-ref-area" id="wardrobe-ref-area">
+                <span class="wardrobe-label">参考图<button class="maibot-button maibot-button-plain wardrobe-ref-add" type="button" id="wardrobe-ref-add" title="添加一张参考图（最多 5 张，第 1 张为主参考图；点图片标签选图，也支持直接粘贴）">添加图片</button></span>
+                <div class="wardrobe-ref-list" id="wardrobe-ref-list"></div>
+                <input type="file" id="wardrobe-ref-file" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" hidden>
+              </div>
             </div>
           </section>
         </div>
@@ -5397,6 +5471,16 @@
             <span class="appearance-label">服装<button type="button" class="appearance-random-btn" data-random-field="clothing" title="随机抽一个">随机</button></span>
             <textarea id="appearance-clothing" rows="2" placeholder="生图时自动生成" title="双击展开编辑"></textarea>
           </label>
+          <!-- 2026-12-30 图生图：参考图区（属于当前角色自己那一行造型数据，与五要素同一行）——
+               一行最多两个图片标签；点空标签选图 / Ctrl+V 粘贴 / 删除按钮悬浮右上角；改了就存。 -->
+          <div class="appearance-ref-area" id="appearance-ref-area">
+            <div class="appearance-ref-head">
+              <span class="appearance-label">参考图</span>
+              <button type="button" class="appearance-ref-add" id="appearance-ref-add" title="添加一张参考图（最多 5 张）">添加图片</button>
+            </div>
+            <div class="appearance-ref-list" id="appearance-ref-list"></div>
+            <input type="file" id="appearance-ref-file" accept="image/jpeg,image/png,image/webp" hidden>
+          </div>
           <div class="appearance-status" id="appearance-status"></div>
         </div>
       </div>
@@ -19205,6 +19289,16 @@
   var APPEARANCE_DYNAMIC_VALUE = "__dynamic__";
   var appearanceWardrobeOutfits = [];
   var appearanceDynamic = null;
+  // 2026-12-30 图生图：人物造型弹窗参考图区状态 ——
+  //   appearanceRefImages = 当前生效造型行（character_appearance）的参考图：弹窗显示 / 编辑的就是它；
+  //   appearanceDynamicRefImages = 该角色「随剧情变化」快照行的参考图（下拉选「随剧情变化」时回填）。
+  var APPEARANCE_REF_MAX = 5;
+  var APPEARANCE_REF_MAX_BYTES = 5 * 1024 * 1024;
+  var APPEARANCE_REF_TYPES = ["image/jpeg", "image/png", "image/webp"];
+  var APPEARANCE_REF_MAX_DATA_CHARS = 7 * 1024 * 1024;
+  var appearanceRefImages = [];
+  var appearanceDynamicRefImages = [];
+  var appearanceRefPickingIndex = -1;
 
   function appearanceWardrobeGenderKey(value) {
     return String(value || "").trim().toLowerCase() === "male" ? "male" : "female";
@@ -19286,6 +19380,10 @@
     }
     // 2026-12-24：提示词风格跟着角色一起存（仅 sfw / nsfw）
     payload.prompt_style = appearancePromptStyle();
+    // 2026-12-30 图生图：参考图指纹列表（只传已选好图的；空标签 / 上传中的不传，不覆盖已有图）
+    payload.ref_images = appearanceRefImages
+      .filter(function (x) { return !!(x && x.id); })
+      .map(function (x) { return String(x.id); });
     // 2026-12-21：档位 value（child/teen/...）直接存，不再补「岁」。
     return payload;
   }
@@ -19326,6 +19424,10 @@
         if (el) { el.value = String(data[field] || ""); }
       });
       autoGrowAppearanceTextareas();
+      // 2026-12-30 图生图：参考图（当前生效造型行 + 该角色「随剧情变化」快照行）
+      appearanceRefImages = appearanceRefsFromEntries(res.ref_images);
+      appearanceDynamicRefImages = appearanceRefsFromEntries(res.dynamic_ref_images);
+      appearanceRenderRefs();
       // 2026-12-29：拉衣橱列表填下拉框，并按当前五项回显：匹配某个衣橱造型显示名字，否则显示「随剧情变化」
       loadAppearanceWardrobeOptions();
       setAppearanceStatus("", false);
@@ -19357,6 +19459,22 @@
           hair: form.hair, clothing: form.clothing
         };
       }
+      // 2026-12-30 图生图：后端把参考图写回当前造型行（keep_dynamic=false 时同步写随剧情变化快照）
+      if (res.ref_images !== undefined || res.dynamic_ref_images !== undefined) {
+        if (res.ref_images !== undefined && !appearanceRefImages.some(function (x) { return x && (x.uploading || !x.id); })) {
+          appearanceRefImages = appearanceRefsFromEntries(res.ref_images, appearanceRefImages);
+          appearanceRenderRefs();
+        }
+        if (res.dynamic_ref_images !== undefined) {
+          appearanceDynamicRefImages = appearanceRefsFromEntries(res.dynamic_ref_images);
+          if (res.ref_images === undefined) {
+            appearanceRefImages = appearanceRefsClone(appearanceDynamicRefImages);
+            appearanceRenderRefs();
+          }
+        }
+      } else if (!keepDynamic) {
+        appearanceDynamicRefImages = appearanceRefsClone(appearanceRefImages.filter(function (x) { return x && x.id; }));
+      }
       setAppearanceStatus("", false);
     }).catch(function (error) {
       setAppearanceStatus("保存失败：" + (error && error.message ? error.message : error), true);
@@ -19369,6 +19487,205 @@
       appearanceSaveTimer = null;
       saveAppearance();
     }, delayMs);
+  }
+
+  // ── 2026-12-30 图生图：人物造型弹窗参考图区（当前角色自己那一行；与五要素同款自动保存） ──
+  // 一行最多两个标签（CSS 两列网格）、尺寸比快速绘图再小一档、删除按钮悬浮右上角、点空标签选图 / Ctrl+V 粘贴。
+  function appearanceRefsClone(list) {
+    return (Array.isArray(list) ? list : []).map(function (x) {
+      return {
+        id: String((x && x.id) || ""), chunks: Number((x && x.chunks) || 1),
+        uri: String((x && x.uri) || ""), uploading: !!(x && x.uploading)
+      };
+    });
+  }
+  function appearanceRefsFromEntries(entries, keepUris) {
+    var uriById = {};
+    (Array.isArray(keepUris) ? keepUris : []).forEach(function (x) {
+      if (x && x.id && x.uri) { uriById[String(x.id)] = String(x.uri); }
+    });
+    var out = [];
+    (Array.isArray(entries) ? entries : []).forEach(function (it) {
+      if (!it) { return; }
+      if (typeof it === "string" && it) {
+        out.push({ id: it, chunks: 1, uri: uriById[it] || "", uploading: false });
+      } else if (it && it.id) {
+        var id = String(it.id);
+        out.push({ id: id, chunks: Number(it.chunks || 1), uri: uriById[id] || "", uploading: false });
+      }
+    });
+    return out.slice(0, APPEARANCE_REF_MAX);
+  }
+  function appearanceRenderRefs() {
+    var wrap = $("appearance-ref-list");
+    if (!wrap) { return; }
+    wrap.replaceChildren();
+    var list = Array.isArray(appearanceRefImages) ? appearanceRefImages : [];
+    list.forEach(function (item, index) {
+      var tag = document.createElement("div");
+      var hasImg = !!(item.id || item.uri);
+      tag.className = "appearance-ref-tag" + (hasImg ? " has-image" : "") + (item.uploading ? " is-uploading" : "");
+      tag.setAttribute("data-ref-index", String(index));
+      var img = document.createElement("img");
+      img.className = "appearance-ref-img";
+      img.alt = "参考图";
+      img.hidden = true;
+      var empty = document.createElement("span");
+      empty.className = "appearance-ref-empty";
+      empty.textContent = item.uploading ? "上传中…" : "点击上传 / 粘贴";
+      tag.append(img, empty);
+      if (item.uri) {
+        img.src = item.uri; img.hidden = false; empty.hidden = true;
+      } else if (item.id) {
+        // 已存公账的参考图：按 ref:<sha> 分片取回显示（与衣橱参考图同款）
+        resolveMedia("ref:" + item.id, Number(item.chunks || 1)).then(function (uri) {
+          if (uri && !item.uri) {
+            item.uri = uri;
+            img.src = uri; img.hidden = false; empty.hidden = true;
+          }
+        }).catch(function () {});
+      }
+      var del = document.createElement("button");
+      del.type = "button";
+      del.className = "appearance-ref-del";
+      del.title = "删除这张参考图";
+      del.setAttribute("aria-label", "删除这张参考图");
+      del.textContent = "×";
+      del.addEventListener("click", function (ev) { ev.stopPropagation(); appearanceRemoveRef(index); });
+      tag.append(del);
+      tag.addEventListener("click", function () {
+        if (item.uploading || item.id || item.uri) { return; }
+        appearancePickRef(index);
+      });
+      // 2026-12-31：双击参考图放大预览（空标签不绑，避免双击误触发选图）
+      if (hasImg) {
+        tag.addEventListener("dblclick", function (ev) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (item.uri) { showRefImagePreview(item.uri); }
+        });
+      }
+      wrap.append(tag);
+    });
+    var addBtn = $("appearance-ref-add");
+    if (addBtn) {
+      addBtn.disabled = list.length >= APPEARANCE_REF_MAX || list.some(function (x) { return !!(x && x.uploading); });
+    }
+  }
+  function appearanceAddRef() {
+    if (!Array.isArray(appearanceRefImages)) { appearanceRefImages = []; }
+    if (appearanceRefImages.length >= APPEARANCE_REF_MAX) {
+      setAppearanceStatus("参考图最多 " + APPEARANCE_REF_MAX + " 张", true);
+      return;
+    }
+    appearanceRefImages.push({ id: "", chunks: 0, uri: "", uploading: false });
+    appearanceRenderRefs();
+  }
+  function appearancePickRef(index) {
+    var input = $("appearance-ref-file");
+    if (!input) { return; }
+    appearanceRefPickingIndex = index;
+    input.value = "";
+    input.click();
+  }
+  function appearanceRemoveRef(index) {
+    if (!Array.isArray(appearanceRefImages)) { return; }
+    if (index < 0 || index >= appearanceRefImages.length) { return; }
+    appearanceRefImages.splice(index, 1);
+    appearanceRenderRefs();
+    // 改了就存：参考图与五要素同款自动保存（只写当前角色自己这一行）
+    scheduleAppearanceSave(300);
+  }
+  function appearanceReadRefFile(file) {
+    return new Promise(function (resolveFile, rejectFile) {
+      var reader = new FileReader();
+      reader.onload = function () { resolveFile(String(reader.result || "")); };
+      reader.onerror = function () { rejectFile(new Error("读取图片失败")); };
+      reader.readAsDataURL(file);
+    });
+  }
+  async function appearancePushRef(dataUri) {
+    var chunkSize = 60000;
+    var total = Math.max(1, Math.ceil(dataUri.length / chunkSize));
+    var uploadId = "a_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 8);
+    var last = null;
+    for (var i = 0; i < total; i += 1) {
+      last = await enqueueAction("ref_image_push", {
+        upload_id: uploadId, index: i, total: total,
+        chunk: dataUri.slice(i * chunkSize, (i + 1) * chunkSize)
+      });
+      if (!last || !last.ok) { throw new Error((last && last.error) || "参考图上传失败"); }
+    }
+    if (!last || !last.done || !last.media_id) { throw new Error("参考图上传未完成"); }
+    return last;
+  }
+  async function appearanceUploadRefFile(index, file) {
+    if (!Array.isArray(appearanceRefImages)) { appearanceRefImages = []; }
+    var list = appearanceRefImages;
+    if (!file || index < 0 || index >= list.length) { return; }
+    var type = String(file.type || "").toLowerCase();
+    if (APPEARANCE_REF_TYPES.indexOf(type) < 0) {
+      setAppearanceStatus("只支持 JPG / PNG / WebP 图片", true);
+      return;
+    }
+    if (file.size > APPEARANCE_REF_MAX_BYTES) {
+      setAppearanceStatus("图片太大（最大 5MB）", true);
+      return;
+    }
+    list[index] = { id: "", chunks: 0, uri: "", uploading: true };
+    appearanceRenderRefs();
+    try {
+      var dataUri = await appearanceReadRefFile(file);
+      if (dataUri.length > APPEARANCE_REF_MAX_DATA_CHARS) { throw new Error("图片太大（最大 5MB）"); }
+      var res = await appearancePushRef(dataUri);
+      if (index >= appearanceRefImages.length) { return; }
+      appearanceRefImages[index] = {
+        id: String(res.media_id || ""),
+        chunks: Number(res.chunks || 1),
+        uri: dataUri,
+        uploading: false
+      };
+      appearanceRenderRefs();
+      // 上传成功立即保存（参考图属于当前角色自己那一行造型）
+      saveAppearance();
+    } catch (error) {
+      if (index < appearanceRefImages.length) {
+        appearanceRefImages[index] = { id: "", chunks: 0, uri: "", uploading: false };
+      }
+      appearanceRenderRefs();
+      setAppearanceStatus("参考图上传失败：" + (error && error.message ? error.message : error), true);
+    }
+  }
+  function appearanceOnRefPaste(ev) {
+    var cd = ev.clipboardData || window.clipboardData;
+    if (!cd) { return; }
+    var files = [];
+    var items = cd.items || [];
+    for (var i = 0; i < items.length; i += 1) {
+      var it = items[i];
+      if (it && it.type && it.type.indexOf("image/") === 0) {
+        var f = it.getAsFile && it.getAsFile();
+        if (f) { files.push(f); }
+      }
+    }
+    if (!files.length) { return; }
+    ev.preventDefault();
+    if (!Array.isArray(appearanceRefImages)) { appearanceRefImages = []; }
+    var list = appearanceRefImages;
+    var idx = -1;
+    for (var j = 0; j < list.length; j += 1) {
+      if (!list[j].id && !list[j].uploading && !list[j].uri) { idx = j; break; }
+    }
+    if (idx < 0) {
+      if (list.length >= APPEARANCE_REF_MAX) {
+        setAppearanceStatus("参考图最多 " + APPEARANCE_REF_MAX + " 张", true);
+        return;
+      }
+      list.push({ id: "", chunks: 0, uri: "", uploading: false });
+      idx = list.length - 1;
+      appearanceRenderRefs();
+    }
+    appearanceUploadRefFile(idx, files[0]);
   }
 
   // 双击详情编辑框（2026-12-20）：与「台词」双击弹窗同一套（遮罩 + 深色卡片 + 大 textarea）
@@ -19771,6 +20088,9 @@
             if (el) { el.value = String(appearanceDynamic[field] || ""); }
           });
           autoGrowAppearanceTextareas();
+          // 2026-12-30 图生图：「随剧情变化」→ 参考图回填该角色自己随剧情变化快照行的参考图
+          appearanceRefImages = appearanceRefsClone(appearanceDynamicRefImages);
+          appearanceRenderRefs();
           saveAppearance({ keepDynamic: true });
           setAppearanceStatus("", false);
           return;
@@ -19790,9 +20110,30 @@
           if (el) { el.value = String(picked[field] || ""); }
         });
         autoGrowAppearanceTextareas();
+        // 2026-12-30 图生图：套用衣橱造型 = 五要素 + 参考图一起复制到当前角色自己这一行（不动衣橱预设行、不动随剧情变化快照）
+        appearanceRefImages = appearanceRefsFromEntries(picked.ref_images || []);
+        appearanceRenderRefs();
         saveAppearance({ keepDynamic: true });
         setAppearanceStatus("", false);
       };
+    }
+    // 2026-12-30 图生图：弹窗参考图区事件（添加图片 / 选图 / 粘贴）
+    var appearanceRefAddBtn = $("appearance-ref-add");
+    if (appearanceRefAddBtn) { appearanceRefAddBtn.onclick = function () { appearanceAddRef(); }; }
+    var appearanceRefFileEl = $("appearance-ref-file");
+    if (appearanceRefFileEl) {
+      appearanceRefFileEl.addEventListener("change", function () {
+        var idx = appearanceRefPickingIndex;
+        appearanceRefPickingIndex = -1;
+        var file = appearanceRefFileEl.files && appearanceRefFileEl.files[0];
+        appearanceRefFileEl.value = "";
+        if (!file || idx < 0) { return; }
+        appearanceUploadRefFile(idx, file);
+      });
+    }
+    var appearancePaneEl = $("role-detail-appearance-pane");
+    if (appearancePaneEl) {
+      appearancePaneEl.addEventListener("paste", function (ev) { appearanceOnRefPaste(ev); });
     }
     // 造型「随机」按钮（2026-12-21）：从词表随机区取一个短语，回填后走同一套自动保存。
     Array.prototype.forEach.call(document.querySelectorAll('#role-detail-overlay .appearance-random-btn'), function (btn) {
@@ -20313,6 +20654,16 @@
     }).observe(v, { attributes: true, attributeFilter: ["hidden"] });
   }());
 
+  /* ── 2026-12-31：参考图放大预览（衣橱 / 快速绘图 / 人物造型弹窗通用） ──
+     直接复用聊天窗口的图片查看器 openImageViewer（单例：滚轮缩放锚定光标、拖动平移、
+     双击还原、点遮罩 / Esc 关闭），隐藏「保存图片 / 复制提示词」并关闭翻页。 */
+  function showRefImagePreview(uri) {
+    var src = String(uri || "");
+    if (!src) { return; }
+    var holder = { __fullUri: src };
+    openImageViewer(holder, { hideActions: true, noNav: true });
+  }
+
   /* ── 衣橱标签页（2026-12-29）：人物造型预设库（需求文档 §15） ──────────
      - 只做配置：管理区（选已有造型 / 添加造型 / 删除造型）+ 操作区（AI 推荐 + 六项）；
      - 自动保存：没有保存按钮；「造型名字」有值才保存，没值只是页面草稿；
@@ -20321,11 +20672,16 @@
   var wardrobeState = {
     loaded: false, loading: false,
     outfits: [], selectedId: "",
+    // 2026-12-31：Bot 私人造型（人物造型表里「随剧情变化」那一行）—— 控制台衣橱下拉框里也有它们，
+    // 选中即编辑该 Bot 自己那一行（保存走 bot_appearance_save，弹窗读同一行立即生效）。
+    bots: [],
     language: "en",
     saveTimer: null, aiBusy: false, aiSaveDeferred: false,
     // 2026-12-30 逆向区：选中的图片（一次一张）、上传后的暂存 id（同一张图重试复用）、重名校验状态
     imageName: "", imageDataUri: "", imageUploadId: "", imageUploading: false,
-    nameDup: false
+    nameDup: false,
+    // 2026-12-30 图生图：衣橱参考图标签列表 [{id, chunks, uri, uploading}]
+    refImages: []
   };
 
   // 2026-12-29：与聊天室「人物造型」弹窗同口径 —— 衣橱性别/年龄前端恒显示中文，
@@ -20420,7 +20776,11 @@
       age: age,
       body: String(($("wardrobe-body") || {}).value || "").trim(),
       hair: String(($("wardrobe-hair") || {}).value || "").trim(),
-      clothing: String(($("wardrobe-clothing") || {}).value || "").trim()
+      clothing: String(($("wardrobe-clothing") || {}).value || "").trim(),
+      // 2026-12-30 图生图：参考图（只提交已上传成功的指纹，空标签不落库）
+      ref_images: wardrobeRefs().filter(function (item) {
+        return !!(item && item.id);
+      }).map(function (item) { return item.id; })
     };
   }
 
@@ -20467,6 +20827,219 @@
       var el = $("wardrobe-" + field);
       if (el) { el.value = String(d[field] || ""); }
     });
+  }
+
+  // ── 2026-12-30 图生图：衣橱「参考图区」（服装下方）前端辅助 ──────────
+  // 上限 5 张、第 1 张主参考图；同一行左右并排；缩略图参考聊天窗口图片尺寸；
+  // 删除按钮悬浮右上角；传图走 ref_image_push 分片上传到公账（只存指纹引用，不存图本体）。
+  var WARDROBE_REF_MAX = 5;
+  var WARDROBE_REF_MAX_BYTES = 5 * 1024 * 1024;
+  var WARDROBE_REF_TYPES = ["image/jpeg", "image/png", "image/webp"];
+  var wardrobeRefPickingIndex = -1;
+
+  function wardrobeRefs() {
+    if (!Array.isArray(wardrobeState.refImages)) { wardrobeState.refImages = []; }
+    return wardrobeState.refImages;
+  }
+
+  function wardrobeSetRefImages(list) {
+    var out = [];
+    (Array.isArray(list) ? list : []).forEach(function (item) {
+      if (!item) { return; }
+      if (typeof item === "string" && item) {
+        out.push({ id: item, chunks: 1, uri: "", uploading: false });
+      } else if (item && item.id) {
+        out.push({
+          id: String(item.id),
+          chunks: Number(item.chunks || 1),
+          uri: String(item.uri || ""),
+          uploading: false
+        });
+      }
+    });
+    wardrobeState.refImages = out.slice(0, WARDROBE_REF_MAX);
+    wardrobeRenderRefImages();
+  }
+
+  function wardrobeRenderRefImages() {
+    var wrap = $("wardrobe-ref-list");
+    if (!wrap) { return; }
+    var list = wardrobeRefs();
+    wrap.innerHTML = "";
+    list.forEach(function (item, index) {
+      var tag = document.createElement("div");
+      var hasImg = !!(item.id || item.uri);
+      tag.className = "wardrobe-ref-tag" + (hasImg ? " has-image" : "") + (item.uploading ? " is-uploading" : "");
+      var img = document.createElement("img");
+      img.className = "wardrobe-ref-img";
+      img.alt = "参考图";
+      img.hidden = true;
+      var empty = document.createElement("span");
+      empty.className = "wardrobe-ref-empty";
+      empty.textContent = item.uploading ? "上传中…" : "点击上传 / 粘贴";
+      tag.appendChild(img);
+      tag.appendChild(empty);
+      var del = document.createElement("button");
+      del.type = "button";
+      del.className = "wardrobe-ref-del";
+      del.title = "删除这张参考图";
+      del.setAttribute("aria-label", "删除这张参考图");
+      del.textContent = "×";
+      del.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        wardrobeRemoveRefImage(index);
+      });
+      tag.appendChild(del);
+      tag.addEventListener("click", function () {
+        if (item.id || item.uploading) { return; }
+        wardrobePickRefImage(index);
+      });
+      // 2026-12-31：双击参考图放大预览（空标签不绑，避免双击误触发选图）
+      if (hasImg) {
+        tag.addEventListener("dblclick", function (ev) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (item.uri) { showRefImagePreview(item.uri); }
+        });
+      }
+      if (item.uri) {
+        img.src = item.uri;
+        img.hidden = false;
+        empty.hidden = true;
+      } else if (item.id) {
+        // 已存公账的参考图：按 ref:<sha> 分片取回显示
+        resolveMedia("ref:" + item.id, Number(item.chunks || 1)).then(function (uri) {
+          if (uri && !item.uri) {
+            item.uri = uri;
+            img.src = uri;
+            img.hidden = false;
+            empty.hidden = true;
+          }
+        }).catch(function () {});
+      }
+      wrap.appendChild(tag);
+    });
+    var addBtn = $("wardrobe-ref-add");
+    if (addBtn) {
+      addBtn.disabled = list.length >= WARDROBE_REF_MAX || list.some(function (x) { return !!x.uploading; });
+    }
+  }
+
+  function wardrobeAddRefImage() {
+    var list = wardrobeRefs();
+    if (list.length >= WARDROBE_REF_MAX) {
+      setWardrobeStatus("参考图最多 " + WARDROBE_REF_MAX + " 张", true);
+      return;
+    }
+    list.push({ id: "", chunks: 0, uri: "", uploading: false });
+    wardrobeRenderRefImages();
+  }
+
+  function wardrobePickRefImage(index) {
+    var input = $("wardrobe-ref-file");
+    if (!input) { return; }
+    wardrobeRefPickingIndex = index;
+    input.value = "";
+    input.click();
+  }
+
+  function wardrobeRemoveRefImage(index) {
+    var list = wardrobeRefs();
+    if (index < 0 || index >= list.length) { return; }
+    list.splice(index, 1);
+    wardrobeRenderRefImages();
+    if (wardrobeReadForm().name) { scheduleWardrobeSave(); }
+  }
+
+  function wardrobeReadRefFile(file) {
+    return new Promise(function (resolveFile, rejectFile) {
+      var reader = new FileReader();
+      reader.onload = function () { resolveFile(String(reader.result || "")); };
+      reader.onerror = function () { rejectFile(new Error("读取图片失败")); };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  async function wardrobePushRefImage(dataUri) {
+    var chunkSize = 60000;
+    var total = Math.max(1, Math.ceil(dataUri.length / chunkSize));
+    var uploadId = "r_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 8);
+    var last = null;
+    for (var i = 0; i < total; i += 1) {
+      last = await enqueueAction("ref_image_push", {
+        upload_id: uploadId,
+        index: i,
+        total: total,
+        chunk: dataUri.slice(i * chunkSize, (i + 1) * chunkSize)
+      });
+      if (!last || !last.ok) { throw new Error((last && last.error) || "参考图上传失败"); }
+    }
+    if (!last || !last.done || !last.media_id) { throw new Error("参考图上传未完成"); }
+    return last;
+  }
+
+  async function wardrobeUploadRefFile(index, file) {
+    var list = wardrobeRefs();
+    if (!file || index < 0 || index >= list.length) { return; }
+    var type = String(file.type || "").toLowerCase();
+    if (WARDROBE_REF_TYPES.indexOf(type) < 0) {
+      setWardrobeStatus("只支持 JPG / PNG / WebP 图片", true);
+      return;
+    }
+    if (file.size > WARDROBE_REF_MAX_BYTES) {
+      setWardrobeStatus("图片太大（最大 5MB）", true);
+      return;
+    }
+    list[index] = { id: "", chunks: 0, uri: "", uploading: true };
+    wardrobeRenderRefImages();
+    try {
+      var dataUri = await wardrobeReadRefFile(file);
+      var res = await wardrobePushRefImage(dataUri);
+      list[index] = {
+        id: String(res.media_id || ""),
+        chunks: Number(res.chunks || 1),
+        uri: dataUri,
+        uploading: false
+      };
+      wardrobeRenderRefImages();
+      setWardrobeStatus("参考图已添加", false);
+      if (wardrobeReadForm().name) { scheduleWardrobeSave(); }
+    } catch (error) {
+      list[index] = { id: "", chunks: 0, uri: "", uploading: false };
+      wardrobeRenderRefImages();
+      setWardrobeStatus("参考图上传失败：" + (error && error.message ? error.message : error), true);
+    }
+  }
+
+  function wardrobeOnRefPaste(ev) {
+    var cd = ev.clipboardData || window.clipboardData;
+    if (!cd) { return; }
+    var files = [];
+    var items = cd.items || [];
+    for (var i = 0; i < items.length; i += 1) {
+      var it = items[i];
+      if (it && it.type && it.type.indexOf("image/") === 0) {
+        var f = it.getAsFile && it.getAsFile();
+        if (f) { files.push(f); }
+      }
+    }
+    if (!files.length) { return; }
+    ev.preventDefault();
+    var list = wardrobeRefs();
+    var idx = -1;
+    for (var j = 0; j < list.length; j += 1) {
+      if (!list[j].id && !list[j].uploading) { idx = j; break; }
+    }
+    if (idx < 0) {
+      if (list.length >= WARDROBE_REF_MAX) {
+        setWardrobeStatus("参考图最多 " + WARDROBE_REF_MAX + " 张", true);
+        return;
+      }
+      list.push({ id: "", chunks: 0, uri: "", uploading: false });
+      idx = list.length - 1;
+      wardrobeRenderRefImages();
+    }
+    wardrobeUploadRefFile(idx, files[0]);
   }
 
   // ── 2026-12-30 逆向区（图片反推造型）前端辅助 ───────────────────────
@@ -20588,8 +21161,68 @@
     return uid;
   }
 
+  // 2026-12-31：Bot 私人造型在下拉框里的 value 形如 "bot:<member_id>"（与衣橱造型 outfit_id 区分）
+  var WARDROBE_BOT_PREFIX = "bot:";
+
+  function wardrobeIsBotId(id) {
+    return String(id || "").indexOf(WARDROBE_BOT_PREFIX) === 0;
+  }
+
+  function wardrobeFindBot(memberId) {
+    var mid = String(memberId || "");
+    var bots = Array.isArray(wardrobeState.bots) ? wardrobeState.bots : [];
+    for (var i = 0; i < bots.length; i += 1) {
+      if (String(bots[i].member_id || "") === mid) { return bots[i]; }
+    }
+    return null;
+  }
+
+  // 读 Bot 私人造型（人物造型表「随剧情变化」那一行）：五要素 + 参考图清单（含分片数）
+  function loadWardrobeBots() {
+    return enqueueQuery("img_role_sources").then(function (rs) {
+      var bots = (rs && rs.ok && Array.isArray(rs.bots)) ? rs.bots : [];
+      return Promise.all(bots.map(function (b) {
+        var mid = String((b && b.member_id) || "").trim();
+        if (!mid) { return null; }
+        var label = String((b && b.label) || (b && b.default_name) || mid);
+        var fallbackDyn = (b && b.dynamic) || {};
+        return enqueueQuery("bot_appearance_get", { member_id: mid }).then(function (res) {
+          var dyn = (res && res.ok && res.dynamic_appearance) || fallbackDyn;
+          var refs = (res && res.ok && Array.isArray(res.dynamic_ref_images)) ? res.dynamic_ref_images : [];
+          return {
+            member_id: mid, label: label, default_name: String((b && b.default_name) || ""),
+            gender: String(dyn.gender || "").trim(), age: String(dyn.age || "").trim(),
+            body: String(dyn.body || "").trim(), hair: String(dyn.hair || "").trim(),
+            clothing: String(dyn.clothing || "").trim(), ref_images: refs
+          };
+        }).catch(function () {
+          return {
+            member_id: mid, label: label, default_name: String((b && b.default_name) || ""),
+            gender: String(fallbackDyn.gender || "").trim(), age: String(fallbackDyn.age || "").trim(),
+            body: String(fallbackDyn.body || "").trim(), hair: String(fallbackDyn.hair || "").trim(),
+            clothing: String(fallbackDyn.clothing || "").trim(), ref_images: []
+          };
+        });
+      }));
+    }).then(function (list) {
+      wardrobeState.bots = (list || []).filter(function (x) { return !!x; });
+    }).catch(function () {
+      wardrobeState.bots = [];
+    });
+  }
+
   function wardrobeFindOutfit(outfitId) {
     var id = String(outfitId || "");
+    if (wardrobeIsBotId(id)) {
+      var bot = wardrobeFindBot(id.slice(WARDROBE_BOT_PREFIX.length));
+      if (!bot) { return null; }
+      return {
+        __bot__: bot.member_id, outfit_id: id,
+        name: String(bot.label || bot.default_name || bot.member_id),
+        gender: bot.gender, age: bot.age, body: bot.body, hair: bot.hair, clothing: bot.clothing,
+        ref_images: bot.ref_images || []
+      };
+    }
     for (var i = 0; i < wardrobeState.outfits.length; i += 1) {
       if (String(wardrobeState.outfits[i].outfit_id || "") === id) { return wardrobeState.outfits[i]; }
     }
@@ -20604,19 +21237,37 @@
     ph.value = "";
     ph.textContent = "请选择已有造型";
     select.appendChild(ph);
-    wardrobeState.outfits.forEach(function (outfit) {
-      var opt = document.createElement("option");
-      opt.value = String(outfit.outfit_id || "");
-      opt.textContent = String(outfit.name || "");
-      select.appendChild(opt);
-    });
+    // 2026-12-31：分组显示 —— Bot 私人造型在最上面，衣橱已有造型在下（不与公共造型混排）
+    var bots = Array.isArray(wardrobeState.bots) ? wardrobeState.bots : [];
+    if (bots.length) {
+      var botGroup = document.createElement("optgroup");
+      botGroup.label = "Bot 私人造型（随剧情变化）";
+      bots.forEach(function (bot) {
+        var opt = document.createElement("option");
+        opt.value = WARDROBE_BOT_PREFIX + String(bot.member_id || "");
+        opt.textContent = String(bot.label || bot.default_name || bot.member_id || "");
+        botGroup.appendChild(opt);
+      });
+      select.appendChild(botGroup);
+    }
+    if (wardrobeState.outfits.length) {
+      var outfitGroup = document.createElement("optgroup");
+      outfitGroup.label = "衣橱已有造型";
+      wardrobeState.outfits.forEach(function (outfit) {
+        var opt = document.createElement("option");
+        opt.value = String(outfit.outfit_id || "");
+        opt.textContent = String(outfit.name || "");
+        outfitGroup.appendChild(opt);
+      });
+      select.appendChild(outfitGroup);
+    }
     select.value = wardrobeState.selectedId || "";
     if (select.value !== (wardrobeState.selectedId || "")) {
       select.value = "";
       wardrobeState.selectedId = "";
     }
     var delBtn = $("wardrobe-delete");
-    if (delBtn) { delBtn.disabled = !wardrobeState.selectedId; }
+    if (delBtn) { delBtn.disabled = !wardrobeState.selectedId || wardrobeIsBotId(wardrobeState.selectedId); }
   }
 
   function wardrobeCancelPendingSave() {
@@ -20643,6 +21294,9 @@
       if (!res || !res.ok) { throw new Error((res && res.error) || "读取衣橱失败"); }
       wardrobeState.outfits = Array.isArray(res.outfits) ? res.outfits : [];
       wardrobeState.language = res.prompt_language === "zh" ? "zh" : "en";
+      // 2026-12-31：Bot 私人造型（每只 Bot「随剧情变化」那一行）也一起读出来放进下拉框
+      return loadWardrobeBots().then(function () { return res; });
+    }).then(function () {
       wardrobeState.loaded = true;
       // 构建性别 / 年龄选项（初始无选中 → 空白表单，默认选中 女 / 少年）
       fillWardrobeGender("");
@@ -20668,6 +21322,14 @@
     var outfit = wardrobeFindOutfit(id);
     wardrobeState.selectedId = outfit ? id : "";
     wardrobeFillForm(outfit || {});
+    wardrobeSetRefImages(outfit ? outfit.ref_images : []);
+    // 2026-12-31：Bot 私人造型的名字 = Bot 名字（只读）；衣橱造型照旧可改
+    var isBot = !!outfit && wardrobeIsBotId(id);
+    var nameElNow = $("wardrobe-name");
+    if (nameElNow) {
+      nameElNow.readOnly = isBot;
+      nameElNow.title = isBot ? "Bot 私人造型的名字只读（跟随 Bot 名字）" : "";
+    }
     if (!outfit) { wardrobeApplyDefaultIdentity(); }
     var descEl = $("wardrobe-ai-desc");
     if (descEl) { descEl.value = ""; }   // 描述框是草稿：切换造型即清空
@@ -20682,6 +21344,7 @@
     wardrobeFlushPendingSave();
     wardrobeState.selectedId = "";
     wardrobeFillForm({});
+    wardrobeSetRefImages([]);
     wardrobeApplyDefaultIdentity();
     var descEl = $("wardrobe-ai-desc");
     if (descEl) { descEl.value = ""; }
@@ -20690,18 +21353,22 @@
     renderWardrobeSelect();
     wardrobeSyncAiButton();
     var nameEl = $("wardrobe-name");
-    if (nameEl) { nameEl.focus(); }
+    if (nameEl) { nameEl.readOnly = false; nameEl.title = ""; nameEl.focus(); }
   }
 
   // 保存：造型名字为空 ⇒ 不保存（只是页面草稿）；有值 ⇒ 新增（selectedId 为空）或改写
   function wardrobeSave() {
     wardrobeCancelPendingSave();
     var payload = wardrobeReadForm();
+    var targetId = wardrobeState.selectedId || "";
+    // 2026-12-31：选中的是 Bot 私人造型 → 写回该 Bot 自己那一行（弹窗读的是同一行，立即生效）
+    if (wardrobeIsBotId(targetId)) {
+      return wardrobeSaveBot(targetId.slice(WARDROBE_BOT_PREFIX.length), payload);
+    }
     if (!payload.name) {
       setWardrobeStatus("起个造型名字才会自动保存", false);
       return Promise.resolve(null);
     }
-    var targetId = wardrobeState.selectedId || "";
     return enqueueAction("wardrobe_save", {
       outfit_id: targetId,
       outfit_json: JSON.stringify(payload)
@@ -20728,6 +21395,38 @@
     });
   }
 
+  // 2026-12-31：保存 Bot 私人造型 → bot_appearance_save（写该 Bot 自己那一行的五要素 + 参考图；
+  // keep_dynamic=false ⇒ 同时同步「随剧情变化」快照行 → 弹窗里看到的、随剧情变化拿到的都是新值）。
+  function wardrobeSaveBot(memberId, payload) {
+    var body = {
+      gender: payload.gender, age: payload.age, body: payload.body,
+      hair: payload.hair, clothing: payload.clothing,
+      ref_images: payload.ref_images || []
+    };
+    return enqueueAction("bot_appearance_save", {
+      member_id: memberId,
+      appearance_json: JSON.stringify(body),
+      keep_dynamic: false
+    }).then(function (res) {
+      if (!res || !res.ok) { throw new Error((res && res.error) || "保存失败"); }
+      var bot = wardrobeFindBot(memberId);
+      if (bot) {
+        var dyn = res.dynamic_appearance || res.appearance || {};
+        ["gender", "age", "body", "hair", "clothing"].forEach(function (f) {
+          bot[f] = String(dyn[f] != null ? dyn[f] : (payload[f] || "")).trim();
+        });
+        if (Array.isArray(res.dynamic_ref_images)) { bot.ref_images = res.dynamic_ref_images; }
+        else if (Array.isArray(res.ref_images)) { bot.ref_images = res.ref_images; }
+      }
+      var label = bot ? String(bot.label || bot.default_name || memberId) : memberId;
+      setWardrobeStatus("", false);
+      return { ok: true, outfit: { name: label } };
+    }).catch(function (error) {
+      setWardrobeStatus("保存失败：" + (error && error.message ? error.message : error), true);
+      return null;
+    });
+  }
+
   function scheduleWardrobeSave() {
     // 2026-12-29 后门：AI 添加/修改在途期间暂停自动保存（写盘/热重载会打断在途 LLM 请求）；
     // 期间用户若改过表单先记下，等 AI 结束（失败路径）再补存。
@@ -20740,12 +21439,14 @@
   }
 
   function wardrobeDoDelete(outfitId) {
+    if (wardrobeIsBotId(outfitId)) { return; }
     enqueueAction("wardrobe_delete", { outfit_id: outfitId }).then(function (res) {
       if (!res || !res.ok) { throw new Error((res && res.error) || "删除失败"); }
       wardrobeCancelPendingSave();
       wardrobeState.outfits = Array.isArray(res.outfits) ? res.outfits : [];
       wardrobeState.selectedId = "";
       wardrobeFillForm({});
+      wardrobeSetRefImages([]);
       wardrobeApplyDefaultIdentity();
       var descEl = $("wardrobe-ai-desc");
       if (descEl) { descEl.value = ""; }
@@ -20761,6 +21462,10 @@
   function wardrobeDeleteSelected() {
     var id = wardrobeState.selectedId;
     if (!id) { return; }
+    if (wardrobeIsBotId(id)) {
+      setWardrobeStatus("Bot 私人造型不能删除（它的肉身是 Bot 自己那一行造型，只能改内容）", true);
+      return;
+    }
     var outfit = wardrobeFindOutfit(id) || {};
     var name = String(outfit.name || "");
     var doDelete = function () { wardrobeDoDelete(id); };
@@ -20841,11 +21546,14 @@
       });
     }).then(function () {
       var targetId = wardrobeState.selectedId || "";
+      // 2026-12-31：选中的是 Bot 私人造型（不是衣橱造型）→ 生成走「新造型」口径（不带衣橱 outfit_id），
+      // 结果回填表单后由 wardrobeSave 写回该 Bot 自己那一行（不新增衣橱造型）。
+      var targetBotId = wardrobeIsBotId(targetId) ? targetId.slice(WARDROBE_BOT_PREFIX.length) : "";
       // 2026-12-29：改走后台任务轮询（runLlmJob）——输出额度提到 6144 后思考时间变长，
       // 直连会被宿主 WebUI 单次插件调用 10 秒硬限掐断（同人格许愿池）。
       var jobArgs = {
         description: description,
-        outfit_id: targetId,
+        outfit_id: targetBotId ? "" : targetId,
         prompt_style: wardrobeAiStyleValue(),
         gender: wardrobeAiIdentityValue("gender"),
         age: wardrobeAiIdentityValue("age"),
@@ -20861,6 +21569,12 @@
         name: res.name, gender: res.gender, age: res.age,
         body: res.body, hair: res.hair, clothing: res.clothing
       });
+      // 2026-12-31：Bot 私人造型的名字只读（回填后还原成 Bot 名字，不采用模型起的新名字）
+      if (targetBotId) {
+        var botNameEl = $("wardrobe-name");
+        var botNow = wardrobeFindBot(targetBotId);
+        if (botNameEl && botNow) { botNameEl.value = String(botNow.label || botNow.default_name || targetBotId); }
+      }
       // 成功后自动清空已选图片（失败保留，方便直接重试）
       wardrobeClearReverseZone("image");
       setWardrobeStatus("", false);
@@ -20959,6 +21673,21 @@
         });
       };
     });
+    // 2026-12-30 图生图：衣橱参考图区（添加图片 / 点空标签选图 / 粘贴 / 删除）
+    var refAddBtn = $("wardrobe-ref-add");
+    if (refAddBtn) { refAddBtn.onclick = wardrobeAddRefImage; }
+    var refFileEl = $("wardrobe-ref-file");
+    if (refFileEl) {
+      refFileEl.onchange = function () {
+        var idx = wardrobeRefPickingIndex;
+        wardrobeRefPickingIndex = -1;
+        var file = refFileEl.files && refFileEl.files[0];
+        refFileEl.value = "";
+        if (file && idx >= 0) { wardrobeUploadRefFile(idx, file); }
+      };
+    }
+    var refHost = $("settings-wardrobe");
+    if (refHost) { refHost.addEventListener("paste", wardrobeOnRefPaste); }
     renderWardrobeSelect();
     wardrobeSyncAiButton();
   }());
@@ -21695,6 +22424,9 @@
       consoleWaitSeconds: null,
       // 2026-12-30：快速绘图角色栏 —— 标签列表（来源 + 冻结造型快照 + 角色名）、造型来源缓存、当前页
       consoleCharacters: [], roleSources: { outfits: [], bots: [] }, roleSeq: 0, rolePage: 0,
+      // 2026-12-30 图生图：快速绘图「添加图片」参考图模式 —— 临时参考图（只存页面内存、不持久化）、
+      // 选图下标、模型是否支持参考图的查询缓存（按模型 id）
+      refImages: [], refSeq: 0, refPickingIndex: -1, modelRefCaps: {},
       fields: {}, newModel: {},
       revision: "", workflowFiles: [],
       bots: [], botRoutes: {},
@@ -22263,6 +22995,7 @@
         sel.append(missing);
       }
       sel.value = current;
+      if (imgRefMode()) { imgCheckRefModelSupport(); }
     }
     function imgRenderDecrypt() {
       var sel = $("img-decrypt-model");
@@ -22453,6 +23186,8 @@
       defaultSel.onchange = function () {
         imgState.defaults.default_txt2img_model = defaultSel.value;
         imgChanged();
+        // 2026-12-30 图生图：参考图模式下切换模型 → 重新查是否支持参考图并更新提示（不拦截）
+        if (imgRefMode()) { imgCheckRefModelSupport(); }
       };
     }
     // 2026-12-22：控制台专用「出图等待上限」（留空=跟随模型卡片；0=无限制；优先级高于模型卡片）
@@ -22584,6 +23319,16 @@
       imgState.roleSeq += 1;
       return "rc" + Date.now().toString(36) + "_" + imgState.roleSeq;
     }
+    // 2026-12-30 图生图：「添加角色」标签带所选造型的参考图指纹（64 位 sha256，≤5 张）；
+    // 不在快速绘图窗口显示图片，生图时由后端按指纹从公账取图悄悄传入工作流。
+    function imgRoleRefIds(raw) {
+      var out = [];
+      (Array.isArray(raw) ? raw : []).forEach(function (x) {
+        var d = imgRoleText(x).trim().toLowerCase();
+        if (/^[0-9a-f]{64}$/.test(d) && out.indexOf(d) < 0) { out.push(d); }
+      });
+      return out.slice(0, 5);
+    }
     function imgRoleTagFrom(raw) {
       var it = (raw && typeof raw === "object") ? raw : {};
       return {
@@ -22597,7 +23342,8 @@
         age: imgRoleText(it.age).trim(),
         body: imgRoleText(it.body).trim(),
         hair: imgRoleText(it.hair).trim(),
-        clothing: imgRoleText(it.clothing).trim()
+        clothing: imgRoleText(it.clothing).trim(),
+        ref_images: imgRoleRefIds(it.ref_images)
       };
     }
     function imgRoleParseStore(raw) {
@@ -22622,18 +23368,16 @@
           age: imgRoleText(tag.age).trim(),
           body: imgRoleText(tag.body).trim(),
           hair: imgRoleText(tag.hair).trim(),
-          clothing: imgRoleText(tag.clothing).trim()
+          clothing: imgRoleText(tag.clothing).trim(),
+          ref_images: imgRoleRefIds(tag.ref_images)
         };
       });
       return JSON.stringify(arr);
     }
     function imgRoleTagCount() { return (imgState.consoleCharacters || []).length; }
+    // 2026-12-30：性别/年龄/角色栏的显隐统一由 imgRefSyncMode 管（参考图模式 > 角色标签 > 全手动三档位互斥）
     function imgRoleSyncIdentityVisibility() {
-      var hasTags = imgRoleTagCount() > 0;
-      var gField = $("img-identity-gender-field");
-      var aField = $("img-identity-age-field");
-      if (gField) { gField.hidden = hasTags; }
-      if (aField) { aField.hidden = hasTags; }
+      imgRefSyncMode();
     }
     function imgRoleCloseMenus() {
       roleMenuToken += 1;
@@ -22661,18 +23405,7 @@
       var outfits = Array.isArray(sources.outfits) ? sources.outfits : [];
       var bots = Array.isArray(sources.bots) ? sources.bots : [];
       var any = false;
-      if (outfits.length) {
-        var g1 = document.createElement("div");
-        g1.className = "img-role-group"; g1.textContent = ROLE_GROUP_LABELS.wardrobe;
-        menu.append(g1);
-        outfits.forEach(function (o) {
-          var oid = imgRoleText(o && o.outfit_id).trim();
-          if (!oid) { return; }
-          var nm = imgRoleText(o && o.name).trim() || oid;
-          menu.append(imgRoleMenuOption(tag, "wardrobe", oid, nm));
-          any = true;
-        });
-      }
+      // 2026-12-31：Bot 私人造型（随剧情变化）放在最上面，衣橱公共造型在下，分组显示不混排
       if (bots.length) {
         var g2 = document.createElement("div");
         g2.className = "img-role-group"; g2.textContent = ROLE_GROUP_LABELS.bot;
@@ -22682,6 +23415,18 @@
           if (!mid) { return; }
           var lb = imgRoleText(b && b.label).trim() || imgRoleText(b && b.default_name).trim() || mid;
           menu.append(imgRoleMenuOption(tag, "bot", mid, lb));
+          any = true;
+        });
+      }
+      if (outfits.length) {
+        var g1 = document.createElement("div");
+        g1.className = "img-role-group"; g1.textContent = ROLE_GROUP_LABELS.wardrobe;
+        menu.append(g1);
+        outfits.forEach(function (o) {
+          var oid = imgRoleText(o && o.outfit_id).trim();
+          if (!oid) { return; }
+          var nm = imgRoleText(o && o.name).trim() || oid;
+          menu.append(imgRoleMenuOption(tag, "wardrobe", oid, nm));
           any = true;
         });
       }
@@ -22718,6 +23463,7 @@
       var labelText = "";
       var defaultName = "";
       var snap = null;
+      var refIds = [];
       if (source === "wardrobe") {
         var outfits = Array.isArray(sources.outfits) ? sources.outfits : [];
         for (var i = 0; i < outfits.length; i += 1) {
@@ -22726,6 +23472,8 @@
         if (!snap) { imgMessage("这个造型在衣橱里已经找不到了，请重新选择。", true); imgRoleCloseMenus(); return; }
         labelText = imgRoleText(snap.name).trim() || sourceId;
         defaultName = labelText;
+        // 2026-12-30 图生图：衣橱造型自带参考图指纹（「添加角色」悄悄带图）
+        refIds = imgRoleRefIds(snap.ref_images);
       } else if (source === "bot") {
         var bots = Array.isArray(sources.bots) ? sources.bots : [];
         for (var j = 0; j < bots.length; j += 1) {
@@ -22734,6 +23482,8 @@
         if (!snap) { imgMessage("这只 Bot 的私人造型已经找不到了，请重新选择。", true); imgRoleCloseMenus(); return; }
         labelText = imgRoleText(snap.label).trim() || imgRoleText(snap.default_name).trim() || sourceId;
         defaultName = imgRoleText(snap.default_name).trim() || labelText;
+        // Bot 的参考图在顶层 ref_images（该 Bot「随剧情变化」造型的参考图指纹）
+        refIds = imgRoleRefIds(snap.ref_images);
         snap = snap.dynamic || {};
       } else {
         return;
@@ -22748,6 +23498,7 @@
       ["gender", "age", "body", "hair", "clothing"].forEach(function (field) {
         tag[field] = imgRoleText(snap[field]).trim();
       });
+      tag.ref_images = refIds;
       imgRoleCloseMenus();
       imgRenderRoleBar();
       imgChanged();
@@ -22832,6 +23583,7 @@
       if (imgState.rolePage < 0) { imgState.rolePage = 0; }
       if (total <= ROLE_TABS_PER_PAGE) { imgState.rolePage = 0; }
       imgRoleSyncIdentityVisibility();
+      var refMode = imgRefMode();
       if (!total) {
         tabsEl.replaceChildren();
         stripEl.hidden = true;
@@ -22839,8 +23591,8 @@
         if (nextBtn) { nextBtn.hidden = true; }
         return;
       }
-      stripEl.hidden = false;
-      var showPager = total > ROLE_TABS_PER_PAGE;
+      stripEl.hidden = refMode;
+      var showPager = !refMode && total > ROLE_TABS_PER_PAGE;
       if (prevBtn) { prevBtn.hidden = !showPager; prevBtn.disabled = imgState.rolePage <= 0; }
       if (nextBtn) { nextBtn.hidden = !showPager; nextBtn.disabled = imgState.rolePage >= pages - 1; }
       var start = imgState.rolePage * ROLE_TABS_PER_PAGE;
@@ -22876,7 +23628,9 @@
           name: name, source: source,
           gender: imgRoleText(tag.gender).trim(), age: imgRoleText(tag.age).trim(),
           body: imgRoleText(tag.body).trim(), hair: imgRoleText(tag.hair).trim(),
-          clothing: imgRoleText(tag.clothing).trim()
+          clothing: imgRoleText(tag.clothing).trim(),
+          // 2026-12-30 图生图：角色标签自带的参考图指纹（「添加角色」悄悄带图）
+          ref_images: imgRoleRefIds(tag.ref_images)
         });
       }
       return { characters: out, error: "" };
@@ -22912,6 +23666,256 @@
     document.addEventListener("keydown", function (ev) {
       if (ev.key === "Escape") { imgRoleCloseMenus(); }
     });
+
+    // ── 2026-12-30 图生图：快速绘图「添加图片」参考图模式（临时参考图，不持久化） ─────
+    // 点「添加图片」即进入参考图模式：性别 / 年龄 / 添加角色 / 角色栏全部隐藏，该行由参考图标签占据；
+    // 删光图片标签自动退出参考图模式。参考图只存页面内存（刷新 / 关闭即消失），
+    // 上传走 img_ref_upload_push 仅内存暂存（不进公账、不写历史记录）。
+    var QUICK_REF_MAX = 5;
+    var QUICK_REF_MAX_BYTES = 5 * 1024 * 1024;
+    var QUICK_REF_TYPES = ["image/jpeg", "image/png", "image/webp"];
+    var QUICK_REF_MAX_DATA_CHARS = 7 * 1024 * 1024;
+
+    function imgRefs() {
+      if (!Array.isArray(imgState.refImages)) { imgState.refImages = []; }
+      return imgState.refImages;
+    }
+    function imgRefMode() { return imgRefs().length > 0; }
+    function imgCurrentModelId() {
+      var el = $("img-default-model");
+      return el ? String(el.value || "") : "";
+    }
+    // 参考图模式可见性：参考图模式（有图片标签）> 角色标签 > 性别/年龄（三档位互斥）
+    function imgRefSyncMode() {
+      var refMode = imgRefMode();
+      var hasRoles = imgRoleTagCount() > 0;
+      var gField = $("img-identity-gender-field");
+      var aField = $("img-identity-age-field");
+      if (gField) { gField.hidden = refMode || hasRoles; }
+      if (aField) { aField.hidden = refMode || hasRoles; }
+      var roleLabel = $("img-label-role-bar");
+      var roleAdd = $("img-role-add");
+      if (roleLabel) { roleLabel.hidden = refMode; }
+      if (roleAdd) { roleAdd.hidden = refMode; }
+      var roleStrip = $("img-role-strip");
+      if (roleStrip && refMode) { roleStrip.hidden = true; }
+      var refStrip = $("img-ref-strip");
+      if (refStrip) { refStrip.hidden = !refMode; }
+      imgRefSyncHint();
+    }
+    // 当前模型不支持参考图时只提示、不拦截（不展示任何「文生图/图生图」模型标签）
+    function imgRefSyncHint() {
+      var hint = $("img-ref-hint");
+      if (!hint) { return; }
+      var show = false;
+      if (imgRefMode()) {
+        var mid = imgCurrentModelId();
+        var caps = imgState.modelRefCaps || {};
+        if (mid && Object.prototype.hasOwnProperty.call(caps, mid) && caps[mid] === false) { show = true; }
+      }
+      hint.hidden = !show;
+      hint.textContent = show ? "当前模型不支持参考图，本次按纯文字出图。" : "";
+    }
+    async function imgCheckRefModelSupport() {
+      if (!imgRefMode()) { imgRefSyncHint(); return; }
+      var mid = imgCurrentModelId();
+      if (!mid) { imgRefSyncHint(); return; }
+      if (!imgState.modelRefCaps || typeof imgState.modelRefCaps !== "object") { imgState.modelRefCaps = {}; }
+      if (!Object.prototype.hasOwnProperty.call(imgState.modelRefCaps, mid)) {
+        try {
+          var res = await enqueueQuery("img_model_caps", { model_id: mid });
+          imgState.modelRefCaps[mid] = !!(res && res.ok && res.supports_reference);
+        } catch (error) {
+          // 查询失败不吓人：先当支持（不显示「不支持」提示），不阻断出图
+          imgState.modelRefCaps[mid] = true;
+        }
+      }
+      imgRefSyncHint();
+    }
+    function imgRenderQuickRefs() {
+      var listEl = $("img-ref-list");
+      if (!listEl) { return; }
+      var list = imgRefs();
+      listEl.replaceChildren();
+      list.forEach(function (item, index) {
+        var tag = document.createElement("div");
+        tag.className = "img-ref-tag" + (item.uri ? " has-image" : "") + (item.uploading ? " is-uploading" : "");
+        tag.setAttribute("data-ref-index", String(index));
+        var img = document.createElement("img");
+        img.className = "img-ref-img";
+        img.alt = "参考图";
+        img.hidden = true;
+        var empty = document.createElement("span");
+        empty.className = "img-ref-empty";
+        empty.textContent = item.uploading ? "上传中…" : "点击上传 / 粘贴";
+        tag.append(img, empty);
+        if (item.uri) { img.src = item.uri; img.hidden = false; empty.hidden = true; }
+        var del = document.createElement("button");
+        del.type = "button";
+        del.className = "img-ref-del";
+        del.title = "删除这张参考图";
+        del.setAttribute("aria-label", "删除这张参考图");
+        del.textContent = "×";
+        del.addEventListener("click", function (ev) { ev.stopPropagation(); imgRemoveQuickRef(index); });
+        tag.append(del);
+        tag.addEventListener("click", function () {
+          if (item.uri || item.uploading) { return; }
+          imgPickQuickRef(index);
+        });
+        // 2026-12-31：双击参考图放大预览（空标签不绑，避免双击误触发选图）
+        if (item.uri) {
+          tag.addEventListener("dblclick", function (ev) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            showRefImagePreview(item.uri);
+          });
+        }
+        listEl.append(tag);
+      });
+      var addBtn = $("img-ref-add");
+      if (addBtn) {
+        addBtn.disabled = list.length >= QUICK_REF_MAX || list.some(function (x) { return !!x.uploading; });
+      }
+      imgRefSyncMode();
+      if (imgRefMode()) { imgCheckRefModelSupport(); }
+    }
+    function imgAddQuickRef() {
+      var list = imgRefs();
+      if (list.length >= QUICK_REF_MAX) {
+        imgMessage("参考图最多 " + QUICK_REF_MAX + " 张", true);
+        return;
+      }
+      list.push({ uploadId: "", uri: "", uploading: false });
+      imgRenderQuickRefs();
+    }
+    function imgPickQuickRef(index) {
+      var input = $("img-ref-file");
+      if (!input) { return; }
+      imgState.refPickingIndex = index;
+      input.value = "";
+      input.click();
+    }
+    function imgRemoveQuickRef(index) {
+      var list = imgRefs();
+      if (index < 0 || index >= list.length) { return; }
+      list.splice(index, 1);
+      imgRenderQuickRefs();
+      // 图片标签一张不剩 → 自动退出参考图模式，恢复性别 / 年龄 / 添加角色 / 角色栏
+      if (!list.length) { imgRenderRoleBar(); }
+    }
+    function imgReadRefFile(file) {
+      return new Promise(function (resolveFile, rejectFile) {
+        var reader = new FileReader();
+        reader.onload = function () { resolveFile(String(reader.result || "")); };
+        reader.onerror = function () { rejectFile(new Error("读取图片失败")); };
+        reader.readAsDataURL(file);
+      });
+    }
+    async function imgPushQuickRef(dataUri) {
+      var chunkSize = 60000;
+      var total = Math.max(1, Math.ceil(dataUri.length / chunkSize));
+      var uploadId = "q_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 8);
+      var last = null;
+      for (var i = 0; i < total; i += 1) {
+        last = await enqueueAction("img_ref_upload_push", {
+          upload_id: uploadId, index: i, total: total,
+          chunk: dataUri.slice(i * chunkSize, (i + 1) * chunkSize)
+        });
+        if (!last || !last.ok) { throw new Error((last && last.error) || "参考图上传失败"); }
+      }
+      if (!last || !last.done) { throw new Error("参考图上传未完成"); }
+      return uploadId;
+    }
+    async function imgUploadQuickRefFile(index, file) {
+      var list = imgRefs();
+      if (!file || index < 0 || index >= list.length) { return; }
+      var type = String(file.type || "").toLowerCase();
+      if (QUICK_REF_TYPES.indexOf(type) < 0) {
+        imgMessage("只支持 JPG / PNG / WebP 图片", true);
+        return;
+      }
+      if (file.size > QUICK_REF_MAX_BYTES) {
+        imgMessage("图片太大（最大 5MB）", true);
+        return;
+      }
+      list[index] = { uploadId: "", uri: "", uploading: true };
+      imgRenderQuickRefs();
+      try {
+        var dataUri = await imgReadRefFile(file);
+        if (dataUri.length > QUICK_REF_MAX_DATA_CHARS) { throw new Error("图片太大（最大 5MB）"); }
+        var uid = await imgPushQuickRef(dataUri);
+        if (index >= imgRefs().length) { return; }   // 上传期间标签被删
+        imgRefs()[index] = { uploadId: uid, uri: dataUri, uploading: false };
+        imgRenderQuickRefs();
+        imgMessage("参考图已添加。");
+      } catch (error) {
+        if (index < imgRefs().length) { imgRefs()[index] = { uploadId: "", uri: "", uploading: false }; }
+        imgRenderQuickRefs();
+        imgMessage("参考图上传失败：" + (error && error.message ? error.message : error), true);
+      }
+    }
+    // 收集本次参考图的临时上传 id（顺序 = 第 1 张为主参考图）
+    function imgCollectRefUploads() {
+      var list = imgRefs();
+      if (!list.length) { return { ids: [], error: "" }; }
+      var ids = [];
+      for (var i = 0; i < list.length; i += 1) {
+        var it = list[i] || {};
+        if (it.uploading) { return { ids: [], error: "参考图还在上传，请稍候。" }; }
+        if (!it.uploadId) { return { ids: [], error: "第 " + (i + 1) + " 张参考图还没选图。" }; }
+        ids.push(String(it.uploadId));
+      }
+      return { ids: ids, error: "" };
+    }
+    function imgOnRefPaste(ev) {
+      var cd = ev.clipboardData || window.clipboardData;
+      if (!cd) { return; }
+      var files = [];
+      var items = cd.items || [];
+      for (var i = 0; i < items.length; i += 1) {
+        var it = items[i];
+        if (it && it.type && it.type.indexOf("image/") === 0) {
+          var f = it.getAsFile && it.getAsFile();
+          if (f) { files.push(f); }
+        }
+      }
+      if (!files.length) { return; }
+      ev.preventDefault();
+      var list = imgRefs();
+      var idx = -1;
+      for (var j = 0; j < list.length; j += 1) {
+        if (!list[j].uploadId && !list[j].uploading && !list[j].uri) { idx = j; break; }
+      }
+      if (idx < 0) {
+        if (list.length >= QUICK_REF_MAX) {
+          imgMessage("参考图最多 " + QUICK_REF_MAX + " 张", true);
+          return;
+        }
+        list.push({ uploadId: "", uri: "", uploading: false });
+        idx = list.length - 1;
+        imgRenderQuickRefs();
+      }
+      imgUploadQuickRefFile(idx, files[0]);
+    }
+    var refAddBtn = $("img-ref-add");
+    if (refAddBtn) {
+      refAddBtn.onclick = function () { imgAddQuickRef(); };
+    }
+    var refFileEl = $("img-ref-file");
+    if (refFileEl) {
+      refFileEl.addEventListener("change", function () {
+        var idx = imgState.refPickingIndex;
+        imgState.refPickingIndex = -1;
+        var file = refFileEl.files && refFileEl.files[0];
+        refFileEl.value = "";
+        if (!file || idx < 0) { return; }
+        imgUploadQuickRefFile(idx, file);
+      });
+    }
+    var imgTabPanel = $("settings-image");
+    if (imgTabPanel) {
+      imgTabPanel.addEventListener("paste", function (ev) { imgOnRefPaste(ev); });
+    }
     var uploadBtn = $("img-workflow-upload");
     var fileInput = $("img-workflow-file");
     if (uploadBtn && fileInput) {
@@ -23150,10 +24154,14 @@
       var promptEl = $("img-prompt");
       var prompt = promptEl ? promptEl.value.trim() : "";
       if (!prompt) { imgMessage("请先填写想画什么。", true); if (promptEl) { promptEl.focus(); } return; }
+      // 2026-12-30 图生图：参考图模式（手加参考图）—— 性别 / 年龄 / 添加角色全部抛开（后端也不参考）
+      var refMode = imgRefMode();
+      var refPick = refMode ? imgCollectRefUploads() : { ids: [], error: "" };
+      if (refMode && refPick.error) { imgMessage(refPick.error, true); return; }
       // 2026-12-30：角色栏代码层校验（未选造型 / 没填名字 / 重名先拦下，不出图、不调 LLM）
-      var rolePick = imgRoleCollect();
+      var rolePick = refMode ? { characters: [], error: "" } : imgRoleCollect();
       if (rolePick.error) { imgMessage(rolePick.error, true); return; }
-      var hasRoles = rolePick.characters.length > 0;
+      var hasRoles = !refMode && rolePick.characters.length > 0;
       var roleJson = hasRoles ? JSON.stringify(rolePick.characters) : "";
       var langEl = document.querySelector('input[name="img-prompt-language"]:checked');
       var styleEl = document.querySelector('input[name="img-prompt-style"]:checked');
@@ -23166,9 +24174,9 @@
         optimize_prompt: !!optimize,
         prompt_language: langEl ? langEl.value : "en",
         prompt_style: styleEl ? styleEl.value : (imgState.promptStyle || "sfw"),
-        // 2026-12-30：有角色标签时，隐藏的性别/年龄不参与生图
-        prompt_gender: hasRoles ? "" : (imgState.promptGender || ""),
-        prompt_age: hasRoles ? "" : (imgState.promptAge || ""),
+        // 2026-12-30：有角色标签或参考图模式时，隐藏的性别/年龄不参与生图
+        prompt_gender: (refMode || hasRoles) ? "" : (imgState.promptGender || ""),
+        prompt_age: (refMode || hasRoles) ? "" : (imgState.promptAge || ""),
         wait_seconds: imgState.consoleWaitSeconds == null ? null : imgState.consoleWaitSeconds
       };
       // 2026-12-24：重制模式 → 生成完成后用新图覆盖目标图片的历史记录
@@ -23177,10 +24185,13 @@
       imgSyncTrialControls(true);
       imgElapsedStart();
       imgMessage("正在提交绘图任务…");
+      if (refMode) { imgCheckRefModelSupport(); }
       try {
         var startArgs = { payload: JSON.stringify(request), request_id: requestId };
         // 角色栏数据单独传（不放进每秒轮询的任务快照，避免轮询载荷过大）
         if (hasRoles) { startArgs.characters = roleJson; }
+        // 2026-12-30 图生图：参考图模式的临时上传 id（顺序 = 第 1 张为主参考图）
+        if (refMode && refPick.ids.length) { startArgs.reference_uploads = JSON.stringify(refPick.ids); }
         var result = await enqueueAction("img_trial_start", startArgs);
         if (!result || !result.success) { throw new Error((result && result.error) || "启动绘图失败"); }
         imgAcceptJob(result.job || {});
@@ -23266,7 +24277,10 @@
         imgState.promptToken = token;
         imgSetPromptBusy(true, "random");
         imgMessage("正在从词表随机并交给 LLM 润色，请稍候…");
-        runLlmJob("img_random_prompt", imgPromptOptions(), token).then(function (res) {
+        // 2026-12-30 图生图：随机生成提示词不喂图、不管图（固定代码随机抽取）；参考图模式下不参考隐藏的性别/年龄
+        var randomArgs = imgPromptOptions();
+        if (imgRefMode()) { randomArgs.gender = ""; randomArgs.age = ""; }
+        runLlmJob("img_random_prompt", randomArgs, token).then(function (res) {
           if (!res || !res.success) { throw new Error((res && res.error) || "随机生成失败"); }
           if (promptEl) { promptEl.value = String(res.prompt || ""); }
           if (res.optimized === false) {
@@ -23294,10 +24308,15 @@
         var promptEl = $("img-prompt");
         var text = promptEl ? promptEl.value.trim() : "";
         if (!text) { imgMessage("请先填写想画什么。", true); if (promptEl) { promptEl.focus(); } return; }
+        // 2026-12-30 图生图：参考图模式 —— 把参考图一起喂给 LLM（多模态，按图生图方向优化）；
+        // 不锁性别 / 年龄 / 角色（隐藏的档位不参与优化）
+        var refMode = imgRefMode();
+        var refPick = refMode ? imgCollectRefUploads() : { ids: [], error: "" };
+        if (refMode && refPick.error) { imgMessage(refPick.error, true); return; }
         // 2026-12-30：角色栏代码层校验（未选造型 / 没填名字 / 重名先拦下，不调 LLM）
-        var rolePick = imgRoleCollect();
+        var rolePick = refMode ? { characters: [], error: "" } : imgRoleCollect();
         if (rolePick.error) { imgMessage(rolePick.error, true); return; }
-        var hasRoles = rolePick.characters.length > 0;
+        var hasRoles = !refMode && rolePick.characters.length > 0;
         var modelEl = $("img-default-model");
         var opts = imgPromptOptions();
         // 注意参数名：img_optimize_prompt 声明的是 prompt_gender / prompt_age（img_random_prompt 才是 gender / age）
@@ -23305,12 +24324,16 @@
           prompt: text,
           prompt_language: opts.prompt_language,
           prompt_style: opts.prompt_style,
-          // 2026-12-30：有角色标签时，隐藏的性别/年龄不参与提示词优化
-          prompt_gender: hasRoles ? "" : opts.gender,
-          prompt_age: hasRoles ? "" : opts.age,
+          // 2026-12-30：有角色标签或参考图模式时，隐藏的性别/年龄不参与提示词优化
+          prompt_gender: (refMode || hasRoles) ? "" : opts.gender,
+          prompt_age: (refMode || hasRoles) ? "" : opts.age,
           model_id: modelEl ? modelEl.value : ""
         };
         if (hasRoles) { payload.characters = JSON.stringify(rolePick.characters); }
+        if (refMode && refPick.ids.length) {
+          payload.reference_uploads = JSON.stringify(refPick.ids);
+          imgCheckRefModelSupport();
+        }
         var token = { cancelled: false, jobId: "" };
         imgState.promptToken = token;
         imgSetPromptBusy(true, "optimize");
@@ -23744,6 +24767,8 @@
         try { promptEl.focus({ preventScroll: true }); } catch (e) { promptEl.focus(); }
       }
       imgSyncTrialControls();
+      // 2026-12-30 图生图：重制模式切回原模型后，参考图模式的支持提示同步刷新
+      if (imgRefMode()) { imgCheckRefModelSupport(); }
       var modelTip = modelSwitched ? ("模型已切换为「" + imgModelDisplayName(recordModelId) + "」") : modelMissing;
       imgMessage("已进入重制模式" + (modelTip ? "：" + modelTip : "") + "；修改提示词后点击「开始重制」，新图会覆盖原图（点「退出重制」会还原你原来的提示词和模型）。");
     }
@@ -26735,6 +27760,21 @@
       it.style.display = hit ? "" : "none";
       if (hit) { visible += 1; }
     }
+    // 2026-12-31：分组标题（.wx-group）在其下选项全被过滤掉时一并隐藏，避免空组名悬着
+    var flat = Array.prototype.slice.call(menu.children);
+    var curGroup = null;
+    var curVisible = false;
+    for (var g = 0; g < flat.length; g += 1) {
+      var el = flat[g];
+      if (el.classList.contains("wx-group")) {
+        if (curGroup) { curGroup.style.display = curVisible ? "" : "none"; }
+        curGroup = el;
+        curVisible = false;
+      } else if (el.classList.contains("wx-option") && !el.classList.contains("wx-empty-hint")) {
+        if (!el.classList.contains("is-filtered-out")) { curVisible = true; }
+      }
+    }
+    if (curGroup) { curGroup.style.display = curVisible ? "" : "none"; }
     if (key && visible === 0) {
       var hint = document.createElement("div");
       hint.className = "wx-option wx-empty-hint disabled";
@@ -26858,7 +27898,20 @@
       wrap.appendChild(menu);
     }
     menu.innerHTML = "";
+    // 2026-12-31：支持 <optgroup> 分组 —— 组名渲染成不可点的 wx-group 标题（与快速绘图角色下拉同款样式），
+    // 选项索引仍严格对应 sel.options（标题不是 .wx-option，搜索过滤/键盘高亮不受影响）。
+    var lastGroup = null;
     Array.prototype.forEach.call(sel.options, function (opt, i) {
+      var grp = (opt.parentNode && opt.parentNode.tagName === "OPTGROUP") ? opt.parentNode : null;
+      if (grp !== lastGroup) {
+        lastGroup = grp;
+        if (grp) {
+          var head = document.createElement("div");
+          head.className = "wx-group";
+          head.textContent = String(grp.label || "");
+          menu.appendChild(head);
+        }
+      }
       var item = document.createElement("div");
       item.className = "wx-option" + (opt.selected ? " selected" : "") + (opt.disabled ? " disabled" : "");
       item.textContent = label(opt);

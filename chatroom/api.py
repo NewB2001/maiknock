@@ -710,6 +710,18 @@ class ChatroomApiMixin:
             chunk=chunk,
         )
 
+    @API("shell_ref_image_push", description="造型参考图分片上传（存公账并返回 media_id；JPG/PNG/WebP，单张上限 5MB）", version="1")
+    async def shell_ref_image_push(
+        self, upload_id: str, index: int = 0, total: int = 1, chunk: str = "",
+    ) -> Dict[str, Any]:
+        return await self._svc_call(
+            "shell_ref_image_push",
+            upload_id=upload_id,
+            index=index,
+            total=total,
+            chunk=chunk,
+        )
+
     @API("shell_wardrobe_recommend", description="衣橱 AI 推荐：按描述和 / 或图片填出造型五项（选中已有造型=修改，未选中=新增）", version="1")
     async def shell_wardrobe_recommend(
         self, description: str = "", outfit_id: str = "", prompt_style: str = "sfw",
@@ -1339,6 +1351,10 @@ class ChatroomApiMixin:
     async def shell_img_role_sources(self) -> Dict[str, Any]:
         return await self._svc_call("shell_img_role_sources")
 
+    @API("shell_img_model_caps", description="查询某生图模型的工作流能力：是否支持参考图（图生图）输入", version="1")
+    async def shell_img_model_caps(self, model_id: str = "") -> Dict[str, Any]:
+        return await self._svc_call("shell_img_model_caps", model_id=model_id)
+
     @API("img_workflow_files", description="列出内置生图可用的工作流 JSON 文件", version="1")
     async def img_workflow_files(self) -> Dict[str, Any]:
         return await self._svc_call("img_workflow_files")
@@ -1352,16 +1368,17 @@ class ChatroomApiMixin:
             prompt_style=prompt_style, prompt_language=prompt_language,
         )
 
-    @API("img_optimize_prompt", description="控制台提示词优化：把输入框里的提示词交给辅助 LLM 润色（不生图）", version="1")
+    @API("img_optimize_prompt", description="控制台提示词优化：把输入框里的提示词交给辅助 LLM 润色（不生图；带参考图时多模态看图）", version="1")
     async def img_optimize_prompt(
         self, prompt: str = "", prompt_language: str = "en", prompt_style: str = "sfw",
         prompt_gender: str = "", prompt_age: str = "", model_id: str = "",
-        characters: str = "",
+        characters: str = "", reference_uploads: str = "",
     ) -> Dict[str, Any]:
         return await self._svc_call(
             "img_optimize_prompt", prompt=prompt, prompt_language=prompt_language,
             prompt_style=prompt_style, prompt_gender=prompt_gender,
             prompt_age=prompt_age, model_id=model_id, characters=characters,
+            reference_uploads=reference_uploads,
         )
 
     @API("img_save", description="保存图片标签页的模型配置（revision 乐观锁）", version="1")
@@ -1373,8 +1390,18 @@ class ChatroomApiMixin:
         return await self._svc_call("img_upload_workflow", filename, content_b64)
 
     @API("img_trial_start", description="启动内置生图的试画任务", version="1")
-    async def img_trial_start(self, payload: str, request_id: str, characters: str = "") -> Dict[str, Any]:
-        return await self._svc_call("img_trial_start", payload, request_id, characters)
+    async def img_trial_start(
+        self, payload: str = "", request_id: str = "", characters: str = "", reference_uploads: str = ""
+    ) -> Dict[str, Any]:
+        return await self._svc_call("img_trial_start", payload, request_id, characters, reference_uploads)
+
+    @API("img_ref_upload_push", description="快速绘图参考图分片上传（仅内存暂存、不持久化；返回 upload_id）", version="1")
+    async def img_ref_upload_push(
+        self, upload_id: str = "", index: int = 0, total: int = 1, chunk: str = ""
+    ) -> Dict[str, Any]:
+        return await self._svc_call(
+            "img_ref_upload_push", upload_id=upload_id, index=index, total=total, chunk=chunk
+        )
 
     @API("img_trial_status", description="查询内置生图试画任务状态", version="1")
     async def img_trial_status(self, job_id: str = "") -> Dict[str, Any]:

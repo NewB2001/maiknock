@@ -70,6 +70,7 @@ from .ledger import (
     APPEARANCE_FIELDS, MASTER_NSFW_SENTENCE, PROACTIVE_CONFIG_KEY, VOIDED_FOLD_KEY,
     default_proactive_config, master_nsfw_enabled,
     parse_proactive_config, serialize_proactive_config,
+    REF_IMAGE_LIMIT, parse_ref_images,
 )
 
 #: 新消息未读计数的 meta 键（2026-12-05）：{room:{room_id:n}, peer:{peer_id:n}}
@@ -266,6 +267,7 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         prompt_age: str = "",
         model_id: str = "",
         characters: Optional[List[Dict[str, str]]] = None,
+        reference_images: Optional[List[str]] = None,
         log_prefix: str = "[控制台][提示词优化]",
     ) -> Tuple[bool, str]:
         """控制台专用的纯提示词优化（不生图）：与生图流水线 OptimizePrompt 同参。
@@ -314,6 +316,11 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         except (TypeError, ValueError):
             timeout_seconds = 60.0
         fixed_cast = bool(characters)
+        # 2026-12-30 图生图：参考图（data URI 列表）——带图时按图生图方向优化，并把图喂给 LLM
+        ref_uris = [
+            str(item).strip() for item in (reference_images or [])
+            if isinstance(item, str) and str(item).strip().startswith("data:image/")
+        ][:5]
         try:
             return await optimize_prompt(
                 host.ctx,
@@ -323,7 +330,8 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
                 timeout_seconds=timeout_seconds,
                 api_format="comfyui",
                 prompt_syntax="auto",
-                is_img2img=False,
+                is_img2img=bool(ref_uris),
+                reference_images=ref_uris or None,
                 output_size="",
                 template_name="prompt_optimizer",
                 prompt_language=lang,
@@ -347,8 +355,13 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         prompt_age: str = "",
         model_id: str = "",
         characters: str = "",
+        reference_uploads: str = "",
     ) -> Dict[str, Any]:
-        """控制台「提示词优化」独立按钮：把输入框里的提示词交给辅助 LLM 润色（不生图）。"""
+        """控制台「提示词优化」独立按钮：把输入框里的提示词交给辅助 LLM 润色（不生图）。
+
+        2026-12-30 图生图：``reference_uploads``（快速绘图参考图临时上传 id 列表）非空时，
+        把参考图作为多模态图片一起喂给 LLM（按图生图方向优化）。
+        """
         text = str(prompt or "").strip()
         if not text:
             return {"success": False, "error": "请先填写想画什么。"}
@@ -357,6 +370,11 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         cast, cast_error = parse_console_characters(characters)
         if cast_error:
             return {"success": False, "error": cast_error}
+        ref_uris: List[str] = []
+        if str(reference_uploads or "").strip():
+            ref_uris, ref_err = await self._resolve_img_ref_uploads(reference_uploads)
+            if ref_err:
+                return {"success": False, "error": ref_err}
         ok, result = await self._console_optimize_prompt(
             text,
             prompt_language=prompt_language,
@@ -364,7 +382,8 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
             prompt_gender="" if cast else prompt_gender,
             prompt_age="" if cast else prompt_age,
             model_id=model_id,
-            characters=cast or None,
+            characters=None if ref_uris else (cast or None),
+            reference_images=ref_uris or None,
         )
         if not ok:
             return {"success": False, "error": result or "提示词优化失败"}
@@ -410,8 +429,54 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
     async def img_upload_workflow(self, filename: str = "", content_b64: str = "") -> Dict[str, Any]:
         return self._imagegen().upload_workflow(filename, content_b64)
 
-    async def img_trial_start(self, payload: str = "", request_id: str = "", characters: str = "") -> Dict[str, Any]:
-        return self._imagegen().trial_start(payload, request_id, characters)
+    async def img_ref_upload_push(
+        self, upload_id: str = "", index: int = 0, total: int = 1, chunk: str = ""
+    ) -> Dict[str, Any]:
+        """控制台快速绘图「添加图片」参考图分片上传（2026-12-30 图生图）。
+
+        仅内存暂存（不持久化、不进公账、不写历史记录，30 分钟过期）；拼完后返回
+        ``{ok, done: true, upload_id, mime, size}``，供 img_optimize_prompt / img_trial_start 取图。
+        """
+        host = self._imagegen().host
+        push = getattr(host, "quick_ref_push", None)
+        if not callable(push):
+            return {"ok": False, "error": "参考图上传功能不可用"}
+        return push(upload_id, index=index, total=total, chunk=chunk)
+
+    async def _resolve_img_ref_uploads(self, raw: Any) -> Tuple[List[str], str]:
+        """快速绘图参考图临时上传 id（JSON 列表 / 逗号分隔）→ (data URI 列表, 错误文案)。"""
+        host = self._imagegen().host
+        resolve = getattr(host, "quick_ref_resolve", None)
+        if not callable(resolve):
+            return [], "参考图上传功能不可用"
+        ids: Any
+        if isinstance(raw, str):
+            text = raw.strip()
+            if not text:
+                return [], ""
+            try:
+                ids = json.loads(text)
+            except Exception:  # noqa: BLE001
+                ids = [part.strip() for part in text.split(",") if part.strip()]
+        else:
+            ids = raw
+        if not isinstance(ids, list):
+            return [], "参考图参数格式不对"
+        try:
+            result = resolve(ids)
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[聊天室][参考图] 解析临时参考图失败：%r", exc)
+            return [], "参考图处理失败"
+        if not isinstance(result, tuple) or len(result) != 2:
+            return [], "参考图处理失败"
+        return result
+
+    async def img_trial_start(
+        self, payload: str = "", request_id: str = "", characters: str = "", reference_uploads: str = ""
+    ) -> Dict[str, Any]:
+        return self._imagegen().trial_start(
+            payload, request_id, characters, reference_uploads=reference_uploads
+        )
 
     async def img_trial_status(self, job_id: str = "") -> Dict[str, Any]:
         return self._imagegen().trial_status(job_id)
@@ -4077,8 +4142,16 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
                 prompt_language = lang
         except Exception:
             pass
+        # 2026-12-30：参考图（图生图）——当前造型行与「随剧情变化」快照行各自的参考图清单。
+        ref_images = await self._ref_image_entries(
+            await self._alread(ledger.get_character_ref_images, mid)
+        )
+        dynamic_ref_images = await self._ref_image_entries(
+            await self._alread(ledger.get_dynamic_ref_images, mid)
+        )
         return {"ok": True, "member_id": mid, "appearance": window,
-                "dynamic_appearance": dynamic, "prompt_language": prompt_language}
+                "dynamic_appearance": dynamic, "prompt_language": prompt_language,
+                "ref_images": ref_images, "dynamic_ref_images": dynamic_ref_images}
 
     async def shell_bot_appearance_random(
         self, field: str = "", gender: str = "", prompt_style: str = ""
@@ -4134,6 +4207,7 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
             return {"ok": False, "error": "造型内容格式不对（应为字段字典）"}
         patch: Dict[str, str] = {}
         unknown: List[str] = []
+        ref_ids: Optional[List[str]] = None
         for key, value in payload.items():
             name = str(key or "").strip()
             if name in APPEARANCE_FIELDS:
@@ -4144,24 +4218,43 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
                 if style not in {"sfw", "nsfw"}:
                     return {"ok": False, "error": "提示词风格仅支持 sfw 或 nsfw"}
                 patch[name] = style
+            elif name == "ref_images":
+                # 2026-12-30：参考图（指纹列表，只存引用；传空列表 = 清空参考图；不传 = 不动）
+                ref_ids, ref_err = self._ref_image_ids_input(value)
+                if ref_err:
+                    return {"ok": False, "error": ref_err}
             else:
                 unknown.append(name)
         if unknown:
             _log.warning("[聊天室][人物造型] 忽略未知字段：%s", "、".join(sorted(unknown))[:120])
-        if not patch:
+        if not patch and ref_ids is None:
             return {"ok": False, "error": "没有可写入的造型字段"}
         try:
-            window = await self._alwrite(
-                ledger.set_character_appearance, mid, patch, "manual", update_dynamic=not keep
-            )
+            if patch:
+                window = await self._alwrite(
+                    ledger.set_character_appearance, mid, patch, "manual", update_dynamic=not keep
+                )
+            else:
+                window = await self._alread(ledger.get_character_appearance, mid)
+            if ref_ids is not None:
+                await self._alwrite(
+                    ledger.set_character_ref_images, mid, ref_ids, sync_dynamic=not keep
+                )
         except Exception as exc:  # noqa: BLE001
             _log.warning("[聊天室][人物造型] 写入失败（member=%s）：%r", mid[:12], exc)
             return {"ok": False, "error": f"写入人物造型窗口失败：{exc}"}
         dynamic = await self._alread(ledger.get_character_dynamic_appearance, mid)
         if not isinstance(dynamic, dict):
             dynamic = None
+        ref_public = await self._ref_image_entries(
+            await self._alread(ledger.get_character_ref_images, mid)
+        )
+        dynamic_ref_public = await self._ref_image_entries(
+            await self._alread(ledger.get_dynamic_ref_images, mid)
+        )
         return {"ok": True, "member_id": mid, "appearance": window,
-                "dynamic_appearance": dynamic}
+                "dynamic_appearance": dynamic,
+                "ref_images": ref_public, "dynamic_ref_images": dynamic_ref_public}
 
     # ── 衣橱（2026-12-29）：人物造型预设库（全局一份，所有角色共用） ──────
     # 需求文档《人物造型-2026-12-22》§15：
@@ -4180,6 +4273,190 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         except Exception:
             pass
         return prompt_language
+
+    # ── 造型参考图（2026-12-30 图生图）：衣橱 / 角色造型 / 随剧情变化三种造型行共用 ──
+
+    @staticmethod
+    def _ref_image_ids_input(value: Any) -> Tuple[List[str], str]:
+        """前端传来的参考图指纹列表 → (规范化指纹列表, 错误文案)。
+
+        接受列表或 JSON 字符串；只收 64 位 sha256 指纹；去重保序；超过上限报错。
+        """
+        if value is None:
+            return [], ""
+        if isinstance(value, str):
+            text = value.strip()
+            if not text:
+                return [], ""
+            try:
+                value = json.loads(text)
+            except Exception:  # noqa: BLE001
+                return [], "参考图列表不是合法 JSON"
+        if not isinstance(value, (list, tuple)):
+            return [], "参考图列表格式不对（应为数组）"
+        ids: List[str] = []
+        seen = set()
+        for item in value:
+            raw = str(item or "").strip().lower()
+            if not raw:
+                continue
+            if len(raw) != 64 or any(ch not in "0123456789abcdef" for ch in raw):
+                return [], "参考图指纹不合法"
+            if raw not in seen:
+                seen.add(raw)
+                ids.append(raw)
+        if len(ids) > REF_IMAGE_LIMIT:
+            return [], f"参考图最多 {REF_IMAGE_LIMIT} 张"
+        return ids, ""
+
+    async def _ref_image_entries(self, ids: Any) -> List[Dict[str, Any]]:
+        """参考图指纹列表 → 前端可用清单 ``[{id, mime, size, chunks}]``（公账里找不到的跳过）。"""
+        ledger = self._ledger()
+        if ledger is None:
+            return []
+        out: List[Dict[str, Any]] = []
+        for digest in parse_ref_images(ids):
+            meta = await self._alread(ledger.get_media_meta, digest)
+            if not isinstance(meta, dict):
+                continue
+            out.append({
+                "id": digest,
+                "mime": str(meta.get("mime") or "image/png"),
+                "size": int(meta.get("size") or 0),
+                "chunks": int(meta.get("chunks") or 1),
+            })
+        return out
+
+    async def _wardrobe_outfit_public(self, outfit: Any) -> Dict[str, Any]:
+        """衣橱造型行 → 接口返回形状：参考图列（JSON 字符串）解析成前端可用清单。"""
+        row = dict(outfit or {})
+        row["ref_images"] = await self._ref_image_entries(row.get("ref_images"))
+        return row
+
+    async def shell_ref_image_push(
+        self, upload_id: str, index: int = 0, total: int = 1, chunk: str = "",
+    ) -> Dict[str, Any]:
+        """造型参考图分片上传（2026-12-30 图生图）：拼完后直接存公账并返回 media_id。
+
+        与衣橱逆向区上传同款分片协议（data URI 按 60K 字符切片，args JSON ≤ 65536 字节）。
+        只收 JPG / PNG / WebP，单张原始字节 ≤ 5MB；拼好的图片写入公账（MediaStore 文件 +
+        media_blob 行，按内容 sha256 去重），返回 ``{done, media_id, mime, size, chunks}``，
+        由衣橱 / 角色造型 / 随剧情变化造型的 ref_images 列引用；上传暂存 30 分钟过期。
+        """
+        uid = str(upload_id or "").strip()
+        if not uid or len(uid) > 64:
+            return {"ok": False, "error": "upload_id 不合法"}
+        if not isinstance(total, int) or isinstance(total, bool) or not (1 <= total <= MAX_UPLOAD_CHUNKS):
+            return {"ok": False, "error": f"total 必须是 1..{MAX_UPLOAD_CHUNKS} 的整数"}
+        if not isinstance(index, int) or isinstance(index, bool) or not (0 <= index < total):
+            return {"ok": False, "error": "index 越界"}
+        piece = str(chunk or "")
+        if not piece:
+            return {"ok": False, "error": "chunk 不能为空"}
+        if len(piece) > MAX_UPLOAD_CHUNK_CHARS:
+            return {"ok": False, "error": f"单片超长（上限 {MAX_UPLOAD_CHUNK_CHARS} 字符）"}
+        ledger = self._ledger()
+        if ledger is None or not hasattr(ledger, "store_ref_image"):
+            return {"ok": False, "error": "共享账本没开，存不了参考图"}
+        store = getattr(self, "_ref_image_uploads", None)
+        if not isinstance(store, dict):
+            store = {}
+            self._ref_image_uploads = store
+        now = time.time()
+        for key in [k for k, v in store.items() if now - float(v.get("at") or 0) > 1800]:
+            store.pop(key, None)
+        entry = store.get(uid)
+        if entry is None and len(store) >= MAX_UPLOADS_LIVE:
+            return {"ok": False, "error": "暂存的上传太多，请稍后再试"}
+        if entry is None:
+            entry = {"chunks": {}, "total": total, "at": now}
+            store[uid] = entry
+        if int(entry.get("total") or 0) != total:
+            return {"ok": False, "error": "total 与首片不一致"}
+        entry["chunks"][index] = piece
+        entry["at"] = now
+        if len(entry["chunks"]) < total:
+            return {"ok": True, "done": False,
+                    "received": len(entry["chunks"]), "total": total}
+        assembled = "".join(entry["chunks"].get(i, "") for i in range(total))
+        store.pop(uid, None)
+        if not assembled.startswith("data:image/") or ";base64," not in assembled:
+            return {"ok": False, "error": "拼出来的不是图片上传"}
+        head = assembled.split(";base64,", 1)[0]
+        fmt = head[len("data:image/"):].strip().lower() if head.startswith("data:image/") else ""
+        if fmt == "jpg":
+            fmt = "jpeg"
+        if fmt not in ("jpeg", "png", "webp"):
+            return {"ok": False, "error": "只支持 JPG / PNG / WebP 图片"}
+        if len(assembled) > MAX_WARDROBE_IMAGE_DATA_CHARS:
+            return {"ok": False, "error": "图片太大（最大 5MB）"}
+        try:
+            raw_bytes = base64.b64decode(assembled.split(";base64,", 1)[1], validate=False)
+        except Exception:  # noqa: BLE001
+            return {"ok": False, "error": "图片数据损坏，请重新选择"}
+        if not raw_bytes or len(raw_bytes) > MAX_WARDROBE_IMAGE_BYTES:
+            return {"ok": False, "error": "图片太大（最大 5MB）"}
+        if not self._looks_like_image_bytes(raw_bytes, fmt):
+            return {"ok": False, "error": "图片数据损坏，请重新选择"}
+        try:
+            info = await self._alwrite(ledger.store_ref_image, assembled)
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[聊天室][参考图] 存公账失败：%r", exc)
+            info = None
+        if not isinstance(info, dict) or not info.get("media_id"):
+            return {"ok": False, "error": "参考图保存失败，请重试"}
+        return {
+            "ok": True,
+            "done": True,
+            "media_id": str(info.get("media_id") or ""),
+            "mime": str(info.get("mime") or ""),
+            "size": int(info.get("size") or 0),
+            "chunks": int(info.get("chunks") or 1),
+        }
+
+    @staticmethod
+    def _looks_like_image_bytes(raw: bytes, fmt: str) -> bool:
+        """按文件头校验 JPG / PNG / WebP 魔数，防止伪装成图片的非图片数据进公账。"""
+        data = bytes(raw or b"")
+        if fmt == "jpeg":
+            return data[:3] == b"\xff\xd8\xff"
+        if fmt == "png":
+            return data[:8] == b"\x89PNG\r\n\x1a\n"
+        if fmt == "webp":
+            return len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+        return False
+
+    async def shell_img_model_caps(self, model_id: str = "") -> Dict[str, Any]:
+        """查询某生图模型的工作流能力（2026-12-30 图生图）：是否支持参考图输入。
+
+        只读：读该模型绑定工作流做静态检测（有读图入口节点且接进出图流程才算支持）；
+        读不到 / 判断不出 ⇒ 一律按不支持（supports_reference=False）。
+        前端据此在参考图模式下给「当前模型不支持参考图」提示（不展示任何模型能力小标签）。
+        """
+        mid = str(model_id or "").strip()
+        if not mid:
+            return {"ok": False, "error": "model_id 不能为空"}
+        workflow = ""
+        try:
+            from .imagegen.config import get_model_config
+            from .imagegen.utils.workflow_image_input import analyze_workflow_image_input
+
+            host = self._imagegen().host
+            cfg = get_model_config(host, mid) or {}
+            workflow = str(cfg.get("model") or "")
+            info = analyze_workflow_image_input(str(getattr(host, "plugin_dir", "") or ""), workflow)
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[聊天室][模型能力] 检测工作流失败：%r", exc)
+            return {"ok": True, "model_id": mid, "supports_reference": False,
+                    "workflow": workflow, "loaders": 0, "error": str(exc)}
+        return {
+            "ok": True,
+            "model_id": mid,
+            "supports_reference": bool(info.get("supported")),
+            "workflow": workflow,
+            "loaders": len(info.get("wired") or []),
+            "error": str(info.get("error") or ""),
+        }
 
     async def shell_img_role_sources(self) -> Dict[str, Any]:
         """控制台「快速绘图」角色栏的造型来源（2026-12-30）。
@@ -4209,6 +4486,8 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
                 "body": str(item.get("body") or "").strip(),
                 "hair": str(item.get("hair") or "").strip(),
                 "clothing": str(item.get("clothing") or "").strip(),
+                # 2026-12-30 图生图：「添加角色」悄悄带图用 —— 该造型的参考图指纹列表
+                "ref_images": parse_ref_images(item.get("ref_images")),
             })
         bots: List[Dict[str, Any]] = []
         try:
@@ -4251,17 +4530,27 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
                 "label": label,
                 "default_name": peer or inst or label,
                 "dynamic": snapshot,
+                # 2026-12-30 图生图：「添加角色」悄悄带图用 —— 该 Bot「随剧情变化」参考图指纹
+                "ref_images": parse_ref_images(
+                    await self._alread(ledger.get_dynamic_ref_images, mid)
+                ),
             })
         return {"ok": True, "outfits": outfits, "bots": bots}
 
     async def shell_wardrobe_list(self) -> Dict[str, Any]:
-        """读取衣橱里的全部造型（按创建顺序）+ 当前提示词语言。"""
+        """读取衣橱里的全部造型（按创建顺序）+ 当前提示词语言。
+
+        2026-12-30：每个造型带 ``ref_images``（参考图清单 [{id, mime, size, chunks}]）。
+        """
         ledger = self._ledger()
         if ledger is None:
             return {"ok": False, "error": "共享账本没开，读不到衣橱"}
-        outfits = await self._alread(ledger.list_wardrobe_outfits)
-        if not isinstance(outfits, list):
+        outfits_raw = await self._alread(ledger.list_wardrobe_outfits)
+        if not isinstance(outfits_raw, list):
             return {"ok": False, "error": "读取衣橱失败"}
+        outfits: List[Dict[str, Any]] = []
+        for item in outfits_raw:
+            outfits.append(await self._wardrobe_outfit_public(item))
         return {
             "ok": True,
             "outfits": outfits,
@@ -4283,10 +4572,16 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
             return {"ok": False, "error": f"造型内容不是合法 JSON：{exc}"}
         if not isinstance(payload, dict):
             return {"ok": False, "error": "造型内容格式不对（应为字段字典）"}
-        fields: Dict[str, str] = {}
+        fields: Dict[str, Any] = {}
         for key in ("name", "gender", "age", "body", "hair", "clothing"):
             if key in payload:
                 fields[key] = str(payload.get(key) or "").strip()
+        if "ref_images" in payload:
+            # 2026-12-30：参考图（指纹列表，只存引用；传空列表 = 清空参考图；不传 = 不动）
+            ref_ids, ref_err = self._ref_image_ids_input(payload.get("ref_images"))
+            if ref_err:
+                return {"ok": False, "error": ref_err}
+            fields["ref_images"] = ref_ids
         name = fields.get("name", "")
         if not name:
             return {"ok": False, "code": "empty_name", "error": "先给造型起个名字才会保存"}
@@ -4313,8 +4608,12 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         except Exception as exc:  # noqa: BLE001
             _log.warning("[聊天室][衣橱] 保存失败：%r", exc)
             return {"ok": False, "error": f"保存衣橱造型失败：{exc}"}
-        outfits = await self._alread(ledger.list_wardrobe_outfits) or []
-        return {"ok": True, "outfit": saved, "outfits": outfits}
+        outfits_raw = await self._alread(ledger.list_wardrobe_outfits) or []
+        outfits: List[Dict[str, Any]] = []
+        for item in outfits_raw:
+            outfits.append(await self._wardrobe_outfit_public(item))
+        saved_public = await self._wardrobe_outfit_public(saved) if isinstance(saved, dict) else saved
+        return {"ok": True, "outfit": saved_public, "outfits": outfits}
 
     async def shell_wardrobe_delete(self, outfit_id: str = "") -> Dict[str, Any]:
         """删除衣橱里的一个造型（任何角色当前造型不受影响）。"""
@@ -4329,7 +4628,10 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         except Exception as exc:  # noqa: BLE001
             _log.warning("[聊天室][衣橱] 删除失败：%r", exc)
             return {"ok": False, "error": f"删除衣橱造型失败：{exc}"}
-        outfits = await self._alread(ledger.list_wardrobe_outfits) or []
+        outfits_raw = await self._alread(ledger.list_wardrobe_outfits) or []
+        outfits: List[Dict[str, Any]] = []
+        for item in outfits_raw:
+            outfits.append(await self._wardrobe_outfit_public(item))
         return {"ok": True, "deleted": deleted, "outfits": outfits}
 
     async def shell_wardrobe_image_push(
@@ -4788,7 +5090,12 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
             _log.warning("[造型更新] 起异步任务失败：%r", exc)
 
     def note_bot_reply_appearance(self, text: str) -> None:
-        """Bot 回复落定后调用：找到本 Bot 对应的 member_id，走同一条造型更新通道。"""
+        """Bot 回复落定后调用：找到本 Bot 对应的 member_id，走造型更新通道。
+
+        2026-12-30 图生图 P5：延迟约 1.2 秒再决定 —— 等 after_response 的另一个 hook
+        （生图 hook）先登记「本轮要生图」；要生图 ⇒ 本函数不跑文字分析，由生图任务结束后的
+        「本幕造型分析」统一处理（有图带图、失败只带文字）；没生图 ⇒ 纯文字走词表预筛 + 文字分析。
+        """
         plugin = getattr(self, "_plugin", None)
         bot_id = str(getattr(plugin, "_chatroom_bot_id", "") or "")
         if not bot_id or not text:
@@ -4799,7 +5106,181 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         mid, name = pick_bot_member(self._member_map() or {}, bot_id)
         if not mid:
             return
-        self.note_chat_appearance(mid, text, name)
+        if self._is_pure_user_role(mid):
+            return
+        try:
+            task = asyncio.create_task(
+                self._async_bot_reply_appearance(bot_id, mid, str(text), name)
+            )
+            bucket = getattr(self, "_appearance_chat_tasks", None)
+            if not isinstance(bucket, set):
+                bucket = set()
+                self._appearance_chat_tasks = bucket
+            bucket.add(task)
+            task.add_done_callback(bucket.discard)
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[造型更新] 起异步任务失败：%r", exc)
+
+    async def _async_bot_reply_appearance(
+        self, bot_id: str, member_id: str, text: str, speaker_name: str
+    ) -> None:
+        """Bot 回复的造型分析入口：本轮要生图就跳过（由生图结束后统一做）；否则纯文字分析。"""
+        try:
+            # 等 after_response 另一个 hook（生图 hook）登记 pending（它可能是同步/紧接执行的）
+            await asyncio.sleep(1.2)
+        except asyncio.CancelledError:
+            raise
+        pending = self._scene_pending().get(str(bot_id or "")) or {}
+        if pending and str(pending.get("text") or "").strip() == str(text or "").strip():
+            return
+        try:
+            from .imagegen.utils.appearance_chat import prefilter
+            if not prefilter(str(text)):
+                return
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[造型更新] 预筛失败（跳过）：%r", exc)
+            return
+        await self._async_chat_appearance(member_id, text, speaker_name)
+
+    # ── 本幕造型分析（2026-12-30 图生图 P5）：唯一的「收费站」与唯一写回者 ──────
+    def _scene_pending(self) -> Dict[str, Any]:
+        bucket = getattr(self, "_bot_image_pending", None)
+        if not isinstance(bucket, dict):
+            bucket = {}
+            self._bot_image_pending = bucket
+        return bucket
+
+    def mark_bot_image_pending(
+        self, bot_id: str, session_id: str, scene: str, text: str
+    ) -> None:
+        """生图 hook 起任务时登记：本轮 Bot 回复要生图 → 台词造型分析延后到生图结束后统一做。"""
+        bid = str(bot_id or "").strip()
+        if not bid or not str(text or "").strip():
+            return
+        mid, name = pick_bot_member(self._member_map() or {}, bid)
+        self._scene_pending()[bid] = {
+            "bot_id": bid, "member_id": mid, "name": name,
+            "session_id": str(session_id or ""), "scene": str(scene or ""),
+            "text": str(text or ""), "at": time.time(),
+        }
+
+    def clear_bot_image_pending(self, bot_id: str) -> None:
+        self._scene_pending().pop(str(bot_id or ""), None)
+
+    async def _push_appearance_notice(self, session_id: str, text: str, detail: str = "") -> None:
+        """聊天窗口右上角（panel-head 通知栏，复用 media_notice 通道）提示造型分析失败等。"""
+        plugin = getattr(self, "_plugin", None)
+        ledger = self._ledger()
+        if ledger is None:
+            return
+        try:
+            private_sids = set(getattr(plugin, "_chatroom_private_session_ids", []) or [])
+            scope = medianotice_mod.SCOPE_PRIVATE if str(session_id) in private_sids else medianotice_mod.SCOPE_ROOM
+            notice = medianotice_mod.build_notice(
+                str(text or ""), scope=scope, session_id=str(session_id or ""),
+                bot_id=str(getattr(plugin, "_chatroom_bot_id", "") or ""), detail=str(detail or ""),
+            )
+            await ledger.run(ledger.set_meta, medianotice_mod.META_KEY, medianotice_mod.dumps(notice))
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[造型更新] 写造型提示失败：%r", exc)
+
+    async def finish_bot_image_scene(
+        self,
+        bot_id: str,
+        session_id: str,
+        scene: str = "",
+        *,
+        image_uri: str = "",
+        ok: bool = False,
+    ) -> None:
+        """生图任务结束（成功 / 失败 / 取消 / 被拦）后：跑一次「本幕造型分析」并写回。
+
+        - 出图成功：带图分析 → 单人自画像 ⇒ 参考图整组换成这张图（画几张挂几张，本次 1 张就 1 张；
+          超 5 张报错不换）+ 按图重写五要素（随剧情变化造型）；合影 / 非自己 ⇒ 只按文字结论 changed
+          写回五要素并清空参考图。
+        - 没出成图：只带文字分析，changed 就写回五要素并清空参考图（台词里的变化不能丢）。
+        - 分析失败：聊天窗口右上角提示「本次造型判断失败」，老数据不动。
+        - 纯我的角色直接跳过（红线）。
+        """
+        plugin = getattr(self, "_plugin", None)
+        ledger = self._ledger()
+        bid = str(bot_id or "").strip()
+        pending = self._scene_pending().pop(bid, None) if bid else None
+        if plugin is None or ledger is None:
+            return
+        mid = str((pending or {}).get("member_id") or "")
+        speaker_name = str((pending or {}).get("name") or "")
+        text = str((pending or {}).get("text") or "")
+        if not mid and bid:
+            mid, speaker_name = pick_bot_member(self._member_map() or {}, bid)
+        if not mid or not text.strip():
+            return
+        if self._is_pure_user_role(mid):
+            return
+        sess = str(session_id or (pending or {}).get("session_id") or "")
+        ctx = getattr(plugin, "ctx", None)
+        if ctx is None:
+            return
+        has_image = bool(ok and str(image_uri or "").startswith("data:image/"))
+        try:
+            from .imagegen.utils.scene_appearance import analyze_scene
+            from .imagegen.utils.appearance import merge_values
+
+            window = await self._alread(ledger.get_character_appearance, mid)
+            if not isinstance(window, dict):
+                window = {field: "" for field in APPEARANCE_FIELDS}
+            basic = getattr(getattr(plugin, "config", None), "basic", None)
+            llm_task = str(getattr(basic, "llm_task_name", "") or "utils")
+            try:
+                timeout = float(getattr(basic, "llm_timeout_seconds", 60) or 60)
+            except (TypeError, ValueError):
+                timeout = 60.0
+            prompt_style = "sfw"
+            try:
+                resolver = getattr(plugin, "_resolve_bot_image_prompt", None)
+                if callable(resolver) and bid:
+                    _lang, style = await resolver(bid)
+                    if style in {"sfw", "nsfw"}:
+                        prompt_style = style
+            except Exception:  # noqa: BLE001
+                pass
+            decision = await analyze_scene(
+                ctx, speaker=speaker_name, text=text, window=window,
+                image_uri=(str(image_uri) if has_image else ""),
+                prompt_style=prompt_style, llm_task=llm_task, timeout_seconds=timeout,
+            )
+            if decision is None:
+                _log.warning("[造型更新] 本幕造型分析失败（member=%s）", mid[-6:])
+                await self._push_appearance_notice(sess, "本次造型判断失败，造型与参考图未改动")
+                return
+            scene_type = str(decision.get("scene_type") or "") if has_image else ""
+            if has_image and scene_type == "self":
+                # 规则 B：单人自画像成功 → 参考图整组替换为这张图（超 5 张不换）+ 五要素按图重写
+                info = await self._alwrite(ledger.store_ref_image, str(image_uri))
+                new_id = str((info or {}).get("media_id") or "")
+                if not new_id:
+                    await self._push_appearance_notice(sess, "本次参考图保存失败，造型与参考图未改动")
+                    return
+                refs: List[str] = [new_id]
+                if len(refs) > 5:
+                    await self._push_appearance_notice(sess, "本次出图超过 5 张，参考图未替换、造型未更新")
+                    return
+                values = merge_values(window=window, llm=(decision.get("values") or {}))
+                await self._alwrite(ledger.set_character_appearance, mid, values, "chat")
+                await self._alwrite(ledger.set_character_ref_images, mid, refs, sync_dynamic=True)
+                _log.info("[造型更新] 单人自画像成功：参考图已替换为本次出图（member=%s）", mid[-6:])
+                return
+            # 合影 / 非自己 / 没出成图：按文字结论 changed 写回五要素并清空参考图
+            fields = decision.get("fields") or {}
+            if decision.get("changed") and fields:
+                await self._alwrite(ledger.set_character_appearance, mid, fields, "chat")
+                try:
+                    await self._alwrite(ledger.set_character_ref_images, mid, [], sync_dynamic=True)
+                except Exception as exc:  # noqa: BLE001
+                    _log.warning("[造型更新] 清空参考图失败：%r", exc)
+                _log.info("[造型更新] 本幕造型已更新（%s）：%s", scene_type or "纯文字", list(fields))
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[造型更新] 本幕造型分析后台处理失败：%r", exc)
 
     async def _async_chat_appearance(self, member_id: str, text: str, speaker_name: str) -> None:
         """后台：读当前造型 → LLM 判断 → 明确变化才写回 character_appearance。"""
@@ -4834,6 +5315,11 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
             if not fields:
                 return
             await self._alread(ledger.set_character_appearance, member_id, fields, "chat")
+            # 2026-12-30 图生图 P5（规则 A）：台词换装后旧参考图已与造型不符 → 清空该角色自己这一行的参考图
+            try:
+                await self._alwrite(ledger.set_character_ref_images, member_id, [], sync_dynamic=True)
+            except Exception as exc:  # noqa: BLE001
+                _log.warning("[造型更新] 清空参考图失败：%r", exc)
             _log.info("[造型更新] 角色=%s 造型已更新：%s", member_id[-6:], fields)
         except Exception as exc:  # noqa: BLE001
             _log.warning("[造型更新] 后台处理失败：%r", exc)
@@ -9533,6 +10019,12 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
             if ledger is None:
                 return {"ok": False, "error": "账本未开"}
             uri = await self._alread(ledger.get_message_thumb, arg) or ""
+        elif kind == "ref":
+            # 2026-12-30：造型参考图（公账媒体指纹，分片取 data URI 用）
+            ledger = self._ledger()
+            if ledger is None:
+                return {"ok": False, "error": "账本未开"}
+            uri = await self._alread(ledger.get_ref_image_uri, arg) or ""
         elif kind == "voice":
             ledger = self._ledger()
             if ledger is None:

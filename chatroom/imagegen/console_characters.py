@@ -24,7 +24,34 @@ SOURCES = ("wardrobe", "bot")
 MAX_STORE_CHARS = 60000
 
 
-def _store_item(item: Dict[str, Any]) -> Dict[str, str]:
+def _clean_ref_ids(raw: Any) -> List[str]:
+    """参考图指纹列表（≤5 张、64 位小写 sha256、去重保序）；坏数据当空。
+
+    2026-12-30 图生图：「添加角色」档位悄悄带图 —— 标签里带所选造型的参考图指纹，
+    生图时由后端从公账按指纹取图（不在快速绘图窗口显示图片）。
+    """
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except (TypeError, ValueError):
+            return []
+    if not isinstance(raw, (list, tuple)):
+        return []
+    out: List[str] = []
+    for item in raw:
+        digest = str(item or "").strip().lower()
+        if len(digest) != 64 or any(ch not in "0123456789abcdef" for ch in digest):
+            continue
+        if digest not in out:
+            out.append(digest)
+        if len(out) >= 5:
+            break
+    return out
+
+
+def _store_item(item: Dict[str, Any]) -> Dict[str, Any]:
     """把一个标签对象归一化为只含字符串字段的紧凑结构。"""
     return {
         "source": str(item.get("source") or "").strip(),
@@ -33,6 +60,7 @@ def _store_item(item: Dict[str, Any]) -> Dict[str, str]:
         "default_name": str(item.get("default_name") or "").strip(),
         "name": str(item.get("name") or "").strip(),
         **{field: str(item.get(field) or "").strip() for field in SNAPSHOT_FIELDS},
+        "ref_images": _clean_ref_ids(item.get("ref_images")),
     }
 
 
@@ -76,9 +104,10 @@ def parse_console_characters(raw: Any) -> Tuple[List[Dict[str, str]], str]:
         if name in seen:
             return [], f"角色名字不能重复：『{name}』已经用过了。"
         seen[name] = index
-        entry: Dict[str, str] = {"name": name, "source": source}
+        entry: Dict[str, Any] = {"name": name, "source": source}
         for field in SNAPSHOT_FIELDS:
             entry[field] = str(item.get(field) or "").strip()
+        entry["ref_images"] = _clean_ref_ids(item.get("ref_images"))
         out.append(entry)
     return out, ""
 

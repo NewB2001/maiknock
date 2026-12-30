@@ -394,6 +394,22 @@
   /* 2026-12-21：选文件按钮按内容宽度，紧贴「上传工作流」；「添加模型」与上传工作流拉开距离 */
   #settings-image .img-row input[type=file] { flex: 0 0 auto; width: auto; min-width: 0; max-width: 260px; }
   #settings-image .img-row #img-add-model { margin-left: 28px; }
+  /* 2026-12-31：「添加模型」改绿色按钮 #0DA869（绿底白字，与发送消息同款） */
+  #settings-image #img-add-model {
+    background: #0DA869 !important;
+    border-color: #0DA869 !important;
+    color: #fff !important;
+  }
+  #settings-image #img-add-model:hover:not(:disabled) {
+    background: #0b915c !important;
+    border-color: #0b915c !important;
+    color: #fff !important;
+  }
+  #settings-image #img-add-model:disabled {
+    background: #2F2F30 !important;
+    border-color: #4a4a4a !important;
+    color: #9a9a9a !important;
+  }
   #settings-image .img-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 12px; }
   /* 2026-12-24：来源Bot / 来源聊天 / 生图记录一行并排，两个短筛选按内容收窄，生图记录吃满剩余宽度 */
   #settings-image .img-history { display: grid; grid-template-columns: 148px 180px minmax(0, 1fr); gap: 8px 12px; align-items: end; margin-top: 14px; }
@@ -4484,3 +4500,46 @@
     color: var(--danger) !important;
     border-color: var(--danger) !important;
   }
+/* 2026-12-30 图生图：衣橱「参考图区」（服装字段下方）—— 图片标签同一行左右并排、缩略图像聊天窗口图片、删除按钮悬浮右上角 */
+:is(#settings-wardrobe) .wardrobe-ref-area { display: flex; flex-direction: column; gap: 6px; }
+:is(#settings-wardrobe) .wardrobe-ref-area .wardrobe-label { display: inline-flex; align-items: center; gap: 8px; }
+:is(#settings-wardrobe) .wardrobe-ref-add { padding: 1px 10px; font-size: 12px; }
+:is(#settings-wardrobe) .wardrobe-ref-list { display: flex; flex-wrap: nowrap; gap: 10px; align-items: flex-start; overflow-x: auto; padding: 2px; }
+:is(#settings-wardrobe) .wardrobe-ref-tag { position: relative; flex: 0 0 calc(20% - 8px); width: calc(20% - 8px); aspect-ratio: 1 / 1; height: auto; border-radius: 10px; border: 1px dashed var(--border); background: var(--soft); cursor: pointer; overflow: hidden; display: flex; align-items: center; justify-content: center; }
+:is(#settings-wardrobe) .wardrobe-ref-tag.has-image { border-style: solid; cursor: default; }
+:is(#settings-wardrobe) .wardrobe-ref-tag.is-uploading { cursor: progress; opacity: .7; }
+:is(#settings-wardrobe) .wardrobe-ref-img { width: 100%; height: 100%; object-fit: cover; display: block; }
+:is(#settings-wardrobe) .wardrobe-ref-empty { color: var(--muted); font-size: 13px; text-align: center; padding: 0 8px; line-height: 1.4; }
+:is(#settings-wardrobe) .wardrobe-ref-del { position: absolute; top: 6px; right: 6px; width: 28px; height: 28px; line-height: 26px; padding: 0; border-radius: 50%; border: 0; background: rgba(0, 0, 0, .62); color: #fff; font-size: 18px; cursor: pointer; display: flex; align-items: center; justify-content: center; }
+:is(#settings-wardrobe) .wardrobe-ref-del:hover { background: #d9534f; }
+/* 2026-12-30 图生图：快速绘图「添加图片」参考图模式 —— 按钮与添加角色并排；参考图标签比衣橱小一档（64px）、同行并排、删除悬浮右上角；不支持提示 */
+#settings-image .img-role-btns { display: flex; gap: 6px; }
+#settings-image #img-role-add, #settings-image #img-ref-add { padding: 6px 12px; }
+#settings-image .img-ref-strip { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 10px; flex-wrap: nowrap; overflow-x: auto; }
+#settings-image .img-ref-strip[hidden] { display: none !important; }
+#settings-image .img-ref-list { display: flex; flex-wrap: nowrap; gap: 8px; align-items: center; }
+#settings-image .img-ref-tag { position: relative; flex: 0 0 auto; width: 128px; height: 128px; border-radius: 10px; border: 1px dashed var(--border); background: var(--soft); cursor: pointer; overflow: hidden; display: flex; align-items: center; justify-content: center; }
+#settings-image .img-ref-tag.has-image { border-style: solid; cursor: default; }
+#settings-image .img-ref-tag.is-uploading { cursor: progress; opacity: .7; }
+#settings-image .img-ref-img { width: 100%; height: 100%; object-fit: cover; display: block; }
+#settings-image .img-ref-empty { color: var(--muted); font-size: 13px; text-align: center; padding: 0 6px; line-height: 1.4; }
+#settings-image .img-ref-del { position: absolute; top: 4px; right: 4px; width: 24px; height: 24px; padding: 0; border-radius: 50%; border: 0; background: rgba(0, 0, 0, .62); color: #fff; font-size: 15px; line-height: 1; cursor: pointer; display: flex; align-items: center; justify-content: center; }
+#settings-image .img-ref-del:hover { background: #d9534f; }
+#settings-image .img-ref-hint { font-size: 12px; color: #d99a3a; white-space: nowrap; }
+#settings-image .img-ref-hint[hidden] { display: none !important; }
+/* 2026-12-30 图生图：人物造型弹窗参考图区（服装字段下方；一行最多两个标签、尺寸再小一档 56px、删除悬浮右上角） */
+#role-detail-overlay .appearance-ref-area { display: flex; flex-direction: column; gap: 6px; }
+#role-detail-overlay .appearance-ref-head { display: flex; align-items: center; gap: 8px; }
+#role-detail-overlay .appearance-ref-add { padding: 1px 10px; font-size: 12px; }
+#role-detail-overlay .appearance-ref-list { display: flex; flex-wrap: nowrap; gap: 8px; align-items: flex-start; overflow-x: auto; padding: 2px; }
+#role-detail-overlay .appearance-ref-list:empty { display: none; }
+#role-detail-overlay .appearance-ref-tag { position: relative; flex: 0 0 calc(20% - 8px); width: calc(20% - 8px); aspect-ratio: 1 / 1; height: auto; border-radius: 10px; border: 1px dashed var(--border); background: var(--soft); cursor: pointer; overflow: hidden; display: flex; align-items: center; justify-content: center; }
+#role-detail-overlay .appearance-ref-tag.has-image { border-style: solid; cursor: default; }
+#role-detail-overlay .appearance-ref-tag.is-uploading { cursor: progress; opacity: .7; }
+#role-detail-overlay .appearance-ref-img { width: 100%; height: 100%; object-fit: cover; display: block; }
+#role-detail-overlay .appearance-ref-empty { color: var(--muted); font-size: 13px; text-align: center; padding: 0 6px; line-height: 1.4; }
+#role-detail-overlay .appearance-ref-del { position: absolute; top: 4px; right: 4px; width: 24px; height: 24px; padding: 0; border-radius: 50%; border: 0; background: rgba(0, 0, 0, .62); color: #fff; font-size: 15px; line-height: 1; cursor: pointer; display: flex; align-items: center; justify-content: center; }
+#role-detail-overlay .appearance-ref-del:hover { background: #d9534f; }
+
+/* 2026-12-31：wx-select 下拉分组标题（与快速绘图角色下拉分组同款；不可点击、不参与键盘高亮） */
+.wx-select-menu .wx-group { padding: 6px 12px 2px; font-size: 11px; color: var(--muted); white-space: nowrap; cursor: default; user-select: none; }

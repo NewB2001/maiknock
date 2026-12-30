@@ -184,6 +184,8 @@ class TrialJob:
     # 2026-12-30：控制台「快速绘图」角色栏的固定出场角色（冻结造型快照）；
     # 不放进 TrialRequest（避免每秒轮询的 snapshot 携带大段造型文本）。
     console_characters: List[Dict[str, str]] = field(default_factory=list)
+    # 2026-12-30 图生图：参考图模式手加的参考图（data URI 列表，来自快速绘图临时上传；不持久化）
+    reference_images: List[str] = field(default_factory=list)
     output_sha256: str = ""
     output_path: str = ""
     # 2026-12-24：重制后实际写入的历史记录 job_id（覆盖成功=旧图 job_id；否则=本次任务 id）
@@ -221,6 +223,7 @@ class TrialJob:
             "seed": self.seed,
             "source_bot": self.source_bot or "控制台",
             "source_chat": self.source_chat or "",
+            "reference_count": len(self.reference_images),
             "request": self.request.model_dump(),
         }
 
@@ -777,7 +780,7 @@ class TrialManager:
         return {"success": True, "items": items,
                 "sources": {"bots": bot_keys, "bot_names": bot_names, "chats": chats, "by_bot": by_bot}}
 
-    def start(self, payload: str, request_id: str, characters: str = "") -> Dict[str, Any]:
+    def start(self, payload: str, request_id: str, characters: str = "", reference_uploads: str = "") -> Dict[str, Any]:
         if self.closed:
             return {"success": False, "error": "绘图页面已停止。"}
         if len(request_id) != 32 or any(char not in "0123456789abcdef" for char in request_id):
@@ -793,6 +796,25 @@ class TrialManager:
         console_cast, cast_error = parse_console_characters(characters)
         if cast_error:
             return {"success": False, "error": cast_error}
+        # 2026-12-30 图生图：参考图模式（手加的参考图）——从临时上传 id 解析 data URI；
+        # 有参考图时性别 / 年龄 / 添加角色全部抛开（后端不参考）。
+        ref_uris: List[str] = []
+        ref_raw = str(reference_uploads or "").strip()
+        if ref_raw:
+            try:
+                ref_ids = json.loads(ref_raw)
+                if not isinstance(ref_ids, list):
+                    ref_ids = [ref_ids]
+            except Exception:  # noqa: BLE001
+                ref_ids = [part.strip() for part in ref_raw.split(",") if part.strip()]
+            resolver = getattr(self.plugin, "quick_ref_resolve", None)
+            if not callable(resolver):
+                return {"success": False, "error": "参考图上传功能不可用"}
+            ref_uris, ref_err = resolver(ref_ids)
+            if ref_err:
+                return {"success": False, "error": ref_err}
+            if ref_uris:
+                console_cast = []
         try:
             if len(payload.encode("utf-8")) > 16384:
                 raise ValueError("绘图描述过长。")
@@ -819,6 +841,7 @@ class TrialManager:
             prompt_language=request.prompt_language, prompt_style=request.prompt_style,
             replace_job_id=request.replace_job_id,
             console_characters=console_cast,
+            reference_images=list(ref_uris or []),
         )
         # 2026-12-20：不再在启动时先写一条空图片记录；只有拿到图片才入账（见 _generate）。
         self.task = asyncio.create_task(self._generate(self.job), name=f"mais-art:trial:{request_id}")
@@ -842,15 +865,17 @@ class TrialManager:
             # 2026-12-22：出图等待上限=0（无限制）时不再套 660 秒外层超时。
             outer_timeout = None if self._request_wait_unlimited(job.request) else 660
             async with asyncio.timeout(outer_timeout):
+                has_refs = bool(job.reference_images)
                 result = await self.plugin.api_generate_image(
                     prompt=job.request.prompt, model_id=job.request.model_id,
                     size=job.request.size, optimize_prompt=job.request.optimize_prompt,
                     prompt_language=job.request.prompt_language,
                     prompt_style=job.request.prompt_style,
-                    prompt_gender=job.request.prompt_gender,
-                    prompt_age=job.request.prompt_age,
+                    prompt_gender="" if has_refs else job.request.prompt_gender,
+                    prompt_age="" if has_refs else job.request.prompt_age,
                     wait_seconds=job.request.wait_seconds,
-                    console_characters=list(job.console_characters or []),
+                    console_characters=[] if has_refs else list(job.console_characters or []),
+                    reference_images=list(job.reference_images or []) or None,
                     record_history=False,
                 )
                 if not result.get("success"):

@@ -24,6 +24,26 @@ class CallApi(BaseStep):
         if not req.resolved_model_config:
             return None
 
+        # 2026-12-30 图生图：参考图只在模型工作流支持参考图输入时传入；
+        # 文生图模型 / 判断不出 ⇒ 自动避让（不送图、照常按纯文字出图、不报错）。
+        reference_images = list(req.reference_images or [])
+        if reference_images:
+            from ...utils.workflow_image_input import workflow_supports_image_input
+
+            plugin_dir = str(getattr(ctx.plugin, "plugin_dir", "") or "")
+            cfg = req.resolved_model_config or {}
+            supported = workflow_supports_image_input(plugin_dir, str(cfg.get("model") or ""))
+            if supported:
+                logger.info(
+                    f"{req.log_prefix} 本次携带 {len(reference_images)} 张参考图（模型工作流支持图生图）"
+                )
+            else:
+                logger.info(
+                    f"{req.log_prefix} 模型工作流不支持参考图（或判断不出），自动避让：本次按纯文字出图"
+                )
+                req.extras["reference_skipped"] = True
+                reference_images = []
+
         try:
             client = ctx.client_factory(req.api_format)
             req.generation_started = True
@@ -32,6 +52,7 @@ class CallApi(BaseStep):
                 model_config=req.resolved_model_config,
                 size=req.final_size,
                 max_retries=0,
+                reference_images=reference_images or None,
             )
         except Exception as e:
             logger.error(f"{req.log_prefix} 异步请求执行失败: {e!r}", exc_info=True)

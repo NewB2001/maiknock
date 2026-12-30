@@ -228,13 +228,14 @@ class ImageGenHost:
         return mid
 
     async def resolve_appearance(self, description: str, prompt_style: str = "") -> Optional[Dict[str, str]]:
-        """这次生图若在画 Bot 自己 ⇒ 返回要套用的五要素（并已写回窗口）；否则 None。
+        """这次生图若在画 Bot 自己 ⇒ 返回要套用的五要素（只读，不写回任何数据）；否则 None。
 
         口径（需求文档《人物造型窗口》）：
         - 是不是画自己交给 LLM 判断（§10）；不是 / 判断失败 ⇒ 完全不碰窗口。
         - 窗口有值就沿用，剧情明确变了才换新值；窗口为空的字段由 LLM 从画面描述里提取
           （2026-12-29：不再从人格设定【】里提取，也不再从词表随机兜底）。
-        - 凑齐后、调用生图 API 之前写回窗口（§6）；写回只影响下一次生图（§5.1）。
+        2026-12-30 图生图 P5：**收窄为只读** —— 不再写回人物造型窗口 / 参考图；
+        写回全部交给生图结束后的「本幕造型分析」（service.finish_bot_image_scene / _async_chat_appearance）。
 
         2026-12-21：读写统一走 ``character_appearance``（member_id 主键）——
         弹窗手动改 / 聊天自动更新写的是新表，这里若还读旧表 bot_appearance，
@@ -278,14 +279,8 @@ class ImageGenHost:
             return None
 
         values = merge_values(window=window, llm=decision.get("values") or {})
-        try:
-            # source='auto'：生图 LLM 提取这一路写回（与 manual / chat 区分）。
-            await ledger.run(ledger.set_character_appearance, mid, values, "auto")
-        except Exception:  # noqa: BLE001
-            # 写回失败只影响「下次要不要重新凑」；本次仍按上面的值套用。
-            logger.exception("写回人物造型窗口失败（本次仍按已算出的值套用）")
         logger.info(
-            "本次画的是 Bot 自己，套用人物造型：性别=%s、年龄=%s、身材=%s、发型发色=%s、服装=%s",
+            "本次画的是 Bot 自己，套用人物造型（只读，不写回）：性别=%s、年龄=%s、身材=%s、发型发色=%s、服装=%s",
             values.get("gender") or "无", values.get("age") or "无", values.get("body") or "无",
             values.get("hair") or "无", values.get("clothing") or "无",
         )
@@ -327,6 +322,176 @@ class ImageGenHost:
             self._pipeline = build_action_pipeline()
         return self._pipeline
 
+    # ── 快速绘图「添加图片」临时参考图（2026-12-30 图生图）─────────────────
+    # 仅内存暂存：不落盘、不进公账、不写历史记录，30 分钟过期；刷新页面即失去。
+    # 分片协议同 shell_ref_image_push（data URI 按 60K 字符切片，args JSON ≤ 65536 字节）。
+    _QUICK_REF_TTL = 1800.0
+    _QUICK_REF_MAX_LIVE = 24
+    _QUICK_REF_CHUNK_CHARS = 60_000
+    _QUICK_REF_MAX_CHUNKS = 220
+    _QUICK_REF_MAX_BYTES = 5 * 1024 * 1024
+    _QUICK_REF_MAX_DATA_CHARS = 7_000_000
+
+    def _quick_ref_store(self) -> Dict[str, Any]:
+        store = getattr(self, "_quick_ref_uploads", None)
+        if not isinstance(store, dict):
+            store = {}
+            self._quick_ref_uploads = store
+        return store
+
+    @staticmethod
+    def _quick_ref_bytes_ok(raw: bytes, fmt: str) -> bool:
+        data = bytes(raw or b"")
+        if fmt == "jpeg":
+            return data[:3] == b"\xff\xd8\xff"
+        if fmt == "png":
+            return data[:8] == b"\x89PNG\r\n\x1a\n"
+        if fmt == "webp":
+            return len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+        return False
+
+    def quick_ref_push(
+        self, upload_id: str, index: int = 0, total: int = 1, chunk: str = ""
+    ) -> Dict[str, Any]:
+        """快速绘图参考图分片上传（仅内存暂存、不持久化）。"""
+        import base64 as _b64
+        import time as _time
+
+        uid = str(upload_id or "").strip()
+        if not uid or len(uid) > 64:
+            return {"ok": False, "error": "upload_id 不合法"}
+        if not isinstance(total, int) or isinstance(total, bool) or not (1 <= total <= self._QUICK_REF_MAX_CHUNKS):
+            return {"ok": False, "error": f"total 必须是 1..{self._QUICK_REF_MAX_CHUNKS} 的整数"}
+        if not isinstance(index, int) or isinstance(index, bool) or not (0 <= index < total):
+            return {"ok": False, "error": "index 越界"}
+        piece = str(chunk or "")
+        if not piece:
+            return {"ok": False, "error": "chunk 不能为空"}
+        if len(piece) > self._QUICK_REF_CHUNK_CHARS:
+            return {"ok": False, "error": f"单片超长（上限 {self._QUICK_REF_CHUNK_CHARS} 字符）"}
+        store = self._quick_ref_store()
+        now = _time.time()
+        for key in [k for k, v in store.items() if now - float((v or {}).get("at") or 0) > self._QUICK_REF_TTL]:
+            store.pop(key, None)
+        entry = store.get(uid)
+        if entry is None and len(store) >= self._QUICK_REF_MAX_LIVE:
+            return {"ok": False, "error": "暂存的上传太多，请稍后再试"}
+        if entry is None:
+            entry = {"chunks": {}, "total": total, "at": now}
+            store[uid] = entry
+        if int(entry.get("total") or 0) != total:
+            return {"ok": False, "error": "total 与首片不一致"}
+        entry["chunks"][index] = piece
+        entry["at"] = now
+        if len(entry["chunks"]) < total:
+            return {"ok": True, "done": False, "received": len(entry["chunks"]), "total": total, "upload_id": uid}
+        assembled = "".join(entry["chunks"].get(i, "") for i in range(total))
+        store.pop(uid, None)
+        if not assembled.startswith("data:image/") or ";base64," not in assembled:
+            return {"ok": False, "error": "拼出来的不是图片上传"}
+        head = assembled.split(";base64,", 1)[0]
+        fmt = head[len("data:image/"):].strip().lower() if head.startswith("data:image/") else ""
+        if fmt == "jpg":
+            fmt = "jpeg"
+        if fmt not in ("jpeg", "png", "webp"):
+            return {"ok": False, "error": "只支持 JPG / PNG / WebP 图片"}
+        if len(assembled) > self._QUICK_REF_MAX_DATA_CHARS:
+            return {"ok": False, "error": "图片太大（最大 5MB）"}
+        try:
+            raw = _b64.b64decode(assembled.split(";base64,", 1)[1], validate=False)
+        except Exception:  # noqa: BLE001
+            return {"ok": False, "error": "图片数据损坏，请重新选择"}
+        if not raw or len(raw) > self._QUICK_REF_MAX_BYTES:
+            return {"ok": False, "error": "图片太大（最大 5MB）"}
+        if not self._quick_ref_bytes_ok(raw, fmt):
+            return {"ok": False, "error": "图片数据损坏，请重新选择"}
+        store[uid] = {"data": assembled, "at": now, "total": total, "chunks": {}}
+        mime = "image/jpeg" if fmt == "jpeg" else f"image/{fmt}"
+        return {"ok": True, "done": True, "upload_id": uid, "mime": mime, "size": len(raw)}
+
+    def quick_ref_resolve(self, upload_ids: Any) -> Any:
+        """把快速绘图临时上传 id 列表解析成 data URI 列表 → ``(uris, error)``。"""
+        import time as _time
+
+        if upload_ids is None:
+            return [], ""
+        if isinstance(upload_ids, str):
+            upload_ids = [upload_ids]
+        if not isinstance(upload_ids, (list, tuple)):
+            return [], "参考图参数格式不对"
+        ids = [str(item or "").strip() for item in upload_ids if str(item or "").strip()]
+        if not ids:
+            return [], ""
+        if len(ids) > 5:
+            return [], "参考图最多 5 张"
+        store = self._quick_ref_store()
+        now = _time.time()
+        uris: List[str] = []
+        for uid in ids:
+            entry = store.get(uid)
+            if not isinstance(entry, dict) or not entry.get("data"):
+                return [], "参考图上传没完成或已过期，请重新选择图片"
+            if now - float(entry.get("at") or 0) > self._QUICK_REF_TTL:
+                store.pop(uid, None)
+                return [], "参考图上传已过期，请重新选择图片"
+            uris.append(str(entry["data"]))
+        return uris, ""
+
+    async def _resolve_cast_ref_images(self, console_cast: Any) -> List[str]:
+        """「添加角色」档位：按角色顺序收集标签自带参考图指纹 → 公账取 data URI（去重、≤5 张）。"""
+        cast_refs: List[str] = []
+        for item in console_cast or []:
+            if not isinstance(item, dict):
+                continue
+            for digest in (item.get("ref_images") or []):
+                digest = str(digest or "").strip().lower()
+                if digest and digest not in cast_refs:
+                    cast_refs.append(digest)
+        cast_refs = cast_refs[:5]
+        if not cast_refs:
+            return []
+        ledger = getattr(getattr(self, "_plugin", None), "_chatroom_ledger", None)
+        getter = getattr(ledger, "get_ref_image_uri", None) if ledger is not None else None
+        if not callable(getter):
+            return []
+        uris: List[str] = []
+        for digest in cast_refs:
+            try:
+                uri = str(await asyncio.to_thread(getter, digest) or "")
+            except Exception:  # noqa: BLE001
+                uri = ""
+            if uri.startswith("data:image/"):
+                uris.append(uri)
+        return uris
+
+    async def _chat_ref_images_for(self, member_id: str) -> List[str]:
+        """聊天生图（画 Bot 自己）时：取该 Bot 自己那一行造型数据的参考图 data URI 列表（≤5 张）。
+
+        2026-12-30 图生图 P5：聊天里画的是 Bot 自己 → 按顺序带来当参考图；
+        模型是文生图 / 判断不出时由 call_api 自动避让（不传图、不报错）。
+        """
+        ledger = getattr(self._plugin, "_chatroom_ledger", None)
+        mid = str(member_id or "").strip()
+        if ledger is None or not mid:
+            return []
+        getter_ids = getattr(ledger, "get_character_ref_images", None)
+        getter_uri = getattr(ledger, "get_ref_image_uri", None)
+        if not callable(getter_ids) or not callable(getter_uri):
+            return []
+        try:
+            ids = await ledger.run(getter_ids, mid)
+        except Exception:  # noqa: BLE001
+            return []
+        uris: List[str] = []
+        for digest in list(ids or [])[:5]:
+            try:
+                uri = str(await asyncio.to_thread(getter_uri, digest) or "")
+            except Exception:  # noqa: BLE001
+                uri = ""
+            if uri.startswith("data:image/"):
+                uris.append(uri)
+        return uris
+
     async def api_generate_image(
         self,
         prompt: str = "",
@@ -343,6 +508,7 @@ class ImageGenHost:
         apply_appearance: bool = False,
         wait_seconds: Optional[int] = None,
         console_characters: Any = None,
+        reference_images: Any = None,
         **kwargs: Any,
     ) -> Dict[str, Any]:
         """生成图片并返回 base64，不发送到聊天流。
@@ -396,6 +562,26 @@ class ImageGenHost:
         if not prompt or not str(prompt).strip():
             return _generation_failure("prompt 不能为空")
 
+        # 2026-12-30 图生图：参考图（data URI 列表，按顺序，第 1 张主参考图；最多 5 张）。
+        ref_list: List[str] = []
+        if reference_images is not None:
+            if not isinstance(reference_images, (list, tuple)):
+                return _generation_failure("reference_images 必须是图片 data URI 列表")
+            for item in reference_images:
+                uri = str(item or "").strip()
+                if not uri:
+                    continue
+                if not uri.startswith("data:image/"):
+                    return _generation_failure("参考图必须是图片 data URI")
+                ref_list.append(uri)
+            if len(ref_list) > 5:
+                return _generation_failure("参考图最多 5 张")
+
+        # 2026-12-30 图生图：「添加角色」档位 —— 角色标签自带参考图（衣橱造型 / Bot 私人造型），
+        # 没手动加图时按角色顺序收集悄悄传入（去重、最多 5 张；每张从公账按指纹取 data URI）。
+        if not ref_list and console_cast:
+            ref_list.extend(await self._resolve_cast_ref_images(console_cast))
+
         from .pipeline import (
             GenerationRequest,
             make_pipeline_context,
@@ -417,6 +603,7 @@ class ImageGenHost:
             prompt_gender=prompt_gender,
             prompt_age=prompt_age,
             console_characters=console_cast,
+            reference_images=ref_list,
             apply_appearance=bool(apply_appearance),
             wait_seconds_override=wait_seconds,
         )
@@ -442,6 +629,9 @@ class ImageGenHost:
             "prompt_style": req.prompt_style,
             "prompt_optimized": req.optimize_prompt,
             "seed": req.extras.get("seed"),
+            # 2026-12-30 图生图：本次是否带了参考图 / 是否因模型不支持而自动避让
+            "reference_count": len(ref_list),
+            "reference_skipped": bool(req.extras.get("reference_skipped")),
         }
         latent_path = str(req.extras.get("decrypted_latent_path") or "")
         if latent_path:

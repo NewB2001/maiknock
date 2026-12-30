@@ -1146,6 +1146,21 @@
       it.style.display = hit ? "" : "none";
       if (hit) { visible += 1; }
     }
+    // 2026-12-31：分组标题（.wx-group）在其下选项全被过滤掉时一并隐藏，避免空组名悬着
+    var flat = Array.prototype.slice.call(menu.children);
+    var curGroup = null;
+    var curVisible = false;
+    for (var g = 0; g < flat.length; g += 1) {
+      var el = flat[g];
+      if (el.classList.contains("wx-group")) {
+        if (curGroup) { curGroup.style.display = curVisible ? "" : "none"; }
+        curGroup = el;
+        curVisible = false;
+      } else if (el.classList.contains("wx-option") && !el.classList.contains("wx-empty-hint")) {
+        if (!el.classList.contains("is-filtered-out")) { curVisible = true; }
+      }
+    }
+    if (curGroup) { curGroup.style.display = curVisible ? "" : "none"; }
     if (key && visible === 0) {
       var hint = document.createElement("div");
       hint.className = "wx-option wx-empty-hint disabled";
@@ -1269,7 +1284,20 @@
       wrap.appendChild(menu);
     }
     menu.innerHTML = "";
+    // 2026-12-31：支持 <optgroup> 分组 —— 组名渲染成不可点的 wx-group 标题（与快速绘图角色下拉同款样式），
+    // 选项索引仍严格对应 sel.options（标题不是 .wx-option，搜索过滤/键盘高亮不受影响）。
+    var lastGroup = null;
     Array.prototype.forEach.call(sel.options, function (opt, i) {
+      var grp = (opt.parentNode && opt.parentNode.tagName === "OPTGROUP") ? opt.parentNode : null;
+      if (grp !== lastGroup) {
+        lastGroup = grp;
+        if (grp) {
+          var head = document.createElement("div");
+          head.className = "wx-group";
+          head.textContent = String(grp.label || "");
+          menu.appendChild(head);
+        }
+      }
       var item = document.createElement("div");
       item.className = "wx-option" + (opt.selected ? " selected" : "") + (opt.disabled ? " disabled" : "");
       item.textContent = label(opt);

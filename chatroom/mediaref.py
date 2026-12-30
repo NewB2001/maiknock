@@ -77,8 +77,9 @@ def parse_media_id(media_id: str) -> Optional[Tuple[str, str]]:
     * ``thumb:abc``    -> ``("thumb", "abc")``
     * ``voice:abc``    -> ``("voice", "abc")``
     * ``tts-preview:abc`` -> ``("tts-preview", "abc")``
-    * ``art-history:<job_id>`` -> 绘图插件总账中的历史图片。
-    """
+* ``art-history:<job_id>`` -> 绘图插件总账中的历史图片。
+* ``ref:<sha256>`` -> 造型参考图（2026-12-30 图生图：衣橱 / 角色造型 / 随剧情变化的参考图）。
+"""
     mid = str(media_id or "")
     if mid.startswith("mock-img-"):
         n = mid[len("mock-img-"):]
@@ -104,6 +105,12 @@ def parse_media_id(media_id: str) -> Optional[Tuple[str, str]]:
     if mid.startswith("art-history:"):
         rest = mid[len("art-history:"):]
         return ("art-history", rest) if rest and len(rest) <= 40 else None
+    if mid.startswith("ref:"):
+        # 2026-12-30：造型参考图（公账媒体指纹，分片取 data URI 用）
+        rest = mid[len("ref:"):].strip().lower()
+        if len(rest) == 64 and all(ch in "0123456789abcdef" for ch in rest):
+            return ("ref", rest)
+        return None
     return None
 
 

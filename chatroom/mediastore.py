@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import math
 import os
 import threading
@@ -205,6 +206,28 @@ def _referenced_media_ids(conn: Any) -> Set[str]:
                 refs.add(str(row[0]))
     except Exception:  # noqa: BLE001
         pass
+    # 2026-12-30（图生图）：三张造型表的参考图引用列（JSON 数组，元素为公账指纹）。
+    # 漏掉任何一张表都会导致「清理无引用图片」时误删衣橱 / 角色造型还在用的参考图。
+    for table in ("character_appearance", "character_dynamic_appearance", "wardrobe_outfit"):
+        try:
+            for row in conn.execute(
+                f"SELECT ref_images FROM {table} WHERE ref_images != ''"
+            ):
+                raw = str(row[0] or "").strip()
+                if not raw:
+                    continue
+                try:
+                    items = json.loads(raw)
+                except Exception:  # noqa: BLE001 - 坏数据跳过
+                    continue
+                if not isinstance(items, list):
+                    continue
+                for item in items:
+                    digest = str(item or "").strip().lower()
+                    if len(digest) == 64:
+                        refs.add(digest)
+        except Exception:  # noqa: BLE001 - 老库可能还没补列
+            pass
     return refs
 
 

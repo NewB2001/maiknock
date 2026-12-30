@@ -34,6 +34,9 @@ class GenerationRequest:
     # 控制台「快速绘图」角色栏（2026-12-30）：固定出场角色的冻结造型快照清单。
     # 非空时每个角色都必须出现在最终提示词里（不受 solo_mode / 多人开关影响）。
     console_characters: List[Dict[str, str]] = field(default_factory=list)
+    # 图生图参考图（2026-12-30）：参考图 data URI 列表（按顺序，第 1 张主参考图；空=文生图）。
+    # 模型工作流不支持参考图时由 CallApi 自动避让（不传、不报错）。
+    reference_images: List[str] = field(default_factory=list)
     # 人物造型窗口（2026-12-20）：只有**聊天里的生图**才置 True —— 那条链路里
     # Bot 有可能是在画自己，需要 LLM 判断后套用 / 写回造型窗口。
     # 控制台、试生成、外部 API 调用保持 False（那边连 Bot 的概念都没有）。

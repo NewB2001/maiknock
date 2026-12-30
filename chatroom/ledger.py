@@ -77,11 +77,57 @@ NARRATOR_MEMBER_ID = str(NARRATOR["member_id"])
 
 #: 账本结构版本（2026-12-24 P2-2）：每次改表/索引/迁移递增并写进 meta 记录迁移历史。
 #: 2026-12-29：加 personality_preset（人格库，全局一份）→ 6 → 7。
-SCHEMA_VERSION = 7
+#: 2026-12-30：加 ref_images（参考图引用列：character_appearance / character_dynamic_appearance /
+#: wardrobe_outfit 三张造型表）→ 7 → 8。
+SCHEMA_VERSION = 8
 
 #: 「人物造型窗口」的五个字段（2026-12-20，顺序即需求文档里的顺序）。
 #: ⚠️ 这张表是**按 Bot** 的：同一只 Bot 跨房间 / 跨聊天流共用一份。
 APPEARANCE_FIELDS = ("gender", "age", "body", "hair", "clothing")
+
+#: 参考图（2026-12-30 图生图）：每行造型数据最多挂几张参考图（衣橱 / 角色造型 / 随剧情变化统一）。
+REF_IMAGE_LIMIT = 5
+#: 参考图引用列（三种造型表同名列）：JSON 数组，元素为公账媒体指纹（64 位 sha256 hex）；
+#: 空串 = 没有参考图。图片本体永远不落表（存公账 media_blob + media/ 文件）。
+REF_IMAGES_COLUMN = "ref_images"
+
+
+def normalize_ref_image_id(value: Any) -> str:
+    """参考图指纹校验：只收 64 位小写 sha256 hex；不合法返回空串。"""
+    digest = str(value or "").strip().lower()
+    if len(digest) == 64 and all(ch in "0123456789abcdef" for ch in digest):
+        return digest
+    return ""
+
+
+def parse_ref_images(raw: Any) -> List[str]:
+    """解析造型行的参考图引用列（JSON 数组 / 已是列表）→ 去重保序的指纹列表；坏数据当空。"""
+    if isinstance(raw, (list, tuple)):
+        items: Any = list(raw)
+    else:
+        text = str(raw or "").strip()
+        if not text:
+            return []
+        try:
+            items = json.loads(text)
+        except Exception:  # noqa: BLE001 - 坏数据按没有参考图处理
+            return []
+        if not isinstance(items, list):
+            return []
+    out: List[str] = []
+    seen = set()
+    for item in items:
+        digest = normalize_ref_image_id(item)
+        if digest and digest not in seen:
+            seen.add(digest)
+            out.append(digest)
+    return out
+
+
+def dump_ref_images(refs: Any) -> str:
+    """参考图指纹列表 → 落列的 JSON 文本（最多前 REF_IMAGE_LIMIT 张；空列表存空串）。"""
+    ids = parse_ref_images(refs)[:REF_IMAGE_LIMIT]
+    return json.dumps(ids, ensure_ascii=False) if ids else ""
 
 # ---------------------------------------------------------------------------
 # 2026-12-20：聊天气泡「开屏即出图」的小图。
@@ -867,7 +913,8 @@ SCHEMA: Tuple[str, ...] = (
         -- 2026-12-24：造型窗口自带的提示词风格（sfw / nsfw），仅控制本角色造型随机尺度，与生图风格解耦
         prompt_style TEXT NOT NULL DEFAULT 'sfw',
         source      TEXT NOT NULL DEFAULT '',        -- manual=用户手填 / chat=聊天自动更新 / legacy=迁移
-        updated_at  TEXT NOT NULL DEFAULT ''
+        updated_at  TEXT NOT NULL DEFAULT '',
+        ref_images  TEXT NOT NULL DEFAULT ''         -- 2026-12-30 参考图引用（公账指纹 JSON 数组，空=无）
     )
     """,
     # ── 衣橱（2026-12-29）：带名字的人物造型预设库（全局一份，所有角色共用） ──
@@ -884,7 +931,8 @@ SCHEMA: Tuple[str, ...] = (
         hair        TEXT NOT NULL DEFAULT '',
         clothing    TEXT NOT NULL DEFAULT '',
         created_at  TEXT NOT NULL DEFAULT '',
-        updated_at  TEXT NOT NULL DEFAULT ''
+        updated_at  TEXT NOT NULL DEFAULT '',
+        ref_images  TEXT NOT NULL DEFAULT ''         -- 2026-12-30 参考图引用（公账指纹 JSON 数组，空=无）
     )
     """,
     # ── 人格库（2026-12-29）：带名字的七要素人格预设库（全局一份，所有 Bot 共用） ──
@@ -920,7 +968,8 @@ SCHEMA: Tuple[str, ...] = (
         body        TEXT NOT NULL DEFAULT '',
         hair        TEXT NOT NULL DEFAULT '',
         clothing    TEXT NOT NULL DEFAULT '',
-        updated_at  TEXT NOT NULL DEFAULT ''
+        updated_at  TEXT NOT NULL DEFAULT '',
+        ref_images  TEXT NOT NULL DEFAULT ''         -- 2026-12-30 参考图引用（公账指纹 JSON 数组，空=无）
     )
     """,
 )
@@ -936,6 +985,15 @@ MIGRATIONS: Dict[str, Dict[str, str]] = {
     "character_appearance": {
         # 2026-12-24：人物造型窗口自带的提示词风格（与生图提示词风格解耦）
         "prompt_style": "TEXT NOT NULL DEFAULT 'sfw'",
+        # 2026-12-30：参考图引用（公账媒体指纹 JSON 数组）
+        "ref_images": "TEXT NOT NULL DEFAULT ''",
+    },
+    # 2026-12-30：图生图参考图 —— 随剧情变化快照 / 衣橱预设同名列（公账指纹 JSON 数组）
+    "character_dynamic_appearance": {
+        "ref_images": "TEXT NOT NULL DEFAULT ''",
+    },
+    "wardrobe_outfit": {
+        "ref_images": "TEXT NOT NULL DEFAULT ''",
     },
     "member": {
         # 2026-12-12 傀儡Bot：旧账本没有这列，补上（0=普通成员，1=已剪切进我的角色窗口）
@@ -1315,6 +1373,69 @@ class ChatroomLedger(ReadStateMixin):
             " VALUES (?,?,?,?,?)",
             (str(media_id), normalize_mime(mime), str(ext or "bin"), int(size), time.time()),
         )
+
+    def _gc_ref_media_in_txn(self, conn: sqlite3.Connection) -> None:
+        """参考图引用变更后顺手回收无人引用的公账媒体（失败不影响主流程）。
+
+        ``min_age_sec=300``：刚写入、还没被任何行引用的新图受保护，不误删。
+        回收口径已包含三处造型表的 ref_images 列（见 mediastore._referenced_media_ids）。
+        """
+        try:
+            gc_unreferenced_media(conn, self.media_root, min_age_sec=300.0)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def store_ref_image(self, data_uri: str) -> Optional[Dict[str, Any]]:
+        """把一张参考图 data URI 存进公账（MediaStore 文件 + media_blob 行）。
+
+        返回 ``{"media_id", "mime", "ext", "size", "chunks"}``（media_id = 内容 sha256）；
+        只读 / 非法 / 写盘失败返回 None。同一张图重复存入天然去重（同指纹同文件）。
+        """
+        if self._readonly:
+            return None
+        info = self._store_data_uri(data_uri)
+        if not info:
+            return None
+        mid, mime, ext, size = info
+        if len(str(mid)) != 64:
+            return None
+        try:
+            with self.write() as conn:
+                self._insert_media_blob(conn, info)
+        except Exception:  # noqa: BLE001
+            return None
+        clean_mime = normalize_mime(mime)
+        return {
+            "media_id": str(mid),
+            "mime": clean_mime,
+            "ext": str(ext or "bin"),
+            "size": int(size),
+            "chunks": int(data_uri_chunk_count(clean_mime, int(size))),
+        }
+
+    def get_media_meta(self, media_id: str) -> Optional[Dict[str, Any]]:
+        """按公账媒体指纹取元数据（mime / ext / size / chunks）；非法 / 缺失返回 None。"""
+        digest = normalize_ref_image_id(media_id)
+        if not digest:
+            return None
+        meta = self._media_meta_by_id(digest)
+        if not meta:
+            return None
+        mime, ext, size = meta
+        return {
+            "media_id": digest,
+            "mime": mime,
+            "ext": ext,
+            "size": size,
+            "chunks": int(data_uri_chunk_count(mime, size)),
+        }
+
+    def get_ref_image_uri(self, media_id: str) -> str:
+        """按参考图指纹取完整 data URI（分片取图 ``ref:<sha>`` 用）；非法 / 缺失返回空串。"""
+        digest = normalize_ref_image_id(media_id)
+        if not digest:
+            return ""
+        return self._media_uri_by_id(digest)
 
     def _migrate_legacy_media(self) -> None:
         """把旧 ``emoji_data`` / ``voice_blob.data_uri`` 迁到外置媒体仓库。
@@ -2162,6 +2283,95 @@ class ChatroomLedger(ReadStateMixin):
         out = {field: str(row[field] or "").strip() for field in APPEARANCE_FIELDS}
         return out if any(out.values()) else None
 
+    def get_character_ref_images(self, member_id: str) -> List[str]:
+        """读某角色当前造型行的参考图指纹列表（空 = 没有）。"""
+        mid = str(member_id or "").strip()
+        if not mid:
+            return []
+        with self.read() as conn:
+            row = conn.execute(
+                "SELECT ref_images FROM character_appearance WHERE member_id = ?", (mid,)
+            ).fetchone()
+        return parse_ref_images(row["ref_images"] if row is not None else "")
+
+    def get_dynamic_ref_images(self, member_id: str) -> List[str]:
+        """读某角色「随剧情变化」快照行的参考图指纹列表（空 = 没有）。"""
+        mid = str(member_id or "").strip()
+        if not mid:
+            return []
+        with self.read() as conn:
+            row = conn.execute(
+                "SELECT ref_images FROM character_dynamic_appearance WHERE member_id = ?", (mid,)
+            ).fetchone()
+        return parse_ref_images(row["ref_images"] if row is not None else "")
+
+    def set_character_ref_images(
+        self, member_id: str, refs: Any, sync_dynamic: bool = True
+    ) -> List[str]:
+        """整体替换某角色当前造型行的参考图（≤5 张；传空列表 = 清空），只动参考图列。
+
+        ``sync_dynamic=True``（默认）：把参考图同步进该角色的「随剧情变化」快照
+        （与 ``set_character_appearance(update_dynamic=True)`` 同口径；从衣橱套用预设时传 False）。
+        变更后顺手回收无人引用的旧图。返回规范化后的指纹列表。
+        """
+        mid = str(member_id or "").strip()
+        if not mid:
+            raise ValueError("member_id 不能为空")
+        ref_json = dump_ref_images(refs)
+        with self.write() as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO character_appearance(member_id, source, updated_at)"
+                " VALUES(?, ?, ?)",
+                (mid, "manual", _now()),
+            )
+            conn.execute(
+                "UPDATE character_appearance SET ref_images = ?, updated_at = ? WHERE member_id = ?",
+                (ref_json, _now(), mid),
+            )
+            if sync_dynamic:
+                row = conn.execute(
+                    "SELECT gender, age, body, hair, clothing FROM character_appearance"
+                    " WHERE member_id = ?", (mid,)
+                ).fetchone()
+                if row is not None and any(str(row[field] or "").strip() for field in APPEARANCE_FIELDS):
+                    conn.execute(
+                        "INSERT OR REPLACE INTO character_dynamic_appearance"
+                        " (member_id, gender, age, body, hair, clothing, updated_at, ref_images)"
+                        " VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            mid,
+                            str(row["gender"] or ""),
+                            str(row["age"] or ""),
+                            str(row["body"] or ""),
+                            str(row["hair"] or ""),
+                            str(row["clothing"] or ""),
+                            _now(),
+                            ref_json,
+                        ),
+                    )
+            self._gc_ref_media_in_txn(conn)
+        return parse_ref_images(ref_json)
+
+    def set_dynamic_ref_images(self, member_id: str, refs: Any) -> List[str]:
+        """整体替换某角色「随剧情变化」快照行的参考图（≤5 张），不碰当前生效造型行。"""
+        mid = str(member_id or "").strip()
+        if not mid:
+            raise ValueError("member_id 不能为空")
+        ref_json = dump_ref_images(refs)
+        with self.write() as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO character_dynamic_appearance(member_id, updated_at)"
+                " VALUES(?, ?)",
+                (mid, _now()),
+            )
+            conn.execute(
+                "UPDATE character_dynamic_appearance SET ref_images = ?, updated_at = ?"
+                " WHERE member_id = ?",
+                (ref_json, _now(), mid),
+            )
+            self._gc_ref_media_in_txn(conn)
+        return parse_ref_images(ref_json)
+
     def set_character_appearance(
         self,
         member_id: str,
@@ -2207,10 +2417,16 @@ class ChatroomLedger(ReadStateMixin):
                     (mid,),
                 ).fetchone()
                 if row is not None:
+                    # 2026-12-30：动态快照的参考图列不能因为 REPLACE 被顺带清空 ⇒ 先读出来带上。
+                    dyn_row = conn.execute(
+                        "SELECT ref_images FROM character_dynamic_appearance WHERE member_id = ?",
+                        (mid,),
+                    ).fetchone()
+                    dyn_refs = str(dyn_row["ref_images"] or "") if dyn_row is not None else ""
                     conn.execute(
                         "INSERT OR REPLACE INTO character_dynamic_appearance"
-                        " (member_id, gender, age, body, hair, clothing, updated_at)"
-                        " VALUES(?, ?, ?, ?, ?, ?, ?)",
+                        " (member_id, gender, age, body, hair, clothing, updated_at, ref_images)"
+                        " VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
                         (
                             mid,
                             str(row["gender"] or ""),
@@ -2219,6 +2435,7 @@ class ChatroomLedger(ReadStateMixin):
                             str(row["hair"] or ""),
                             str(row["clothing"] or ""),
                             _now(),
+                            dyn_refs,
                         ),
                     )
         return self.get_character_appearance(mid)
@@ -2259,10 +2476,14 @@ class ChatroomLedger(ReadStateMixin):
     _WARDROBE_FIELDS = ("name", "gender", "age", "body", "hair", "clothing")
 
     def list_wardrobe_outfits(self) -> List[Dict[str, str]]:
-        """列出衣橱里全部造型（按创建顺序：rowid 递增）。"""
+        """列出衣橱里全部造型（按创建顺序：rowid 递增）。
+
+        2026-12-30：每一行多带 ``ref_images``（参考图指纹 JSON 字符串列，空串=没有）。
+        """
         with self.read() as conn:
             rows = conn.execute(
-                "SELECT outfit_id, name, gender, age, body, hair, clothing, created_at, updated_at"
+                "SELECT outfit_id, name, gender, age, body, hair, clothing,"
+                " created_at, updated_at, ref_images"
                 " FROM wardrobe_outfit ORDER BY rowid"
             ).fetchall()
         return [dict(row) for row in rows]
@@ -2274,14 +2495,18 @@ class ChatroomLedger(ReadStateMixin):
             return None
         with self.read() as conn:
             row = conn.execute(
-                "SELECT outfit_id, name, gender, age, body, hair, clothing, created_at, updated_at"
+                "SELECT outfit_id, name, gender, age, body, hair, clothing,"
+                " created_at, updated_at, ref_images"
                 " FROM wardrobe_outfit WHERE outfit_id = ?",
                 (oid,),
             ).fetchone()
         return dict(row) if row else None
 
     def create_wardrobe_outfit(self, fields: Dict[str, Any]) -> Dict[str, str]:
-        """新增一个衣橱造型。名字为空抛 ValueError("empty_name")；重名抛 ValueError("duplicate_name")。"""
+        """新增一个衣橱造型。名字为空抛 ValueError("empty_name")；重名抛 ValueError("duplicate_name")。
+
+        2026-12-30：可选字段 ``ref_images``（参考图指纹列表，≤5 张，存引用列）。
+        """
         name = str((fields or {}).get("name") or "").strip()
         if not name:
             raise ValueError("empty_name")
@@ -2289,6 +2514,7 @@ class ChatroomLedger(ReadStateMixin):
             field: str((fields or {}).get(field) or "").strip()
             for field in ("gender", "age", "body", "hair", "clothing")
         }
+        ref_json = dump_ref_images((fields or {}).get("ref_images"))
         oid = "wo_" + uuid.uuid4().hex[:12]
         now = _now()
         with self.write() as conn:
@@ -2299,10 +2525,11 @@ class ChatroomLedger(ReadStateMixin):
                 raise ValueError("duplicate_name")
             conn.execute(
                 "INSERT INTO wardrobe_outfit"
-                " (outfit_id, name, gender, age, body, hair, clothing, created_at, updated_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " (outfit_id, name, gender, age, body, hair, clothing,"
+                " created_at, updated_at, ref_images)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (oid, name, values["gender"], values["age"], values["body"],
-                 values["hair"], values["clothing"], now, now),
+                 values["hair"], values["clothing"], now, now, ref_json),
             )
         return self.get_wardrobe_outfit(oid) or {}
 
@@ -2310,6 +2537,7 @@ class ChatroomLedger(ReadStateMixin):
         """改写一个已有衣橱造型（只动传入的键）。
 
         不存在抛 ValueError("not_found")；改成的名字与别的造型重名抛 ValueError("duplicate_name")。
+        2026-12-30：``ref_images`` 传列表（或 JSON 字符串）即整体替换参考图；不传不动。
         """
         oid = str(outfit_id or "").strip()
         if not oid:
@@ -2318,6 +2546,8 @@ class ChatroomLedger(ReadStateMixin):
         for field in self._WARDROBE_FIELDS:
             if field in (fields or {}):
                 patch[field] = str((fields or {}).get(field) or "").strip()
+        if "ref_images" in (fields or {}):
+            patch["ref_images"] = dump_ref_images((fields or {}).get("ref_images"))
         if "name" in patch and not patch["name"]:
             raise ValueError("empty_name")
         with self.write() as conn:
@@ -2339,6 +2569,8 @@ class ChatroomLedger(ReadStateMixin):
                     f"UPDATE wardrobe_outfit SET {sets} WHERE outfit_id = ?",
                     (*patch.values(), _now(), oid),
                 )
+            if "ref_images" in patch:
+                self._gc_ref_media_in_txn(conn)
         return self.get_wardrobe_outfit(oid) or {}
 
     def delete_wardrobe_outfit(self, outfit_id: str) -> bool:
@@ -2348,6 +2580,9 @@ class ChatroomLedger(ReadStateMixin):
             return False
         with self.write() as conn:
             cur = conn.execute("DELETE FROM wardrobe_outfit WHERE outfit_id = ?", (oid,))
+            if cur.rowcount:
+                # 2026-12-30：造型删了，它引用的参考图若已无人引用则回收（不碰聊天里在用的图）。
+                self._gc_ref_media_in_txn(conn)
             return bool(cur.rowcount)
 
     # ── 人格库（2026-12-29）：七要素人格预设库（全局一份，所有 Bot 共用） ──

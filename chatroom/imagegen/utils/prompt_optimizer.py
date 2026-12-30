@@ -932,7 +932,8 @@ def _build_optimizer_messages(
     self_member_id: str = "",
     self_name: str = "",
     fixed_cast: bool = False,
-) -> List[Dict[str, str]]:
+    reference_image_count: int = 0,
+) -> List[Dict[str, Any]]:
     # utils 和 prompts 仍保留旧 re-export，在调用时加载模板以避免循环导入。
     from ..prompts.prompt_templates import load_prompt_template
 
@@ -948,6 +949,9 @@ def _build_optimizer_messages(
         "workflow_style_guidance": positive,
         "workflow_negative_constraints": negative,
     }
+    if int(reference_image_count or 0) > 0:
+        # 2026-12-30 图生图：本次用户消息里附带了参考图（多模态），告诉 LLM 有几张可看图。
+        payload["reference_images_attached"] = int(reference_image_count)
     if str(prompt_language).lower() == "en":
         # 2026-12-27：英文模式造型分流（只看模型配置的提示词语言是不是英文）——
         # 性别/年龄由代码映射成英文词组、拼开头 + locked_fields 锁定（永远不交给 LLM）；
@@ -1001,6 +1005,25 @@ def _build_optimizer_messages(
     ]
 
 
+def _text_only_messages(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """把带多模态 content 片段的消息降级成纯文字消息（辅助模型不支持看图时用）。"""
+    out: List[Dict[str, Any]] = []
+    for message in messages or []:
+        if not isinstance(message, dict):
+            continue
+        content = message.get("content")
+        if isinstance(content, list):
+            text = "\n".join(
+                str(part.get("text") or "")
+                for part in content
+                if isinstance(part, dict) and str(part.get("type") or "") == "text"
+            )
+            out.append({"role": message.get("role", "user"), "content": text})
+        else:
+            out.append(message)
+    return out
+
+
 async def optimize_prompt(
     ctx: "PluginContext",
     user_description: str,
@@ -1029,11 +1052,20 @@ async def optimize_prompt(
     self_member_id: str = "",
     self_name: str = "",
     fixed_cast: bool = False,
+    reference_images: List[str] | None = None,
 ) -> Tuple[bool, str]:
-    """返回 (成功, 提示词或错误)，新增后端/编辑参数不改变旧位置参数。"""
+    """返回 (成功, 提示词或错误)，新增后端/编辑参数不改变旧位置参数。
+
+    2026-12-30 图生图：``reference_images``（data URI 列表）非空时把参考图作为多模态
+    ``image_url`` 片段附在最后一条用户消息里一起喂给 LLM（图生图方向优化）。
+    """
     if not user_description or not user_description.strip():
         return False, "描述不能为空"
     fixed_cast = bool(fixed_cast and scene_characters)
+    reference_images = [
+        str(item).strip() for item in (reference_images or [])
+        if isinstance(item, str) and str(item).strip().startswith("data:image/")
+    ][:5]
 
     logger.info(
         "%s 开始优化提示词，backend=%s，img2img=%s，风格=%s",
@@ -1053,7 +1085,20 @@ async def optimize_prompt(
             identity_gender=identity_gender, identity_age=identity_age,
             scene_characters=scene_characters, self_member_id=self_member_id,
             self_name=self_name, fixed_cast=fixed_cast,
+            reference_image_count=len(reference_images),
         )
+        if reference_images:
+            # 2026-12-30 图生图：参考图作为 OpenAI 风格 image_url 片段附在用户消息里
+            # （宿主 llm_service 原生支持 content 列表里的 image_url data URL）。
+            base_content = messages[-1].get("content") or ""
+            messages[-1] = {
+                "role": messages[-1].get("role", "user"),
+                "content": [{"type": "text", "text": base_content}] + [
+                    {"type": "image_url", "image_url": {"url": uri}}
+                    for uri in reference_images
+                ],
+            }
+            logger.info("%s 提示词优化附带 %d 张参考图（多模态看图）", log_prefix, len(reference_images))
         is_english = str(prompt_language).lower() == "en"
         # 英文模式（模型配置了英文提示词）造型分流：prefix_en = 代码直接拼开头的英文身份；
         # locked_en = 锁定维度（性别/年龄）；appearance_llm = 身材/发型/服装，整份交 LLM 翻译整合。
@@ -1077,15 +1122,41 @@ async def optimize_prompt(
             elif reminder:
                 # 2026-12-28：没有上一轮正文可回放时，把提醒并进最后一条用户消息，
                 # 避免连续两条 user 消息（部分兼容接口不接受）。
-                ask_messages[-1] = {
-                    "role": "user",
-                    "content": f"{ask_messages[-1].get('content', '')}\n\n{reminder}",
-                }
+                # 2026-12-30：最后一条可能是多模态 content 列表（带参考图），提醒追加成文本片段。
+                last = ask_messages[-1]
+                last_content = last.get("content")
+                if isinstance(last_content, list):
+                    ask_messages[-1] = {
+                        "role": last.get("role", "user"),
+                        "content": list(last_content) + [{"type": "text", "text": reminder}],
+                    }
+                else:
+                    ask_messages[-1] = {
+                        "role": "user",
+                        "content": f"{last_content or ''}\n\n{reminder}",
+                    }
             # 2026-12-30：不传 max_tokens —— 自动跟随宿主 utils 任务上限（当前 8192）。
-            result = await ctx.llm.generate(
-                prompt=ask_messages, model=llm_task, temperature=0.3,
-                timeout_ms=int(timeout_seconds * 1000),
-            )
+            has_image_parts = any(isinstance(m.get("content"), list) for m in ask_messages)
+            try:
+                result = await ctx.llm.generate(
+                    prompt=ask_messages, model=llm_task, temperature=0.3,
+                    timeout_ms=int(timeout_seconds * 1000),
+                )
+            except Exception:  # noqa: BLE001
+                if not has_image_parts:
+                    raise
+                logger.warning("%s 多模态提示词优化调用异常，降级为纯文字优化", log_prefix)
+                result = await ctx.llm.generate(
+                    prompt=_text_only_messages(ask_messages), model=llm_task, temperature=0.3,
+                    timeout_ms=int(timeout_seconds * 1000),
+                )
+            if (not isinstance(result, dict) or result.get("success") is False) and has_image_parts:
+                # 辅助模型不支持看图（或接口拒收多模态消息）→ 降级纯文字再试一次，不让优化整个失败
+                logger.warning("%s 多模态提示词优化失败（辅助模型可能不支持看图），降级为纯文字优化", log_prefix)
+                result = await ctx.llm.generate(
+                    prompt=_text_only_messages(ask_messages), model=llm_task, temperature=0.3,
+                    timeout_ms=int(timeout_seconds * 1000),
+                )
             if not isinstance(result, dict) or result.get("success") is False:
                 raise RuntimeError("提示词优化 LLM 调用失败")
             response = result.get("response", result.get("content", ""))

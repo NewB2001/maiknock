@@ -1,7 +1,7 @@
 """API客户端基类"""
 import asyncio
 import logging
-from typing import Dict, Any, Tuple, Optional
+from typing import Dict, Any, List, Tuple, Optional
 
 from .client_context import ClientContext
 
@@ -107,6 +107,7 @@ class BaseApiClient:
         size: str = "",
         max_retries: int = 2,
         placeholders: Optional[Dict[str, Any]] = None,
+        reference_images: Optional[List[str]] = None,
     ) -> Tuple[bool, str]:
         """生成图片的基础方法，带重试逻辑
 
@@ -116,6 +117,7 @@ class BaseApiClient:
             size: 图片尺寸（绘图细节由工作流决定，此参数保留兼容）
             max_retries: 最大重试次数（不包括首次尝试）
             placeholders: 额外工作流占位符（如解密模型的 latent / latent_path）
+            reference_images: 参考图 data URI 列表（2026-12-30 图生图；按顺序，第 1 张主参考图）
 
         Returns:
             (成功标志, 结果数据或错误信息)
@@ -136,6 +138,7 @@ class BaseApiClient:
                     model_config=model_config,
                     size=size,
                     placeholders=placeholders,
+                    reference_images=reference_images,
                 )
 
                 if success:
@@ -182,6 +185,7 @@ class BaseApiClient:
         model_config: Dict[str, Any],
         size: str = "",
         placeholders: Optional[Dict[str, Any]] = None,
+        reference_images: Optional[List[str]] = None,
     ) -> Tuple[bool, str]:
         """具体的请求实现，子类必须实现此方法
 
@@ -190,6 +194,7 @@ class BaseApiClient:
             model_config: 模型配置
             size: 图片尺寸（绘图细节由工作流决定）
             placeholders: 额外工作流占位符
+            reference_images: 参考图 data URI 列表（2026-12-30 图生图）
 
         Returns:
             (成功标志, 结果数据或错误信息)

@@ -9011,6 +9011,15 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             return {"action": "continue"}
         seen[marker] = now
         self._chatroom_image_seen = seen
+        # 2026-12-30 图生图 P5：登记「本轮 Bot 回复要生图」→ 台词造型分析延后到生图结束后统一做
+        # （有图带图分析、没出成图只带文字；两个 after_response hook 的先后顺序无关）。
+        try:
+            svc = self._svc()
+            mark = getattr(svc, "mark_bot_image_pending", None)
+            if callable(mark):
+                mark(bot_id, session_id, pref_scene or scene, response)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("[MaiKnock][造型更新] 登记本轮生图待分析失败：%r", exc)
         try:
             task = asyncio.create_task(
                 self._chatroom_image_task_guard(session_id, prompt, scene)
@@ -9351,6 +9360,21 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             )
         finally:
             logger.info("[MaiKnock][媒体开关] 生图任务结束（session=%s）", session_id[:12])
+            # 2026-12-30 图生图 P5：生图任务结束（成功 / 失败 / 取消 / 被拦）→ 跑一次「本幕造型分析」并写回
+            try:
+                svc = self._svc()
+                finish = getattr(svc, "finish_bot_image_scene", None)
+                if callable(finish):
+                    info = getattr(self, "_scene_image_result", None) or {}
+                    self._scene_image_result = None
+                    await finish(
+                        str(getattr(self, "_chatroom_bot_id", "") or ""),
+                        session_id, scene,
+                        image_uri=str(info.get("image_uri") or ""),
+                        ok=bool(info.get("ok")),
+                    )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[MaiKnock][造型更新] 生图后的本幕造型分析调用失败：%r", exc)
 
     async def _chatroom_send_image(self, session_id: str, prompt: str, scene: str = "") -> None:
         """调绘卷插件生成图片，再**单独发一条**图片消息。
@@ -9363,6 +9387,8 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             "[MaiKnock][媒体开关] 生图任务开始（session=%s 提示词%d字 幕=%s）",
             session_id[:12], len(prompt), scene or "?",
         )
+        # 2026-12-30 图生图 P5：本次出图结果（成功才写）；生图任务结束后交给「本幕造型分析」
+        self._scene_image_result = None
         # ⚠️ 先等一小会儿：**保证文字已经发出去**（用户要求「文字先发，
         #    图随后单独发一条」）⇒ 图一定排在文字后面。
         #    顺带躲开「宿主正在调本插件」的 IPC 窗口（回读 / 组件调用同通道
@@ -9556,6 +9582,15 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             if not result_ok:
                 raise RuntimeError("宿主 send.image 返回失败")
             await self._chatroom_clear_media_notice()
+            # 2026-12-30 图生图 P5：记下本次成功出的图（data URI），供生图结束后的「本幕造型分析」看图
+            try:
+                if isinstance(image_base64, str) and image_base64.startswith("data:image/"):
+                    scene_image_uri = image_base64
+                else:
+                    scene_image_uri = "data:image/png;base64," + base64.b64encode(image_bytes).decode("ascii")
+                self._scene_image_result = {"ok": True, "image_uri": scene_image_uri}
+            except Exception:  # noqa: BLE001
+                self._scene_image_result = None
         except Exception as exc:  # noqa: BLE001
             logger.warning("[MaiKnock][媒体开关] 发送图片失败：%r", exc)
             await self._chatroom_send_media_failure(session_id, "图片", f"发图失败：{exc!r}")

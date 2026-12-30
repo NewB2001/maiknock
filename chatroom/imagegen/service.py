@@ -138,8 +138,12 @@ class ImageGenService:
 
     # ── 试画（控制台绘图任务）──────────────────────────────────
 
-    def trial_start(self, payload: str, request_id: str, characters: str = "") -> Dict[str, Any]:
-        return self.host.trial_manager.start(payload, request_id, characters)
+    def trial_start(
+        self, payload: str, request_id: str, characters: str = "", reference_uploads: str = ""
+    ) -> Dict[str, Any]:
+        return self.host.trial_manager.start(
+            payload, request_id, characters, reference_uploads=reference_uploads
+        )
 
     def trial_status(self, job_id: str = "") -> Dict[str, Any]:
         return self.host.trial_manager.status(job_id)

@@ -306,6 +306,16 @@
         "img_role_sources": {
           "api": "shell_img_role_sources"
         },
+        "img_model_caps": {
+          "api": "shell_img_model_caps",
+          "parameters": {
+            "model_id": {
+              "type": "string",
+              "required": true,
+              "max_length": 100
+            }
+          }
+        },
         "img_workflow_files": {
           "api": "img_workflow_files"
         },
@@ -459,6 +469,11 @@
               "type": "string",
               "required": false,
               "max_length": 32768
+            },
+            "reference_uploads": {
+              "type": "string",
+              "required": false,
+              "max_length": 512
             }
           }
         },
@@ -1528,6 +1543,36 @@
               "type": "string",
               "required": false,
               "max_length": 32768
+            },
+            "reference_uploads": {
+              "type": "string",
+              "required": false,
+              "max_length": 512
+            }
+          }
+        },
+        "img_ref_upload_push": {
+          "api": "img_ref_upload_push",
+          "parameters": {
+            "upload_id": {
+              "type": "string",
+              "required": true,
+              "max_length": 64
+            },
+            "index": {
+              "type": "integer",
+              "required": false,
+              "minimum": 0
+            },
+            "total": {
+              "type": "integer",
+              "required": false,
+              "minimum": 1
+            },
+            "chunk": {
+              "type": "string",
+              "required": true,
+              "max_length": 60000
             }
           }
         },
@@ -1805,6 +1850,31 @@
         },
         "wardrobe_image_push": {
           "api": "shell_wardrobe_image_push",
+          "parameters": {
+            "upload_id": {
+              "type": "string",
+              "required": true,
+              "max_length": 64
+            },
+            "index": {
+              "type": "integer",
+              "required": false,
+              "minimum": 0
+            },
+            "total": {
+              "type": "integer",
+              "required": false,
+              "minimum": 1
+            },
+            "chunk": {
+              "type": "string",
+              "required": true,
+              "max_length": 60000
+            }
+          }
+        },
+        "ref_image_push": {
+          "api": "shell_ref_image_push",
           "parameters": {
             "upload_id": {
               "type": "string",

@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Dict, List, Optional
 
 import logging
+import os
 
 from ...utils import optimize_prompt
 from ..result import StepResult
@@ -21,17 +22,82 @@ if TYPE_CHECKING:
 logger = logging.getLogger("plugin.mais_art_journal.step.optimize")
 
 
+def _workflow_requires_reference(ctx: "PipelineContext", req: "GenerationRequest") -> bool:
+    """当前模型绑定的工作流是否「要参考图」：模板写了 ``${reference_image*}`` 占位符，
+    或工作流里有接进出图流程的读图节点（LoadImage 系）。"""
+    cfg = req.resolved_model_config or {}
+    name = str(cfg.get("model") or "").strip()
+    if not name:
+        return False
+    if os.path.isabs(name):
+        path = name
+        base = ""
+    else:
+        base = str(getattr(ctx.plugin, "plugin_dir", "") or "")
+        if not base:
+            return False
+        path = os.path.join(base, "workflow", name)
+    try:
+        with open(path, "r", encoding="utf-8-sig") as fh:
+            if "${reference_image" in fh.read():
+                return True
+    except OSError:
+        return False
+    try:
+        from ...utils.workflow_image_input import workflow_supports_image_input
+
+        return bool(workflow_supports_image_input(base, name))
+    except Exception:
+        return False
+
+
 class OptimizePrompt(BaseStep):
     async def run(self, req: "GenerationRequest", ctx: "PipelineContext") -> Optional[StepResult]:
         basic = getattr(getattr(ctx.plugin, "config", None), "basic", None)
+        if req.resolved_model_config is None:
+            raise ValueError("提示词优化请求缺少已解析的模型配置")
+
+        # 控制台「快速绘图」角色栏（2026-12-30）：固定出场角色清单（冻结造型快照）。
+        console_characters: List[Dict[str, str]] = list(
+            getattr(req, "console_characters", None) or []
+        )
+        fixed_cast = bool(console_characters)
+        # 2026-12-31：聊天参考图只按「工作流要不要」决定 —— 工作流要参考图（占位符 / 读图节点）
+        # 就必须带上本 Bot 自己那一行的参考图（单人自画像 / 合影 / 画别人一律带，不再看生图前
+        # 造型判定结果）；工作流不要参考图就不带。没配参考图时直接给人话提示。
+        if req.apply_appearance and not fixed_cast and not req.reference_images:
+            if _workflow_requires_reference(ctx, req):
+                mid = ""
+                member_fn = getattr(ctx.plugin, "_self_member", None)
+                if callable(member_fn):
+                    try:
+                        mid, _self_display = await member_fn()
+                    except Exception:
+                        logger.exception("%s 读取本 Bot 成员失败（无法带参考图）", req.log_prefix)
+                        mid = ""
+                load_refs = getattr(ctx.plugin, "_chat_ref_images_for", None)
+                refs: List[str] = []
+                if mid and callable(load_refs):
+                    try:
+                        refs = list(await load_refs(mid) or [])[:5]
+                    except Exception:
+                        logger.exception("%s 读取本 Bot 参考图失败（工作流需要参考图）", req.log_prefix)
+                        refs = []
+                if refs:
+                    req.reference_images = refs
+                    logger.info("%s 当前模型工作流需要参考图 → 带入本 Bot 参考图 %d 张", req.log_prefix, len(refs))
+                else:
+                    logger.warning("%s 当前模型工作流需要参考图，但这只 Bot 还没有配置参考图", req.log_prefix)
+                    return StepResult.fail(
+                        error="当前绘图模型需要参考图，但这只 Bot 还没有配置参考图",
+                        user_message="当前绘图模型需要参考图：请先在衣橱或人物造型里给这只 Bot 添加参考图。",
+                    )
+
         if not req.optimize_prompt:
             return None
 
         if not req.description.strip():
             return None
-
-        if req.resolved_model_config is None:
-            raise ValueError("提示词优化请求缺少已解析的模型配置")
 
         llm_task = str(getattr(basic, "llm_task_name", "") or "utils")
         try:
@@ -54,11 +120,6 @@ class OptimizePrompt(BaseStep):
         character_clothing = ""
         self_member_id = ""
         self_name = ""
-        # 控制台「快速绘图」角色栏（2026-12-30）：固定出场角色清单（冻结造型快照）。
-        console_characters: List[Dict[str, str]] = list(
-            getattr(req, "console_characters", None) or []
-        )
-        fixed_cast = bool(console_characters)
         # 人物造型窗口（2026-12-20）：只在聊天生图链路上跑；控制台 / 试生成不碰。
         # resolve_appearance 内部已经做完「是不是画自己」的判断、补齐与写回：
         #   返回 None ⇒ 不是画自己（或判断失败）⇒ 本次一个要素都不注入。
@@ -141,7 +202,9 @@ class OptimizePrompt(BaseStep):
             timeout_seconds=timeout_seconds,
             api_format="comfyui",
             prompt_syntax="auto",
-            is_img2img=False,
+            # 2026-12-30 图生图：带参考图时按图生图方向优化，并把参考图喂给 LLM（多模态）
+            is_img2img=bool(req.reference_images),
+            reference_images=list(req.reference_images or []) or None,
             output_size=req.final_size,
             template_name=(
                 "prompt_optimizer_roleplay"
