@@ -49,12 +49,13 @@ _SYSTEM_PROMPT = """你是「本幕造型分析」判定员。输入一位角色
 - "group"：画面里有说话人本人，也有其他人（合影）；
 - "other"：画面里没有说话人本人（画的是别人 / 场景 / 物品），或无法确认是她本人。
 
-如果 scene_type = "self"：在 "values" 里按**画面看到的**重写她的造型五要素（以当前造型为底：画面能看清的部分以画面为准；看不清、画面里没体现的字段沿用当前造型的写法；body / hair / clothing 按上面同一套格式写全；gender / age 没变就原样返回）。台词里写的换装可能还没画进图里——以画面为准（图才是下一次的参考）。尺度跟随输入的 prompt_style（sfw 按常规描写；nsfw 可如实描写暴露 / 情色内容）。
+如果 scene_type = "self"：先判断画面里的造型相对 current_appearance 有没有可见变化，输出 "appearance_changed"（布尔）：画面里的服装 / 发型 / 发色 / 身材 / 年龄与当前造型描述一致（只是姿势、表情、背景、构图、画风、光线不同）⇒ false；确实换了衣服 / 发型 / 鞋袜配饰或身材年龄明显不同 ⇒ true。若 "appearance_changed": true，再在 "values" 里按**画面看到的**重写她的造型五要素（以当前造型为底：画面能看清的部分以画面为准；看不清、画面里没体现的字段沿用当前造型的写法；body / hair / clothing 按上面同一套格式写全；gender / age 没变就原样返回）。台词里写的换装可能还没画进图里——以画面为准（图才是下一次的参考）。尺度跟随输入的 prompt_style（sfw 按常规描写；nsfw 可如实描写暴露 / 情色内容）。"appearance_changed": false 时 values 可以省略。
 
 输出格式：
 - 无图：{"changed": false}
 - 有图：{"changed": false, "scene_type": "other"}
-- 有图且单人自画像：{"changed": false, "scene_type": "self", "values": {"gender": "", "age": "", "body": "", "hair": "", "clothing": ""}}"""
+- 有图且单人自画像、造型没变化：{"changed": false, "scene_type": "self", "appearance_changed": false}
+- 有图且单人自画像、造型有变化：{"changed": false, "scene_type": "self", "appearance_changed": true, "values": {"gender": "", "age": "", "body": "", "hair": "", "clothing": ""}}"""
 
 _JSON_BLOCK_RE = re.compile(r"\{.*\}", re.DOTALL)
 _SCENE_TYPES = ("self", "group", "other")
@@ -109,17 +110,25 @@ def parse_response(response: str, *, has_image: bool) -> Optional[Dict[str, Any]
 
     scene_type = ""
     values: Dict[str, str] = {}
+    appearance_changed: Optional[bool] = None
     if has_image:
         scene_type = str(raw.get("scene_type") or "").strip().lower()
         if scene_type not in _SCENE_TYPES:
             return None
         if scene_type == "self":
+            ac = raw.get("appearance_changed")
+            if isinstance(ac, bool):
+                appearance_changed = ac
+            elif isinstance(ac, str) and ac.strip().lower() in {"true", "false"}:
+                appearance_changed = ac.strip().lower() == "true"
             values = {field: str(raw.get(field) or (raw.get("values") or {}).get(field) or "").strip()
                       for field in FIELDS}
-            if not any(values.get(f) for f in ("body", "hair", "clothing")):
-                # 单人自画像却给不出任何造型值 ⇒ 当分析失败（不覆盖老数据）
+            if any(values.get(f) for f in ("body", "hair", "clothing")):
+                fix_swapped_body_hair(values, log_prefix="[本幕造型]")
+            elif appearance_changed is not False:
+                # 单人自画像却给不出任何造型值 ⇒ 当分析失败（不覆盖老数据）；
+                # 但 LLM 明确说「造型没变化」时 values 可省略（不写回，不改参考图）
                 return None
-            fix_swapped_body_hair(values, log_prefix="[本幕造型]")
 
     changed = raw.get("changed")
     if not isinstance(changed, bool):
@@ -138,7 +147,11 @@ def parse_response(response: str, *, has_image: bool) -> Optional[Dict[str, Any]
             fix_swapped_body_hair(fields, log_prefix="[本幕造型]")
         else:
             changed = False
-    return {"changed": changed, "fields": fields, "scene_type": scene_type, "values": values}
+    out: Dict[str, Any] = {"changed": changed, "fields": fields, "scene_type": scene_type, "values": values}
+    if scene_type == "self":
+        # 2026-12-31：画面造型相对当前是否有可见变化（false ⇒ 不更新参考图与五要素）
+        out["appearance_changed"] = appearance_changed
+    return out
 
 
 async def _ask(

@@ -1478,7 +1478,7 @@
     // 选中即编辑该 Bot 自己那一行（保存走 bot_appearance_save，弹窗读同一行立即生效）。
     bots: [],
     language: "en",
-    saveTimer: null, aiBusy: false, aiSaveDeferred: false,
+    saveTimer: null, aiBusy: false, aiSaveDeferred: false, copyBusy: false,
     // 2026-12-30 逆向区：选中的图片（一次一张）、上传后的暂存 id（同一张图重试复用）、重名校验状态
     imageName: "", imageDataUri: "", imageUploadId: "", imageUploading: false,
     nameDup: false,
@@ -2070,6 +2070,9 @@
     }
     var delBtn = $("wardrobe-delete");
     if (delBtn) { delBtn.disabled = !wardrobeState.selectedId || wardrobeIsBotId(wardrobeState.selectedId); }
+    // 2026-12-31：复制造型要有选中造型才能点（没选中 / 复制进行中禁用）
+    var copyBtn = $("wardrobe-copy");
+    if (copyBtn) { copyBtn.disabled = !wardrobeState.selectedId || !!wardrobeState.copyBusy; }
   }
 
   function wardrobeCancelPendingSave() {
@@ -2117,6 +2120,51 @@
     });
   }
 
+  // 2026-12-31：重新进入衣橱页时静默刷新一次（衣橱造型 + 各 Bot 私人造型的最新五要素与参考图），
+  // 修「聊天室那边已经换了造型/自画像，衣橱里参考图还是老图」。不重置未选中的草稿、不动 AI 在途状态。
+  function wardrobeRefresh() {
+    if (wardrobeState.loading || wardrobeState.aiBusy || wardrobeState.copyBusy) {
+      return Promise.resolve(false);
+    }
+    if (wardrobeRefs().some(function (x) { return x && x.uploading; })) {
+      return Promise.resolve(false);
+    }
+    wardrobeFlushPendingSave();
+    var keepId = wardrobeState.selectedId || "";
+    wardrobeState.loading = true;
+    return enqueueQuery("wardrobe_list").then(function (res) {
+      if (!res || !res.ok) { throw new Error((res && res.error) || "读取衣橱失败"); }
+      wardrobeState.outfits = Array.isArray(res.outfits) ? res.outfits : [];
+      wardrobeState.language = res.prompt_language === "zh" ? "zh" : "en";
+      return loadWardrobeBots().then(function () { return res; });
+    }).then(function () {
+      if (keepId) {
+        var fresh = wardrobeFindOutfit(keepId);
+        if (fresh) {
+          wardrobeState.selectedId = keepId;
+          wardrobeFillForm(fresh);
+          wardrobeSetRefImages(fresh.ref_images || []);
+          var isBot = wardrobeIsBotId(keepId);
+          var nameEl = $("wardrobe-name");
+          if (nameEl) {
+            nameEl.readOnly = isBot;
+            nameEl.title = isBot ? "Bot 私人造型的名字只读（跟随 Bot 名字）" : "";
+          }
+        } else {
+          wardrobeState.selectedId = "";
+        }
+      }
+      renderWardrobeSelect();
+      wardrobeSyncAiButton();
+      return true;
+    }).catch(function () {
+      return false;
+    }).then(function (ok) {
+      wardrobeState.loading = false;
+      return ok;
+    });
+  }
+
   // 管理区下拉框切换：选中已有造型 → 回填操作区；选占位项 → 操作区清空
   function wardrobeSelectOutfit(outfitId) {
     wardrobeFlushPendingSave();
@@ -2156,6 +2204,68 @@
     wardrobeSyncAiButton();
     var nameEl = $("wardrobe-name");
     if (nameEl) { nameEl.readOnly = false; nameEl.title = ""; nameEl.focus(); }
+  }
+
+  // 2026-12-31：复制造型 —— 以当前选中的造型（衣橱造型或 Bot 私人造型）为底，新建一个衣橱造型：
+  // 新名字 = 原名字 + "_" + 时间戳（秒级 Unix 时间戳）；性别 / 年龄 / 身材 / 发型 / 服装 五要素原样复制；
+  // 参考图只把原造型的公账指纹清单原样带上（同一个 sha 引用，不重新上传、不复制图片文件）。
+  function wardrobeCopySelected() {
+    if (wardrobeState.copyBusy) { return Promise.resolve(null); }
+    wardrobeFlushPendingSave();
+    var srcId = wardrobeState.selectedId || "";
+    if (!srcId) {
+      setWardrobeStatus("先选一个要复制的造型", true);
+      return Promise.resolve(null);
+    }
+    var src = wardrobeFindOutfit(srcId);
+    if (!src) {
+      setWardrobeStatus("当前选中的造型已经找不到了", true);
+      return Promise.resolve(null);
+    }
+    var baseName = String(src.name || "").trim();
+    if (!baseName) {
+      setWardrobeStatus("这个造型还没有名字，先起个名字再复制", true);
+      return Promise.resolve(null);
+    }
+    var newName = baseName + "_" + String(Math.floor(Date.now() / 1000));
+    var refIds = (Array.isArray(src.ref_images) ? src.ref_images : []).map(function (item) {
+      if (typeof item === "string") { return item; }
+      return String((item && item.id) || "");
+    }).filter(function (x) { return !!x; });
+    var payload = {
+      name: newName,
+      gender: String(src.gender || ""),
+      age: String(src.age || ""),
+      body: String(src.body || ""),
+      hair: String(src.hair || ""),
+      clothing: String(src.clothing || ""),
+      ref_images: refIds
+    };
+    wardrobeState.copyBusy = true;
+    setWardrobeStatus("正在复制造型…", false);
+    renderWardrobeSelect();
+    return enqueueAction("wardrobe_save", {
+      outfit_id: "", outfit_json: JSON.stringify(payload)
+    }).then(function (res) {
+      if (!res || !res.ok) {
+        var err = new Error((res && res.error) || "复制失败");
+        err.code = res && res.code;
+        throw err;
+      }
+      wardrobeState.outfits = Array.isArray(res.outfits) ? res.outfits : wardrobeState.outfits;
+      var saved = res.outfit || {};
+      var newId = String(saved.outfit_id || "");
+      if (newId) { wardrobeSelectOutfit(newId); }
+      setWardrobeStatus("已复制为「" + newName + "」", "ok");
+      return res;
+    }).catch(function (error) {
+      setWardrobeStatus("复制失败：" + (error && error.message ? error.message : error), true);
+      return null;
+    }).then(function (res) {
+      wardrobeState.copyBusy = false;
+      renderWardrobeSelect();
+      return res;
+    });
   }
 
   // 保存：造型名字为空 ⇒ 不保存（只是页面草稿）；有值 ⇒ 新增（selectedId 为空）或改写
@@ -2408,6 +2518,8 @@
     select.onchange = function () { wardrobeSelectOutfit(select.value); };
     var addBtn = $("wardrobe-add");
     if (addBtn) { addBtn.onclick = wardrobeAddNew; }
+    var copyBtn = $("wardrobe-copy");
+    if (copyBtn) { copyBtn.onclick = wardrobeCopySelected; }
     var delBtn = $("wardrobe-delete");
     if (delBtn) { delBtn.onclick = wardrobeDeleteSelected; }
     ["name", "body", "hair", "clothing"].forEach(function (field) {
@@ -3004,6 +3116,9 @@
       if (!wardrobeTabLoaded) {
         wardrobeTabLoaded = true;
         wardrobeLoad().then(function (ok) { if (!ok) { wardrobeTabLoaded = false; } });
+      } else {
+        // 2026-12-31：每次回到衣橱页都重读最新造型（五要素 + 参考图），避免沿用首次进入时的旧缓存
+        wardrobeRefresh();
       }
     }
     if (isPersonality) {

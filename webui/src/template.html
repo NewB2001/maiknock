@@ -646,6 +646,9 @@
               <input type="text" id="wardrobe-search" class="wardrobe-search" maxlength="40" autocomplete="off"
                      placeholder="搜索造型" aria-label="搜索已有造型" title="输入关键字，鼠标移出后下拉框只显示名字包含该关键字的造型">
               <button class="maibot-button" type="button" id="wardrobe-add">添加造型</button>
+              <!-- 2026-12-31：复制造型（在「添加造型」后面）：把当前选中的造型复制成一个新造型，
+                   新名字 = 原名字_时间戳（秒级）；五要素原样复制，参考图只带公账指纹引用（不重新上传 / 不复制图片文件） -->
+              <button class="maibot-button" type="button" id="wardrobe-copy" title="以当前选中的造型为底复制出一个新造型（名字 = 原名字_时间戳；五要素和参考图一起带上）" disabled>复制造型</button>
               <button class="maibot-button maibot-button-plain" type="button" id="wardrobe-delete">删除造型</button>
             </div>
             <div class="wardrobe-ai" id="wardrobe-ai">

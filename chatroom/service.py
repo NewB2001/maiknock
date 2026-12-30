@@ -5195,9 +5195,9 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
     ) -> None:
         """生图任务结束（成功 / 失败 / 取消 / 被拦）后：跑一次「本幕造型分析」并写回。
 
-        - 出图成功：带图分析 → 单人自画像 ⇒ 参考图整组换成这张图（画几张挂几张，本次 1 张就 1 张；
-          超 5 张报错不换）+ 按图重写五要素（随剧情变化造型）；合影 / 非自己 ⇒ 只按文字结论 changed
-          写回五要素并清空参考图。
+        - 出图成功：带图分析 → 单人自画像且造型有可见变化 ⇒ 参考图整组换成这张图（画几张挂几张，本次 1 张就 1 张；
+          超 5 张报错不换）+ 按图重写五要素（随剧情变化造型）；造型没变化 ⇒ 参考图与五要素都不动（保持最初参考图稳定）；
+          合影 / 非自己 ⇒ 只按文字结论 changed 写回五要素并清空参考图。
         - 没出成图：只带文字分析，changed 就写回五要素并清空参考图（台词里的变化不能丢）。
         - 分析失败：聊天窗口右上角提示「本次造型判断失败」，老数据不动。
         - 纯我的角色直接跳过（红线）。
@@ -5255,7 +5255,25 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
                 return
             scene_type = str(decision.get("scene_type") or "") if has_image else ""
             if has_image and scene_type == "self":
-                # 规则 B：单人自画像成功 → 参考图整组替换为这张图（超 5 张不换）+ 五要素按图重写
+                # 规则 B：单人自画像成功 → 先判断造型相对当前有没有可见变化；
+                # 没变化 ⇒ 参考图与五要素都不动（最初的造型最稳，避免每画一张就把参考图换成新图）。
+                values = merge_values(window=window, llm=(decision.get("values") or {}))
+                window_norm = {field: str(window.get(field) or "").strip() for field in APPEARANCE_FIELDS}
+                values_norm = {field: str(values.get(field) or "").strip() for field in APPEARANCE_FIELDS}
+                appearance_changed = decision.get("appearance_changed")
+                if isinstance(appearance_changed, bool):
+                    changed_now = appearance_changed
+                else:
+                    # 兼容没给 appearance_changed 的旧返回：按五要素文本是否真变判断
+                    def _flat(text: str) -> str:
+                        return re.sub(r"[\s，,。.;；、:：!！?？\"'“”‘’]+", "", text or "")
+                    changed_now = any(
+                        _flat(values_norm.get(field)) != _flat(window_norm.get(field))
+                        for field in APPEARANCE_FIELDS
+                    )
+                if any(window_norm.values()) and not changed_now:
+                    _log.info("[造型更新] 单人自画像造型未变化：参考图与五要素保持原样（member=%s）", mid[-6:])
+                    return
                 info = await self._alwrite(ledger.store_ref_image, str(image_uri))
                 new_id = str((info or {}).get("media_id") or "")
                 if not new_id:
@@ -5265,10 +5283,9 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
                 if len(refs) > 5:
                     await self._push_appearance_notice(sess, "本次出图超过 5 张，参考图未替换、造型未更新")
                     return
-                values = merge_values(window=window, llm=(decision.get("values") or {}))
                 await self._alwrite(ledger.set_character_appearance, mid, values, "chat")
                 await self._alwrite(ledger.set_character_ref_images, mid, refs, sync_dynamic=True)
-                _log.info("[造型更新] 单人自画像成功：参考图已替换为本次出图（member=%s）", mid[-6:])
+                _log.info("[造型更新] 单人自画像造型有变化：参考图已替换为本次出图（member=%s）", mid[-6:])
                 return
             # 合影 / 非自己 / 没出成图：按文字结论 changed 写回五要素并清空参考图
             fields = decision.get("fields") or {}
