@@ -2090,6 +2090,14 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                     #   傀儡 ⇒ 对方该回话 ⇒ 兜底要追（别被「Bot↔Bot 不催」那条规则挡掉）。
                     _chase_bot = sid in (getattr(self, "_chatroom_puppet_private_session_ids", None) or set())
                     _active_tool, _active_tool_timeout = self._chatroom_active_tool(sid, now)
+                    # ★ N-19（2027-01-01 体检）：用户已点「停止本轮」⇒ 该流处于停止闸门有效期内，
+                    #   不再让未应答兜底反复强制再派（旧版停止后仍每隔约 55~60s 重派一轮，空烧 LLM）。
+                    try:
+                        if await self._chatroom_check_stop_gate(sid):
+                            records.pop(sid, None)
+                            continue
+                    except Exception:  # noqa: BLE001
+                        pass
                     new_record = await guard.guard_once(
                         _fetch, _trigger, sid, records.get(sid), now,
                         max_age=max_age,
@@ -8979,6 +8987,17 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         # ★ 来源硬门槛：只认聊天室自己的会话（webui 虚拟群/私聊），真群聊/私聊直接放行
         if not self._is_chatroom_media_session(session_id, bot_id):
             return {"action": "continue"}
+        # ★ N-18（2027-01-01 体检）：用户已点「停止本轮」⇒ 本幕不生图（否则停止后
+        #   仍白烧提示词优化 + ComfyUI，并可能把丢弃的出图写回造型/参考图）。
+        try:
+            if await self._chatroom_check_stop_gate(session_id):
+                logger.info(
+                    "[MaiKnock][媒体开关] 已停止本轮 ⇒ 本幕不生图（session=%s）",
+                    session_id[:12],
+                )
+                return {"action": "continue"}
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("[MaiKnock][媒体开关] 停止闸门检查异常（按未停止继续）：%r", exc)
         pref = self._chatroom_media_pref_for_reply(session_id, bot_id)
         # ★ 2026-12-14 诊断（排障用，别删）：这条 hook 出现过「开关开着、一张图没有、
         #   日志一片空白」⇒ 三个静默 return 分支无法区分。每次调用留一行，
@@ -9059,7 +9078,22 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 bucket = set()
                 self._chatroom_media_tasks = bucket
             bucket.add(task)
-            task.add_done_callback(bucket.discard)
+            # ★ N-18：同时按 session 记一份，停止本轮时才能定向取消该会话在途生图
+            by_sess = getattr(self, "_chatroom_media_tasks_by_session", None)
+            if not isinstance(by_sess, dict):
+                by_sess = {}
+                self._chatroom_media_tasks_by_session = by_sess
+            by_sess.setdefault(session_id, set()).add(task)
+
+            def _media_task_done(t, _sid=session_id, _b=bucket, _m=by_sess):
+                _b.discard(t)
+                s = _m.get(_sid)
+                if isinstance(s, set):
+                    s.discard(t)
+                    if not s:
+                        _m.pop(_sid, None)
+
+            task.add_done_callback(_media_task_done)
             logger.info(
                 "[MaiKnock][媒体开关] 已起生图任务（session=%s 提示词%d字 在途%d个）",
                 session_id[:12], len(prompt), len(bucket),
@@ -9084,6 +9118,18 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             response = str(kwargs.get("response") or "")
             if not response.strip():
                 return {"action": "continue"}
+            # ★ N-18：已停止本轮的回复不做文字造型分析（避免靠台词改回造型/参考图）
+            _sid = str(kwargs.get("session_id") or "")
+            if _sid:
+                try:
+                    if await self._chatroom_check_stop_gate(_sid):
+                        logger.info(
+                            "[MaiKnock][造型更新] 已停止本轮 ⇒ 跳过文字造型分析（session=%s）",
+                            _sid[:12],
+                        )
+                        return {"action": "continue"}
+                except Exception:  # noqa: BLE001
+                    pass
             svc = self._svc()
             note = getattr(svc, "note_bot_reply_appearance", None)
             if callable(note):
@@ -9390,18 +9436,25 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         finally:
             logger.info("[MaiKnock][媒体开关] 生图任务结束（session=%s）", session_id[:12])
             # 2026-12-30 图生图 P5：生图任务结束（成功 / 失败 / 取消 / 被拦）→ 跑一次「本幕造型分析」并写回
-            try:
-                svc = self._svc()
-                finish = getattr(svc, "finish_bot_image_scene", None)
-                if callable(finish):
-                    await finish(
-                        str(getattr(self, "_chatroom_bot_id", "") or ""),
-                        session_id, scene,
-                        image_uri=str(scene_result.get("image_uri") or ""),
-                        ok=bool(scene_result.get("ok")),
-                    )
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("[MaiKnock][造型更新] 生图后的本幕造型分析调用失败：%r", exc)
+            # ★ N-18（2027-01-01）：被用户停止/取消的任务不做造型分析，防止丢弃出图改回造型
+            if scene_result.get("stopped"):
+                logger.info(
+                    "[MaiKnock][造型更新] 本轮已停止 ⇒ 跳过本幕造型分析（session=%s）",
+                    session_id[:12],
+                )
+            else:
+                try:
+                    svc = self._svc()
+                    finish = getattr(svc, "finish_bot_image_scene", None)
+                    if callable(finish):
+                        await finish(
+                            str(getattr(self, "_chatroom_bot_id", "") or ""),
+                            session_id, scene,
+                            image_uri=str(scene_result.get("image_uri") or ""),
+                            ok=bool(scene_result.get("ok")),
+                        )
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("[MaiKnock][造型更新] 生图后的本幕造型分析调用失败：%r", exc)
 
     async def _chatroom_send_image(
         self, session_id: str, prompt: str, scene: str = "",
@@ -9423,6 +9476,18 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         if isinstance(scene_result, dict):
             scene_result.clear()
             scene_result.update({"ok": False, "image_uri": ""})
+        # ★ N-18（2027-01-01 体检）：停止后不进入延迟/不调生图接口
+        try:
+            if await self._chatroom_check_stop_gate(session_id):
+                if isinstance(scene_result, dict):
+                    scene_result["stopped"] = True
+                logger.info(
+                    "[MaiKnock][媒体开关] 已停止本轮 ⇒ 取消本幕生图（session=%s）",
+                    session_id[:12],
+                )
+                return
+        except Exception:  # noqa: BLE001
+            pass
         # ⚠️ 先等一小会儿：**保证文字已经发出去**（用户要求「文字先发，
         #    图随后单独发一条」）⇒ 图一定排在文字后面。
         #    顺带躲开「宿主正在调本插件」的 IPC 窗口（回读 / 组件调用同通道
@@ -9588,6 +9653,18 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 logger.warning("[MaiKnock][媒体开关] 保存图片提示词悬浮记录失败：%r", exc)
         if not await self._chatroom_image_scene_guard(session_id, scene, "发图片前"):
             return
+        # ★ N-18：生图完成后、真正发图前再查一次停止闸门（ctx.send.image 不经过 before_send）
+        try:
+            if await self._chatroom_check_stop_gate(session_id):
+                if isinstance(scene_result, dict):
+                    scene_result["stopped"] = True
+                logger.info(
+                    "[MaiKnock][媒体开关] 已停止本轮 ⇒ 不发送本幕图片（session=%s）",
+                    session_id[:12],
+                )
+                return
+        except Exception:  # noqa: BLE001
+            pass
         try:
             if "," in image_base64:
                 _mime_header, encoded_image = image_base64.split(",", 1)

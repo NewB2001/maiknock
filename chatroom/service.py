@@ -3042,9 +3042,13 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
     ) -> int:
         """给「停止本轮」对应的聊天室会话写宿主发送闸门（账本 meta + 本进程内存）。
 
-        群聊 ⇒ 该房间虚拟群的会话；私聊 ⇒ 对端成员（peer）的私聊会话。
+        群聊 ⇒ 该房间虚拟群的会话；私聊 ⇒ **我的角色（用户侧）**的私聊会话。
         闸门带 room_id 与停止时刻：该房间一有**新投递**（用户又发消息）即自动作废，
         另加 300 秒 TTL 兜底 —— 绝不会误拦下一轮正常回复。
+        ★ N-17（2027-01-01 体检）：私聊会话 id = md5(webui_<我的角色account>_private)
+        （与 `_real_submit_narrator_private` 的 speaker_account 同口径）；旧实现拿
+        peer_member_id（对方 Bot）的 account 去算 ⇒ 停止闸门写到另一个不存在的会话上，
+        before_send 永远命不中 ⇒ 私聊点「停止本轮」实际拦不住宿主回复。
         """
         ledger = self._ledger()
         if ledger is None:
@@ -3052,16 +3056,20 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         target = str(target or "")
         sids: List[str] = []
         if target.startswith("private_"):
+            mine = str(my_member_id or "").strip()
             peer = str(peer_member_id or "").strip()
-            if peer:
+            account = ""
+            if mine or peer:
                 members = await self._alread(ledger.list_members) or []
-                account = ""
-                for m in members:
-                    if isinstance(m, dict) and str(m.get("member_id") or "") == peer:
-                        account = str(m.get("account") or "").strip()
-                        break
-                if account:
-                    sids.append(session_id_for_private(account))
+                by_id = {
+                    str(m.get("member_id") or ""): str(m.get("account") or "").strip()
+                    for m in members if isinstance(m, dict)
+                }
+                # 私有会话的实际 session_id 由「我的角色（用户侧）」账号算出；
+                # 仅在 my_member_id 缺失/没账号时才退回 peer（兼容旧调用）。
+                account = by_id.get(mine, "") or by_id.get(peer, "")
+            if account:
+                sids.append(session_id_for_private(account))
         else:
             group_id = ""
             rooms = await self._alread(ledger.list_rooms) or []
@@ -3074,6 +3082,17 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
             sids.append(session_id_for_group(group_id))
         if not sids:
             return 0
+        # ★ N-18（2027-01-01 体检）：停止本轮 = 真停 —— 取消该会话在途的生图任务，
+        #   防止已启动的媒体任务继续调用生图/发图/写回造型。
+        try:
+            _by_sess = getattr(self._plugin, "_chatroom_media_tasks_by_session", None)
+            if isinstance(_by_sess, dict):
+                for _sid in sids:
+                    for _t in list(_by_sess.get(_sid) or ()):
+                        if not _t.done():
+                            _t.cancel()
+        except Exception as exc:  # noqa: BLE001
+            _log.debug("[聊天室] 取消停止会话的在途生图任务失败：%r", exc)
         now = time.time()
         wall_str = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now))
         # ★ N-04（2026-12-31）：记下该房间当前最大投递序号水位；之后有 seq 更大的新投递
@@ -5511,6 +5530,16 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         if self._is_pure_user_role(mid):
             return
         sess = str(session_id or (pending or {}).get("session_id") or "")
+        # ★ N-18（2027-01-01 体检）：本轮已被用户停止 ⇒ 丢弃这轮生成结果的造型/参考图写回
+        try:
+            _gate_check = getattr(plugin, "_chatroom_check_stop_gate", None)
+            if callable(_gate_check) and sess and await _gate_check(sess):
+                _log.info(
+                    "[造型更新] 本轮已停止 ⇒ 跳过本幕造型分析/写回（member=%s）", mid[-6:]
+                )
+                return
+        except Exception:  # noqa: BLE001
+            pass
         ctx = getattr(plugin, "ctx", None)
         if ctx is None:
             return
