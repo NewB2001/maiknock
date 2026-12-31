@@ -3432,6 +3432,27 @@
         }
       });
 
+      // 2027-01-01：复制提示词右边「重制图片」——等价于到控制台 图片→快速绘图→
+      // 生图记录里选中这张图，再依次点「重制图片」「开始重制」（全流程交给
+      // window.__imgRemakeFromChat，等它切页、清角色/参考图、选记录并开跑）。
+      var remakeBtn = document.createElement("button");
+      remakeBtn.type = "button";
+      remakeBtn.className = "img-viewer-save";
+      remakeBtn.style.left = "248px";
+      remakeBtn.textContent = "重制图片";
+      remakeBtn.hidden = true;
+      remakeBtn.addEventListener("click", function () {
+        var cur = v.__currentPic;
+        if (!cur) { return; }
+        var mediaId = String(cur.__mediaId || "");
+        if (typeof window.__imgRemakeFromChat !== "function") {
+          showSaveToast(false, "重制图片功能尚未加载");
+          return;
+        }
+        if (v.__close) { v.__close(); }
+        window.__imgRemakeFromChat(mediaId);
+      });
+
       var stage = document.createElement("div");
       stage.className = "img-viewer-stage";
       var big = document.createElement("img");
@@ -3466,7 +3487,9 @@
 
       v.appendChild(saveBtn);
       v.appendChild(copyPromptBtn);
+      v.appendChild(remakeBtn);
       v.__copyPromptBtn = copyPromptBtn;
+      v.__remakeBtn = remakeBtn;
       v.__saveBtn = saveBtn;   // 2026-12-07：打开时按图片来源控制显隐
       v.appendChild(saveToast);
       v.__saveToast = saveToast;
@@ -3628,6 +3651,9 @@
           v.__copyPromptBtn.hidden = !target.__prompt;
           v.__copyPromptBtn.textContent = "复制提示词";
         }
+        if (v.__remakeBtn) {
+          v.__remakeBtn.hidden = !!v.__hideActions || !target.__prompt;
+        }
         // 2026-12-23：翻页也按「有提示词留档才有保存按钮」同步，跟打开时同一口径
         if (v.__saveBtn) {
           v.__saveBtn.hidden = !!v.__hideActions || (!!target.__isMine && !target.__prompt);
@@ -3689,6 +3715,9 @@
     if (v.__copyPromptBtn) {
       v.__copyPromptBtn.hidden = hideActions || !pic.__prompt;
       v.__copyPromptBtn.textContent = "复制提示词";
+    }
+    if (v.__remakeBtn) {
+      v.__remakeBtn.hidden = hideActions || !pic.__prompt;
     }
     // 2026-12-07：每次重新打开放大窗都清掉上一次的保存结果提示
     if (v.__hideSaveToast) { v.__hideSaveToast(); }
@@ -3949,6 +3978,8 @@
       // 2026-12-07：标记是不是「我的角色」发的图 ⇒ viewer 里隐藏保存按钮
       // （自己的图本来就在本地，没必要再存一份）
       pic.__isMine = isMine;
+      // 2027-01-01：图片媒体指纹（= 图片 SHA-256），放大窗「重制图片」用它反查生图记录
+      pic.__mediaId = String(message.emoji_media_id || "");
       var promptRecord = imagePromptRecord(message.image_prompt);
       pic.__prompt = promptRecord ? (promptRecord.final || promptRecord.original) : "";
       pic.title = pic.__prompt ? "提示词：" + pic.__prompt : "";

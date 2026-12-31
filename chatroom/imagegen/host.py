@@ -727,6 +727,32 @@ class ImageGenHost:
             return []
         return list(func(old_sha256, raw, mime, prompt_json) or [])
 
+    def notify_chat_remake_appearance(
+        self, *, bot_id: str = "", job_id: str = "", prompt: str = "",
+        image_uri: str = "", prompt_style: str = "sfw",
+    ) -> None:
+        """2027-01-01：聊天窗口发起重制并成功出图后，通知聊天室服务跑一次造型更新。"""
+        plugin = getattr(self, "_plugin", None)
+        if plugin is None:
+            return
+        svc = getattr(plugin, "_chatroom", None)
+        if svc is None:
+            getter = getattr(plugin, "_svc", None)
+            if callable(getter):
+                try:
+                    svc = getter()
+                except Exception:  # noqa: BLE001
+                    svc = None
+        note = getattr(svc, "note_chat_remake_appearance", None) if svc is not None else None
+        if not callable(note):
+            logger.warning("聊天图片重制造型更新入口不可用（job_id=%s）", job_id)
+            return
+        note(
+            bot_id=str(bot_id or ""), job_id=str(job_id or ""),
+            prompt=str(prompt or ""), image_uri=str(image_uri or ""),
+            prompt_style=str(prompt_style or "sfw"),
+        )
+
     def remove_chat_image_messages(self, media_id: str) -> Dict[str, Any]:
         """2026-12-30：控制台删生图记录时，同步撤下聊天账本里对应的图片气泡。"""
         plugin = getattr(self, "_plugin", None)

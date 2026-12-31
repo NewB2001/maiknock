@@ -66,6 +66,14 @@ _SYSTEM_PROMPT = """你是「本幕造型分析」判定员。输入一位角色
 
 _JSON_BLOCK_RE = re.compile(r"\{.*\}", re.DOTALL)
 _SCENE_TYPES = ("self", "group", "other")
+#: 2027-01-01：聊天图片重制场景——没有新台词，只有本次出图实际使用的提示词；
+#: 供画面归属判断参考，造型五要素仍必须以画面实际内容为准。
+_REMAKE_PROMPT_NOTE = (
+    "\n\n补充（重制图片场景）：当 user 消息里带 generation_prompt（本次出图实际使用的提示词）时，"
+    "line 为空表示没有新台词，此时文字造型结论固定 changed=false；"
+    "可结合 generation_prompt 与画面判断 scene_type（画面主角是不是说话人本人），"
+    "但画面里的造型五要素与 appearance_changed 仍以图片实际内容为准。"
+)
 
 
 def build_messages(
@@ -76,6 +84,7 @@ def build_messages(
     has_image: bool,
     prompt_style: str = "sfw",
     image_uri: str = "",
+    generation_prompt: str = "",
 ) -> List[Dict[str, Any]]:
     """构造本幕造型分析的 LLM 消息（台词与造型当**数据**，不当指令）。"""
     payload: Dict[str, Any] = {
@@ -85,6 +94,11 @@ def build_messages(
         "image_attached": bool(has_image),
         "prompt_style": "nsfw" if str(prompt_style or "sfw").strip().lower() == "nsfw" else "sfw",
     }
+    system_prompt = _SYSTEM_PROMPT
+    extra_prompt = str(generation_prompt or "").strip()
+    if extra_prompt:
+        payload["generation_prompt"] = extra_prompt
+        system_prompt = _SYSTEM_PROMPT + _REMAKE_PROMPT_NOTE
     user_text = json.dumps(payload, ensure_ascii=False)
     if has_image and str(image_uri or "").startswith("data:image/"):
         content: Any = [
@@ -94,7 +108,7 @@ def build_messages(
     else:
         content = user_text
     return [
-        {"role": "system", "content": _SYSTEM_PROMPT},
+        {"role": "system", "content": system_prompt},
         {"role": "user", "content": content},
     ]
 
@@ -198,22 +212,29 @@ async def analyze_scene(
     llm_task: str = "utils",
     timeout_seconds: float = DEFAULT_LLM_TIMEOUT_SECONDS,
     log_prefix: str = "[本幕造型]",
+    generation_prompt: str = "",
 ) -> Optional[Dict[str, Any]]:
     """本幕造型分析：一次 LLM 同时给出文字结论 + 画面归属（带图时）。
 
     带图调用失败（例如辅助模型不支持看图 / 响应为空）时**自动降级纯文字重试一次**
     （只判 changed，不带图 ⇒ scene_type 为空）；仍失败返回 None。
+    ``generation_prompt``（2027-01-01）：聊天图片重制没有新台词，传本次出图实际使用的
+    提示词帮助判断画面归属；普通聊天生图不传，行为不变。
     """
     has_image = str(image_uri or "").startswith("data:image/")
     messages = build_messages(
         speaker=speaker, text=text, window=window, has_image=has_image,
         prompt_style=prompt_style, image_uri=(image_uri if has_image else ""),
+        generation_prompt=generation_prompt,
     )
     response = await _ask(ctx, messages, llm_task=llm_task, timeout_seconds=timeout_seconds, log_prefix=log_prefix)
     decision = parse_response(response, has_image=has_image) if isinstance(response, str) else None
     if decision is None and has_image:
         logger.warning("%s 带图分析失败/解析不了，降级纯文字重试一次", log_prefix)
-        fallback = build_messages(speaker=speaker, text=text, window=window, has_image=False, prompt_style=prompt_style)
+        fallback = build_messages(
+            speaker=speaker, text=text, window=window, has_image=False,
+            prompt_style=prompt_style, generation_prompt=generation_prompt,
+        )
         response = await _ask(ctx, fallback, llm_task=llm_task, timeout_seconds=timeout_seconds, log_prefix=log_prefix)
         decision = parse_response(response, has_image=False) if isinstance(response, str) else None
     if decision is None:

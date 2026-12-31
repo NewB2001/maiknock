@@ -6919,6 +6919,9 @@ class ChatroomLedger(ReadStateMixin):
             "content": content,
             "quote": m.get("quote") or "",
             "image_prompt": image_prompt,
+            # 2027-01-01：图片消息带上原始媒体指纹（图片 SHA-256）。前端聊天图片放大窗
+            # 的「重制图片」用它反查生图记录（trial_history.output_sha256 与之相同）。
+            "emoji_media_id": media_id,
             # ⚠️ 表情包图片（2026-11-28）：前端据此渲染图片而非情感标签。
             # 2026-12-24：不再内联（哪怕小图也走引用），确保响应里没有图片 base64。
             "emoji_data": "",

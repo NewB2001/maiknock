@@ -139,10 +139,12 @@ class ImageGenService:
     # ── 试画（控制台绘图任务）──────────────────────────────────
 
     def trial_start(
-        self, payload: str, request_id: str, characters: str = "", reference_uploads: str = ""
+        self, payload: str, request_id: str, characters: str = "",
+        reference_uploads: str = "", from_chat: bool = False,
     ) -> Dict[str, Any]:
         return self.host.trial_manager.start(
-            payload, request_id, characters, reference_uploads=reference_uploads
+            payload, request_id, characters, reference_uploads=reference_uploads,
+            from_chat=from_chat,
         )
 
     def trial_status(self, job_id: str = "") -> Dict[str, Any]:
@@ -163,6 +165,9 @@ class ImageGenService:
 
     def trial_history_item(self, job_id: str) -> Dict[str, Any]:
         return self.host.trial_manager.history_item(job_id)
+
+    def trial_find_history_by_sha(self, sha256_hex: str) -> Dict[str, Any]:
+        return self.host.trial_manager.find_history_by_sha(sha256_hex)
 
     def trial_update_source(
         self, job_id: str = "", source_bot: str = "", source_chat: str = "", bot_id: str = ""

@@ -395,6 +395,16 @@
             }
           }
         },
+        "img_trial_history_find": {
+          "api": "img_trial_history_find",
+          "parameters": {
+            "digest": {
+              "type": "string",
+              "required": true,
+              "max_length": 64
+            }
+          }
+        },
         "img_trial_history_result": {
           "api": "img_trial_history_result",
           "parameters": {
@@ -1554,6 +1564,10 @@
               "type": "string",
               "required": false,
               "max_length": 512
+            },
+            "from_chat": {
+              "type": "boolean",
+              "required": false
             }
           }
         },

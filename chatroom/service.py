@@ -472,10 +472,12 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         return result
 
     async def img_trial_start(
-        self, payload: str = "", request_id: str = "", characters: str = "", reference_uploads: str = ""
+        self, payload: str = "", request_id: str = "", characters: str = "",
+        reference_uploads: str = "", from_chat: bool = False,
     ) -> Dict[str, Any]:
         return self._imagegen().trial_start(
-            payload, request_id, characters, reference_uploads=reference_uploads
+            payload, request_id, characters, reference_uploads=reference_uploads,
+            from_chat=from_chat,
         )
 
     async def img_trial_status(self, job_id: str = "") -> Dict[str, Any]:
@@ -544,6 +546,11 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
 
     async def img_trial_history_item(self, job_id: str = "") -> Dict[str, Any]:
         return self._imagegen().trial_history_item(job_id)
+
+    async def img_trial_history_find(self, digest: str = "") -> Dict[str, Any]:
+        # 2027-01-01：聊天图片放大窗「重制图片」按图片 SHA-256 反查生图记录。
+        # trial_history 60MB+ 同步 SQLite，放线程里跑，别卡事件循环。
+        return await asyncio.to_thread(self._imagegen().trial_find_history_by_sha, digest)
 
     async def img_trial_history_result(self, job_id: str = "", index: int = 0) -> Dict[str, Any]:
         return self._imagegen().trial_history_result(job_id, index)
@@ -5657,6 +5664,175 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
                 _log.info("[造型更新] 本幕造型已更新（%s）：%s", scene_type or "纯文字", list(fields))
         except Exception as exc:  # noqa: BLE001
             _log.warning("[造型更新] 本幕造型分析后台处理失败：%r", exc)
+
+    # ── 2027-01-01：聊天图片放大窗「重制图片」成功后的私人造型更新 ──────
+    def note_chat_remake_appearance(
+        self, bot_id: str = "", job_id: str = "", prompt: str = "",
+        image_uri: str = "", prompt_style: str = "sfw",
+    ) -> None:
+        """聊天窗口发起的重制图成功后调用：起后台任务，按提示词判是否画自己并写回造型。"""
+        plugin = getattr(self, "_plugin", None)
+        ledger = self._ledger()
+        if plugin is None or ledger is None:
+            return
+        bid = str(bot_id or "").strip() or str(getattr(plugin, "_chatroom_bot_id", "") or "")
+        prompt_text = str(prompt or "").strip()
+        image = str(image_uri or "")
+        if not bid or not prompt_text or not image.startswith("data:image/"):
+            return
+        try:
+            task = asyncio.create_task(
+                self._async_chat_remake_appearance(
+                    bid, str(job_id or ""), prompt_text, image,
+                    str(prompt_style or "sfw"),
+                )
+            )
+            bucket = getattr(self, "_appearance_chat_tasks", None)
+            if not isinstance(bucket, set):
+                bucket = set()
+                self._appearance_chat_tasks = bucket
+            bucket.add(task)
+            task.add_done_callback(bucket.discard)
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[造型更新] 聊天图片重制：起造型更新任务失败：%r", exc)
+
+    async def _async_chat_remake_appearance(
+        self, bot_id: str, job_id: str, prompt: str, image_uri: str, prompt_style: str,
+    ) -> None:
+        """2027-01-01：聊天窗口重制图成功后的造型更新。
+
+        与聊天生图收尾的「本幕造型分析」同一口径：
+        1. 先从重制提示词判断这次是不是在画该 Bot 自己（不是 / 判不出 ⇒ 整个跳过）；
+        2. 再看新图是不是单人自画像，相对当前造型有没有可见变化；
+        3. 有变化 ⇒ 新图存为参考图并重写五要素（同步写入「随剧情变化」私人造型）；
+           没变化 / 非单人自画像 / 分析失败 ⇒ 老数据一律不动。
+        """
+        plugin = getattr(self, "_plugin", None)
+        ledger = self._ledger()
+        if plugin is None or ledger is None:
+            return
+        ctx = getattr(plugin, "ctx", None)
+        if ctx is None:
+            return
+        bid = str(bot_id or "").strip()
+        if not bid:
+            return
+        # 成员表现读（共享账本里含所有 Bot，重制别的 Bot 的图也能认准目标成员）
+        member_map: Dict[str, Dict[str, Any]] = {}
+        rows = await self._alread(ledger.list_members) or []
+        for member in rows if isinstance(rows, list) else []:
+            if isinstance(member, dict) and str(member.get("member_id") or ""):
+                member_map[str(member.get("member_id"))] = member
+        if not member_map:
+            member_map = self._member_map() or {}
+        mid, speaker_name = pick_bot_member(member_map, bid)
+        if not mid:
+            _log.info(
+                "[造型更新] 聊天图片重制：找不到该 Bot 对应成员，跳过（bot=%s job=%s）",
+                bid[-6:], job_id or "?",
+            )
+            return
+        if self._is_pure_user_role(mid):
+            return
+        try:
+            from .imagegen.utils.appearance import decide as decide_appearance
+            from .imagegen.utils.appearance import merge_values
+            from .imagegen.utils.scene_appearance import analyze_scene
+
+            window = await self._alread(ledger.get_character_appearance, mid)
+            if not isinstance(window, dict):
+                window = {field: "" for field in APPEARANCE_FIELDS}
+            basic = getattr(getattr(plugin, "config", None), "basic", None)
+            llm_task = str(getattr(basic, "llm_task_name", "") or "utils")
+            try:
+                timeout = float(getattr(basic, "llm_timeout_seconds", 60) or 60)
+            except (TypeError, ValueError):
+                timeout = 60.0
+            style = str(prompt_style or "sfw").strip().lower()
+            if style not in {"sfw", "nsfw"}:
+                style = "sfw"
+            # ① 从重制提示词判断是不是画 Bot 自己（判不出 / 不是 ⇒ 不碰私人造型）
+            pre = await decide_appearance(
+                ctx, description=prompt, window=window,
+                llm_task=llm_task, timeout_seconds=timeout,
+                log_prefix="[造型更新][聊天重制]",
+            )
+            if pre is None:
+                _log.warning(
+                    "[造型更新] 聊天图片重制：提示词造型判断失败 ⇒ 不更新造型与参考图（member=%s job=%s）",
+                    mid[-6:], job_id or "?",
+                )
+                return
+            if not pre.get("is_self"):
+                _log.info(
+                    "[造型更新] 聊天图片重制：提示词判为不是在画 Bot 自己 ⇒ 不更新私人造型（member=%s job=%s）",
+                    mid[-6:], job_id or "?",
+                )
+                return
+            # ② 再看新图：只有单人自画像才按图写回（不吃提示词里可能被误读成「换装」的文字结论）
+            decision = await analyze_scene(
+                ctx, speaker=speaker_name, text="", window=window,
+                image_uri=image_uri, prompt_style=style,
+                llm_task=llm_task, timeout_seconds=timeout,
+                log_prefix="[造型更新][聊天重制]", generation_prompt=prompt,
+            )
+            if decision is None:
+                _log.warning(
+                    "[造型更新] 聊天图片重制：新图造型分析失败 ⇒ 不更新造型与参考图（member=%s job=%s）",
+                    mid[-6:], job_id or "?",
+                )
+                return
+            scene_type = str(decision.get("scene_type") or "")
+            if scene_type != "self":
+                _log.info(
+                    "[造型更新] 聊天图片重制：新图判为 %s（不是单人自画像）⇒ 不更新私人造型（member=%s job=%s）",
+                    scene_type or "未知", mid[-6:], job_id or "?",
+                )
+                return
+            values = merge_values(window=window, llm=(decision.get("values") or {}))
+            window_norm = {field: str(window.get(field) or "").strip() for field in APPEARANCE_FIELDS}
+            values_norm = {field: str(values.get(field) or "").strip() for field in APPEARANCE_FIELDS}
+            appearance_changed = decision.get("appearance_changed")
+
+            def _flat(raw_text: str) -> str:
+                return re.sub(r"[\s，,。.;；、:：!！?？\"'“”‘’]+", "", raw_text or "")
+
+            if isinstance(appearance_changed, bool):
+                changed_now = appearance_changed
+            else:
+                changed_now = any(
+                    _flat(values_norm.get(field)) != _flat(window_norm.get(field))
+                    for field in APPEARANCE_FIELDS
+                )
+            if any(window_norm.values()) and not changed_now:
+                _log.info(
+                    "[造型更新] 聊天图片重制：单人自画像造型未变化 ⇒ 五要素与参考图保持原样（member=%s job=%s）",
+                    mid[-6:], job_id or "?",
+                )
+                return
+            info = await self._alwrite(ledger.store_ref_image, image_uri)
+            new_id = str((info or {}).get("media_id") or "")
+            if not new_id:
+                _log.warning(
+                    "[造型更新] 聊天图片重制：本次参考图保存失败 ⇒ 造型与参考图未改动（member=%s job=%s）",
+                    mid[-6:], job_id or "?",
+                )
+                return
+            await self._alwrite(ledger.set_character_appearance, mid, values, "chat")
+            await self._alwrite(ledger.set_character_ref_images, mid, [new_id], sync_dynamic=True)
+            changed_fields = [
+                field for field in APPEARANCE_FIELDS
+                if _flat(values_norm.get(field)) != _flat(window_norm.get(field))
+            ]
+            _log.info(
+                "[造型更新] 聊天图片重制：单人自画像造型有变化 ⇒ 已写入随剧情变化与参考图（member=%s job=%s 变化字段=%s）",
+                mid[-6:], job_id or "?", changed_fields or list(values_norm.keys()),
+            )
+        except Exception as exc:  # noqa: BLE001
+            _log.warning(
+                "[造型更新] 聊天图片重制：后台处理失败（member=%s job=%s）：%r",
+                mid[-6:], job_id or "?", exc,
+            )
 
     async def _async_chat_appearance(self, member_id: str, text: str, speaker_name: str) -> None:
         """后台：读当前造型 → LLM 判断 → 明确变化才写回 character_appearance。"""

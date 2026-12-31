@@ -200,6 +200,10 @@ class TrialJob:
     source_chat: str = ""
     # 2026-12-28：不可变归属 ID（昵称可改可重名，媒体归属一律认 bot_id）
     bot_id: str = ""
+    # 2027-01-01：聊天窗口放大窗「重制图片」发起的重制（成功后才跑一次 Bot 造型更新）
+    from_chat: bool = False
+    # 重制目标记录原先归属的 Bot（replace_job_id 对应 trial_history.bot_id，供造型写回定位）
+    remake_bot_id: str = ""
 
     def snapshot(self) -> Dict[str, Any]:
         return {
@@ -780,7 +784,10 @@ class TrialManager:
         return {"success": True, "items": items,
                 "sources": {"bots": bot_keys, "bot_names": bot_names, "chats": chats, "by_bot": by_bot}}
 
-    def start(self, payload: str, request_id: str, characters: str = "", reference_uploads: str = "") -> Dict[str, Any]:
+    def start(
+        self, payload: str, request_id: str, characters: str = "",
+        reference_uploads: str = "", from_chat: bool = False,
+    ) -> Dict[str, Any]:
         if self.closed:
             return {"success": False, "error": "绘图页面已停止。"}
         if len(request_id) != 32 or any(char not in "0123456789abcdef" for char in request_id):
@@ -815,6 +822,7 @@ class TrialManager:
                 return {"success": False, "error": ref_err}
             if ref_uris:
                 console_cast = []
+        source_bot_id = ""
         try:
             if len(payload.encode("utf-8")) > 16384:
                 raise ValueError("绘图描述过长。")
@@ -824,12 +832,13 @@ class TrialManager:
             if request.replace_job_id:
                 with sqlite3.connect(self.history_path, timeout=5) as conn:
                     target = conn.execute(
-                        "SELECT 1 FROM trial_history WHERE job_id = ? "
+                        "SELECT bot_id FROM trial_history WHERE job_id = ? "
                         "AND (length(image_ref) > 0 OR length(image_data) > 0)",
                         (request.replace_job_id,),
                     ).fetchone()
                 if target is None:
                     raise ValueError("要重制的图片已不存在，请重新选择图片。")
+                source_bot_id = str(target[0] or "") if target is not None else ""
         except ValidationError:
             return {"success": False, "error": "绘图参数无效，请检查描述和尺寸。"}
         except ValueError as exc:
@@ -842,6 +851,8 @@ class TrialManager:
             replace_job_id=request.replace_job_id,
             console_characters=console_cast,
             reference_images=list(ref_uris or []),
+            from_chat=bool(from_chat and request.replace_job_id),
+            remake_bot_id=source_bot_id if request.replace_job_id else "",
         )
         # 2026-12-20：不再在启动时先写一条空图片记录；只有拿到图片才入账（见 _generate）。
         self.task = asyncio.create_task(self._generate(self.job), name=f"mais-art:trial:{request_id}")
@@ -958,6 +969,29 @@ class TrialManager:
                         saved = True
                 except (OSError, sqlite3.Error):
                     logger.exception("绘图任务提示词留档失败，job_id=%s", job.id)
+            # 2027-01-01：聊天窗口放大窗发起的重制成功 ⇒ 通知聊天室服务跑一次
+            # 「提示词判是否画自己 → 新图造型分析 → 写回该 Bot 私人造型（随剧情变化）」。
+            # 控制台手动重制 / 普通绘图不带 from_chat ⇒ 不触发。
+            if saved and job.state == "ready" and job.from_chat and job.kind == "image" and job.image_base64:
+                try:
+                    mime = str(job.mime or "image/png").strip().lower()
+                    if not mime.startswith("image/"):
+                        mime = "image/png"
+                    image_uri = f"data:{mime};base64,{job.image_base64}"
+                    prompt_text = str(job.final_prompt or job.original_prompt or job.request.prompt or "")
+                    notifier = getattr(self.plugin, "notify_chat_remake_appearance", None)
+                    if callable(notifier):
+                        notifier(
+                            bot_id=str(job.remake_bot_id or ""),
+                            job_id=str(job.history_job_id or job.id),
+                            prompt=prompt_text,
+                            image_uri=image_uri,
+                            prompt_style=str(job.prompt_style or "sfw"),
+                        )
+                    else:
+                        logger.warning("聊天重制图后未找到造型更新通知入口，job_id=%s", job.id)
+                except Exception:  # noqa: BLE001
+                    logger.exception("聊天重制图后启动造型更新失败，job_id=%s", job.id)
             # 写入总账成功后才删除解密前的加密文件；失败只记日志，不影响已入账结果。
             if saved and job.kind == "image" and latent_path:
                 try:
@@ -1150,6 +1184,23 @@ class TrialManager:
             item.pop("image_ref", ""), item.pop("legacy_size", 0)
         )
         return {"success": True, "item": item}
+
+    def find_history_by_sha(self, sha256_hex: str) -> Dict[str, Any]:
+        """2027-01-01：按图片 SHA-256 反查最近一条生图记录 job_id（聊天图片「重制图片」用）。"""
+        digest = str(sha256_hex or "").strip().lower()
+        if len(digest) != 64 or any(char not in "0123456789abcdef" for char in digest):
+            return {"success": False, "error": "图片指纹无效。"}
+        self._ensure_history()
+        with sqlite3.connect(self.history_path, timeout=5) as conn:
+            row = conn.execute(
+                "SELECT job_id FROM trial_history WHERE lower(output_sha256) = ? "
+                "AND state = 'ready' AND (length(image_ref) > 0 OR length(image_data) > 0) "
+                "ORDER BY created_at DESC LIMIT 1",
+                (digest,),
+            ).fetchone()
+        if row is None or not str(row[0] or "").strip():
+            return {"success": False, "error": "生图记录里找不到这张图片（可能已被删除）。"}
+        return {"success": True, "job_id": str(row[0] or "")}
 
     def history_result(self, job_id: str, index: int) -> Dict[str, Any]:
         if not isinstance(index, int) or isinstance(index, bool) or index < 0:

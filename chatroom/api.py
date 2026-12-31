@@ -1394,9 +1394,13 @@ class ChatroomApiMixin:
 
     @API("img_trial_start", description="启动内置生图的试画任务", version="1")
     async def img_trial_start(
-        self, payload: str = "", request_id: str = "", characters: str = "", reference_uploads: str = ""
+        self, payload: str = "", request_id: str = "", characters: str = "",
+        reference_uploads: str = "", from_chat: bool = False,
     ) -> Dict[str, Any]:
-        return await self._svc_call("img_trial_start", payload, request_id, characters, reference_uploads)
+        return await self._svc_call(
+            "img_trial_start", payload, request_id, characters, reference_uploads,
+            from_chat=from_chat,
+        )
 
     @API("img_ref_upload_push", description="快速绘图参考图分片上传（仅内存暂存、不持久化；返回 upload_id）", version="1")
     async def img_ref_upload_push(
@@ -1429,6 +1433,10 @@ class ChatroomApiMixin:
     @API("img_trial_history_item", description="读取单条生图记录元数据", version="1")
     async def img_trial_history_item(self, job_id: str) -> Dict[str, Any]:
         return await self._svc_call("img_trial_history_item", job_id)
+
+    @API("img_trial_history_find", description="按图片 SHA-256 反查所属生图记录", version="1")
+    async def img_trial_history_find(self, digest: str) -> Dict[str, Any]:
+        return await self._svc_call("img_trial_history_find", digest)
 
     @API("img_trial_history_result", description="读取生图记录图片分片", version="1")
     async def img_trial_history_result(self, job_id: str, index: int) -> Dict[str, Any]:

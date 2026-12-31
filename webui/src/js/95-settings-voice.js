@@ -3256,6 +3256,7 @@
       fields: {}, newModel: {},
       revision: "", workflowFiles: [],
       bots: [], botRoutes: {},
+      loadPromise: null,
       timer: null
     };
     var imgTrial = { jobId: "", running: false, cancelling: false, pollTimer: null, imageUrl: "", previewJobId: "", historySig: "", sourcesSig: "", historyInflight: false, remakeJobId: "", remakeBackupPrompt: null, remakeBackupModel: "" };
@@ -3929,7 +3930,7 @@
         if (imgState.dirty) { imgState.timer = setTimeout(function () { imgSave(); }, 500); }
       }
     }
-    async function imgLoad() {
+    async function imgLoadRun() {
       clearTimeout(imgState.timer); imgState.timer = null;
       imgState.busy = true;
       try {
@@ -3992,6 +3993,19 @@
         imgSyncTrialControls();
         imgRefreshHistory();
       }
+    }
+    // 2027-01-01：同一时刻只跑一次加载（聊天图片点「重制图片」时切页也会触发
+    // __imgTabEnsureLoaded → imgLoad，必须复用同一个在途 Promise 等它加载完）。
+    function imgLoad() {
+      if (imgState.loadPromise) { return imgState.loadPromise; }
+      imgState.loadPromise = (async function () {
+        try {
+          await imgLoadRun();
+        } finally {
+          imgState.loadPromise = null;
+        }
+      }());
+      return imgState.loadPromise;
     }
     addBtn.onclick = function () {
       if (!imgState.loaded) { imgLoad(); imgMessage("模型配置尚未加载，正在重新加载…"); return; }
@@ -4977,7 +4991,7 @@
         imgMessage("读取绘图状态失败：" + (error && error.message ? error.message : error), true);
       }
     }
-    async function imgStartTrial(optimize) {
+    async function imgStartTrial(optimize, fromChat) {
       if (!imgState.loaded) { imgLoad(); imgMessage("模型配置尚未加载，正在重新加载…"); return; }
       if (imgTrial.running) { return; }
       var promptEl = $("img-prompt");
@@ -5021,6 +5035,8 @@
         if (hasRoles) { startArgs.characters = roleJson; }
         // 2026-12-30 图生图：参考图模式的临时上传 id（顺序 = 第 1 张为主参考图）
         if (refMode && refPick.ids.length) { startArgs.reference_uploads = JSON.stringify(refPick.ids); }
+        // 2027-01-01：聊天图片放大窗发起的重制 ⇒ 成功后补跑一次私人造型更新
+        if (fromChat && imgTrial.remakeJobId) { startArgs.from_chat = true; }
         var result = await enqueueAction("img_trial_start", startArgs);
         if (!result || !result.success) { throw new Error((result && result.error) || "启动绘图失败"); }
         imgAcceptJob(result.job || {});
@@ -5639,6 +5655,110 @@
     if (copyOriginalBtn) { copyOriginalBtn.onclick = function () { imgCopyPrompt("img-original-prompt", copyOriginalBtn); }; }
     var copyFinalBtn = $("img-final-prompt-copy");
     if (copyFinalBtn) { copyFinalBtn.onclick = function () { imgCopyPrompt("img-final-prompt", copyFinalBtn); }; }
+
+    // ── 2027-01-01：聊天图片放大窗「重制图片」────────────────────────
+    // 等价于到控制台 图片→快速绘图→生图记录里选中这张图，再依次点它的
+    // 「重制图片」「开始重制」；开始前清掉上一次留下的「添加角色」「添加图片」，
+    // 避免角色/参考图混进重制请求。
+    function imgClearChatRemakeLeftovers() {
+      var hadRoles = (imgState.consoleCharacters || []).length > 0;
+      var hadRefs = imgRefs().length > 0;
+      if (!hadRoles && !hadRefs) { return; }
+      if (hadRoles) {
+        imgState.consoleCharacters = [];
+        imgState.rolePage = 0;
+      }
+      if (hadRefs) {
+        imgState.refImages = [];
+        imgState.refPickingIndex = -1;
+      }
+      imgRenderQuickRefs();
+      imgRenderRoleBar();
+      // 角色标签会随配置持久化（console_characters）⇒ 清空后照常走自动保存
+      if (hadRoles) { imgChanged(); }
+    }
+    function imgWaitHistoryIdle() {
+      return new Promise(function (resolve) {
+        var waited = 0;
+        (function tick() {
+          if (!imgTrial.historyInflight || waited >= 10000) { resolve(); return; }
+          waited += 50;
+          setTimeout(tick, 50);
+        }());
+      });
+    }
+    async function imgSelectHistoryJob(jobId) {
+      var sel = $("img-history-select");
+      if (!sel) { return; }
+      function hasOption() {
+        return Array.prototype.some.call(sel.options, function (opt) { return opt.value === jobId; });
+      }
+      await imgWaitHistoryIdle();
+      await imgRefreshHistory(false, false);
+      if (!hasOption()) {
+        // 当前筛选条件里没有这条记录 ⇒ 清掉来源筛选再刷一次（等同手动切回全部）
+        var botSel = $("img-history-bot");
+        var chatSel = $("img-history-chat");
+        if (botSel) { botSel.value = ""; }
+        if (chatSel) { chatSel.value = ""; }
+        await imgRefreshHistory(false, false);
+      }
+      if (hasOption()) { sel.value = jobId; }
+    }
+    var imgChatRemakeBusy = false;
+    window.__imgRemakeFromChat = async function (mediaId) {
+      if (imgChatRemakeBusy) { return; }
+      imgChatRemakeBusy = true;
+      try {
+        if (typeof switchPage === "function") { switchPage("settings"); }
+        var imageTab = $("settings-tab-image");
+        if (imageTab && typeof selectSettingsTab === "function") { selectSettingsTab(imageTab); }
+        if (!imgState.loaded) { await imgLoad(); }
+        if (!imgState.loaded) { imgMessage("图片配置尚未加载完成，无法重制。", true); return; }
+        if (imgTrial.running || imgTrial.cancelling || imgState.promptBusy) {
+          imgMessage("当前正在生成或处理提示词，请稍后再重制。", true);
+          return;
+        }
+        var digest = String(mediaId || "").trim().toLowerCase();
+        if (!/^[0-9a-f]{64}$/.test(digest)) {
+          imgMessage("这张图片没有关联的生图记录，无法重制。", true);
+          return;
+        }
+        imgMessage("正在查找这张图片的生图记录…");
+        var found = null;
+        try {
+          found = await enqueueQuery("img_trial_history_find", { digest: digest });
+        } catch (error) {
+          imgMessage("查找生图记录失败：" + (error && error.message ? error.message : error), true);
+          return;
+        }
+        if (!found || !found.success || !found.job_id) {
+          imgMessage((found && found.error) || "生图记录里找不到这张图片，无法重制。", true);
+          return;
+        }
+        var jobId = String(found.job_id || "");
+        imgClearChatRemakeLeftovers();
+        try {
+          await imgSelectHistoryJob(jobId);
+          var meta = await enqueueQuery("img_trial_history_item", { job_id: jobId });
+          if (!meta || !meta.success || !meta.item) { throw new Error((meta && meta.error) || "记录读取失败"); }
+          var item = meta.item;
+          imgShowPromptRecord(item);
+          if (item.state !== "ready" || !(item.image_size > 0)) {
+            throw new Error("这条记录没有可预览的图片：" + (item.error || item.state || ""));
+          }
+          imgShowPreview(await imgFetchHistoryImage(item), item.job_id);
+        } catch (error) {
+          imgMessage("读取历史图片失败：" + (error && error.message ? error.message : error), true);
+          return;
+        }
+        await imgBeginRemake();
+        if (!imgTrial.remakeJobId) { return; }
+        await imgStartTrial(false, true);
+      } finally {
+        imgChatRemakeBusy = false;
+      }
+    };
 
     // 2026-12-24：与语音页 voiceTabLoaded 对齐——首次进入拉配置，之后切页只静默刷历史，
     // 不再 imgLoadBotRoutes() 重建「Bot 的生图模型使用情况」下拉框（宿主轮询重新包装 .wx-select 会抖）。
