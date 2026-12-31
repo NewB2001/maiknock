@@ -134,7 +134,7 @@ def _inline_lines(text: Any, sep: str = "；") -> str:
     """把多行造型文本压成一行（2026-12-30 新版服装每个单品一行）。
 
     名单行 / 中文前缀都是单行文本，直接拼多行 clothing 会把换行带进第一行名单，
-    把「**画面人物：** …」截成好几行、破坏分段格式 ⇒ 行间统一用「；」连接。
+    把「画面人物：…」截成好几行、破坏分段格式 ⇒ 行间统一用「；」连接。
     """
     lines = [ln.strip() for ln in str(text or "").splitlines() if ln.strip()]
     return sep.join(lines)
@@ -333,7 +333,7 @@ def _untranslated_cjk_tokens(appearance: Dict[str, str], optimized: str) -> List
 # ── 多人场景：出场角色硬锚定（2026-12-21）─────────────────────────────
 # 病根：LLM 拿到「两人，一人…另一人…」这种无性别指代，底模就把两个人都画成女的，
 # 甚至肢体串位。模板规则是「软的」，这里补一道「硬的」：
-#   1. 模板要求 LLM 在输出**第一行**写人物名单（**People in the scene:** 爸爸 (he), …; 雏田 (she), …; two people. / none）；
+#   1. 模板要求 LLM 在输出**第一行**写人物名单（People in the scene: 爸爸 (he), …; 雏田 (she), …; two people. / none）；
 #   2. 代码解析声明 → 把这些角色的造型要素（含性别）硬拼到提示词开头，
 #      CLIP 直接拿到明确性别，不依赖 LLM 自觉。
 # 判定口径（用户 2026-12-21 拍板）：**按 LLM 声明出场**——单人场景声明一个就只锚一个，
@@ -342,7 +342,7 @@ def _untranslated_cjk_tokens(appearance: Dict[str, str], optimized: str) -> List
 
 #: 声明行前缀（容忍 LLM 先写 Output:/Prompt:/输出： 再写声明）
 _CAST_LABEL_RE = re.compile(r"^\s*(?:output|prompt|输出|提示词)\s*[:：]\s*", re.IGNORECASE)
-#: 名单行标题：新分段格式「**People in the scene:** / **画面人物：**」，兼容旧【出场】/【cast】
+#: 名单行标题：新分段格式「People in the scene: / 画面人物：」（纯文本，不再加粗），兼容旧【出场】/【cast】
 _CAST_HEAD_LABELS = (
     r"people\s+in\s+the\s+scene|cast|画面中的人物|画面人物|出场角色|登场角色|出场人物|出场|登场"
 )
@@ -652,7 +652,7 @@ def _scene_cast_prefix(
     cast: List[Dict[str, str]] | None, prompt_language: str = "en",
     include_appearance: bool = True,
 ) -> str:
-    """人物名单行（2026-12-30 分段格式第一行：**加粗标题** + 每人锚定短语 + 行尾人数）。"""
+    """人物名单行（2026-12-30 分段格式第一行；2026-12-31 起改为纯文本标题，不再加粗 + 每人锚定短语 + 行尾人数）。"""
     clauses = [
         clause for clause in (
             _cast_clause(item, prompt_language, include_appearance=include_appearance)
@@ -663,8 +663,8 @@ def _scene_cast_prefix(
         return ""
     count_word = _cast_count_word(len(clauses), prompt_language)
     if str(prompt_language).lower() == "en":
-        return f"**People in the scene:** {'; '.join(clauses)}; {count_word}."
-    return f"**画面人物：** {'；'.join(clauses)}；{count_word}。"
+        return f"People in the scene: {'; '.join(clauses)}; {count_word}."
+    return f"画面人物：{'；'.join(clauses)}；{count_word}。"
 
 
 def _identity_scene_header(prefix: str, prompt_language: str = "en") -> str:
@@ -676,8 +676,8 @@ def _identity_scene_header(prefix: str, prompt_language: str = "en") -> str:
     if not text:
         return ""
     if str(prompt_language).lower() == "en":
-        return f"**People in the scene:** {text}."
-    return f"**画面人物：** {text}。"
+        return f"People in the scene: {text}."
+    return f"画面人物：{text}。"
 
 
 # ── 多人场景：人数一致性兜底（2026-12-22 反馈）─────────────────────────
@@ -708,8 +708,32 @@ def _fix_solo_mismatch(prompt: str, cast: List[Dict[str, str]] | None) -> str:
 OPTIMIZER_SYSTEM_PROMPT = "You are a professional visual prompt editor. Preserve the requested content, composition and medium, and use the specified backend syntax."
 
 
+#: 2026-12-31：模板已禁用 Markdown（加粗标题 / 分节标题 / 列表 / 代码块），这里再做一道兜底清洗，
+#: 防止 LLM 偶尔仍输出 **画面人物：** 这类标记把纯文本提示词带脏。只去标记，不合并分段、不改语义。
+_MD_BOLD_RE = re.compile(r"\*\*|__")
+_MD_ITALIC_STAR_RE = re.compile(r"(?<!\*)\*(?!\s)([^*\n]+?)(?<!\s)\*(?!\*)")
+_MD_HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s+")
+_MD_LIST_MARK_RE = re.compile(r"^\s{0,3}(?:[-*+•]|\d{1,2}[.)、])\s+")
+_MD_HR_RE = re.compile(r"^\s{0,3}(?:-{3,}|\*{3,}|_{3,})\s*$")
+
+
+def _strip_markdown_markers(text: str) -> str:
+    """去掉 LLM 误输出的 Markdown 标记，只留纯文本内容（不合并分段、不改语义）。"""
+    lines: List[str] = []
+    for line in str(text or "").splitlines():
+        stripped = line.strip()
+        if _MD_HR_RE.match(line) or stripped.startswith("```"):
+            continue
+        cleaned = _MD_HEADING_RE.sub("", line, count=1)
+        cleaned = _MD_LIST_MARK_RE.sub("", cleaned, count=1)
+        cleaned = _MD_BOLD_RE.sub("", cleaned)
+        cleaned = _MD_ITALIC_STAR_RE.sub(r"\1", cleaned)
+        lines.append(cleaned)
+    return "\n".join(lines)
+
+
 def _clean_response(response: str) -> str:
-    """移除常见输出前缀、外层引号和多余空白，保留画面文字与分段换行。"""
+    """移除常见输出前缀、外层引号、Markdown 标记和多余空白，保留画面文字与分段换行。"""
     result = response.strip()
     result = re.sub(r"^```[a-zA-Z_-]*\s*|\s*```$", "", result).strip()
     for prefix in ("Output:", "output:", "Prompt:", "prompt:"):
@@ -718,6 +742,8 @@ def _clean_response(response: str) -> str:
             break
     if len(result) >= 2 and result[0] == result[-1] and result[0] in {"\"", "'"}:
         result = result[1:-1]
+    # 2026-12-31：模板禁用 Markdown ⇒ 去掉 LLM 误输出的加粗 / 标题 / 列表标记
+    result = _strip_markdown_markers(result)
     # 2026-12-30：分段格式要保留换行（名单行 / 每人一段 / 环境与动作），
     # 只压平每行内部多余空白，并去掉零宽字符（BOM 等）；空行丢弃。
     lines: List[str] = []
@@ -1276,8 +1302,8 @@ async def optimize_prompt(
             if prefix:
                 header = _identity_scene_header(prefix, prompt_language)
         if not header and header_line and not uses_weighted_tags(api_format, prompt_syntax):
-            # 代码没有可锚定的角色/身份（如控制台未选性别年龄）：保留 LLM 自己写的名单行。
-            header = header_line
+            # 代码没有可锚定的角色/身份（如控制台未选性别年龄）：保留 LLM 自己写的名单行（去 Markdown 标记）。
+            header = _strip_markdown_markers(header_line).strip()
         if header:
             optimized = f"{header}\n{optimized}"
         # 2026-12-22：多人场景的人数一致性兜底 —— 清单 >= 2 人时正文不许再写「单人」。

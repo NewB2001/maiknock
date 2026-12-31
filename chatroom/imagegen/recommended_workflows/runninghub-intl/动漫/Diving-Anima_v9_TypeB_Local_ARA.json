@@ -1,0 +1,269 @@
+{
+  "1": {
+    "inputs": {
+      "unet_name": "Diving-Anima_v9.0.safetensors",
+      "weight_dtype": "default"
+    },
+    "class_type": "UNETLoader",
+    "_meta": {
+      "title": "底模 UNET · Diving-Anima v9.0 (3.9GB · 本地)"
+    }
+  },
+  "2": {
+    "inputs": {
+      "clip_name": "qwen_3_06b_base.safetensors",
+      "type": "stable_diffusion",
+      "device": "default"
+    },
+    "class_type": "CLIPLoader",
+    "_meta": {
+      "title": "文本编码器 · Qwen3-0.6B (Anima 官方配套)"
+    }
+  },
+  "3": {
+    "inputs": {
+      "vae_name": "qwen_image_vae.safetensors"
+    },
+    "class_type": "VAELoader",
+    "_meta": {
+      "title": "VAE · qwen_image_vae"
+    }
+  },
+  "4": {
+    "inputs": {
+      "seed": 289855476135632,
+      "steps": 10,
+      "cfg": 2.0,
+      "sampler_name": "euler_ancestral",
+      "scheduler": "simple",
+      "denoise": 1,
+      "model": [
+        "23",
+        0
+      ],
+      "positive": [
+        "12",
+        0
+      ],
+      "negative": [
+        "6",
+        0
+      ],
+      "latent_image": [
+        "7",
+        0
+      ]
+    },
+    "class_type": "KSampler",
+    "_meta": {
+      "title": "采样器 · 20步 / CFG=4.0 / Euler a（原始耗时）"
+    }
+  },
+  "5": {
+    "inputs": {
+      "text": "${prompt}",
+      "clip": [
+        "2",
+        0
+      ]
+    },
+    "class_type": "CLIPTextEncode",
+    "_meta": {
+      "title": "正面词① · 主体故事（英文直通 / 无翻译）"
+    }
+  },
+  "6": {
+    "inputs": {
+      "text": "worst quality, low quality, blurry, jpeg artifacts, color shift, deformed, bad anatomy, extra limbs, extra fingers, missing fingers, bad hands, distorted face, duplicate figures, picture-in-picture, double exposure, split screen, collage, multiple people, messy lines, sketch lines, watermark, text, signature, watercolor, oil painting, painterly, photorealistic, 3d render,\ncropped head, head out of frame, headless, face out of frame, upper body only, legs only, close-up, zoomed in, partial body",
+      "clip": [
+        "2",
+        0
+      ]
+    },
+    "class_type": "CLIPTextEncode",
+    "_meta": {
+      "title": "负面词 · 画质+构图锁定（英文直通）"
+    }
+  },
+  "7": {
+    "inputs": {
+      "width": 792,
+      "height": 1024,
+      "batch_size": 1
+    },
+    "class_type": "EmptyLatentImage",
+    "_meta": {
+      "title": "画布 896×1152 · batch=1"
+    }
+  },
+  "8": {
+    "inputs": {
+      "samples": [
+        "4",
+        0
+      ],
+      "vae": [
+        "3",
+        0
+      ]
+    },
+    "class_type": "VAEDecode",
+    "_meta": {
+      "title": "VAE 解码"
+    }
+  },
+  "10": {
+    "inputs": {
+      "images": [
+        "8",
+        0
+      ],
+      "盘符": "",
+      "主文件夹": "",
+      "副文件夹": "",
+      "文件名前缀": "DivingAnima",
+      "文件名后缀": "",
+      "filename_delimiter": "_",
+      "filename_number_padding": 4,
+      "filename_number_start": "false",
+      "extension": "webp",
+      "dpi": 300,
+      "quality": 85,
+      "optimize_image": "true",
+      "lossless_webp": "false",
+      "overwrite_mode": "false",
+      "show_history": "false",
+      "show_history_by_prefix": "true",
+      "embed_workflow": "false",
+      "show_previews": "true"
+    },
+    "class_type": "Image Save",
+    "_meta": {
+      "title": "保存图片 · WebP q85（省磁盘）"
+    }
+  },
+  "11": {
+    "inputs": {
+      "text": "Full body shot. The girl must be completely visible from head to toe, her head and her feet are both inside the picture, with some space above and below. Camera pulled back, wide framing, nothing cropped.\nmasterpiece, best quality, high resolution, anime illustration, delicate line art, soft lighting, natural color palette, 1girl, rich details, soft cinematic lighting, clean cel shading, subtle bloom, detailed background lighting, warm ambient light",
+      "clip": [
+        "2",
+        0
+      ]
+    },
+    "class_type": "CLIPTextEncode",
+    "_meta": {
+      "title": "正面词② · 镜头锁定+画风（英文直通）"
+    }
+  },
+  "12": {
+    "inputs": {
+      "conditioning_1": [
+        "5",
+        0
+      ],
+      "conditioning_2": [
+        "11",
+        0
+      ]
+    },
+    "class_type": "ConditioningCombine",
+    "_meta": {
+      "title": "合并两段正面词"
+    }
+  },
+  "16": {
+    "inputs": {
+      "shift": 3,
+      "sampling": "flow",
+      "model": [
+        "20",
+        0
+      ]
+    },
+    "class_type": "ModelSamplingAuraFlow",
+    "_meta": {
+      "title": "Flow 采样调度 (shift=3.0 · Anima 默认)"
+    }
+  },
+  "19": {
+    "inputs": {
+      "lora_name": "anima_footRepair_v2.safetensors",
+      "strength_model": 0.6,
+      "model": [
+        "21",
+        0
+      ]
+    },
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {
+      "title": "LoRA 占位③ · 已 Bypass"
+    }
+  },
+  "20": {
+    "inputs": {
+      "lora_name": "age_slider000200.safetensors",
+      "strength_model": -0.5,
+      "model": [
+        "19",
+        0
+      ]
+    },
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {
+      "title": "LoRA 占位④ · 已 Bypass"
+    }
+  },
+  "21": {
+    "inputs": {
+      "lora_name": "More Dynamic Poses - Anima Base_000001800.safetensors",
+      "strength_model": 0.25,
+      "model": [
+        "1",
+        0
+      ]
+    },
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {
+      "title": "LoRA ①"
+    }
+  },
+  "22": {
+    "inputs": {
+      "image": "${reference_image}"
+    },
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": "参考图 · 角色造型（运行前上传图片）"
+    }
+  },
+  "23": {
+    "inputs": {
+      "lora_name": "anima_ref_adapter_v2_r64.safetensors",
+      "ref_guidance": 1,
+      "correction": "apg",
+      "strength": 1,
+      "ref_end": 1,
+      "ref_megapixels": 1,
+      "snapref_mode": "cs",
+      "ref_caption": "",
+      "snapref_guidance": false,
+      "ref_weight": 1,
+      "model": [
+        "16",
+        0
+      ],
+      "vae": [
+        "3",
+        0
+      ],
+      "image": [
+        "22",
+        0
+      ]
+    },
+    "class_type": "AnimaRefAdapter",
+    "_meta": {
+      "title": "Anima Ref Adapter v2 · 参考图锁角色"
+    }
+  }
+}

@@ -1,0 +1,271 @@
+{
+  "1": {
+    "inputs": {
+      "unet_name": "Diving-Anima_v9.0.safetensors",
+      "weight_dtype": "default"
+    },
+    "class_type": "UNETLoader",
+    "_meta": {
+      "title": "UNet加载器"
+    }
+  },
+  "2": {
+    "inputs": {
+      "clip_name": "qwen_3_06b_base.safetensors",
+      "type": "stable_diffusion",
+      "device": "default"
+    },
+    "class_type": "CLIPLoader",
+    "_meta": {
+      "title": "加载CLIP"
+    }
+  },
+  "3": {
+    "inputs": {
+      "vae_name": "qwen_image_vae.safetensors"
+    },
+    "class_type": "VAELoader",
+    "_meta": {
+      "title": "加载VAE"
+    }
+  },
+  "4": {
+    "inputs": {
+      "seed": 806800271307134,
+      "steps": 15,
+      "cfg": 2.5,
+      "sampler_name": "euler_ancestral",
+      "scheduler": "simple",
+      "denoise": 1,
+      "model": [
+        "22",
+        0
+      ],
+      "positive": [
+        "12",
+        0
+      ],
+      "negative": [
+        "6",
+        0
+      ],
+      "latent_image": [
+        "7",
+        0
+      ]
+    },
+    "class_type": "KSampler",
+    "_meta": {
+      "title": "K采样器"
+    }
+  },
+  "5": {
+    "inputs": {
+      "text": "$prompt",
+      "clip": [
+        "2",
+        0
+      ]
+    },
+    "class_type": "CLIPTextEncode",
+    "_meta": {
+      "title": "CLIP文本编码"
+    }
+  },
+  "6": {
+    "inputs": {
+      "text": "worst quality, low quality, blurry, jpeg artifacts, color shift, deformed, bad anatomy, extra limbs, extra fingers, missing fingers, bad hands, distorted face, duplicate figures, picture-in-picture, double exposure, split screen, collage, multiple people, messy lines, sketch lines, watermark, text, signature, watercolor, oil painting, painterly, photorealistic, 3d render,\ncropped head, head out of frame, headless, face out of frame, upper body only, legs only, close-up, zoomed in, partial body",
+      "clip": [
+        "2",
+        0
+      ]
+    },
+    "class_type": "CLIPTextEncode",
+    "_meta": {
+      "title": "CLIP文本编码"
+    }
+  },
+  "7": {
+    "inputs": {
+      "width": 792,
+      "height": 1024,
+      "batch_size": 1
+    },
+    "class_type": "EmptyLatentImage",
+    "_meta": {
+      "title": "空Latent图像"
+    }
+  },
+  "11": {
+    "inputs": {
+      "text": "Full body shot. The girl must be completely visible from head to toe, her head and her feet are both inside the picture, with some space above and below. Camera pulled back, wide framing, nothing cropped.\nmasterpiece, best quality, high resolution, anime illustration, delicate line art, soft lighting, natural color palette, 1girl, rich details, soft cinematic lighting, clean cel shading, subtle bloom, detailed background lighting, warm ambient light",
+      "clip": [
+        "2",
+        0
+      ]
+    },
+    "class_type": "CLIPTextEncode",
+    "_meta": {
+      "title": "CLIP文本编码"
+    }
+  },
+  "12": {
+    "inputs": {
+      "conditioning_1": [
+        "5",
+        0
+      ],
+      "conditioning_2": [
+        "11",
+        0
+      ]
+    },
+    "class_type": "ConditioningCombine",
+    "_meta": {
+      "title": "条件合并"
+    }
+  },
+  "13": {
+    "inputs": {
+      "lora_name": "More Dynamic Poses - Anima Base_000001800.safetensors",
+      "strength_model": 0.25,
+      "model": [
+        "1",
+        0
+      ]
+    },
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {
+      "title": "LoRA加载器（仅模型）"
+    }
+  },
+  "16": {
+    "inputs": {
+      "shift": 3,
+      "sampling": "flow",
+      "model": [
+        "19",
+        0
+      ]
+    },
+    "class_type": "ModelSamplingAuraFlow",
+    "_meta": {
+      "title": "采样算法（AuraFlow）"
+    }
+  },
+  "18": {
+    "inputs": {
+      "lora_name": "age_slider000200.safetensors",
+      "strength_model": -0.5,
+      "model": [
+        "13",
+        0
+      ]
+    },
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {
+      "title": "LoRA加载器（仅模型）"
+    }
+  },
+  "19": {
+    "inputs": {
+      "lora_name": "anima_footRepair_v2.safetensors",
+      "strength_model": 0.6,
+      "model": [
+        "18",
+        0
+      ]
+    },
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {
+      "title": "LoRA加载器（仅模型）"
+    }
+  },
+  "22": {
+    "inputs": {
+      "adapter": "snapref_v3_fp8.safetensors",
+      "reference": "${reference_image_1}",
+      "mode": "Character",
+      "strength": 0.5,
+      "fidelity": 0.2,
+      "reference_2": "${reference_image_2:none}",
+      "strength_2": 0.35,
+      "reference_3": "${reference_image_3:none}",
+      "strength_3": 0.35,
+      "reference_4": "${reference_image_4:none}",
+      "strength_4": 1,
+      "reference_5": "${reference_image_5:none}",
+      "strength_5": 1,
+      "reference_6": "none",
+      "strength_6": 1,
+      "reference_7": "none",
+      "strength_7": 1,
+      "reference_8": "none",
+      "strength_8": 1,
+      "mix_roles": "char,style,style,style,style,style,style,style",
+      "two_characters": false,
+      "model": [
+        "16",
+        0
+      ],
+      "clip": [
+        "2",
+        0
+      ],
+      "vae": [
+        "3",
+        0
+      ]
+    },
+    "class_type": "SnapRefSimple",
+    "_meta": {
+      "title": "SnapRef"
+    }
+  },
+  "23": {
+    "inputs": {
+      "samples": [
+        "4",
+        0
+      ],
+      "vae": [
+        "3",
+        0
+      ]
+    },
+    "class_type": "VAEDecode",
+    "_meta": {
+      "title": "VAE解码"
+    }
+  },
+  "24": {
+    "inputs": {
+      "images": [
+        "23",
+        0
+      ],
+      "盘符": "",
+      "主文件夹": "",
+      "副文件夹": "",
+      "文件名前缀": "DivingAnima_snapref",
+      "文件名后缀": "",
+      "filename_delimiter": "_",
+      "filename_number_padding": 4,
+      "filename_number_start": "false",
+      "extension": "webp",
+      "dpi": 300,
+      "quality": 85,
+      "optimize_image": "true",
+      "lossless_webp": "false",
+      "overwrite_mode": "false",
+      "show_history": "false",
+      "show_history_by_prefix": "true",
+      "embed_workflow": "false",
+      "show_previews": "true"
+    },
+    "class_type": "Image Save",
+    "_meta": {
+      "title": "保存图片 · WebP q85（省磁盘）"
+    }
+  }
+}
