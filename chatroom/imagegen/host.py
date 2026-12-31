@@ -339,6 +339,35 @@ class ImageGenHost:
             self._quick_ref_uploads = store
         return store
 
+    # ★ N-06（2026-12-31）：暂存治理与 service 侧同口径 —— 过期清理 + 总量帽
+    _QUICK_REF_MAX_TOTAL_CHARS = 64 * 1024 * 1024
+
+    def _quick_ref_cleanup(self, store: Dict[str, Any], now: Optional[float] = None) -> None:
+        import time as _time
+
+        if not isinstance(store, dict):
+            return
+        now_t = float(now if now is not None else _time.time())
+        for key in [
+            k for k, v in list(store.items())
+            if now_t - float((v or {}).get("at") or 0) > self._QUICK_REF_TTL
+        ]:
+            store.pop(key, None)
+
+    @staticmethod
+    def _quick_ref_total_chars(store: Dict[str, Any]) -> int:
+        total = 0
+        for v in (store or {}).values():
+            if not isinstance(v, dict):
+                continue
+            data = v.get("data")
+            if isinstance(data, str):
+                total += len(data)
+            chunks = v.get("chunks")
+            if isinstance(chunks, dict):
+                total += sum(len(str(c or "")) for c in chunks.values())
+        return total
+
     @staticmethod
     def _quick_ref_bytes_ok(raw: bytes, fmt: str) -> bool:
         data = bytes(raw or b"")
@@ -371,11 +400,17 @@ class ImageGenHost:
             return {"ok": False, "error": f"单片超长（上限 {self._QUICK_REF_CHUNK_CHARS} 字符）"}
         store = self._quick_ref_store()
         now = _time.time()
-        for key in [k for k, v in store.items() if now - float((v or {}).get("at") or 0) > self._QUICK_REF_TTL]:
-            store.pop(key, None)
+        self._quick_ref_cleanup(store, now)
         entry = store.get(uid)
         if entry is None and len(store) >= self._QUICK_REF_MAX_LIVE:
             return {"ok": False, "error": "暂存的上传太多，请稍后再试"}
+        _cur_chars = self._quick_ref_total_chars(store)
+        if isinstance(entry, dict):
+            _old = (entry.get("chunks") or {}).get(index)
+            if isinstance(_old, str):
+                _cur_chars -= len(_old)
+        if _cur_chars + len(piece) > self._QUICK_REF_MAX_TOTAL_CHARS:
+            return {"ok": False, "error": "暂存的上传总大小超限，请稍后再试"}
         if entry is None:
             entry = {"chunks": {}, "total": total, "at": now}
             store[uid] = entry
@@ -426,6 +461,8 @@ class ImageGenHost:
             return [], "参考图最多 5 张"
         store = self._quick_ref_store()
         now = _time.time()
+        # ★ N-06：取用时也清过期项（不再只在下次上传时才清）
+        self._quick_ref_cleanup(store, now)
         uris: List[str] = []
         for uid in ids:
             entry = store.get(uid)

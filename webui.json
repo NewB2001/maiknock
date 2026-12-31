@@ -122,12 +122,14 @@
             "before_seq": {
               "type": "integer",
               "required": false,
-              "minimum": 0
+              "minimum": 0,
+              "maximum": 10000000
             },
             "since_seq": {
               "type": "integer",
               "required": false,
-              "minimum": 0
+              "minimum": 0,
+              "maximum": 10000000
             }
           }
         },
@@ -142,7 +144,8 @@
             "cutoff_seq": {
               "type": "integer",
               "required": true,
-              "minimum": 0
+              "minimum": 0,
+              "maximum": 10000000
             }
           }
         },
@@ -188,7 +191,8 @@
             "index": {
               "type": "integer",
               "required": false,
-              "minimum": 0
+              "minimum": 0,
+              "maximum": 1000000
             }
           }
         },
@@ -220,7 +224,8 @@
             "offset": {
               "type": "integer",
               "required": false,
-              "minimum": 0
+              "minimum": 0,
+              "maximum": 10000000
             },
             "max_chars": {
               "type": "integer",
@@ -477,16 +482,6 @@
             }
           }
         },
-        "save_media_status": {
-          "api": "shell_save_media_status",
-          "parameters": {
-            "dialog_id": {
-              "type": "string",
-              "required": false,
-              "max_length": 64
-            }
-          }
-        },
         "narrator_avatars": {
           "api": "shell_narrator_avatars"
         },
@@ -505,19 +500,19 @@
               "max_length": 64
             }
           }
+        },
+        "personality_detail": {
+          "api": "shell_personality_detail",
+          "parameters": {
+            "preset_id": {
+              "type": "string",
+              "required": true,
+              "max_length": 64
+            }
+          }
         }
       },
       "actions": {
-        "save_unread": {
-          "api": "shell_unread_save",
-          "parameters": {
-            "state_json": {
-              "type": "string",
-              "required": true,
-              "max_length": 65536
-            }
-          }
-        },
         "mark_read": {
           "api": "shell_mark_read",
           "parameters": {
@@ -558,7 +553,8 @@
             "cutoff_seq": {
               "type": "integer",
               "required": true,
-              "minimum": 0
+              "minimum": 0,
+              "maximum": 10000000
             }
           }
         },
@@ -617,7 +613,8 @@
             "offset": {
               "type": "integer",
               "required": true,
-              "minimum": 0
+              "minimum": 0,
+              "maximum": 4194304
             },
             "data": {
               "type": "string",
@@ -627,7 +624,8 @@
             "size": {
               "type": "integer",
               "required": true,
-              "minimum": 1
+              "minimum": 1,
+              "maximum": 4194304
             },
             "final": {
               "type": "boolean",
@@ -1099,12 +1097,14 @@
             "index": {
               "type": "integer",
               "required": false,
-              "minimum": 0
+              "minimum": 0,
+              "maximum": 220
             },
             "total": {
               "type": "integer",
               "required": false,
-              "minimum": 1
+              "minimum": 1,
+              "maximum": 220
             },
             "chunk": {
               "type": "string",
@@ -1164,7 +1164,8 @@
             "cutoff_seq": {
               "type": "integer",
               "required": true,
-              "minimum": 0
+              "minimum": 0,
+              "maximum": 10000000
             },
             "story_landing": {
               "type": "string",
@@ -1193,7 +1194,8 @@
             "cutoff_seq": {
               "type": "integer",
               "required": true,
-              "minimum": 0
+              "minimum": 0,
+              "maximum": 10000000
             },
             "story_landing": {
               "type": "string",
@@ -1230,7 +1232,8 @@
             },
             "number": {
               "type": "integer",
-              "required": false
+              "required": false,
+              "maximum": 1000000
             },
             "unit": {
               "type": "string",
@@ -1280,7 +1283,8 @@
             },
             "number": {
               "type": "integer",
-              "required": false
+              "required": false,
+              "maximum": 1000000
             },
             "unit": {
               "type": "string",
@@ -1382,12 +1386,14 @@
             "index": {
               "type": "integer",
               "required": false,
-              "minimum": 0
+              "minimum": 0,
+              "maximum": 220
             },
             "total": {
               "type": "integer",
               "required": false,
-              "minimum": 1
+              "minimum": 1,
+              "maximum": 220
             },
             "chunk": {
               "type": "string",
@@ -1562,12 +1568,14 @@
             "index": {
               "type": "integer",
               "required": false,
-              "minimum": 0
+              "minimum": 0,
+              "maximum": 220
             },
             "total": {
               "type": "integer",
               "required": false,
-              "minimum": 1
+              "minimum": 1,
+              "maximum": 220
             },
             "chunk": {
               "type": "string",
@@ -1635,7 +1643,8 @@
             },
             "number": {
               "type": "integer",
-              "required": false
+              "required": false,
+              "maximum": 1000000
             },
             "unit": {
               "type": "string",
@@ -1859,12 +1868,14 @@
             "index": {
               "type": "integer",
               "required": false,
-              "minimum": 0
+              "minimum": 0,
+              "maximum": 220
             },
             "total": {
               "type": "integer",
               "required": false,
-              "minimum": 1
+              "minimum": 1,
+              "maximum": 220
             },
             "chunk": {
               "type": "string",
@@ -1884,12 +1895,14 @@
             "index": {
               "type": "integer",
               "required": false,
-              "minimum": 0
+              "minimum": 0,
+              "maximum": 220
             },
             "total": {
               "type": "integer",
               "required": false,
-              "minimum": 1
+              "minimum": 1,
+              "maximum": 220
             },
             "chunk": {
               "type": "string",

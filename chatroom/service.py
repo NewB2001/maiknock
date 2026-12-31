@@ -2291,6 +2291,12 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
                 result["warm_failed"] += 1
             if warm.get("valve_closed"):
                 result["valve_closed"] += 1
+            elif warm.get("warmed"):
+                # ★ R-02（2026-12-31）：预热关阀未核实 ⇒ 记入补关队列（30s / 2min 再补关）
+                try:
+                    self._schedule_warmup_valve_recheck(sid, is_private)
+                except Exception as exc:  # noqa: BLE001
+                    _log.warning("[聊天室][预热] 排补关阀任务异常（session=%s）：%r", sid[:12], exc)
             detail["warm"] = warm
             result["details"].append(detail)
         _log.info(
@@ -2300,6 +2306,81 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
             result["valve_closed"],
         )
         return result
+
+    def _schedule_warmup_valve_recheck(self, sid: str, is_private: bool = False) -> None:
+        """★ R-02（2026-12-31）：预热「关阀未核实」的流进补关队列。
+
+        后台任务按 30 秒 / 2 分钟各再补关一次（与 ``talkvalve.DORMANT_RETRY_SECONDS``
+        同源节奏）；补关核实成功即出队。同一流不重复入队。
+        """
+        plugin = self._plugin
+        sid = str(sid or "").strip()
+        if plugin is None or not sid:
+            return
+        pending = getattr(plugin, "_chatroom_valve_recheck_pending", None)
+        if not isinstance(pending, dict):
+            pending = {}
+            plugin._chatroom_valve_recheck_pending = pending
+        if pending.get(sid):
+            return
+        pending[sid] = True
+        tasks = getattr(plugin, "_chatroom_valve_recheck_tasks", None)
+        if not isinstance(tasks, set):
+            tasks = set()
+            plugin._chatroom_valve_recheck_tasks = tasks
+        try:
+            task = asyncio.create_task(
+                self._warmup_valve_recheck_loop(sid, bool(is_private))
+            )
+        except Exception as exc:  # noqa: BLE001
+            pending.pop(sid, None)
+            _log.warning("[聊天室][预热] 排补关阀任务失败（session=%s）：%r", sid[:12], exc)
+            return
+        tasks.add(task)
+        task.add_done_callback(lambda t, _s=tasks: _s.discard(t))
+
+    async def _warmup_valve_recheck_loop(self, sid: str, is_private: bool = False) -> None:
+        """★ R-02（2026-12-31）：后台补关阀——30s、2min 各补一次，成功出队。"""
+        plugin = self._plugin
+        pending = getattr(plugin, "_chatroom_valve_recheck_pending", {}) if plugin is not None else {}
+        try:
+            for idx, delay in enumerate((30.0, 120.0), start=1):
+                await asyncio.sleep(delay)
+                ctx = getattr(plugin, "ctx", None) if plugin is not None else None
+                if ctx is None:
+                    _log.warning(
+                        "[聊天室][预热] 补关阀放弃（ctx 未就绪，session=%s）", sid[:12]
+                    )
+                    return
+
+                async def _call(name: str, **kwargs):
+                    return await ctx.call_capability(name, **kwargs)
+
+                closed = await warmup_mod.recheck_valve_closed(_call, sid)
+                if closed:
+                    _log.info(
+                        "[聊天室][预热] 补关阀核实成功（session=%s，第 %d 次补关，等待 %.0fs）",
+                        sid[:12], idx, delay,
+                    )
+                    return
+                _log.warning(
+                    "[聊天室][预热] 补关阀未核实（session=%s，第 %d 次补关）",
+                    sid[:12], idx,
+                )
+            _log.warning(
+                "[聊天室][预热] 两次补关阀均未核实（session=%s，%s），交给回读循环兜底",
+                sid[:12], "私聊" if is_private else "群聊",
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[聊天室][预热] 补关阀任务异常（session=%s）：%r", sid[:12], exc)
+        finally:
+            try:
+                if isinstance(pending, dict):
+                    pending.pop(sid, None)
+            except Exception:  # noqa: BLE001
+                pass
 
     async def maybe_purge_deleted_bot_streams(self) -> Dict[str, Any]:
         """每次启动清一次僵尸流（2026-12-15 用户拍板：由「每天首次」改为「每次启动」）。
@@ -2989,11 +3070,18 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
             return 0
         now = time.time()
         wall_str = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now))
+        # ★ N-04（2026-12-31）：记下该房间当前最大投递序号水位；之后有 seq 更大的新投递
+        #   即作废闸门（同秒新投递也能识别，不再靠秒级时间串比较）。
+        try:
+            after_seq = int(await self._alread(ledger.max_delivery_seq, target) or 0)
+        except Exception:  # noqa: BLE001
+            after_seq = 0
         payload = json.dumps(
             {
                 "wall": now,
                 "wall_str": wall_str,
                 "room_id": target,
+                "after_seq": after_seq,
                 "ttl": STOP_GATE_TTL,
             },
             ensure_ascii=False,
@@ -3010,7 +3098,10 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
                     cache = {}
                     setattr(plugin, "_chatroom_stop_gates", cache)
                 for sid in sids:
-                    cache[sid] = {"wall": now, "wall_str": wall_str, "room_id": target, "ttl": STOP_GATE_TTL}
+                    cache[sid] = {
+                        "wall": now, "wall_str": wall_str, "room_id": target,
+                        "after_seq": after_seq, "ttl": STOP_GATE_TTL,
+                    }
             except Exception as exc:  # noqa: BLE001
                 _log.debug("[聊天室] 写本进程停止闸门缓存失败：%r", exc)
         return armed
@@ -3049,11 +3140,14 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
                     ttl = STOP_GATE_TTL
                 room_id = str(gate.get("room_id") or "")
                 wall_str = str(gate.get("wall_str") or "")
+                after_seq = gate.get("after_seq")
                 if wall <= 0 or now - wall > ttl:
                     drop = True
                 elif room_id:
                     try:
-                        fresh = await self._alread(ledger.has_delivery_after, room_id, wall_str)
+                        fresh = await self._alread(
+                            ledger.has_delivery_after, room_id, wall_str, after_seq
+                        )
                     except Exception:  # noqa: BLE001
                         fresh = True
                     if fresh is None or fresh:
@@ -4333,6 +4427,49 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         row["ref_images"] = await self._ref_image_entries(row.get("ref_images"))
         return row
 
+    # ★ N-06（2026-12-31）：分片上传暂存公共治理 —— 过期清理（push/取用都跑）、
+    #   总量上限（字符计，约 64MB），防长时间开页面反复传大图把内存撑爆。
+    _UPLOAD_STAGE_TTL = 1800.0
+    _UPLOAD_STAGE_MAX_CHARS = 64 * 1024 * 1024
+
+    @classmethod
+    def _upload_stage_cleanup(cls, store: Any, now: Optional[float] = None) -> None:
+        if not isinstance(store, dict):
+            return
+        now_t = float(now if now is not None else time.time())
+        for key in [
+            k for k, v in list(store.items())
+            if now_t - float((v or {}).get("at") or 0) > cls._UPLOAD_STAGE_TTL
+        ]:
+            store.pop(key, None)
+
+    @classmethod
+    def _upload_stage_chars(cls, store: Any) -> int:
+        total = 0
+        if not isinstance(store, dict):
+            return 0
+        for v in store.values():
+            if not isinstance(v, dict):
+                continue
+            data = v.get("data")
+            if isinstance(data, str):
+                total += len(data)
+            chunks = v.get("chunks")
+            if isinstance(chunks, dict):
+                total += sum(len(str(c or "")) for c in chunks.values())
+        return total
+
+    @classmethod
+    def _upload_stage_accepts(cls, store: Dict[str, Any], entry: Optional[Dict[str, Any]],
+                              index: int, piece_len: int) -> bool:
+        """按总量帽判断再收一片会不会超限（同片重传先扣掉旧片长度）。"""
+        current = cls._upload_stage_chars(store)
+        if isinstance(entry, dict):
+            old = (entry.get("chunks") or {}).get(index)
+            if isinstance(old, str):
+                current -= len(old)
+        return current + int(piece_len) <= cls._UPLOAD_STAGE_MAX_CHARS
+
     async def shell_ref_image_push(
         self, upload_id: str, index: int = 0, total: int = 1, chunk: str = "",
     ) -> Dict[str, Any]:
@@ -4363,11 +4500,12 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
             store = {}
             self._ref_image_uploads = store
         now = time.time()
-        for key in [k for k, v in store.items() if now - float(v.get("at") or 0) > 1800]:
-            store.pop(key, None)
+        self._upload_stage_cleanup(store, now)
         entry = store.get(uid)
         if entry is None and len(store) >= MAX_UPLOADS_LIVE:
             return {"ok": False, "error": "暂存的上传太多，请稍后再试"}
+        if not self._upload_stage_accepts(store, entry, index, len(piece)):
+            return {"ok": False, "error": "暂存的上传总大小超限，请稍后再试"}
         if entry is None:
             entry = {"chunks": {}, "total": total, "at": now}
             store[uid] = entry
@@ -4661,11 +4799,14 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
             store = {}
             self._wardrobe_image_uploads = store
         now = time.time()
-        for key in [k for k, v in store.items() if now - float(v.get("at") or 0) > 1800]:
-            store.pop(key, None)
+        self._upload_stage_cleanup(store, now)
         entry = store.get(uid)
+        if isinstance(entry, dict) and entry.get("data") and not entry.get("chunks"):
+            return {"ok": True, "done": True, "received": total, "total": total}
         if entry is None and len(store) >= MAX_UPLOADS_LIVE:
             return {"ok": False, "error": "暂存的上传太多，请稍后再试"}
+        if not self._upload_stage_accepts(store, entry, index, len(piece)):
+            return {"ok": False, "error": "暂存的上传总大小超限，请稍后再试"}
         if entry is None:
             entry = {"chunks": {}, "total": total, "at": now}
             store[uid] = entry
@@ -4679,6 +4820,13 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
             if not assembled.startswith("data:image/") or ";base64," not in assembled:
                 store.pop(uid, None)
                 return {"ok": False, "error": "拼出来的不是图片上传"}
+            head = assembled.split(";base64,", 1)[0]
+            fmt = head[len("data:image/"):].strip().lower() if head.startswith("data:image/") else ""
+            if fmt == "jpg":
+                fmt = "jpeg"
+            if fmt not in ("jpeg", "png", "webp"):
+                store.pop(uid, None)
+                return {"ok": False, "error": "只支持 JPG / PNG / WebP 图片"}
             if len(assembled) > MAX_WARDROBE_IMAGE_DATA_CHARS:
                 store.pop(uid, None)
                 return {"ok": False, "error": "图片太大（最大 5MB）"}
@@ -4690,9 +4838,17 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
             if not raw_bytes or len(raw_bytes) > MAX_WARDROBE_IMAGE_BYTES:
                 store.pop(uid, None)
                 return {"ok": False, "error": "图片太大（最大 5MB）"}
+            # ★ N-07（2026-12-31）：衣柜逆向上传补齐图片文件头魔数校验
+            if not self._looks_like_image_bytes(raw_bytes, fmt):
+                store.pop(uid, None)
+                return {"ok": False, "error": "图片数据损坏，请重新选择"}
+            # ★ N-06：拼完即释放分片字典（旧版 data 与 chunks 同时留着 ≈ 双份内存）
+            entry.pop("chunks", None)
             entry["data"] = assembled
             entry["bytes"] = len(raw_bytes)
-        return {"ok": True, "done": done, "received": len(entry["chunks"]), "total": total}
+            entry["total"] = total
+            entry["at"] = now
+        return {"ok": True, "done": done, "received": len(entry.get("chunks") or {}) if not done else total, "total": total}
 
     def _wardrobe_image_take(self, upload_id: str) -> Tuple[str, str, str]:
         """取逆向区暂存图片：返回 (格式, base64, 错误文案)。不在这里删，由调用方成功后消费。"""
@@ -4700,6 +4856,8 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         if not uid:
             return "", "", ""
         store = getattr(self, "_wardrobe_image_uploads", None)
+        # ★ N-06：取用时也清过期项（不再只在下次上传时才清）
+        self._upload_stage_cleanup(store)
         entry = store.get(uid) if isinstance(store, dict) else None
         if not entry or not entry.get("data"):
             return "", "", "图片上传没完成或已过期，请重新选择图片"
@@ -4800,15 +4958,64 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
                 return {}, f"内容太长了（单项最多 {self._PERSONALITY_TEXT_MAX} 字），精简一下再保存"
         return fields, ""
 
+    @staticmethod
+    def _personality_content_hash(preset: Any) -> str:
+        """七要素（按 PERSONALITY_ELEMENTS 顺序、逐项 strip）的 FNV-1a 指纹。
+
+        ★ N-02（2026-12-31）：用 UTF-16 码元逐位算，前端 ``charCodeAt`` 同款，
+        用于「列表只回元信息」时前端仍能判断当前表单 == 哪套预设。
+        """
+        p = preset if isinstance(preset, dict) else {}
+        text = "\x1f".join(
+            str(p.get(key) or "").strip() for key in PERSONALITY_ELEMENTS
+        )
+        raw = text.encode("utf-16-le")
+        h = 2166136261
+        for i in range(0, len(raw), 2):
+            cu = raw[i] | (raw[i + 1] << 8)
+            h ^= (cu & 0xFFFF)
+            h = (h * 16777619) & 0xFFFFFFFF
+        return f"{h:08x}"
+
+    @classmethod
+    def _personality_meta(cls, preset: Any) -> Dict[str, Any]:
+        """★ N-02：列表/下拉只回元信息（不带七要素全文），详情另走 personality_detail。"""
+        p = preset if isinstance(preset, dict) else {}
+        return {
+            "preset_id": str(p.get("preset_id") or ""),
+            "name": str(p.get("name") or ""),
+            "nickname": str(p.get("nickname") or ""),
+            "created_at": str(p.get("created_at") or ""),
+            "updated_at": str(p.get("updated_at") or ""),
+            "content_hash": cls._personality_content_hash(p),
+        }
+
+    @classmethod
+    def _personality_meta_list(cls, presets: Any) -> List[Dict[str, Any]]:
+        return [cls._personality_meta(p) for p in (presets or []) if isinstance(p, dict)]
+
     async def shell_personality_list(self) -> Dict[str, Any]:
-        """读取人格库里的全部人格（按创建顺序）。"""
+        """读取人格库里的全部人格元信息（按创建顺序；全文按需走 personality_detail）。"""
         ledger = self._ledger()
         if ledger is None:
             return {"ok": False, "error": "共享账本没开，读不到人格库"}
         presets = await self._alread(ledger.list_personality_presets)
         if not isinstance(presets, list):
             return {"ok": False, "error": "读取人格库失败"}
-        return {"ok": True, "presets": presets}
+        return {"ok": True, "presets": self._personality_meta_list(presets)}
+
+    async def shell_personality_detail(self, preset_id: str = "") -> Dict[str, Any]:
+        """★ N-02：按需读取单套人格的七要素全文（列表接口只回元信息）。"""
+        ledger = self._ledger()
+        if ledger is None:
+            return {"ok": False, "error": "共享账本没开，读不到人格库"}
+        pid = str(preset_id or "").strip()
+        if not pid:
+            return {"ok": False, "error": "没有选中要读取的人格"}
+        preset = await self._alread(ledger.get_personality_preset, pid)
+        if not preset:
+            return {"ok": False, "code": "not_found", "error": "这套人格已经不存在了，刷新一下页面吧"}
+        return {"ok": True, "preset": preset}
 
     async def shell_personality_save(self, preset_id: str = "", preset_json: str = "") -> Dict[str, Any]:
         """保存人格库预设：preset_id 为空 = 新增；否则改写对应人格。
@@ -4847,7 +5054,7 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
             _log.warning("[聊天室][人格库] 保存失败：%r", exc)
             return {"ok": False, "error": f"保存人格失败：{exc}"}
         presets = await self._alread(ledger.list_personality_presets) or []
-        return {"ok": True, "preset": saved, "presets": presets}
+        return {"ok": True, "preset": saved, "presets": self._personality_meta_list(presets)}
 
     async def shell_personality_delete(self, preset_id: str = "") -> Dict[str, Any]:
         """删除人格库里的一个人格（任何 Bot 的当前人格不受影响）。"""
@@ -4863,7 +5070,7 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
             _log.warning("[聊天室][人格库] 删除失败：%r", exc)
             return {"ok": False, "error": f"删除人格失败：{exc}"}
         presets = await self._alread(ledger.list_personality_presets) or []
-        return {"ok": True, "deleted": deleted, "presets": presets}
+        return {"ok": True, "deleted": deleted, "presets": self._personality_meta_list(presets)}
 
     async def shell_personality_recommend(
         self, description: str = "", preset_id: str = "", prompt_style: str = "sfw"
@@ -4939,11 +5146,12 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
             _log.warning("[聊天室][人格] 读取当前人格失败（bot=%s）：%r", bid[:12], exc)
             return {"ok": False, "error": f"读取当前人格失败：{exc}"}
         ledger = self._ledger()
-        presets: List[Dict[str, str]] = []
+        presets: List[Dict[str, Any]] = []
         if ledger is not None:
             got = await self._alread(ledger.list_personality_presets)
             if isinstance(got, list):
-                presets = got
+                # ★ N-02：下拉只需要元信息；全文按需走 personality_detail
+                presets = self._personality_meta_list(got)
         return {"ok": True, "bot_id": bid, "personality": personality, "presets": presets}
 
     async def shell_bot_personality_save(
@@ -4961,6 +5169,9 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         fields, clean_err = self._clean_personality_fields(payload)
         if clean_err:
             return {"ok": False, "error": clean_err}
+        # ★ N-08（2026-12-31）：当前人设名字不能为空（空名会让宿主配置挂不上人设档案）
+        if not str(fields.get("name") or "").strip():
+            return {"ok": False, "code": "empty_name", "error": "当前人设名字不能为空"}
         if not fields:
             return {"ok": False, "error": "没有可写入的人格字段"}
         try:
@@ -5124,14 +5335,28 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
     async def _async_bot_reply_appearance(
         self, bot_id: str, member_id: str, text: str, speaker_name: str
     ) -> None:
-        """Bot 回复的造型分析入口：本轮要生图就跳过（由生图结束后统一做）；否则纯文字分析。"""
-        try:
-            # 等 after_response 另一个 hook（生图 hook）登记 pending（它可能是同步/紧接执行的）
-            await asyncio.sleep(1.2)
-        except asyncio.CancelledError:
-            raise
-        pending = self._scene_pending().get(str(bot_id or "")) or {}
-        if pending and str(pending.get("text") or "").strip() == str(text or "").strip():
+        """Bot 回复的造型分析入口：本轮要生图就跳过（由生图结束后统一做）；否则纯文字分析。
+
+        ★ N-13（2026-12-31）：不再固定 ``sleep(1.2)`` 赌 hook 先后，改为短轮询等待
+        「生图 hook 已登记本轮 pending」或「已由生图结束流程处理」标记（最多 2 秒）。
+        生图任务 1.2s 内失败/取消并由结束流程做过带文字分析时，靠 handled 标记跳过，
+        不会同一句再分析一遍。
+        """
+        bid = str(bot_id or "").strip()
+        want_text = str(text or "").strip()
+        deadline = time.monotonic() + 2.0
+        pending: Dict[str, Any] = {}
+        while True:
+            pending = self._find_bot_image_pending(bid, want_text)
+            if pending or self._bot_image_handled_recent(bid, want_text):
+                break
+            if time.monotonic() >= deadline:
+                break
+            try:
+                await asyncio.sleep(0.05)
+            except asyncio.CancelledError:
+                raise
+        if pending or self._bot_image_handled_recent(bid, want_text):
             return
         try:
             from .imagegen.utils.appearance_chat import prefilter
@@ -5143,7 +5368,7 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         await self._async_chat_appearance(member_id, text, speaker_name)
 
     # ── 本幕造型分析（2026-12-30 图生图 P5）：唯一的「收费站」与唯一写回者 ──────
-    def _scene_pending(self) -> Dict[str, Any]:
+    def _scene_pending(self) -> Dict[Any, Any]:
         bucket = getattr(self, "_bot_image_pending", None)
         if not isinstance(bucket, dict):
             bucket = {}
@@ -5153,19 +5378,76 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
     def mark_bot_image_pending(
         self, bot_id: str, session_id: str, scene: str, text: str
     ) -> None:
-        """生图 hook 起任务时登记：本轮 Bot 回复要生图 → 台词造型分析延后到生图结束后统一做。"""
+        """生图 hook 起任务时登记：本轮 Bot 回复要生图 → 台词造型分析延后到生图结束后统一做。
+
+        ★ N-05（2026-12-31）：键改为 ``(bot_id, session_id)`` —— 同一 Bot 多条聊天流
+        并发出图时各留各的台词/幕，不再单槽互相覆盖。
+        """
         bid = str(bot_id or "").strip()
         if not bid or not str(text or "").strip():
             return
         mid, name = pick_bot_member(self._member_map() or {}, bid)
-        self._scene_pending()[bid] = {
+        self._scene_pending()[(bid, str(session_id or "").strip())] = {
             "bot_id": bid, "member_id": mid, "name": name,
             "session_id": str(session_id or ""), "scene": str(scene or ""),
             "text": str(text or ""), "at": time.time(),
         }
 
-    def clear_bot_image_pending(self, bot_id: str) -> None:
-        self._scene_pending().pop(str(bot_id or ""), None)
+    def clear_bot_image_pending(self, bot_id: str, session_id: str = "") -> None:
+        bid = str(bot_id or "").strip()
+        bucket = self._scene_pending()
+        if session_id:
+            bucket.pop((bid, str(session_id).strip()), None)
+            return
+        for key in [k for k in bucket if isinstance(k, tuple) and k[0] == bid]:
+            bucket.pop(key, None)
+
+    def _find_bot_image_pending(self, bot_id: str, text: str) -> Dict[str, Any]:
+        """按 Bot + 台词文本找本轮生图登记（★ N-05：pending 键为 (bot_id, session_id)）。"""
+        bid = str(bot_id or "").strip()
+        want = str(text or "").strip()
+        if not bid or not want:
+            return {}
+        for key, val in list(self._scene_pending().items()):
+            if not isinstance(val, dict):
+                continue
+            key_bid = key[0] if isinstance(key, tuple) and key else key
+            if str(key_bid or "") != bid:
+                continue
+            if str(val.get("text") or "").strip() == want:
+                return val
+        return {}
+
+    def _mark_bot_image_handled(self, bot_id: str, text: str) -> None:
+        """★ N-13：记录「这句回复已由生图结束流程处理过」，防文字分析重复跑。"""
+        bid = str(bot_id or "").strip()
+        want = str(text or "").strip()
+        if not bid or not want:
+            return
+        handled = getattr(self, "_bot_image_handled", None)
+        if not isinstance(handled, dict):
+            handled = {}
+            self._bot_image_handled = handled
+        now = time.time()
+        handled[(bid, want)] = now
+        for key in [k for k, ts in handled.items() if now - float(ts or 0.0) > 120.0]:
+            handled.pop(key, None)
+        if len(handled) > 64:
+            for key in list(handled.keys())[:-32]:
+                handled.pop(key, None)
+
+    def _bot_image_handled_recent(self, bot_id: str, text: str) -> bool:
+        handled = getattr(self, "_bot_image_handled", None)
+        if not isinstance(handled, dict):
+            return False
+        key = (str(bot_id or "").strip(), str(text or "").strip())
+        ts = handled.get(key)
+        if ts is None:
+            return False
+        if (time.time() - float(ts or 0.0)) > 120.0:
+            handled.pop(key, None)
+            return False
+        return True
 
     async def _push_appearance_notice(self, session_id: str, text: str, detail: str = "") -> None:
         """聊天窗口右上角（panel-head 通知栏，复用 media_notice 通道）提示造型分析失败等。"""
@@ -5195,8 +5477,8 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
     ) -> None:
         """生图任务结束（成功 / 失败 / 取消 / 被拦）后：跑一次「本幕造型分析」并写回。
 
-        - 出图成功：带图分析 → 单人自画像且造型有可见变化 ⇒ 参考图整组换成这张图（画几张挂几张，本次 1 张就 1 张；
-          超 5 张报错不换）+ 按图重写五要素（随剧情变化造型）；造型没变化 ⇒ 参考图与五要素都不动（保持最初参考图稳定）；
+        - 出图成功：带图分析 → 单人自画像且造型有可见变化 ⇒ 参考图整组换成这张图（当前固定 1 张）+
+          按图重写五要素（随剧情变化造型）；造型没变化 ⇒ 参考图与五要素都不动（保持最初参考图稳定）；
           合影 / 非自己 ⇒ 只按文字结论 changed 写回五要素并清空参考图。
         - 没出成图：只带文字分析，changed 就写回五要素并清空参考图（台词里的变化不能丢）。
         - 分析失败：聊天窗口右上角提示「本次造型判断失败」，老数据不动。
@@ -5205,12 +5487,17 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         plugin = getattr(self, "_plugin", None)
         ledger = self._ledger()
         bid = str(bot_id or "").strip()
-        pending = self._scene_pending().pop(bid, None) if bid else None
+        _sid = str(session_id or "").strip()
+        # ★ N-05：按 (bot_id, session_id) 取本流登记的那一轮，别 pop 到另一条流的 pending
+        pending = self._scene_pending().pop((bid, _sid), None) if bid else None
         if plugin is None or ledger is None:
             return
         mid = str((pending or {}).get("member_id") or "")
         speaker_name = str((pending or {}).get("name") or "")
         text = str((pending or {}).get("text") or "")
+        if bid and text.strip():
+            # ★ N-13：本句已由生图结束流程接管分析（带图/带文字）⇒ 文字分析通道据此跳过
+            self._mark_bot_image_handled(bid, text)
         if not mid and bid:
             mid, speaker_name = pick_bot_member(self._member_map() or {}, bid)
         if not mid or not text.strip():
@@ -5280,9 +5567,7 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
                     await self._push_appearance_notice(sess, "本次参考图保存失败，造型与参考图未改动")
                     return
                 refs: List[str] = [new_id]
-                if len(refs) > 5:
-                    await self._push_appearance_notice(sess, "本次出图超过 5 张，参考图未替换、造型未更新")
-                    return
+                # ★ N-10：当前固定 1 张参考图（原先「超过 5 张不替换」的分支恒为假，已删）
                 await self._alwrite(ledger.set_character_appearance, mid, values, "chat")
                 await self._alwrite(ledger.set_character_ref_images, mid, refs, sync_dynamic=True)
                 _log.info("[造型更新] 单人自画像造型有变化：参考图已替换为本次出图（member=%s）", mid[-6:])
@@ -7482,22 +7767,33 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
                 _cache = {}
                 self._deep_forget_cache = _cache
             _now = time.time()
-            _key = str(bot_id)
             _tgt = float(target_ts)
-            _hit = _cache.get(_key)
-            if (
-                not force
-                and isinstance(_hit, tuple)
-                and len(_hit) == 3
-                and (_now - float(_hit[1])) <= 20.0
-                and isinstance(_hit[2], dict)
-            ):
+            _hit = None
+            # ★ X-02：缓存命中必须同时满足「同 Bot + 20s 内 + 边界相差 ≤2s」；
+            #   旧版只比 bot_id ⇒ 20 秒内两次不同边界的回档，第二次整次跳过。
+            if not force:
+                for _k, _v in list(_cache.items()):
+                    if not (isinstance(_k, tuple) and len(_k) == 2 and _k[0] == str(bot_id)):
+                        continue
+                    if not (isinstance(_v, tuple) and len(_v) == 3 and isinstance(_v[2], dict)):
+                        continue
+                    if (_now - float(_v[1])) > 20.0:
+                        _cache.pop(_k, None)
+                        continue
+                    if abs(float(_v[0]) - _tgt) <= 2.0:
+                        _hit = _v
+                        break
+            if _hit is not None:
                 _rep = dict(_hit[2])
                 _rep["reused"] = True
                 return _rep
             rep = await asyncio.to_thread(manager.run_deep, _tgt)
             if isinstance(rep, dict) and rep.get("ok"):
-                _cache[_key] = (_tgt, _now, rep)
+                for _k in list(_cache.keys()):
+                    _v = _cache.get(_k)
+                    if not isinstance(_v, tuple) or len(_v) != 3 or (_now - float(_v[1])) > 20.0:
+                        _cache.pop(_k, None)
+                _cache[(str(bot_id), round(_tgt, 3))] = (_tgt, _now, rep)
                 if len(_cache) > 32:
                     for _k in list(_cache.keys())[:-16]:
                         _cache.pop(_k, None)
@@ -8042,7 +8338,7 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
     # ---- 时光机 add / back 的记忆副作用（2026-12-03 国强拍板：都要能重算画像）----
     async def _timeline_memory_apply(
         self, sub: str, narrative: str, target_ts: float = 0.0,
-        bot_id: str = "",
+        bot_id: str = "", old_story_now: float = 0.0, force: bool = False,
     ) -> Dict[str, Any]:
         """时光机改时间成功后，同步处理记忆层（不阻断剧情，失败只回报告）。
 
@@ -8065,13 +8361,31 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
 
             manager = MemoryWriteManager(workspace, bot_id)
             if sub in ("add", "set"):
-                written = await asyncio.to_thread(manager.write, narrative)
-                report: Dict[str, Any] = {"ok": bool(written.get("ok")), "write": written}
+                report: Dict[str, Any] = {}
                 if sub == "set" and target_ts > 0:
-                    purged = await self._silent_memory_delete(
-                        self._current_stream_id(), float(target_ts), bot_id
-                    )
-                    report["purge"] = purged
+                    # ★ X-01（2026-12-31）：set 的 target_ts 是**剧情时刻**（故事墙钟
+                    #   mktime），不是真实 epoch。必须按操作前的剧情偏移换算回真实时刻
+                    #   再深清；且只有真正后退才清，前进一律不删任何记忆（旧代码把
+                    #   剧情时刻当真实时刻 ⇒ offset<0 时前进 δ<|offset| 会误删最近
+                    #   |offset|−δ 分钟的全流记忆）。
+                    _old_story = float(old_story_now or 0.0)
+                    if _old_story <= 0:
+                        try:
+                            _old_story = time.time() + float(
+                                await self._effective_timeline_offset(bot_id)
+                            )
+                        except Exception:  # noqa: BLE001
+                            _old_story = 0.0
+                    _tgt_story = float(target_ts)
+                    if _old_story > 0 and _tgt_story < _old_story:
+                        _t_real = _tgt_story - (_old_story - time.time())
+                        if _t_real > 0:
+                            # 先清旧记忆，再写本次设定事实——否则刚写的 claim 会被同批删掉。
+                            report["purge"] = await self._silent_memory_delete(
+                                self._current_stream_id(), float(_t_real), bot_id
+                            )
+                written = await asyncio.to_thread(manager.write, narrative)
+                report.update({"ok": bool(written.get("ok")), "write": written})
                 return report
 
             # back：先撤回 add 写的约定，再删对话摘要
@@ -8082,7 +8396,7 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
                     if isinstance(res, dict) and res.get("ok"):
                         retracted.append(cid)
             purged = await self._silent_memory_delete(
-                self._current_stream_id(), float(target_ts), bot_id
+                self._current_stream_id(), float(target_ts), bot_id, force=force
             ) if target_ts > 0 else {"ok": False, "reason": "无目标时间，跳过摘要删除"}
             return {
                 "ok": bool(purged.get("ok")) or bool(retracted),
@@ -8674,13 +8988,29 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         deep_report: Dict[str, Any] = {
             "skipped": True, "reason": "没有被扫的幕，无需删记忆",
         }
+        # ★ X-04（2026-12-31）：深清阈值按**每条流自己的边界**分别调用（旧版只取全流
+        #   最小边界，混合冻结偏移时会把未置灰流的记忆也删掉）。不同边界各自真正
+        #   执行（force=True，避开 X-02 缓存复用）；同一回档里后到的一次仍可复用缓存。
         if min_boundary > 0:
-            deep_report = await self._timeline_memory_apply(
-                "back", "", float(min_boundary), bot_id=bid
-            )
-            for row in reports:
-                if int(row.get("cutoff_seq") or 0) > 0 and row.get("ok"):
-                    row["forget"] = deep_report
+            _swept_boundaries = sorted({
+                round(float(row.get("hide_boundary") or 0.0), 3)
+                for row in reports
+                if int(row.get("cutoff_seq") or 0) > 0
+                and row.get("ok")
+                and float(row.get("hide_boundary") or 0.0) > 0
+            })
+            for _b in _swept_boundaries:
+                _report = await self._timeline_memory_apply(
+                    "back", "", float(_b), bot_id=bid, force=True
+                )
+                deep_report = _report
+                for _row in reports:
+                    if (
+                        int(_row.get("cutoff_seq") or 0) > 0
+                        and _row.get("ok")
+                        and abs(float(_row.get("hide_boundary") or 0.0) - float(_b)) < 0.001
+                    ):
+                        _row["forget"] = _report
         try:
             await ledger.run(ledger.clear_hidden_window, bid)
         except Exception as exc:  # noqa: BLE001
@@ -11383,6 +11713,7 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
                 report = await self._timeline_memory_apply(
                     sub, narrative, target_ts,
                     bot_id=target_bot_id if cross_bot else "",
+                    old_story_now=float(anchor),
                 )
                 memory_reports.append({"sub": sub, **report})
             # ★ 2026-12-04：时间变更后把剧情时间写进**私聊对象** Bot 的档案。
@@ -11983,7 +12314,8 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
                     if not bid:
                         continue
                     report = await self._timeline_memory_apply(
-                        sub, narrative, target_ts, bot_id=bid
+                        sub, narrative, target_ts, bot_id=bid,
+                        old_story_now=float(anchor),
                     )
                     memory_reports.append({"sub": sub, "bot_id": bid, **report})
             # ★ 2026-12-04：群聊时间变更后，把剧情时间写进房间内所有 Bot 的档案。

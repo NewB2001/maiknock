@@ -715,10 +715,12 @@ class MemoryForgetManager:
                             if pid and pid not in person_ids:
                                 person_ids.append(pid)
             if _exists(con, "fact_claims"):
+                # ★ X-03（2026-12-31）：主条件只按 created_at > t 整条删；点之前成立、
+                #   点之后被再次确认（updated_at > t）的旧 claim 不连根删（见下文处理）。
                 for r in con.execute(
                     "SELECT claim_id, scope_type, scope_id FROM fact_claims"
-                    " WHERE COALESCE(created_at, 0) > ? OR COALESCE(updated_at, 0) > ?",
-                    (t, t),
+                    " WHERE COALESCE(created_at, 0) > ?",
+                    (t,),
                 ):
                     cid = str(r["claim_id"] or "").strip()
                     if cid and cid not in claim_ids:
@@ -783,6 +785,51 @@ class MemoryForgetManager:
                     hashes + [t],
                 )
                 result["counts"]["fact_evidence_orphan_deleted"] = int(cur.rowcount or 0)
+            # ★ X-03（2026-12-31）：点之前成立、点之后被再次确认（updated_at > t）的
+            #   旧 claim 保留，只删它点之后新增的证据（observed_at > t），并把
+            #   last_confirmed_at / updated_at 回写到剩余证据的最大时间。
+            if _exists(con, "fact_evidence"):
+                _touched_old: List[str] = []
+                if _exists(con, "fact_claims"):
+                    for r in con.execute(
+                        "SELECT claim_id FROM fact_claims"
+                        " WHERE COALESCE(created_at, 0) <= ? AND COALESCE(updated_at, 0) > ?",
+                        (t, t),
+                    ):
+                        cid = str(r["claim_id"] or "").strip()
+                        if cid and cid not in claim_ids and cid not in _touched_old:
+                            _touched_old.append(cid)
+                if _touched_old:
+                    phk = _placeholders(_touched_old)
+                    cur = con.execute(
+                        f"DELETE FROM fact_evidence WHERE claim_id IN ({phk})"
+                        f" AND COALESCE(observed_at, 0) > ?",
+                        _touched_old + [t],
+                    )
+                    result["counts"]["fact_evidence_after_deleted"] = int(cur.rowcount or 0)
+                    if _exists(con, "fact_claims"):
+                        for cid in _touched_old:
+                            row_max = con.execute(
+                                "SELECT MAX(observed_at) AS mx FROM fact_evidence"
+                                " WHERE claim_id = ?",
+                                (cid,),
+                            ).fetchone()
+                            mx = row_max["mx"] if row_max is not None else None
+                            if mx is not None:
+                                con.execute(
+                                    "UPDATE fact_claims SET"
+                                    " last_confirmed_at = CASE WHEN last_confirmed_at < ?"
+                                    " THEN ? ELSE last_confirmed_at END,"
+                                    " updated_at = MAX(created_at, ?)"
+                                    " WHERE claim_id = ?",
+                                    (float(mx), float(mx), float(mx), cid),
+                                )
+                            else:
+                                con.execute(
+                                    "UPDATE fact_claims SET last_confirmed_at = created_at,"
+                                    " updated_at = created_at WHERE claim_id = ?",
+                                    (cid,),
+                                )
 
             # ④ 人物事实验证 / 待写回 / 画像快照 / 刷新队列
             if _exists(con, "person_fact_verification"):
@@ -929,6 +976,12 @@ class MemoryForgetManager:
             t = 0.0
         if t <= 0:
             report["reason"] = "目标时间无效"
+            return report
+        if t > time.time():
+            # ★ X-01 可选加固：目标时刻在未来 ⇒ 按「删此刻之后的记忆」语义本就无意义，
+            #   直接返回空报告（防把剧情时刻当真实 epoch 的旧错误再次误删）。
+            report["ok"] = True
+            report["reason"] = "目标时间晚于当前时间，跳过深清"
             return report
         try:
             rows = self.collect_all_after(t)

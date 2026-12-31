@@ -410,6 +410,24 @@
     border-color: #4a4a4a !important;
     color: #9a9a9a !important;
   }
+  /* 2026-12-31：快速绘图「开始绘图」绿底白字 #0CA165；提示词风格选 NSFW 时切粉 #DB5E86 */
+  #settings-image #img-start,
+  #settings-image #img-start:hover:not(:disabled) {
+    background: #0CA165 !important;
+    border-color: #0CA165 !important;
+    color: #fff !important;
+  }
+  #settings-image:has(#img-prompt-style-choice input[value="nsfw"]:checked) #img-start,
+  #settings-image:has(#img-prompt-style-choice input[value="nsfw"]:checked) #img-start:hover:not(:disabled) {
+    background: #DB5E86 !important;
+    border-color: #DB5E86 !important;
+    color: #fff !important;
+  }
+  #settings-image #img-start:disabled {
+    background: #2F2F30 !important;
+    border-color: #4a4a4a !important;
+    color: #9a9a9a !important;
+  }
   #settings-image .img-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 12px; }
   /* 2026-12-24：来源Bot / 来源聊天 / 生图记录一行并排，两个短筛选按内容收窄，生图记录吃满剩余宽度 */
   #settings-image .img-history { display: grid; grid-template-columns: 148px 180px minmax(0, 1fr); gap: 8px 12px; align-items: end; margin-top: 14px; }

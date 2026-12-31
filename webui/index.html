@@ -417,6 +417,24 @@
     border-color: #4a4a4a !important;
     color: #9a9a9a !important;
   }
+  /* 2026-12-31：快速绘图「开始绘图」绿底白字 #0CA165；提示词风格选 NSFW 时切粉 #DB5E86 */
+  #settings-image #img-start,
+  #settings-image #img-start:hover:not(:disabled) {
+    background: #0CA165 !important;
+    border-color: #0CA165 !important;
+    color: #fff !important;
+  }
+  #settings-image:has(#img-prompt-style-choice input[value="nsfw"]:checked) #img-start,
+  #settings-image:has(#img-prompt-style-choice input[value="nsfw"]:checked) #img-start:hover:not(:disabled) {
+    background: #DB5E86 !important;
+    border-color: #DB5E86 !important;
+    color: #fff !important;
+  }
+  #settings-image #img-start:disabled {
+    background: #2F2F30 !important;
+    border-color: #4a4a4a !important;
+    color: #9a9a9a !important;
+  }
   #settings-image .img-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 12px; }
   /* 2026-12-24：来源Bot / 来源聊天 / 生图记录一行并排，两个短筛选按内容收窄，生图记录吃满剩余宽度 */
   #settings-image .img-history { display: grid; grid-template-columns: 148px 180px minmax(0, 1fr); gap: 8px 12px; align-items: end; margin-top: 14px; }
@@ -19871,7 +19889,7 @@
   ];
   var IDENTITY_CURRENT_VALUE = "__current__";
   var identitySaveTimer = null;
-  var identityState = { botId: "", presets: [], saved: null, loading: false };
+  var identityState = { botId: "", presets: [], saved: null, loading: false, detailToken: 0 };
 
   function setIdentityStatus(text, isError) {
     var status = $("identity-status");
@@ -19917,8 +19935,25 @@
     return null;
   }
 
+  // ★ N-02（2026-12-31）：列表接口只回元信息（含 content_hash），这里用同款
+  //   FNV-1a（UTF-16 码元）算当前表单指纹来比对，不必下载全部预设全文。
+  function identityPayloadHash(data) {
+    var text = IDENTITY_FORM_FIELDS.map(function (pair) {
+      return String((data || {})[pair[1]] || "").trim();
+    }).join("\x1f");
+    var h = 2166136261;
+    for (var i = 0; i < text.length; i += 1) {
+      h ^= (text.charCodeAt(i) & 0xFFFF);
+      h = Math.imul(h, 16777619) >>> 0;
+    }
+    return ("00000000" + h.toString(16)).slice(-8);
+  }
+
   function identityFormMatchesPreset(preset) {
     if (!preset) { return false; }
+    if (preset.content_hash) {
+      return identityPayloadHash(readIdentityForm()) === String(preset.content_hash);
+    }
     var form = readIdentityForm();
     return IDENTITY_FORM_FIELDS.every(function (pair) {
       return String(form[pair[1]] || "").trim() === String(preset[pair[1]] || "").trim();
@@ -19958,6 +19993,14 @@
     var botId = String(identityState.botId || "");
     if (!botId) { return Promise.resolve(null); }
     var payload = readIdentityForm();
+    // ★ N-08（2026-12-31）：当前人设名字为空 ⇒ 暂缓保存（只是页面草稿），给可读提示
+    if (!String(payload.name || "").trim()) {
+      setIdentityStatus("先给当前人设起个名字才会保存", false);
+      return Promise.resolve(null);
+    }
+    // ★ N-09（2026-12-31）：记下本次保存属于哪只 Bot；响应回来若已切走就丢弃，
+    //   避免旧 Bot 的保存结果回填进新 Bot 的 identityState.saved。
+    var forBot = botId;
     return enqueueAction("bot_personality_save", {
       bot_id: botId,
       personality_json: JSON.stringify(payload)
@@ -19967,10 +20010,12 @@
         err.code = res && res.code;
         throw err;
       }
+      if (identityState.botId !== forBot) { return null; }
       identityState.saved = res.personality || payload;
       setIdentityStatus("", false);
       return res;
     }).catch(function (error) {
+      if (identityState.botId !== forBot) { return null; }
       setIdentityStatus("保存失败：" + (error && error.message ? error.message : error), true);
       return null;
     });
@@ -19996,6 +20041,7 @@
       return;
     }
     identityState.botId = botId;
+    identityState.detailToken = (identityState.detailToken || 0) + 1;
     setIdentityStatus("读取中…", false);
     enqueueQuery("bot_personality_get", { bot_id: botId }).then(function (res) {
       if (!res || !res.ok) { throw new Error((res && res.error) || "读取失败"); }
@@ -20037,10 +20083,25 @@
     }
     var preset = identityFindPreset(picked);
     if (!preset) { renderIdentityPresetSelect(); return; }
-    fillIdentityForm(preset);
-    renderIdentityPresetSelect();
-    setIdentityStatus("", false);
-    saveIdentity();
+    // ★ N-02：详情按需读取（列表只有元信息）
+    var forBot = String(identityState.botId || "");
+    var forMember = roleDetailMemberId;
+    var token = (identityState.detailToken || 0) + 1;
+    identityState.detailToken = token;
+    setIdentityStatus("读取人格中…", false);
+    enqueueQuery("personality_detail", { preset_id: picked }).then(function (res) {
+      if (identityState.detailToken !== token) { return; }
+      if (!res || !res.ok) { throw new Error((res && res.error) || "读取人格失败"); }
+      if (forMember !== roleDetailMemberId || String(identityState.botId || "") !== forBot) { return; }
+      fillIdentityForm(res.preset || {});
+      renderIdentityPresetSelect();
+      setIdentityStatus("", false);
+      saveIdentity();
+    }).catch(function (error) {
+      if (identityState.detailToken !== token) { return; }
+      setIdentityStatus("读取人格失败：" + (error && error.message ? error.message : error), true);
+      renderIdentityPresetSelect();
+    });
   }
 
   function initRoleDetail() {
@@ -21870,7 +21931,8 @@
     loaded: false, loading: false,
     presets: [], selectedId: "",
     saveTimer: null, aiBusy: false, aiSaveDeferred: false,
-    lastRandomText: ""
+    lastRandomText: "",
+    detailToken: 0, detailLoading: false
   };
 
   // 2026-12-29：人格许愿池「随机区」词表由 build_webui.py 从
@@ -22161,24 +22223,52 @@
     });
   }
 
-  // 管理区下拉框切换：选中已有人格 → 回填操作区；选占位项 → 操作区清空
+  // 管理区下拉框切换：选中已有人格 → 按需取详情回填操作区；选占位项 → 操作区清空
   function personalitySelectPreset(presetId) {
     personalityFlushPendingSave();
     var id = String(presetId || "");
     var preset = personalityFindPreset(id);
-    personalityState.selectedId = preset ? id : "";
-    personalityFillForm(preset || {});
     var descEl = $("personality-ai-desc");
     if (descEl) { descEl.value = ""; }   // 描述框是草稿：切换人格即清空
-    setPersonalityStatus("", false);
+    if (!preset) {
+      personalityState.selectedId = "";
+      personalityState.detailToken = (personalityState.detailToken || 0) + 1;
+      personalityState.detailLoading = false;
+      personalityFillForm({});
+      setPersonalityStatus("", false);
+      renderPersonalitySelect();
+      personalitySyncAiButton();
+      return;
+    }
+    personalityState.selectedId = id;
+    personalityState.detailToken = (personalityState.detailToken || 0) + 1;
+    var token = personalityState.detailToken;
+    personalityState.detailLoading = true;
+    setPersonalityStatus("读取人格中…", false);
     renderPersonalitySelect();
     personalitySyncAiButton();
+    // ★ N-02（2026-12-31）：列表接口只回元信息，七要素全文按需读取
+    enqueueQuery("personality_detail", { preset_id: id }).then(function (res) {
+      if (personalityState.detailToken !== token) { return; }
+      if (!res || !res.ok) { throw new Error((res && res.error) || "读取人格失败"); }
+      personalityFillForm(res.preset || {});
+      setPersonalityStatus("", false);
+    }).catch(function (error) {
+      if (personalityState.detailToken !== token) { return; }
+      setPersonalityStatus("读取人格失败：" + (error && error.message ? error.message : error), true);
+    }).then(function () {
+      if (personalityState.detailToken !== token) { return; }
+      personalityState.detailLoading = false;
+      personalitySyncAiButton();
+    });
   }
 
   // 「添加人格」：清空操作区腾出位置（等同取消选中 + 清空七项 + 清空描述草稿）
   function personalityAddNew() {
     personalityFlushPendingSave();
     personalityState.selectedId = "";
+    personalityState.detailToken = (personalityState.detailToken || 0) + 1;
+    personalityState.detailLoading = false;
     personalityFillForm({});
     var descEl = $("personality-ai-desc");
     if (descEl) { descEl.value = ""; }
@@ -22228,6 +22318,8 @@
     // 2026-12-29 后门：AI 添加/修改在途期间暂停自动保存（写盘/热重载会打断在途 LLM 请求）；
     // 期间用户若改过表单先记下，等 AI 结束（失败路径）再补存。
     if (personalityState.aiBusy) { personalityState.aiSaveDeferred = true; return; }
+    // ★ N-02：按需读取详情的在途期间别把旧表单内容存到新选中的预设上
+    if (personalityState.detailLoading) { return; }
     personalityCancelPendingSave();
     personalityState.saveTimer = setTimeout(function () {
       personalityState.saveTimer = null;

@@ -1250,6 +1250,10 @@ class ChatroomLedger(ReadStateMixin):
             if self._path else ""
         )
         self._media_store_obj: Optional[MediaStore] = None
+        # ★ R-01（2026-12-31）：高频只读列表（成员/房间/Bot 状态）的进程内短 TTL
+        #   缓存（2 秒）。跨进程写入最多 2 秒后可见；本进程任何写事务提交即整体失效。
+        self._read_cache: Dict[str, Any] = {}
+        self._read_cache_ttl: float = 2.0
         # 2026-12-26（阶段二补漏 #6）：媒体 data URI 的小型 LRU（按 media_id 索引）。
         # 媒体按 sha256 内容寻址 ⇒ 同一 media_id 的 data URI 不会变；分片取图时
         # 每片都要整串 base64，缓存后同一条媒体只需读盘 + 编码一次。按字符总量封顶。
@@ -1265,6 +1269,37 @@ class ChatroomLedger(ReadStateMixin):
         self._executor = ThreadPoolExecutor(
             max_workers=1, thread_name_prefix="chatroom-ledger"
         )
+
+    # ── 进程内只读短缓存（★ R-01）────────────────────────────────────────
+    #
+    # 用途：`list_members` / `list_rooms` / `list_bot_status` 是页面与回读循环的
+    # 高频纯读；旧版每次都排到专属线程、抢同一把账本锁。缓存 2 秒 + 写后失效，
+    # 不改变调用方任何语义（返回的仍是独立 dict 列表，调用方改它不影响缓存）。
+    def _read_cache_get(self, key: Any) -> Any:
+        cache = getattr(self, "_read_cache", None)
+        if not isinstance(cache, dict):
+            return None
+        item = cache.get(key)
+        if not item:
+            return None
+        ts, value = item
+        ttl = float(getattr(self, "_read_cache_ttl", 2.0) or 2.0)
+        if (time.monotonic() - float(ts)) > ttl:
+            cache.pop(key, None)
+            return None
+        return value
+
+    def _read_cache_put(self, key: Any, value: Any) -> None:
+        cache = getattr(self, "_read_cache", None)
+        if not isinstance(cache, dict):
+            cache = {}
+            self._read_cache = cache
+        cache[key] = (time.monotonic(), value)
+
+    def _read_cache_clear(self) -> None:
+        cache = getattr(self, "_read_cache", None)
+        if isinstance(cache, dict) and cache:
+            cache.clear()
 
     # ── 身份 ────────────────────────────────────────────────────────────
 
@@ -1910,8 +1945,11 @@ class ChatroomLedger(ReadStateMixin):
             disk_bytes = os.path.getsize(self._path)
         except OSError:
             disk_bytes = used_bytes
-        # 磁盘上比实际用掉的大 1.5 倍以上 ⇒ 虚胖（freelist 空页 或 主文件没截断）
-        wasted = disk_bytes > used_bytes * 3 // 2
+        # ★ N-12（2026-12-31）：旧判据「磁盘 > 实际用掉 ×1.5」在小库上恒成立（7 MB
+        #   每次启动都判虚胖 → 空跑 checkpoint + 刷 INFO，大小 7 MB → 7 MB 不变）。
+        #   改为「确实有可回收空间」才动手：freelist 空页 ≥1000，或磁盘比逻辑大小
+        #   多出 >20 MB（主文件未截断/WAL 堆积）。
+        wasted = free_count >= 1000 or (disk_bytes - used_bytes) > 20 * 1024 * 1024
         if not wasted:
             return
         before_mb = disk_bytes / (1024 * 1024)
@@ -1950,10 +1988,17 @@ class ChatroomLedger(ReadStateMixin):
             disk_after = os.path.getsize(self._path)
         except OSError:
             disk_after = used_bytes
-        log.info(
-            "[聊天室] 账本瘦身：%.0f MB → %.0f MB",
-            before_mb, disk_after / (1024 * 1024),
-        )
+        after_mb = disk_after / (1024 * 1024)
+        # ★ N-12：确实回收了空间（或做过 VACUUM）才记 INFO；只是空跑 checkpoint 降 debug
+        if free_count >= 1000 or (before_mb - after_mb) >= 1.0:
+            log.info(
+                "[聊天室] 账本瘦身：%.0f MB → %.0f MB", before_mb, after_mb,
+            )
+        else:
+            log.debug(
+                "[聊天室] 账本 checkpoint 完成（无可回收空间）：%.0f MB → %.0f MB",
+                before_mb, after_mb,
+            )
 
     @staticmethod
     def _log_migration(table: str, added: List[str]) -> None:
@@ -2062,6 +2107,8 @@ class ChatroomLedger(ReadStateMixin):
                         except sqlite3.Error:
                             pass
                         raise
+                # ★ R-01：本进程写成功即让只读短缓存整体失效（读己之写一致）
+                self._read_cache_clear()
                 tx_sec = time.perf_counter() - tx_started
                 if tx_sec >= 1.0:
                     logging.getLogger("plugin.maiknock.webui_companion").warning(
@@ -2915,11 +2962,17 @@ class ChatroomLedger(ReadStateMixin):
     # ── 房间 ────────────────────────────────────────────────────────────
 
     def list_rooms(self) -> List[Dict[str, Any]]:
+        _key = ("list_rooms",)
+        _hit = self._read_cache_get(_key)
+        if _hit is not None:
+            return [dict(r) for r in _hit]
         with self.read() as conn:
             rows = conn.execute(
                 "SELECT * FROM room ORDER BY created_at, room_id"
             ).fetchall()
-        return [dict(row) for row in rows]
+        out = [dict(row) for row in rows]
+        self._read_cache_put(_key, out)
+        return [dict(r) for r in out]
 
     def list_private_rooms(self) -> List[Dict[str, Any]]:
         """私聊线程列表（room_id 形如 ``private_<peer>_<speaker>``）。
@@ -3235,6 +3288,10 @@ class ChatroomLedger(ReadStateMixin):
             conn.execute("DELETE FROM character_dynamic_appearance WHERE member_id = ?", (member_id,))
 
     def list_members(self, kind: str = "") -> List[Dict[str, Any]]:
+        _key = ("list_members", str(kind or ""))
+        _hit = self._read_cache_get(_key)
+        if _hit is not None:
+            return [dict(r) for r in _hit]
         with self.read() as conn:
             if kind:
                 rows = conn.execute(
@@ -3245,7 +3302,9 @@ class ChatroomLedger(ReadStateMixin):
                 rows = conn.execute(
                     "SELECT * FROM member ORDER BY sort_order, member_id"
                 ).fetchall()
-        return [dict(row) for row in rows]
+        out = [dict(row) for row in rows]
+        self._read_cache_put(_key, out)
+        return [dict(r) for r in out]
 
     def touch_member_activity(self, member_id: str, when: Optional[float] = None) -> None:
         """记「最近一次来往」的时刻（私聊排序用）。"""
@@ -3293,12 +3352,47 @@ class ChatroomLedger(ReadStateMixin):
             if str(r["value"] or "")
         }
 
-    def has_delivery_after(self, room_id: str, wall_stamp: str) -> bool:
+    def max_delivery_seq(self, room_id: str) -> int:
+        """该房间当前最大投递序号（★ N-04：停止闸门记录水位用；没有投递返回 0）。"""
+        if not room_id:
+            return 0
+        try:
+            with self.read() as conn:
+                row = conn.execute(
+                    "SELECT COALESCE(MAX(seq), 0) AS mx FROM delivery WHERE room_id = ?",
+                    (str(room_id),),
+                ).fetchone()
+            return int(row["mx"] or 0) if row is not None else 0
+        except Exception:  # noqa: BLE001
+            return 0
+
+    def has_delivery_after(
+        self, room_id: str, wall_stamp: str, after_seq: Optional[int] = None,
+    ) -> bool:
         """该房间在 ``wall_stamp`` 之后是否新建过投递（停止闸门据此判定「新一轮已开始」）。
 
+        ★ N-04（2026-12-31）：优先按**投递序号水位** ``seq > after_seq`` 判（同秒新投递
+        也能作废闸门）；没传 ``after_seq`` 的旧闸门退回秒级 ``created_at > wall_stamp``。
         ⚠️ 查不到/读失败一律返回 True（宁可不拦，不可误拦下一轮正常回复）。
         """
-        if not room_id or not wall_stamp:
+        if not room_id:
+            return True
+        if after_seq is not None:
+            try:
+                _seq = int(after_seq)
+            except (TypeError, ValueError):
+                _seq = None
+            if _seq is not None and _seq >= 0:
+                try:
+                    with self.read() as conn:
+                        row = conn.execute(
+                            "SELECT 1 FROM delivery WHERE room_id = ? AND seq > ? LIMIT 1",
+                            (str(room_id), _seq),
+                        ).fetchone()
+                except Exception:  # noqa: BLE001
+                    return True
+                return bool(row)
+        if not wall_stamp:
             return True
         try:
             with self.read() as conn:
@@ -5075,7 +5169,42 @@ class ChatroomLedger(ReadStateMixin):
 
         ⚠️ 只写自己那一行 —— 别的 Bot 的握手要在它们自己的进程里测
         （api_key 不该跨 Bot 流通）。
+        ★ R-01（2026-12-31）：字段与账本现有行完全一致时**跳过整个写事务**
+        （返回 False）；存活时间由心跳打卡 `touch_bot_status` 单独刷新。
         """
+        _av = str(avatar or "")
+        _hs = None if handshake_ok is None else int(bool(handshake_ok))
+        _sf = None if style_fixed is None else int(bool(style_fixed))
+        try:
+            with self.read() as conn:
+                _row = conn.execute(
+                    "SELECT name, status, detail, handshake_ok, style_fixed, avatar,"
+                    " updated_at FROM bot_status WHERE bot_id = ?",
+                    (str(bot_id),),
+                ).fetchone()
+            if _row is not None:
+                _same = (
+                    str(_row["name"] or "") == str(name)
+                    and str(_row["status"] or "") == str(status)
+                    and str(_row["detail"] or "") == str(detail)
+                    and _row["handshake_ok"] == _hs
+                    and _row["style_fixed"] == _sf
+                    and (_av == "" or str(_row["avatar"] or "") == _av)
+                )
+                if _same:
+                    # 字段没变且 updated_at 还新鲜（45s 内）⇒ 无需重复写；
+                    # 过旧（如重载后首次自报）仍写一次以刷新存活时间。
+                    try:
+                        _ts = float(time.mktime(time.strptime(
+                            str(_row["updated_at"] or ""), "%Y-%m-%d %H:%M:%S"
+                        )))
+                        _fresh = (time.time() - _ts) < 45.0
+                    except (ValueError, TypeError, OverflowError):
+                        _fresh = False
+                    if _fresh:
+                        return False
+        except sqlite3.Error:
+            pass
         with self.write() as conn:
             conn.execute(
                 "INSERT INTO bot_status(bot_id, name, status, detail, handshake_ok,"
@@ -5087,11 +5216,10 @@ class ChatroomLedger(ReadStateMixin):
                 " avatar=CASE WHEN excluded.avatar='' THEN bot_status.avatar ELSE excluded.avatar END",
                 (
                     str(bot_id), str(name), str(status), str(detail),
-                    None if handshake_ok is None else int(bool(handshake_ok)),
-                    None if style_fixed is None else int(bool(style_fixed)),
-                    _now(), str(avatar or ""),
+                    _hs, _sf, _now(), _av,
                 ),
             )
+        return True
 
     # ── 故障摘要（按稳定指纹合并，带静默期/保留期/容量上限）──────────
 
@@ -7197,9 +7325,15 @@ class ChatroomLedger(ReadStateMixin):
 
     def list_bot_status(self) -> List[Dict[str, Any]]:
         """所有 Bot 自报的状态（没上报过的不会出现在这里）。"""
+        _key = ("list_bot_status",)
+        _hit = self._read_cache_get(_key)
+        if _hit is not None:
+            return [dict(r) for r in _hit]
         with self.read() as conn:
             rows = conn.execute("SELECT * FROM bot_status ORDER BY bot_id").fetchall()
-        return [_status_row_to_dict(row) for row in rows]
+        out = [_status_row_to_dict(row) for row in rows]
+        self._read_cache_put(_key, out)
+        return [dict(r) for r in out]
 
     # ── 跨 Bot 媒体生成闸门（2026-12-15）────────────────────────────────
     # 语义 = 有限并发槽（默认 image/voice 各 1） + FIFO 排队 + 租约续期。

@@ -744,6 +744,10 @@ class ChatroomApiMixin:
     async def shell_personality_list(self) -> Dict[str, Any]:
         return await self._svc_call("shell_personality_list")
 
+    @API("shell_personality_detail", description="按需读取单套人格的七要素全文", version="1")
+    async def shell_personality_detail(self, preset_id: str = "") -> Dict[str, Any]:
+        return await self._svc_call("shell_personality_detail", preset_id=preset_id)
+
     @API("shell_personality_save", description="保存人格库预设（preset_id 为空=新增，否则改写；重名不保存）", version="1")
     async def shell_personality_save(self, preset_id: str = "", preset_json: str = "") -> Dict[str, Any]:
         return await self._svc_call("shell_personality_save", preset_id=preset_id, preset_json=preset_json)

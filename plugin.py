@@ -1245,6 +1245,14 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             except Exception:  # noqa: BLE001
                 pass
         self._chatroom_valve_close_tasks = set()
+        # ★ R-02（2026-12-31）：预热关阀未核实后的补关任务也要收掉（否则热重载后成孤儿）
+        for _t in list(getattr(self, "_chatroom_valve_recheck_tasks", None) or ()):
+            try:
+                _t.cancel()
+            except Exception:  # noqa: BLE001
+                pass
+        self._chatroom_valve_recheck_tasks = set()
+        self._chatroom_valve_recheck_pending = {}
         if self._chatroom_worker is not None:
             try:
                 await self._chatroom_worker.stop()
@@ -2828,10 +2836,16 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         ledger = self._chatroom_ledger
         if ledger is None or not self._chatroom_bot_id:
             return
-        try:
-            await ledger.run(ledger.touch_bot_status, self._chatroom_bot_id)
-        except Exception as exc:  # noqa: BLE001
-            logger.debug("[MaiKnock][聊天室] 心跳打卡失败（忽略）：%r", exc)
+        # ★ R-01（2026-12-31）：心跳打卡降频——至少间隔 45s 才写一次账本
+        #   （网关 30s 一跳 ⇒ 约每两跳写一次；失联阈值 90s 仍留 30s 余量）。
+        _now_mono = time.monotonic()
+        _last_touch = float(getattr(self, "_chatroom_last_touch_mono", 0.0) or 0.0)
+        if _last_touch <= 0.0 or (_now_mono - _last_touch) >= 45.0:
+            try:
+                await ledger.run(ledger.touch_bot_status, self._chatroom_bot_id)
+                self._chatroom_last_touch_mono = _now_mono
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("[MaiKnock][聊天室] 心跳打卡失败（忽略）：%r", exc)
         if self._chatroom_profile_sig is None:
             # 第一次心跳：只记基线，正常启动时的自报已经写过一次了。
             self._chatroom_profile_sig = self._chatroom_profile_signature()
@@ -3012,13 +3026,16 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             if _t is not None and not _t.done():
                 _t.cancel()
                 _extra_tasks.append(_t)
-        for _attr in ("_chatroom_valve_close_tasks", "_chatroom_heard_retry_tasks"):
+        for _attr in ("_chatroom_valve_close_tasks", "_chatroom_heard_retry_tasks",
+                      "_chatroom_valve_recheck_tasks"):
             for _t in list(getattr(self, _attr, None) or ()):
                 if not _t.done():
                     _t.cancel()
                     _extra_tasks.append(_t)
             if hasattr(self, _attr):
                 setattr(self, _attr, set())
+        if hasattr(self, "_chatroom_valve_recheck_pending"):
+            self._chatroom_valve_recheck_pending = {}
         if _extra_tasks:
             try:
                 await asyncio.gather(*_extra_tasks, return_exceptions=True)
@@ -6143,16 +6160,23 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             与 ``plan_backward`` 的隐藏区间口径一致：
             - ``hb > 0``：被扫幕左界 B（有幕才有窗口）；
             - ``hb == 0``：0 个被扫幕 ⇒ 只拨表针，不删；
-            - ``hb < 0``：老口径兜底 ``now + 新偏移``（未来态不删）。
+            - ``hb < 0``：老口径兜底，★ X-05：按**真实回退量**换算
+              ``now − (old_story_now − new_story_now)``（剧情时刻不能当真实时刻，
+              否则故事慢多少就多删多少）；拿不到旧故事时刻 ⇒ None（宁不删）。
             """
             if hb > 0:
                 return (float(hb), float(now))
             if hb == 0:
                 return None
-            off = float(getattr(ns, "offset_sec", 0.0) or 0.0)
-            if off > 0:
+            try:
+                old_story = float(state.story_now(now))
+                new_story = float(ns.story_now(now))
+            except Exception:  # noqa: BLE001
                 return None
-            b = float(now) + off
+            back = old_story - new_story
+            if back <= 0:
+                return None
+            b = float(now) - back
             return (b, float(now)) if b > 0 else None
 
         async def _apply(
@@ -8486,7 +8510,9 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         wall_str = str(gate.get("wall_str") or "")
         if room_id and ledger is not None:
             try:
-                fresh = await ledger.run(ledger.has_delivery_after, room_id, wall_str)
+                fresh = await ledger.run(
+                    ledger.has_delivery_after, room_id, wall_str, gate.get("after_seq")
+                )
             except Exception:  # noqa: BLE001
                 fresh = True
             if fresh is None or fresh:
@@ -9345,8 +9371,11 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
            不是 ``Exception`` ⇒ 之前那个 ``except Exception`` 接不住 ⇒ 任务静默消失，
            日志一片空白，完全看不出断在哪。这里统一兜住并打一行收尾日志。
         """
+        # ★ N-05（2026-12-31）：本次出图结果改为**任务局部**变量随调用传递，
+        #   不再放 self._scene_image_result 单槽（同 Bot 双流并发出图会互相覆盖）。
+        scene_result: Dict[str, Any] = {"ok": False, "image_uri": ""}
         try:
-            await self._chatroom_send_image(session_id, prompt, scene)
+            await self._chatroom_send_image(session_id, prompt, scene, scene_result=scene_result)
         except asyncio.CancelledError:
             logger.warning("[MaiKnock][媒体开关] 生图任务被取消（session=%s）", session_id[:12])
             raise
@@ -9365,22 +9394,24 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 svc = self._svc()
                 finish = getattr(svc, "finish_bot_image_scene", None)
                 if callable(finish):
-                    info = getattr(self, "_scene_image_result", None) or {}
-                    self._scene_image_result = None
                     await finish(
                         str(getattr(self, "_chatroom_bot_id", "") or ""),
                         session_id, scene,
-                        image_uri=str(info.get("image_uri") or ""),
-                        ok=bool(info.get("ok")),
+                        image_uri=str(scene_result.get("image_uri") or ""),
+                        ok=bool(scene_result.get("ok")),
                     )
             except Exception as exc:  # noqa: BLE001
                 logger.warning("[MaiKnock][造型更新] 生图后的本幕造型分析调用失败：%r", exc)
 
-    async def _chatroom_send_image(self, session_id: str, prompt: str, scene: str = "") -> None:
+    async def _chatroom_send_image(
+        self, session_id: str, prompt: str, scene: str = "",
+        *, scene_result: Optional[Dict[str, Any]] = None,
+    ) -> None:
         """调绘卷插件生成图片，再**单独发一条**图片消息。
 
         ⚠️ 生图本身由下游插件（绘卷）执行 ⇒ 聊天室插件只当「上级」。
         ⚠️ ``scene`` = 这一幕的 id（账本 segment）⇒ 失败时用它把这一幕**结束掉**。
+        ★ N-05：``scene_result`` 为任务局部结果字典（成功才写 ok/image_uri）。
         """
         # ★ 2026-12-14 诊断：任务是否真的开始跑（和「hook 没起任务」区分开）。
         logger.info(
@@ -9388,7 +9419,10 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             session_id[:12], len(prompt), scene or "?",
         )
         # 2026-12-30 图生图 P5：本次出图结果（成功才写）；生图任务结束后交给「本幕造型分析」
-        self._scene_image_result = None
+        # ★ N-05：任务局部传递，不再写 self._scene_image_result（并发会串台）
+        if isinstance(scene_result, dict):
+            scene_result.clear()
+            scene_result.update({"ok": False, "image_uri": ""})
         # ⚠️ 先等一小会儿：**保证文字已经发出去**（用户要求「文字先发，
         #    图随后单独发一条」）⇒ 图一定排在文字后面。
         #    顺带躲开「宿主正在调本插件」的 IPC 窗口（回读 / 组件调用同通道
@@ -9588,9 +9622,11 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                     scene_image_uri = image_base64
                 else:
                     scene_image_uri = "data:image/png;base64," + base64.b64encode(image_bytes).decode("ascii")
-                self._scene_image_result = {"ok": True, "image_uri": scene_image_uri}
+                if isinstance(scene_result, dict):
+                    scene_result["ok"] = True
+                    scene_result["image_uri"] = scene_image_uri
             except Exception:  # noqa: BLE001
-                self._scene_image_result = None
+                pass
         except Exception as exc:  # noqa: BLE001
             logger.warning("[MaiKnock][媒体开关] 发送图片失败：%r", exc)
             await self._chatroom_send_media_failure(session_id, "图片", f"发图失败：{exc!r}")

@@ -111,6 +111,9 @@ async def has_runtime(call: Callable[..., Awaitable[Any]], session_id: str) -> O
     error = str(res.get("error") or "")
     if NO_RUNTIME_MARK in error:
         return False
+    if not error:
+        # 既没成功也没错误文案 ⇒ 探测不出，不能当作「实例在」
+        return None
     # 别的错（典型是「找不到图片引用」）⇒ 实例是在的，只是没这张图。
     return True
 
@@ -201,7 +204,27 @@ async def warm_stream(
                 break
     if not out["valve_closed"]:
         lg.warning(
-            "[聊天室][预热] 实例已建好，3 次关阀均未核实（读回=%s，session=%s）",
-            actual, sid[:12],
+            "[聊天室][预热] 实例已建好，%d 次关阀均未核实（读回=%s，session=%s）",
+            max_attempts, actual, sid[:12],
         )
     return out
+
+
+async def recheck_valve_closed(
+    call: Callable[..., Awaitable[Any]], session_id: str,
+) -> bool:
+    """★ R-02（2026-12-31）：预热关阀未核实后的补关——再下发一次并回读核实。
+
+    只做一次 set + get；调度/等待由调用方（service 的后台补关任务）负责。
+    返回 True = 读回乘数为 0（本次补关成功，可出队）。
+    """
+    sid = str(session_id or "").strip()
+    if not sid:
+        return False
+    try:
+        await call(CAP_FREQUENCY_SET, chat_id=sid, value=0.0)
+        actual = _as_float(await call(CAP_FREQUENCY_GET, chat_id=sid))
+    except Exception as exc:  # noqa: BLE001
+        _log.warning("[聊天室][预热] 补关阀异常（session=%s）：%r", sid[:12], exc)
+        return False
+    return actual is not None and abs(actual - 0.0) < 1e-9
