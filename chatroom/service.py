@@ -5491,6 +5491,28 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         except Exception as exc:  # noqa: BLE001
             _log.warning("[造型更新] 写造型提示失败：%r", exc)
 
+    @staticmethod
+    def _pre_appearance_is_self(plugin: Any, text: str) -> Optional[bool]:
+        """2027-01-01：取生图前 resolve_appearance 记下的「是不是画自己」判定。
+
+        返回 True / False；没记录或当时判不出（None）统一返回 None（调用方按「未注入造型」处理）。
+        ⚠️ host 侧 resolve_appearance 收到的 description 是 plugin._image_prompt_from_reply(回复正文)
+        （去掉【内心独白】、压空白、截断 600 字），这里按同一口径归一化后再查，否则 key 对不上。
+        """
+        store = getattr(plugin, "_chat_appearance_decisions", None)
+        if not isinstance(store, dict):
+            return None
+        raw = str(text or "")
+        norm = re.sub(r"【[^】]*】", " ", raw)
+        norm = re.sub(r"\s+", " ", norm).strip()[:600]
+        item = store.get(norm)
+        if not isinstance(item, dict):
+            item = store.get(raw.strip())
+        if not isinstance(item, dict):
+            return None
+        val = item.get("is_self")
+        return val if isinstance(val, bool) else None
+
     async def finish_bot_image_scene(
         self,
         bot_id: str,
@@ -5576,7 +5598,19 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
                 await self._push_appearance_notice(sess, "本次造型判断失败，造型与参考图未改动")
                 return
             scene_type = str(decision.get("scene_type") or "") if has_image else ""
-            if has_image and scene_type == "self":
+            # 2027-01-01 一致性（用户拍板）：生图前 resolve_appearance 已判过「这次是不是画 Bot 自己」。
+            # 只有那次判成 True（造型真的注入了提示词）才允许按本次出图写回造型 / 换参考图；
+            # 判 False 或判不出（提示词根本没带她的造型）⇒ 收尾不能反过来把她改成图里的样子。
+            pre_self = self._pre_appearance_is_self(plugin, text)
+            if pre_self is False:
+                # 2027-01-01 一致性（用户拍板）：生图前 resolve_appearance 明确判了「这次不是在画她自己」，
+                # 提示词根本没带她的造型 ⇒ 收尾一以贯之：本次出图/本幕完全不碰她的造型与参考图。
+                _log.info(
+                    "[造型更新] 生图前已判定本次不是在画 Bot 自己（造型未注入提示词）⇒ 本幕不更新造型与参考图（member=%s）",
+                    mid[-6:],
+                )
+                return
+            if has_image and scene_type == "self" and pre_self is True:
                 # 规则 B：单人自画像成功 → 先判断造型相对当前有没有可见变化；
                 # 没变化 ⇒ 参考图与五要素都不动（最初的造型最稳，避免每画一张就把参考图换成新图）。
                 values = merge_values(window=window, llm=(decision.get("values") or {}))
@@ -5607,6 +5641,11 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
                 await self._alwrite(ledger.set_character_ref_images, mid, refs, sync_dynamic=True)
                 _log.info("[造型更新] 单人自画像造型有变化：参考图已替换为本次出图（member=%s）", mid[-6:])
                 return
+            if has_image and scene_type == "self":
+                _log.info(
+                    "[造型更新] 生图前判不出是否画自己（造型可能未注入提示词）⇒ 本次出图不按图写回造型与参考图，仅按文字结论处理（member=%s）",
+                    mid[-6:],
+                )
             # 合影 / 非自己 / 没出成图：按文字结论 changed 写回五要素并清空参考图
             fields = decision.get("fields") or {}
             if decision.get("changed") and fields:

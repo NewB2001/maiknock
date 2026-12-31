@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional
 
@@ -227,6 +228,27 @@ class ImageGenHost:
         mid, _ = await self._self_member()
         return mid
 
+    def _record_chat_appearance_decision(self, description: str, is_self: Optional[bool]) -> None:
+        """2027-01-01：记下生图前「是不是画自己」的判定（True/False/None=判不出），
+        供生图收尾的「本幕造型分析」保持一致：只有这里判成 True（造型已注入提示词）时，
+        才允许按本次出图写回造型五要素 / 替换参考图；判 False 或判不出 ⇒ 收尾一律不按图写回。
+        按台词文本存（同一条流并发时各存各的），只留最近 20 条。
+        """
+        key = str(description or "").strip()
+        if not key:
+            return
+        store = getattr(self._plugin, "_chat_appearance_decisions", None)
+        if not isinstance(store, dict):
+            store = {}
+            try:
+                setattr(self._plugin, "_chat_appearance_decisions", store)
+            except Exception:  # noqa: BLE001
+                return
+        store[key] = {"is_self": is_self, "at": time.time()}
+        if len(store) > 20:
+            for old in sorted(store, key=lambda k: store[k].get("at", 0))[: len(store) - 20]:
+                store.pop(old, None)
+
     async def resolve_appearance(self, description: str, prompt_style: str = "") -> Optional[Dict[str, str]]:
         """这次生图若在画 Bot 自己 ⇒ 返回要套用的五要素（只读，不写回任何数据）；否则 None。
 
@@ -247,6 +269,7 @@ class ImageGenHost:
         mid, self_name = await self._self_member()
         if ledger is None or not mid or not hasattr(ledger, "run"):
             logger.info("人物造型窗口不可用（共享账本或本 Bot 成员未就绪），本次不套用")
+            self._record_chat_appearance_decision(description, None)
             return None
 
         window = await ledger.run(ledger.get_character_appearance, mid)
@@ -273,9 +296,11 @@ class ImageGenHost:
         if decision is None:
             # 判不出来就保守不套用：造型是 Bot 的私人信息，不能套到别人的画像上。
             logger.warning("造型判断失败，本次不套用人物造型窗口（也不写回）")
+            self._record_chat_appearance_decision(description, None)
             return None
         if not decision.get("is_self"):
             logger.info("本次生图不是在画 Bot 自己，不套用人物造型窗口")
+            self._record_chat_appearance_decision(description, False)
             return None
 
         values = merge_values(window=window, llm=decision.get("values") or {})
@@ -287,6 +312,7 @@ class ImageGenHost:
         # 带上本 Bot 的 member_id / 显示名：调用方据此把「自己」并进多人出场清单
         # （同一套锚定、同一套格式），并把它从交给 LLM 的清单里剔掉，别让 LLM 同时
         # 收到「这是权威设定」和「这些维度已锁定别写」两条矛盾指令。
+        self._record_chat_appearance_decision(description, True)
         return {**values, "__member_id__": mid, "__name__": self_name}
 
     async def resolve_scene_appearances(self) -> List[Dict[str, str]]:

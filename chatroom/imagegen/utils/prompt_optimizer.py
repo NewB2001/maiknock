@@ -704,6 +704,54 @@ def _fix_solo_mismatch(prompt: str, cast: List[Dict[str, str]] | None) -> str:
     return text
 
 
+#: 2027-01-01：单一瞬间兜底检测（防「一张图画出两个一模一样的人」）。
+#: 04:37 实测：提示词写 "head turned away ... then faces back"，模型把前后两个姿势画成两个尔尔；
+#: 12-31 18:14 实测："shifting from a bright winking pose to a demure pose" / "then breaking into
+#: laughter after two seconds ... quickly composing herself" 同样画出两个人。
+#: 时间连接词 / 时间流逝词本身就意味着「前后两个瞬间」⇒ 直接命中，不再要求附近出现动作词。
+_POSE_CHAIN_WORD_RE = re.compile(
+    r"\bthen\b|\bafter that\b|\bafterwards\b|\bnext,|\bfirst,|\bfinally\b|\beventually\b|"
+    r"\bafter\s+(?:\d+|a|one|two|a few|a couple of)\s+(?:seconds?|moments?|beats?)\b|"
+    r"\b(?:a|one|two|a few|a couple of)\s+(?:seconds?|moments?|beats?)\s+later\b|"
+    r"然后|接着|随后|之后|后来|紧接着|片刻后|两秒后|过了?(?:一会|片刻|两秒|几秒)|"
+    r"又转|转回来|又转身|又抬头|又低头|刚还|先.{0,16}再|先.{0,16}又",
+    re.IGNORECASE,
+)
+#: 「从 A 变成 B / from A to B」的转场句式（不靠连接词也说明有两个状态）。
+_POSE_TRANSITION_RE = re.compile(
+    r"\b(?:shift(?:s|ed|ing)?|chang(?:e|es|ed|ing)|switch(?:es|ed|ing)?|transition(?:s|ed|ing)?|"
+    r"mov(?:e|es|ed|ing)|went|go(?:es|ing)?|turn(?:s|ed|ing)?)\s+from\b[^.;]{0,90}\bto\b|"
+    r"\bfrom\s+(?:a|an|the|her|his|one)?\s*[^.;]{0,50}\b(?:pose|position|stance|posture|expression|state)\b[^.;]{0,50}\bto\b|"
+    r"\bnow\s+(?:stands?|sits?|leans?|faces?|turns?|looks?|smiles?|folds?|crosses?|hugs?|holds?|raises?|tilts?|bends?|"
+    r"kneels?|kneeling|standing|sitting|facing|leaning|clasps?|compos\w*)\b|"
+    r"从.{0,24}(?:变成|转为|换成|改为|切换到|过渡到|换到|变回)|"
+    r"(?:变成|转为|换成|改成|改为|切换成|过渡成).{0,20}(?:姿势|姿态|动作|表情|朝向|站姿|坐姿|神情)",
+    re.IGNORECASE,
+)
+_POSE_BACK_RE = re.compile(
+    r"\bturns? back\b|\bturning back\b|\bfaces? back\b(?!\s+(?:toward|to|at))|\bfacing back\b(?!\s+(?:toward|to|at))|"
+    r"\blooks? back\b|\blooking back\b|转回来|又转|又转身|又抬头|又低头|扭过头又|刚还",
+    re.IGNORECASE,
+)
+
+
+def _multi_pose_hits(prompt: str) -> List[str]:
+    """找出「先后两个姿势/动作」的痕迹（会被生图画成两个人或分镜）。返回命中片段（去重保序）。"""
+    text = str(prompt or "")
+    hits: List[str] = []
+    for rx in (_POSE_BACK_RE, _POSE_CHAIN_WORD_RE, _POSE_TRANSITION_RE):
+        for m in rx.finditer(text):
+            hits.append(m.group(0).strip())
+    out: List[str] = []
+    seen: set = set()
+    for h in hits:
+        key = h.lower()
+        if h and key not in seen:
+            seen.add(key)
+            out.append(h)
+    return out
+
+
 # 保留旧模块导出；完整编辑规则来自三语言模板，不再固定为 SD 权重。
 OPTIMIZER_SYSTEM_PROMPT = "You are a professional visual prompt editor. Preserve the requested content, composition and medium, and use the specified backend syntax."
 
@@ -1251,6 +1299,39 @@ async def optimize_prompt(
                     logger.warning(
                         "%s 重试后英文提示词仍残留中文：%s", log_prefix, "、".join(leaks[:4]),
                     )
+        # 2027-01-01：单一瞬间兜底 —— 提示词里若仍残留「先后两个姿势/动作」（如 turned away ... then faces back），
+        # 生图模型会把两个姿势画成两个一模一样的人（04:37 实测两人图）。让 LLM 按单一瞬间重写（最多 2 次）。
+        pose_hits = _multi_pose_hits(optimized)
+        for attempt in range(2):
+            if not pose_hits:
+                break
+            logger.warning(
+                "%s 提示词仍含先后动作/姿势（%s），要求 LLM 只保留一个定格姿势重写（第 %d 次）",
+                log_prefix, "、".join(pose_hits[:4]), attempt + 1,
+            )
+            if is_english:
+                reminder = (
+                    "Your previous output still describes two successive poses or actions ("
+                    + ", ".join(pose_hits[:4])
+                    + "). One image must show a single frozen moment: do NOT write both the earlier pose (turned away / head down / "
+                    "just jumped) and the later pose (turning back / facing forward / now stands). Pick ONE pose — normally the final "
+                    "resting pose and facing direction — and delete the other pose and any then / after that / again linking. "
+                    "Keep all appearance and setting details unchanged. Output only the final prompt."
+                )
+            else:
+                reminder = (
+                    "上一版仍写了先后两个姿势或动作（" + "、".join(pose_hits[:4]) + "）。"
+                    "一张图只能有一个定格瞬间：不要同时写前面那个姿势（扭过头/低头/刚跳起来）和后面那个姿势（转回来/抬起头/现在站着），"
+                    "只挑其中一个姿势（通常取最后停住的那一个）并写清朝向，删掉另一个姿势以及 then / 随后 / 又 之类的衔接，"
+                    "其余造型与环境描写保持不变。只输出最终提示词。"
+                )
+            response = await _ask_llm(reminder, response)
+            optimized, declared_cast, header_line = _parse_optimized(response)
+            pose_hits = _multi_pose_hits(optimized)
+        if pose_hits:
+            logger.warning(
+                "%s 重写后提示词仍含先后动作/姿势：%s", log_prefix, "、".join(pose_hits[:4]),
+            )
         # 「画自己」的那只（Bot 本体）：已解析好的五要素，包成一条出场角色。
         # 2026-12-22 用户反馈：多人场景里不能「一套锚定清单 + 一套裸拼的五要素」两套叠加，
         # 所有出场角色必须进同一个清单、同一套格式，只拼一次。
