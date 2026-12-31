@@ -2481,6 +2481,9 @@
     wardrobeSyncAiButton();
     setWardrobeStatus(hasImage ? "AI 正在看图分析造型…" : "AI 正在想造型…", false);
     var uploadedId = "";
+    // 2027-01-01：targetBotId 提到函数作用域（原来写在第一个 then 里，后续 then 读不到 → ReferenceError「targetBotId is not defined」，
+    // 表单已回填却保存失败，一刷新就丢）。选中 Bot 私人造型时这里记它的 member_id，后面回填名字用。
+    var targetBotId = "";
     // 防抖中的改动先落盘（修改模式后端按库里现有五要素为底，别漏了刚改的）
     var flushed = wardrobeState.saveTimer ? wardrobeSave() : Promise.resolve(null);
     flushed.then(function () {
@@ -2503,7 +2506,7 @@
       var targetId = wardrobeState.selectedId || "";
       // 2026-12-31：选中的是 Bot 私人造型（不是衣橱造型）→ 生成走「新造型」口径（不带衣橱 outfit_id），
       // 结果回填表单后由 wardrobeSave 写回该 Bot 自己那一行（不新增衣橱造型）。
-      var targetBotId = wardrobeIsBotId(targetId) ? targetId.slice(WARDROBE_BOT_PREFIX.length) : "";
+      targetBotId = wardrobeIsBotId(targetId) ? targetId.slice(WARDROBE_BOT_PREFIX.length) : "";
       // 2026-12-29：改走后台任务轮询（runLlmJob）——输出额度提到 6144 后思考时间变长，
       // 直连会被宿主 WebUI 单次插件调用 10 秒硬限掐断（同人格许愿池）。
       var jobArgs = {

@@ -2291,8 +2291,9 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
                 result["warm_failed"] += 1
             if warm.get("valve_closed"):
                 result["valve_closed"] += 1
-            elif warm.get("warmed"):
-                # ★ R-02（2026-12-31）：预热关阀未核实 ⇒ 记入补关队列（30s / 2min 再补关）
+            elif warm.get("warmed") and not is_private:
+                # ★ R-02（2027-01-01 体检）：只对群聊流（宿主 get_adjust 有效）做补关；
+                #   私聊流宿主 get_adjust 恒回 1.0，补关只会刷无用 warning。
                 try:
                     self._schedule_warmup_valve_recheck(sid, is_private)
                 except Exception as exc:  # noqa: BLE001
@@ -2315,7 +2316,8 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         """
         plugin = self._plugin
         sid = str(sid or "").strip()
-        if plugin is None or not sid:
+        if plugin is None or not sid or is_private:
+            # 私聊流宿主 get_adjust 恒回 1.0，不适用关阀回读，不进补关队列
             return
         pending = getattr(plugin, "_chatroom_valve_recheck_pending", None)
         if not isinstance(pending, dict):
@@ -2343,6 +2345,10 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         """★ R-02（2026-12-31）：后台补关阀——30s、2min 各补一次，成功出队。"""
         plugin = self._plugin
         pending = getattr(plugin, "_chatroom_valve_recheck_pending", {}) if plugin is not None else {}
+        if is_private:
+            if isinstance(pending, dict):
+                pending.pop(str(sid or ""), None)
+            return
         try:
             for idx, delay in enumerate((30.0, 120.0), start=1):
                 await asyncio.sleep(delay)

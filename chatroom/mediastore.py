@@ -138,10 +138,12 @@ class MediaStore:
             with open(tmp, "wb") as fh:
                 fh.write(blob)
                 fh.flush()
-                try:
-                    os.fsync(fh.fileno())
-                except OSError:
-                    pass
+                # ★ R-01（2027-01-01 体检）：媒体仓库是内容寻址缓存（media_id=sha256），
+                #   旧实现在**账本专属单线程**里同步 os.fsync —— E 盘实测 1.4MB 写盘
+                #   70~118ms，与 ComfyUI 同时写大图时可放大到 0.7~1.2s，直接拖慢
+                #   append_message 并堵住后续所有账本读写。关闭文件句柄 + 原子
+                #   os.replace 已保证「读到的要么是完整旧文件要么是完整新文件」，
+                #   数据由操作系统页缓存随后刷盘；不再在热路径做逐文件 fsync。
             os.replace(tmp, path)
         finally:
             try:

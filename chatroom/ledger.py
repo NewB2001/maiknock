@@ -1301,6 +1301,51 @@ class ChatroomLedger(ReadStateMixin):
         if isinstance(cache, dict) and cache:
             cache.clear()
 
+    #: 写事务 SQL 实际改到的表 → 需要失效的只读缓存名（★ R-01 2027-01-01）
+    _READ_CACHE_TABLES = {
+        "member": "list_members",
+        "room": "list_rooms",
+        "bot_status": "list_bot_status",
+    }
+
+    def _read_cache_clear_for_sql(self, sqls: Optional[List[str]]) -> None:
+        """按写事务实际改到的表定向失效只读缓存。
+
+        旧版每次写事务（包括每条消息的 append_message）都清空全部缓存 ⇒
+        活跃聊天里 list_members/list_rooms/list_bot_status 几乎次次未命中。
+        ``sqls is None``（trace 抓取失败）⇒ 退回全清，保证读己之写一致。
+        """
+        cache = getattr(self, "_read_cache", None)
+        if not isinstance(cache, dict) or not cache:
+            return
+        if sqls is None:
+            self._read_cache_clear()
+            return
+        names = set()
+        pats = (
+            r"^\s*(?:INSERT|REPLACE)\s+(?:OR\s+\w+\s+)?INTO\s+[\"`\[]?(\w+)",
+            r"^\s*UPDATE\s+(?:OR\s+\w+\s+)?[\"`\[]?(\w+)",
+            r"^\s*DELETE\s+FROM\s+[\"`\[]?(\w+)",
+        )
+        for sql in sqls:
+            if not isinstance(sql, str):
+                continue
+            for pat in pats:
+                m = re.match(pat, sql, re.IGNORECASE)
+                if not m:
+                    continue
+                table = m.group(1).lower()
+                cache_name = self._READ_CACHE_TABLES.get(table)
+                if cache_name:
+                    names.add(cache_name)
+                    break
+        if not names:
+            return
+        for key in list(cache.keys()):
+            cname = key[0] if isinstance(key, tuple) and key else key
+            if cname in names:
+                cache.pop(key, None)
+
     # ── 身份 ────────────────────────────────────────────────────────────
 
     async def run(self, func: Any, *args: Any, **kwargs: Any) -> Any:
@@ -1311,17 +1356,28 @@ class ChatroomLedger(ReadStateMixin):
         如果用 ``asyncio.to_thread``，会和组件调用抢同一个池 ⇒ 超时。
         """
         import asyncio as _asyncio
-        import functools as _functools
         import logging as _lg
         import time as _tm
         _t0 = _tm.time()
+        _exec_box: List[float] = []
+
+        def _timed_call() -> Any:
+            _t1 = _tm.time()
+            try:
+                return func(*args, **kwargs)
+            finally:
+                _exec_box.append(_tm.time() - _t1)
+
         result = await _asyncio.get_running_loop().run_in_executor(
-            self._executor, _functools.partial(func, *args, **kwargs)
+            self._executor, _timed_call
         )
         _elapsed = _tm.time() - _t0
         if _elapsed > 0.5:
+            _exec = _exec_box[0] if _exec_box else 0.0
+            _queue = max(0.0, _elapsed - _exec)
             _lg.getLogger("plugin.maiknock.webui_companion").warning(
-                "[聊天室] 账本操作慢：%s 用了 %.2fs", getattr(func, "__name__", func), _elapsed
+                "[聊天室] 账本操作慢：%s 用了 %.2fs（执行 %.2fs + 排队 %.2fs）",
+                getattr(func, "__name__", func), _elapsed, _exec, _queue,
             )
         return result
 
@@ -2085,6 +2141,12 @@ class ChatroomLedger(ReadStateMixin):
                     wait_sec, retries,
                 )
             tx_started = time.perf_counter()
+            # ★ R-01（2027-01-01）：记录本事务改到的表，只失效对应只读缓存
+            _traced_sqls: Optional[List[str]] = []
+            try:
+                conn.set_trace_callback(_traced_sqls.append)
+            except Exception:  # noqa: BLE001
+                _traced_sqls = None
             try:
                 yield conn
             except BaseException:
@@ -2107,13 +2169,18 @@ class ChatroomLedger(ReadStateMixin):
                         except sqlite3.Error:
                             pass
                         raise
-                # ★ R-01：本进程写成功即让只读短缓存整体失效（读己之写一致）
-                self._read_cache_clear()
+                # ★ R-01：按实际改到的表定向失效只读短缓存（读己之写一致）
+                self._read_cache_clear_for_sql(_traced_sqls)
                 tx_sec = time.perf_counter() - tx_started
                 if tx_sec >= 1.0:
                     logging.getLogger("plugin.maiknock.webui_companion").warning(
                         "[聊天室][慢事务] 写事务耗时 %.2fs", tx_sec
                     )
+            finally:
+                try:
+                    conn.set_trace_callback(None)
+                except Exception:  # noqa: BLE001
+                    pass
 
     @contextmanager
     def read(self):

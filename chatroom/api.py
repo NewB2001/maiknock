@@ -1346,8 +1346,7 @@ class ChatroomApiMixin:
 
     # ── 内置生图（2026-12-20 合并自画图插件，图片标签页 + 聊天室生图）────
 
-    @API("img_load", description="读取图片标签页的模型配置（模型/默认模型/解密模型）", version="1")
-    @API("img_load", description="读取内置生图的模型配置", version="1")
+    @API("img_load", description="读取内置生图的模型配置（模型/默认模型/解密模型）", version="1")
     async def img_load(self) -> Dict[str, Any]:
         return await self._svc_call("img_load")
 

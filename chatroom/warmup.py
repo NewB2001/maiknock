@@ -182,10 +182,21 @@ async def warm_stream(
     out["warmed"] = True
 
     # ② 新实例默认乘数 1.0（开）⇒ 立刻关阀并**回读核实**
+    # ★ R-02（2027-01-01 体检）：宿主 `frequency.get_adjust` 对**非群聊会话**固定返回 1.0
+    #   （宿主 `plugin_runtime/capabilities/data.py` 的 `_get_frequency_adjust_value`：
+    #   `if heartflow_chat is None or not is_group_session: return 1.0`）⇒ 私聊流
+    #   set 后回读永远是 1.0，旧实现每次预热/补关都打「关阀均未核实」warning，全是误报。
+    #   私聊仍尝试 set 一次（若宿主落实 adjust 可生效），但**不回读、不告警、不补关**。
+    if is_private:
+        try:
+            await call(CAP_FREQUENCY_SET, chat_id=sid, value=0.0)
+        except Exception as exc:  # noqa: BLE001
+            lg.debug("[聊天室][预热] 私聊关阀下发异常（忽略）：%r", exc)
+        out["valve_closed"] = None   # None = 私聊不适用回读核实（非失败）
+        return out
     # 2026-12-25 D-09：宿主心流实例异步建立，首次 set 可能空转、get 恒读 1.0 ⇒ 最多重试 3 次（每次隔 3s）。
     actual = None
-    # 私聊宿主 get_adjust 恒回 1.0，只试一次不多等
-    max_attempts = 1 if is_private else 3
+    max_attempts = 3
     for attempt in range(max_attempts):
         try:
             await call(CAP_FREQUENCY_SET, chat_id=sid, value=0.0)
