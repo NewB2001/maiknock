@@ -2558,6 +2558,27 @@
     color: var(--danger) !important;
     border-color: var(--danger) !important;
   }
+  /* 2027-01-01：「添加造型」「复制造型」「添加人格」改绿底白字 #0DA869（与「添加模型」同款），
+     可用态深绿 hover、禁用态灰底灰字，保持与按钮禁用语义一致 */
+  #settings-wardrobe #wardrobe-add,
+  #settings-wardrobe #wardrobe-copy,
+  #settings-personality #personality-add {
+    background: #0DA869 !important;
+    border-color: #0DA869 !important;
+    color: #fff !important;
+  }
+  #settings-wardrobe #wardrobe-add:hover:not(:disabled),
+  #settings-wardrobe #wardrobe-copy:hover:not(:disabled),
+  #settings-personality #personality-add:hover:not(:disabled) {
+    background: #0b915c !important;
+    border-color: #0b915c !important;
+    color: #fff !important;
+  }
+  #settings-wardrobe #wardrobe-copy:disabled {
+    background: #2F2F30 !important;
+    border-color: #4a4a4a !important;
+    color: #9a9a9a !important;
+  }
   /* 私聊 Bot 行：头像 + 名字合并成一个块，双击开角色弹窗 */
   #private-peers > li > .peer-identity {
     flex: 1 1 auto;

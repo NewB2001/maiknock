@@ -2129,6 +2129,9 @@
     // 2026-12-31：复制造型要有选中造型才能点（没选中 / 复制进行中禁用）
     var copyBtn = $("wardrobe-copy");
     if (copyBtn) { copyBtn.disabled = !wardrobeState.selectedId || !!wardrobeState.copyBusy; }
+    // 2027-01-01：复制造型提示词同样要有选中造型（读当前表单六项，不依赖后端）
+    var copyPromptBtn = $("wardrobe-copy-prompt");
+    if (copyPromptBtn) { copyPromptBtn.disabled = !wardrobeState.selectedId; }
   }
 
   function wardrobeCancelPendingSave() {
@@ -2324,6 +2327,54 @@
       renderWardrobeSelect();
       return res;
     });
+  }
+
+  // 2027-01-01：复制造型提示词 —— 把当前选中造型的「人物名字 / 性别 / 年龄 / 身材 / 发型 / 发色 / 服装」
+  // 整理成纯文本塞进剪贴板，方便直接贴到外部网页 AI 咨询造型建议（不含造型名字）。
+  // 取表单当前值（含未落盘的编辑），性别 / 年龄取中文显示文案；空白项不输出。
+  function wardrobeCopyPrompt() {
+    if (!wardrobeState.selectedId) { setWardrobeStatus("先选一个要复制提示词的造型", true); return; }
+    var lines = [];
+    function pushLine(label, value) {
+      var v = String(value == null ? "" : value).trim();
+      if (v) { lines.push(label + "：" + v); }
+    }
+    pushLine("人物名字", ($("wardrobe-person-name") || {}).value);
+    ["gender", "age"].forEach(function (field) {
+      var el = $("wardrobe-" + field);
+      if (!el || !String(el.value || "").trim()) { return; }
+      var opt = el.selectedOptions && el.selectedOptions[0];
+      pushLine(field === "gender" ? "性别" : "年龄", opt ? opt.textContent : el.value);
+    });
+    pushLine("身材", ($("wardrobe-body") || {}).value);
+    pushLine("发型 / 发色", ($("wardrobe-hair") || {}).value);
+    pushLine("服装", ($("wardrobe-clothing") || {}).value);
+    var text = lines.join("\n");
+    if (!text) { setWardrobeStatus("这个造型还没有可复制的内容", true); return; }
+    var btn = $("wardrobe-copy-prompt");
+    var copied = false;
+    try {
+      // iframe 沙箱禁了 clipboard API ⇒ 沿用离屏 textarea + execCommand("copy") 通路
+      var area = document.createElement("textarea");
+      area.value = text;
+      area.setAttribute("readonly", "");
+      area.style.position = "fixed";
+      area.style.left = "-9999px";
+      document.body.appendChild(area);
+      area.focus();
+      area.select();
+      copied = document.execCommand("copy");
+      document.body.removeChild(area);
+    } catch (error) { copied = false; }
+    if (copied) {
+      setWardrobeStatus("造型提示词已复制到剪贴板", "ok");
+      if (btn) {
+        btn.textContent = "已复制";
+        setTimeout(function () { btn.textContent = "复制造型提示词"; }, 1500);
+      }
+    } else {
+      setWardrobeStatus("复制失败，请检查浏览器剪贴板权限", true);
+    }
   }
 
   // 保存：造型名字为空 ⇒ 不保存（只是页面草稿）；有值 ⇒ 新增（selectedId 为空）或改写
@@ -2585,6 +2636,8 @@
     if (addBtn) { addBtn.onclick = wardrobeAddNew; }
     var copyBtn = $("wardrobe-copy");
     if (copyBtn) { copyBtn.onclick = wardrobeCopySelected; }
+    var copyPromptBtn = $("wardrobe-copy-prompt");
+    if (copyPromptBtn) { copyPromptBtn.onclick = wardrobeCopyPrompt; }
     var delBtn = $("wardrobe-delete");
     if (delBtn) { delBtn.onclick = wardrobeDeleteSelected; }
     ["name", "person-name", "body", "hair", "clothing"].forEach(function (field) {

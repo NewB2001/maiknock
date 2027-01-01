@@ -74,7 +74,7 @@
   },
   "6": {
     "inputs": {
-      "text": "worst quality, low quality, blurry, jpeg artifacts, color shift, deformed, bad anatomy, extra limbs, extra fingers, missing fingers, bad hands, distorted face, duplicate figures, picture-in-picture, double exposure, split screen, collage, multiple people, messy lines, sketch lines, watermark, text, signature, watercolor, oil painting, painterly, photorealistic, 3d render,\ncropped head, head out of frame, headless, face out of frame, upper body only, legs only, close-up, zoomed in, partial body",
+      "text": "worst quality, low quality, blurry, jpeg artifacts, color shift, deformed, bad anatomy, extra limbs, extra fingers, missing fingers, bad hands, distorted face, duplicate figures, picture-in-picture, double exposure, split screen, collage, messy lines, sketch lines, watermark, text, signature, watercolor, oil painting, painterly, photorealistic, 3d render,\ncropped head, head out of frame, headless, face out of frame, upper body only, legs only, close-up, zoomed in, partial body, comic, manga page, comic panel, multiple panels, panel borders, split panel, 4-koma, storyboard, film strip, multiple views, speech bubble, dialogue box, text bubble, caption bar, twins, clone",
       "clip": [
         "2",
         0
@@ -202,7 +202,7 @@
   "20": {
     "inputs": {
       "lora_name": "age_slider000200.safetensors",
-      "strength_model": -0.5,
+      "strength_model": -0.25,
       "model": [
         "19",
         0
