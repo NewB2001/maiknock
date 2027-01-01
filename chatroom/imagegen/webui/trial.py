@@ -877,6 +877,22 @@ class TrialManager:
             outer_timeout = None if self._request_wait_unlimited(job.request) else 660
             async with asyncio.timeout(outer_timeout):
                 has_refs = bool(job.reference_images)
+                ref_images = list(job.reference_images or [])
+                # 2027-01-01：聊天窗口放大窗发起的重制（from_chat）没手动带图时，
+                # 沿用原图归属 Bot 私人造型里的参考图，别让需要参考图的工作流误报缺图。
+                if not ref_images and job.from_chat:
+                    loader = getattr(self.plugin, "chat_ref_images_for_bot", None)
+                    if callable(loader):
+                        try:
+                            ref_images = list(await loader(str(job.remake_bot_id or "")) or [])[:5]
+                        except Exception:  # noqa: BLE001
+                            logger.exception("聊天图片重制：读取 Bot 私人造型参考图失败，job_id=%s", job.id)
+                            ref_images = []
+                    if ref_images:
+                        logger.info(
+                            "聊天图片重制：沿用 Bot 私人造型参考图 %d 张（job_id=%s bot=%s）",
+                            len(ref_images), job.id, str(job.remake_bot_id or "")[-6:] or "?",
+                        )
                 result = await self.plugin.api_generate_image(
                     prompt=job.request.prompt, model_id=job.request.model_id,
                     size=job.request.size, optimize_prompt=job.request.optimize_prompt,
@@ -886,7 +902,7 @@ class TrialManager:
                     prompt_age="" if has_refs else job.request.prompt_age,
                     wait_seconds=job.request.wait_seconds,
                     console_characters=[] if has_refs else list(job.console_characters or []),
-                    reference_images=list(job.reference_images or []) or None,
+                    reference_images=ref_images or None,
                     record_history=False,
                 )
                 if not result.get("success"):

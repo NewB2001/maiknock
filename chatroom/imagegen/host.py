@@ -555,6 +555,38 @@ class ImageGenHost:
                 uris.append(uri)
         return uris
 
+    async def chat_ref_images_for_bot(self, bot_id: str = "") -> List[str]:
+        """2027-01-01：聊天窗口发起的重制图，沿用原图归属 Bot 私人造型里的参考图。
+
+        与正常聊天生图 ``_chat_ref_images_for(member_id)`` 同一份数据
+        （``character_appearance.ref_images``，≤5 张 data URI）；按重制记录保存的
+        ``bot_id`` 定位成员，避免误用当前实例 Bot 的参考图；纯控制台重制不走这里。
+        """
+        plugin = getattr(self, "_plugin", None)
+        ledger = getattr(plugin, "_chatroom_ledger", None) if plugin is not None else None
+        if ledger is None:
+            return []
+        bid = str(bot_id or "").strip() or str(getattr(plugin, "_chatroom_bot_id", "") or "")
+        if not bid:
+            return []
+        mid = ""
+        try:
+            rows = await ledger.run(ledger.list_members) or []
+            members = {
+                str(m.get("member_id") or ""): m
+                for m in rows
+                if isinstance(m, dict) and str(m.get("member_id") or "")
+            }
+            from ..hostinfo import pick_bot_member
+
+            mid, _name = pick_bot_member(members, bid)
+        except Exception:  # noqa: BLE001
+            logger.exception("读取 Bot 私人造型参考图：解析成员失败（bot=%s）", bid[-6:])
+            mid = ""
+        if not mid:
+            return []
+        return await self._chat_ref_images_for(mid)
+
     async def api_generate_image(
         self,
         prompt: str = "",
