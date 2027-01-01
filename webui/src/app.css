@@ -280,9 +280,14 @@
   #settings-image #img-label-workflow-section { color: #e8b84b !important; }
   /* 2026-12-22：工作流标题与解密模型同款黄字大字号（解密那条被 .img-field label 提到 13px） */
   #settings-image #img-label-workflow-section { font-size: 13px; }
-  /* 2026-12-22：导入工作流区下方三条灰字说明（两份词表位置 + 机制说明） */
+  /* 2026-12-22：导入工作流区下方词表说明（2027-01-01：两句移到衣橱页 .wardrobe-keyword-hints） */
   #settings-image .img-workflow-hints { margin-top: 8px; }
   #settings-image .img-workflow-hints p {
+    color: var(--muted); font-size: 12px; line-height: 1.5; margin: 0 0 4px; word-break: break-all;
+  }
+  /* 2027-01-01：衣橱操作区与许愿池中间的两句词表位置说明（同款灰字） */
+  #settings-wardrobe .wardrobe-keyword-hints { margin: 8px 0 4px; }
+  #settings-wardrobe .wardrobe-keyword-hints p {
     color: var(--muted); font-size: 12px; line-height: 1.5; margin: 0 0 4px; word-break: break-all;
   }
   /* 2026-12-22：语音「服务商」区下方两条灰字说明（情绪检测词表位置 + 机制说明），与图片区同款 */
@@ -312,14 +317,15 @@
   #settings-image #img-defaults .img-identity-field .wx-select,
   #settings-image #img-defaults .img-identity-field select { width: 100% !important; box-sizing: border-box; }
   /* 2026-12-30：快速绘图角色栏 —— 性别/年龄右侧；无标签时只有「添加角色」，有标签时性别/年龄隐藏、角色栏占满整行。
-     显示区翻页器样式对齐「角色详情弹窗」标签页翻页器（左右圆形箭头，标签超过 5 个才出现）。 */
+     显示区翻页器样式对齐「角色详情弹窗」标签页翻页器（左右圆形箭头，标签超过 4 个才出现）。
+     2026-12-31：由每行 5 个（252px）改为每行 4 个等宽，与 ROLE_TABS_PER_PAGE=4 对齐。 */
   #settings-image #img-defaults .img-role-bar { flex: 1 1 auto; min-width: 0; display: flex; align-items: flex-end; gap: 10px; }
   #settings-image #img-defaults .img-role-ops { flex: 0 0 auto; display: flex; flex-direction: column; gap: 6px; }
   #settings-image .img-role-label { font-size: 13px; line-height: 1.2; }
   #settings-image #img-role-add { padding: 6px 12px; }
   #settings-image .img-role-strip { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 4px; }
   #settings-image .img-role-strip[hidden] { display: none !important; }
-  #settings-image .img-role-tabs { flex: 1 1 auto; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  #settings-image .img-role-tabs { flex: 1 1 auto; min-width: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); align-items: center; gap: 8px; }
   #settings-image .img-role-page-btn {
     flex: 0 0 22px; width: 22px; height: 28px; display: inline-flex; align-items: center; justify-content: center;
     padding: 0; border: 1px solid var(--border); border-radius: 999px; background: var(--soft); color: var(--fg);
@@ -328,7 +334,7 @@
   #settings-image .img-role-page-btn:hover:not(:disabled) { border-color: var(--primary); color: var(--primary); }
   #settings-image .img-role-page-btn:disabled { opacity: .3; cursor: default; }
   #settings-image .img-role-tag {
-    flex: 0 0 auto; width: 252px; display: flex; align-items: center; gap: 4px; padding: 4px;
+    width: 100%; min-width: 0; display: flex; align-items: center; gap: 4px; padding: 4px;
     border: 1px solid var(--border); border-radius: 8px; background: var(--soft);
   }
   #settings-image .img-role-pick { position: relative; flex: 1 1 108px; min-width: 0; }
@@ -2466,6 +2472,11 @@
     padding: 5px 8px; font-size: 12px;
   }
   #settings-wardrobe .wardrobe-ai-row #wardrobe-ai-name.is-dup { border-color: #ff6b6b; }
+  /* 2027-01-01：许愿池「预设人物名字」（在预设造型名字右侧，尺寸同款略收窄让整行不溢出） */
+  #settings-wardrobe .wardrobe-ai-row #wardrobe-ai-person-name {
+    flex: 0 1 108px; width: 108px; min-width: 74px; height: 32px; box-sizing: border-box;
+    padding: 5px 8px; font-size: 12px;
+  }
   /* 2026-12-29：人格许愿池「生成对应造型」勾选框（在 AI 按钮右侧，勾选后人格生成成功时顺带调衣橱 AI 生成造型） */
   :is(#settings-wardrobe, #settings-personality) .wardrobe-ai-check {
     display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto; white-space: nowrap;
@@ -2481,6 +2492,10 @@
     display: grid;
     grid-template-columns: minmax(0, 1.4fr) minmax(0, .8fr) minmax(0, .8fr);
     align-items: end; gap: 10px 12px;
+  }
+  /* 2027-01-01：衣橱表单第一行加「人物名字」→ 衣橱页改四列（人格页保持三列） */
+  #settings-wardrobe .wardrobe-row {
+    grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, .7fr) minmax(0, .7fr);
   }
   :is(#settings-wardrobe, #settings-personality) .wardrobe-row input[type="text"],
   :is(#settings-wardrobe, #settings-personality) .wardrobe-row select { width: 100%; }
@@ -2531,10 +2546,17 @@
     background: transparent;
     color: var(--muted);
   }
-  #settings-wardrobe #wardrobe-delete:hover:not(:disabled),
-  #settings-personality #personality-delete:hover:not(:disabled) {
-    color: var(--danger);
-    border-color: var(--danger);
+  /* 有选中项时按钮已可用：恢复与同排按钮一致的亮色，不再像禁用态 */
+  #settings-wardrobe #wardrobe-delete:not(:disabled),
+  #settings-personality #personality-delete:not(:disabled) {
+    background: var(--soft) !important;
+    border-color: var(--border) !important;
+    color: var(--fg) !important;
+  }
+  #settings-wardrobe #wardrobe-delete:not(:disabled):hover,
+  #settings-personality #personality-delete:not(:disabled):hover {
+    color: var(--danger) !important;
+    border-color: var(--danger) !important;
   }
   /* 私聊 Bot 行：头像 + 名字合并成一个块，双击开角色弹窗 */
   #private-peers > li > .peer-identity {

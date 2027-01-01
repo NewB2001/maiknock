@@ -4651,6 +4651,8 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
             outfits.append({
                 "outfit_id": oid,
                 "name": str(item.get("name") or "").strip(),
+                # 2027-01-01：「添加角色」默认角色名优先用衣橱「人物名字」（空则前端退回造型名字）
+                "person_name": str(item.get("person_name") or "").strip(),
                 "gender": str(item.get("gender") or "").strip(),
                 "age": str(item.get("age") or "").strip(),
                 "body": str(item.get("body") or "").strip(),
@@ -4743,7 +4745,7 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         if not isinstance(payload, dict):
             return {"ok": False, "error": "造型内容格式不对（应为字段字典）"}
         fields: Dict[str, Any] = {}
-        for key in ("name", "gender", "age", "body", "hair", "clothing"):
+        for key in ("name", "gender", "age", "body", "hair", "clothing", "person_name"):
             if key in payload:
                 fields[key] = str(payload.get(key) or "").strip()
         if "ref_images" in payload:
@@ -4757,6 +4759,9 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
             return {"ok": False, "code": "empty_name", "error": "先给造型起个名字才会保存"}
         if len(name) > 60:
             return {"ok": False, "error": "造型名字太长了（最多 60 字）"}
+        # 2027-01-01：人物名字（快速绘图「添加角色」默认角色名）——可空、允许重复，只限长度
+        if len(fields.get("person_name", "")) > 60:
+            return {"ok": False, "error": "人物名字太长了（最多 60 字）"}
         if "gender" in fields and fields["gender"] not in {"", "female", "male"}:
             return {"ok": False, "error": "性别仅支持 女 / 男"}
         if "age" in fields and fields["age"] not in {"", "child", "teen", "young", "middle", "elder"}:
@@ -4905,6 +4910,7 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
     async def shell_wardrobe_recommend(
         self, description: str = "", outfit_id: str = "", prompt_style: str = "sfw",
         gender: str = "", age: str = "", preset_name: str = "", image_upload_id: str = "",
+        person_name: str = "",
     ) -> Dict[str, Any]:
         """衣橱「AI 推荐」：按用户描述（和 / 或逆向区图片）填出造型五项（+ 新造型名字）。
 
@@ -4918,6 +4924,8 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
           没值修改模式保持原名、新增模式由模型起名并本地去重。
         - image_upload_id = 逆向区图片分片上传后的 upload_id（"" = 纯文字模式）：取暂存图片一起发给模型，
           只分析身材 / 发型 / 服装三要素；成功才消费暂存、失败保留以便直接重试。
+        - person_name = 预设人物名字（2027-01-01，"" = 没传）：人格「生成对应造型」时由「机器人昵称」
+          传入并严格照搬（同一人物的多套造型同名）；没传时由模型按模板自行起名（修改模式默认保留原值）。
         只返回建议值，不直接落库；前端回填操作区后走自动保存。
         """
         from .wardrobe_optimizer import recommend_outfit
@@ -4950,6 +4958,7 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
             gender=gender,
             age=age,
             preset_name=preset_name,
+            preset_person_name=person_name,
             image_base64=image_b64,
             image_format=image_fmt,
         )
@@ -6648,6 +6657,35 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
                 report["rebuild_sharing_group"] = {"ok": False, "error": repr(exc)}
                 report.setdefault("warnings", []).append("相通组同步失败：%s" % (exc,))
                 _log.warning("[聊天室] 重置后相通组同步异常：%r", exc)
+
+            # 记忆图谱/向量同步：宿主后台循环约每 10 秒消费一条 storage_cleanup_jobs，
+            # 完成后把临时 delete_operations 记录收尾删掉；超时则留给宿主继续处理。
+            sync_info = report.get("memory_runtime_sync") or {}
+            if sync_info.get("operation_id"):
+                memory_db = bot_dir / "data" / "a-memorix" / "metadata" / "metadata.db"
+                try:
+                    import asyncio as _asyncio
+                    finalize = cleanup_mod.wait_and_finalize_memory_runtime_sync
+                    if ledger is not None and hasattr(ledger, "run"):
+                        fin = await ledger.run(
+                            finalize, memory_db, str(sync_info["operation_id"]), 25.0
+                        )
+                    else:
+                        fin = await _asyncio.to_thread(
+                            finalize, memory_db, str(sync_info["operation_id"]), 25.0
+                        )
+                    sync_info["final"] = fin
+                    if not fin.get("completed"):
+                        report.setdefault("warnings", []).append(
+                            "记忆图谱/向量同步任务仍在宿主后台处理中"
+                            f"（剩余 {fin.get('unfinished', '?')} 条），完成后会自动收敛。"
+                        )
+                except Exception as exc:  # noqa: BLE001
+                    sync_info["final"] = {"ok": False, "error": repr(exc)}
+                    report.setdefault("warnings", []).append(
+                        "等待记忆图谱/向量同步任务异常：%s" % (exc,)
+                    )
+                    _log.warning("[聊天室] 重置后等待记忆同步任务异常：%r", exc)
 
             slot.update(state="done", ok=bool(report.get("ok")), report=report, progress="完成")
             if not report.get("ok"):

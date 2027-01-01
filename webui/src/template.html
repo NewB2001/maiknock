@@ -478,11 +478,6 @@
               <button class="maibot-button" type="button" id="img-workflow-upload">上传工作流</button>
               <button class="maibot-button" type="button" id="img-add-model">添加模型</button>
             </div>
-            <div class="img-workflow-hints">
-              <p>随机造型素材库：MaiBot\plugins\maiknock\chatroom\imagegen\prompts\templates\persona_keywords.toml</p>
-              <p>造型变更检测词表：MaiBot\plugins\maiknock\chatroom\imagegen\prompts\templates\appearance_change_keywords.toml</p>
-              <p>采用了先正则匹配后LLM兜底的机制，这两份词表是正则匹配的规则，你可以改成自己想要的风格，但前提是遵守格式。</p>
-            </div>
           </section>
 
           <section class="img-card" id="img-draw-card">
@@ -521,7 +516,7 @@
                     <option value="elder">老年</option>
                   </select>
                 </div>
-                <!-- 2026-12-30：角色栏（位于性别/年龄右侧）：操作区「添加角色」+ 显示区（角色标签 + 翻页器，超过 5 个才出现）。
+                <!-- 2026-12-30：角色栏（位于性别/年龄右侧）：操作区「添加角色」+ 显示区（角色标签 + 翻页器，超过 4 个才出现）。
                      有标签时性别/年龄隐藏，角色栏占满该行；造型来源 = 衣橱已有造型 + 各 Bot 私人造型（随剧情变化）。
                      2026-12-30 图生图：「添加图片」在「添加角色」右侧；点它进入参考图模式（性别/年龄/添加角色/角色栏隐藏，
                      该行由参考图标签占据；删光标签自动退出；参考图只存页面内存、不持久化）。 -->
@@ -567,7 +562,7 @@
                       <label id="img-label-lang-en"><input type="radio" name="img-prompt-language" value="en" checked>英文</label>
                     </span>
                   </span>
-                  <span class="img-language-hint">决定最终交给绘图模型的提示词语言，根据你的底模特性来选择。</span>
+                  <span class="img-language-hint">生图模型最终收到的提示词语言。</span>
                 </span>
                 <!-- 2026-12-20：提示词风格（SFW → templates，NSFW → templates/NSFW） -->
                 <span class="img-language" id="img-prompt-style-choice">
@@ -577,7 +572,7 @@
                       <label id="img-label-style-nsfw"><input type="radio" name="img-prompt-style" value="nsfw">NSFW</label>
                     </span>
                   </span>
-                  <span class="img-nsfw-warning">NSFW 要看宿主侧工具模型的脸色——如果那边尺度保守，这里选了也白选，甚至可能被反驳。</span>
+                  <span class="img-nsfw-warning">宿主侧工具岗模型的尺度决定了NSFW尺度。</span>
                 </span>
               </div>
             </div>
@@ -644,12 +639,17 @@
               <select id="wardrobe-select" aria-label="已有的人物造型"></select>
               <!-- 2026-12-30：管理区搜索框（下拉框右侧）：输入关键字后鼠标移出搜索框，下拉选项按名字 like 过滤、只显示匹配项 -->
               <input type="text" id="wardrobe-search" class="wardrobe-search" maxlength="40" autocomplete="off"
-                     placeholder="搜索造型" aria-label="搜索已有造型" title="输入关键字，鼠标移出后下拉框只显示名字包含该关键字的造型">
+                     placeholder="搜索造型" aria-label="搜索已有造型">
               <button class="maibot-button" type="button" id="wardrobe-add">添加造型</button>
               <!-- 2026-12-31：复制造型（在「添加造型」后面）：把当前选中的造型复制成一个新造型，
                    新名字 = 原名字_时间戳（秒级）；五要素原样复制，参考图只带公账指纹引用（不重新上传 / 不复制图片文件） -->
-              <button class="maibot-button" type="button" id="wardrobe-copy" title="以当前选中的造型为底复制出一个新造型（名字 = 原名字_时间戳；五要素和参考图一起带上）" disabled>复制造型</button>
+              <button class="maibot-button" type="button" id="wardrobe-copy" disabled>复制造型</button>
               <button class="maibot-button maibot-button-plain" type="button" id="wardrobe-delete">删除造型</button>
+            </div>
+            <!-- 2027-01-01：从图片页移来的两份词表位置说明（删掉原第三句机制说明） -->
+            <div class="wardrobe-keyword-hints">
+              <p>随机造型素材库：MaiBot\plugins\maiknock\chatroom\imagegen\prompts\templates\persona_keywords.toml</p>
+              <p>造型变更检测词表：MaiBot\plugins\maiknock\chatroom\imagegen\prompts\templates\appearance_change_keywords.toml</p>
             </div>
             <div class="wardrobe-ai" id="wardrobe-ai">
               <textarea id="wardrobe-ai-desc" rows="4" maxlength="2000" autocomplete="off"
@@ -664,17 +664,21 @@
                        aria-label="选择造型图片（一次一张，最大 5MB）" title="选一张模特 / 穿搭图片，让 AI 逆向反推身材、发型、服装（一次一张，JPG/PNG/WebP，最大 5MB）">
                 <input type="text" id="wardrobe-ai-name" class="wardrobe-ai-preset-name" maxlength="24" autocomplete="off"
                        placeholder="预设造型名字" aria-label="预设造型名字" title="填了就按这个名字保存，否则就让随机。">
+                <!-- 2027-01-01：许愿池手动指定造型的人物名字（填了就严格照搬，没填由模型按描述决定） -->
+                <input type="text" id="wardrobe-ai-person-name" class="wardrobe-ai-preset-person-name" maxlength="60" autocomplete="off"
+                       placeholder="预设人物名字" aria-label="预设人物名字" title="填了就按这个名字作为人物名字保存，否则由模型按描述决定。">
+                <!-- 2026-12-29：AI 行性别 / 年龄下拉（与表单里的性别 / 年龄同一份值、双向同步；没有「随机」按钮）：
+                     它们让用户专心描述气质 / 风格，不用在描述里反复提尺度、性别、年龄；点 AI 时作为偏好传给大模型 -->
+                <select id="wardrobe-ai-gender" aria-label="衣橱性别"></select>
+                <select id="wardrobe-ai-age" aria-label="衣橱年龄"></select>
                 <!-- 2026-12-29：衣橱尺度单选（SFW / NSFW）：控制台衣橱专用，与聊天室页面的 18禁开关严格分流、互不影响；
-                     选 NSFW 时「AI 添加 / 修改造型」按钮变粉红 #DB5E86，选回 SFW 恢复主题绿；AI 推荐与「随机」按钮都按它选模板 / 词区 -->
+                     选 NSFW 时「AI 添加 / 修改造型」按钮变粉红 #DB5E86，选回 SFW 恢复主题绿；AI 推荐与「随机」按钮都按它选模板 / 词区
+                     2027-01-01：移到年龄右侧 -->
                 <span class="wardrobe-ai-style-choice" id="wardrobe-ai-style-choice" role="radiogroup" aria-label="衣橱尺度">
                   <span class="wardrobe-ai-style-label">尺度</span>
                   <label><input type="radio" name="wardrobe-ai-style" value="sfw" checked>SFW</label>
                   <label><input type="radio" name="wardrobe-ai-style" value="nsfw">NSFW</label>
                 </span>
-                <!-- 2026-12-29：AI 行性别 / 年龄下拉（与表单里的性别 / 年龄同一份值、双向同步；没有「随机」按钮）：
-                     它们让用户专心描述气质 / 风格，不用在描述里反复提尺度、性别、年龄；点 AI 时作为偏好传给大模型 -->
-                <select id="wardrobe-ai-gender" aria-label="衣橱性别"></select>
-                <select id="wardrobe-ai-age" aria-label="衣橱年龄"></select>
                 <div class="wardrobe-status" id="wardrobe-status" role="status" aria-live="polite"></div>
               </div>
             </div>
@@ -683,6 +687,14 @@
                 <label class="wardrobe-field">
                   <span class="wardrobe-label">造型名字</span>
                   <input type="text" id="wardrobe-name" maxlength="24" autocomplete="off" placeholder="起个名字才会保存">
+                </label>
+                <!-- 2027-01-01：人物名字 —— 给控制台「图片-快速绘图」的「添加角色」当默认角色名（同一人物的多套造型填同一个名字，
+                     如"尔尔1/尔尔2"都填"尔尔"）；可留空（留空时快速绘图退回用造型名字）；聊天室人物造型弹窗不用它 -->
+                <label class="wardrobe-field">
+                  <span class="wardrobe-label">人物名字</span>
+                  <input type="text" id="wardrobe-person-name" maxlength="60" autocomplete="off"
+                         placeholder="快速绘图默认角色名（可留空）"
+                         title="快速绘图「添加角色」选这套造型时，默认角色名用它（同一人物的多套造型填同一个名字，允许重复）；留空则退回用造型名字">
                 </label>
                 <label class="wardrobe-field">
                   <span class="wardrobe-label">性别</span>
@@ -727,7 +739,7 @@
               </select>
               <!-- 2026-12-30：管理区搜索框（下拉框右侧）：输入关键字后鼠标移出搜索框，下拉选项按名字 like 过滤、只显示匹配项 -->
               <input type="text" id="personality-search" class="wardrobe-search" maxlength="40" autocomplete="off"
-                     placeholder="搜索人格" aria-label="搜索已有人格" title="输入关键字，鼠标移出后下拉框只显示名字包含该关键字的人格">
+                     placeholder="搜索人格" aria-label="搜索已有人格">
               <button class="maibot-button" type="button" id="personality-add">添加人格</button>
               <button class="maibot-button maibot-button-plain" type="button" id="personality-delete">删除人格</button>
             </div>

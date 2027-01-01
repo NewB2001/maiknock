@@ -42,6 +42,8 @@ MAX_INPUT_CHARS = 2000
 #: 截断会把后面的鞋袜 / 配饰整行切掉（静默丢内容）⇒ 上限由 300 放宽到 600。
 MAX_FIELD_CHARS = 600
 MAX_NAME_CHARS = 24
+#: 2027-01-01：人物名字上限（与保存校验同口径；可空、允许重复）
+MAX_PERSON_NAME_CHARS = 60
 #: 撞输出额度时的用户可见说法（与替我想 / 旁白同款口径）
 _TOKEN_LIMIT_MESSAGE = "模型把输出额度全花在思考上了，造型没写完整，再点一次试试"
 #: 空响应 / 截断 / 格式不对时最多重试几次（第二次降温度）
@@ -142,6 +144,13 @@ def _clean_name(raw: Any) -> str:
     return name[:MAX_NAME_CHARS]
 
 
+def _clean_person_name(raw: Any) -> str:
+    """2027-01-01：清洗 LLM 给的人物名字（去引号、压空白；可空，允许重复不校验）。"""
+    name = str(raw or "").strip().strip("\"'“”‘’「」『』【】")
+    name = re.sub(r"\s+", " ", name).strip()
+    return name[:MAX_PERSON_NAME_CHARS]
+
+
 def _normalize_gender(raw: Any) -> str:
     return _GENDER_ALIASES.get(str(raw or "").strip().lower(), "")
 
@@ -175,6 +184,8 @@ def parse_response(response: str) -> Optional[Dict[str, str]]:
     if age not in AGE_VALUES:
         return None
     out: Dict[str, str] = {"name": _clean_name(raw.get("name")), "gender": gender, "age": age}
+    # 2027-01-01：人物名字可选（模型没给就空着，调用方按「保留现值 / 预设」兜底）
+    out["person_name"] = _clean_person_name(raw.get("person_name"))
     for field in TEXT_FIELDS:
         value = str(raw.get(field) or "").strip()
         if not value:
@@ -231,14 +242,17 @@ async def recommend_outfit(
     gender: str = "",
     age: str = "",
     preset_name: str = "",
+    preset_person_name: str = "",
     image_base64: str = "",
     image_format: str = "",
 ) -> Tuple[bool, Any]:
     """按描述（和 / 或图片）推荐一套造型，返回 (成功, 字段字典 或 错误文案)。
 
-    字段字典：{"mode", "outfit_id", "name", "gender", "age", "body", "hair", "clothing"}。
+    字段字典：{"mode", "outfit_id", "name", "gender", "age", "body", "hair", "clothing", "person_name"}。
     名字规则（2026-12-30 逆向区）：preset_name 有值 → 严格照搬（修改模式等于把当前造型改成这个名字）；
     没值 → 修改模式沿用 existing.name，新增模式按 existing_names 本地去重。
+    人物名字规则（2027-01-01）：preset_person_name 有值（人格「生成对应造型」由机器人昵称传入）→ 严格照搬；
+    没值 → 修改模式默认沿用 existing.person_name（模型只在描述点名时才换人名），新增模式用模型起的（可空）。
     prompt_style：控制台衣橱尺度单选 sfw / nsfw；sfw 读 SFW 模板、nsfw 读 NSFW 模板（两份完整模板，互不拼接）。
     gender / age：控制台衣橱 AI 行下拉选的性别 / 年龄偏好（"" = 用户没指定）：文字模式写进 payload.prefs 让模型按它写
     （性别决定 body / hair / clothing 的男女取向，年龄档只表示几岁、男女通用），解析后再本地兜底对齐一次。
@@ -268,6 +282,8 @@ async def recommend_outfit(
         field: str((existing or {}).get(field) or "").strip()
         for field in ("gender", "age", "body", "hair", "clothing")
     }
+    # 2027-01-01：修改模式把现有人物名字也发给模型（模板要求默认照抄，描述点名才换）
+    current_person_name = str((existing or {}).get("person_name") or "").strip()
     # 2026-12-30：选中的老造型如果 body / hair 本身就是反的（历史脏数据），发给模型前先纠正，
     # 免得「以现有为底」把错误再抄一遍。
     current = normalize_copy(current, log_prefix=log_prefix)
@@ -276,6 +292,7 @@ async def recommend_outfit(
         "description": raw,
         "prefs": {"gender": pref_gender, "age": pref_age},
         "existing": current,
+        "existing_person_name": current_person_name if is_update else "",
     }
     user_text = json.dumps(payload, ensure_ascii=False)
     if has_image:
@@ -361,9 +378,22 @@ async def recommend_outfit(
                 parsed["name"] = str(existing.get("name") or "").strip() or parsed["name"]
             else:
                 parsed["name"] = dedupe_outfit_name(parsed["name"], existing_names or [])
+            # 2027-01-01：人物名字——预设（人格「生成对应造型」由机器人昵称传入）严格照搬；
+            # 修改模式默认沿用原值（模型只在描述点名时才换，模板已约束，这里再兜底一层）；
+            # 新增模式用模型起的（可空，空着时快速绘图回退用造型名字）。
+            preset_person = _clean_person_name(preset_person_name)
+            if preset_person:
+                parsed["person_name"] = preset_person
+            elif is_update:
+                parsed["person_name"] = current_person_name or _clean_person_name(parsed.get("person_name"))
+            else:
+                parsed["person_name"] = _clean_person_name(parsed.get("person_name"))
             if attempt:
                 logger.info("%s 第 %d 次重试成功", log_prefix, attempt + 1)
-            logger.info("%s 完成（%s，名字=%s）", log_prefix, payload["mode"], parsed["name"])
+            logger.info(
+                "%s 完成（%s，名字=%s，人物名字=%s）",
+                log_prefix, payload["mode"], parsed["name"], parsed["person_name"] or "-",
+            )
             return True, {
                 "mode": "update" if is_update else "create",
                 "outfit_id": str(existing.get("outfit_id") or "") if is_update else "",
@@ -373,6 +403,7 @@ async def recommend_outfit(
                 "body": parsed["body"],
                 "hair": parsed["hair"],
                 "clothing": parsed["clothing"],
+                "person_name": parsed.get("person_name", ""),
             }
         except Exception as exc:  # noqa: BLE001
             last_error = str(exc)

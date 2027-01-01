@@ -726,6 +726,7 @@ class ChatroomApiMixin:
     async def shell_wardrobe_recommend(
         self, description: str = "", outfit_id: str = "", prompt_style: str = "sfw",
         gender: str = "", age: str = "", preset_name: str = "", image_upload_id: str = "",
+        person_name: str = "",
     ) -> Dict[str, Any]:
         return await self._svc_call(
             "shell_wardrobe_recommend",
@@ -736,6 +737,7 @@ class ChatroomApiMixin:
             age=age,
             preset_name=preset_name,
             image_upload_id=image_upload_id,
+            person_name=person_name,
         )
 
     # ── 人格库（2026-12-29）：七要素人格预设（全局一份，所有 Bot 共用） ──────

@@ -1864,6 +1864,11 @@
               "required": false,
               "max_length": 64
             },
+            "person_name": {
+              "type": "string",
+              "required": false,
+              "max_length": 128
+            },
             "image_upload_id": {
               "type": "string",
               "required": false,

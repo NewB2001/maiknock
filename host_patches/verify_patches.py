@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """MaiKnock 聊天室必备宿主补丁 自检脚本。
 
-适用版本：MaiBot 1.5.0（2026-12-20 重打适配；历史 1.4.10/1.4.11）
+适用版本：MaiBot 1.5.1（2027-01-01 重打适配；历史 1.5.0/1.4.10/1.4.11）
 
 用法：
     python verify_patches.py                # 自动定位 uv 工具安装的 MaiBot
@@ -81,8 +81,8 @@ PROMPT_PLACEHOLDER_BASELINE = {
 }
 _PLACEHOLDER_RE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
-# ★ 1.5.0 锁定版本（2026-12-20 补丁5重打）
-LOCKED_VERSION = "1.5.0"
+# ★ 1.5.1 锁定版本（2027-01-01 补丁5重打）
+LOCKED_VERSION = "1.5.1"
 
 
 def locate_maisaka(explicit: str) -> Path:

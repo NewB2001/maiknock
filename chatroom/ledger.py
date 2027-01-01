@@ -932,7 +932,9 @@ SCHEMA: Tuple[str, ...] = (
         clothing    TEXT NOT NULL DEFAULT '',
         created_at  TEXT NOT NULL DEFAULT '',
         updated_at  TEXT NOT NULL DEFAULT '',
-        ref_images  TEXT NOT NULL DEFAULT ''         -- 2026-12-30 参考图引用（公账指纹 JSON 数组，空=无）
+        ref_images  TEXT NOT NULL DEFAULT '',         -- 2026-12-30 参考图引用（公账指纹 JSON 数组，空=无）
+        person_name TEXT NOT NULL DEFAULT ''          -- 2027-01-01 人物名字（给控制台快速绘图「添加角色」当默认角色名；
+                                                      -- 可空、允许重复，不参与唯一约束；聊天室人物造型弹窗不用它）
     )
     """,
     # ── 人格库（2026-12-29）：带名字的七要素人格预设库（全局一份，所有 Bot 共用） ──
@@ -994,6 +996,8 @@ MIGRATIONS: Dict[str, Dict[str, str]] = {
     },
     "wardrobe_outfit": {
         "ref_images": "TEXT NOT NULL DEFAULT ''",
+        # 2027-01-01：人物名字（快速绘图「添加角色」默认角色名；可空、允许重复）
+        "person_name": "TEXT NOT NULL DEFAULT ''",
     },
     "member": {
         # 2026-12-12 傀儡Bot：旧账本没有这列，补上（0=普通成员，1=已剪切进我的角色窗口）
@@ -2587,7 +2591,7 @@ class ChatroomLedger(ReadStateMixin):
 
     # ── 衣橱（2026-12-29）：人物造型预设库（全局一份，所有角色共用） ──────
 
-    _WARDROBE_FIELDS = ("name", "gender", "age", "body", "hair", "clothing")
+    _WARDROBE_FIELDS = ("name", "gender", "age", "body", "hair", "clothing", "person_name")
 
     def list_wardrobe_outfits(self) -> List[Dict[str, str]]:
         """列出衣橱里全部造型（按创建顺序：rowid 递增）。
@@ -2597,7 +2601,7 @@ class ChatroomLedger(ReadStateMixin):
         with self.read() as conn:
             rows = conn.execute(
                 "SELECT outfit_id, name, gender, age, body, hair, clothing,"
-                " created_at, updated_at, ref_images"
+                " created_at, updated_at, ref_images, person_name"
                 " FROM wardrobe_outfit ORDER BY rowid"
             ).fetchall()
         return [dict(row) for row in rows]
@@ -2610,7 +2614,7 @@ class ChatroomLedger(ReadStateMixin):
         with self.read() as conn:
             row = conn.execute(
                 "SELECT outfit_id, name, gender, age, body, hair, clothing,"
-                " created_at, updated_at, ref_images"
+                " created_at, updated_at, ref_images, person_name"
                 " FROM wardrobe_outfit WHERE outfit_id = ?",
                 (oid,),
             ).fetchone()
@@ -2626,7 +2630,7 @@ class ChatroomLedger(ReadStateMixin):
             raise ValueError("empty_name")
         values = {
             field: str((fields or {}).get(field) or "").strip()
-            for field in ("gender", "age", "body", "hair", "clothing")
+            for field in ("gender", "age", "body", "hair", "clothing", "person_name")
         }
         ref_json = dump_ref_images((fields or {}).get("ref_images"))
         oid = "wo_" + uuid.uuid4().hex[:12]
@@ -2640,10 +2644,11 @@ class ChatroomLedger(ReadStateMixin):
             conn.execute(
                 "INSERT INTO wardrobe_outfit"
                 " (outfit_id, name, gender, age, body, hair, clothing,"
-                " created_at, updated_at, ref_images)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " created_at, updated_at, ref_images, person_name)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (oid, name, values["gender"], values["age"], values["body"],
-                 values["hair"], values["clothing"], now, now, ref_json),
+                 values["hair"], values["clothing"], now, now, ref_json,
+                 values["person_name"]),
             )
         return self.get_wardrobe_outfit(oid) or {}
 

@@ -287,9 +287,14 @@
   #settings-image #img-label-workflow-section { color: #e8b84b !important; }
   /* 2026-12-22：工作流标题与解密模型同款黄字大字号（解密那条被 .img-field label 提到 13px） */
   #settings-image #img-label-workflow-section { font-size: 13px; }
-  /* 2026-12-22：导入工作流区下方三条灰字说明（两份词表位置 + 机制说明） */
+  /* 2026-12-22：导入工作流区下方词表说明（2027-01-01：两句移到衣橱页 .wardrobe-keyword-hints） */
   #settings-image .img-workflow-hints { margin-top: 8px; }
   #settings-image .img-workflow-hints p {
+    color: var(--muted); font-size: 12px; line-height: 1.5; margin: 0 0 4px; word-break: break-all;
+  }
+  /* 2027-01-01：衣橱操作区与许愿池中间的两句词表位置说明（同款灰字） */
+  #settings-wardrobe .wardrobe-keyword-hints { margin: 8px 0 4px; }
+  #settings-wardrobe .wardrobe-keyword-hints p {
     color: var(--muted); font-size: 12px; line-height: 1.5; margin: 0 0 4px; word-break: break-all;
   }
   /* 2026-12-22：语音「服务商」区下方两条灰字说明（情绪检测词表位置 + 机制说明），与图片区同款 */
@@ -319,14 +324,15 @@
   #settings-image #img-defaults .img-identity-field .wx-select,
   #settings-image #img-defaults .img-identity-field select { width: 100% !important; box-sizing: border-box; }
   /* 2026-12-30：快速绘图角色栏 —— 性别/年龄右侧；无标签时只有「添加角色」，有标签时性别/年龄隐藏、角色栏占满整行。
-     显示区翻页器样式对齐「角色详情弹窗」标签页翻页器（左右圆形箭头，标签超过 5 个才出现）。 */
+     显示区翻页器样式对齐「角色详情弹窗」标签页翻页器（左右圆形箭头，标签超过 4 个才出现）。
+     2026-12-31：由每行 5 个（252px）改为每行 4 个等宽，与 ROLE_TABS_PER_PAGE=4 对齐。 */
   #settings-image #img-defaults .img-role-bar { flex: 1 1 auto; min-width: 0; display: flex; align-items: flex-end; gap: 10px; }
   #settings-image #img-defaults .img-role-ops { flex: 0 0 auto; display: flex; flex-direction: column; gap: 6px; }
   #settings-image .img-role-label { font-size: 13px; line-height: 1.2; }
   #settings-image #img-role-add { padding: 6px 12px; }
   #settings-image .img-role-strip { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 4px; }
   #settings-image .img-role-strip[hidden] { display: none !important; }
-  #settings-image .img-role-tabs { flex: 1 1 auto; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  #settings-image .img-role-tabs { flex: 1 1 auto; min-width: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); align-items: center; gap: 8px; }
   #settings-image .img-role-page-btn {
     flex: 0 0 22px; width: 22px; height: 28px; display: inline-flex; align-items: center; justify-content: center;
     padding: 0; border: 1px solid var(--border); border-radius: 999px; background: var(--soft); color: var(--fg);
@@ -335,7 +341,7 @@
   #settings-image .img-role-page-btn:hover:not(:disabled) { border-color: var(--primary); color: var(--primary); }
   #settings-image .img-role-page-btn:disabled { opacity: .3; cursor: default; }
   #settings-image .img-role-tag {
-    flex: 0 0 auto; width: 252px; display: flex; align-items: center; gap: 4px; padding: 4px;
+    width: 100%; min-width: 0; display: flex; align-items: center; gap: 4px; padding: 4px;
     border: 1px solid var(--border); border-radius: 8px; background: var(--soft);
   }
   #settings-image .img-role-pick { position: relative; flex: 1 1 108px; min-width: 0; }
@@ -2473,6 +2479,11 @@
     padding: 5px 8px; font-size: 12px;
   }
   #settings-wardrobe .wardrobe-ai-row #wardrobe-ai-name.is-dup { border-color: #ff6b6b; }
+  /* 2027-01-01：许愿池「预设人物名字」（在预设造型名字右侧，尺寸同款略收窄让整行不溢出） */
+  #settings-wardrobe .wardrobe-ai-row #wardrobe-ai-person-name {
+    flex: 0 1 108px; width: 108px; min-width: 74px; height: 32px; box-sizing: border-box;
+    padding: 5px 8px; font-size: 12px;
+  }
   /* 2026-12-29：人格许愿池「生成对应造型」勾选框（在 AI 按钮右侧，勾选后人格生成成功时顺带调衣橱 AI 生成造型） */
   :is(#settings-wardrobe, #settings-personality) .wardrobe-ai-check {
     display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto; white-space: nowrap;
@@ -2488,6 +2499,10 @@
     display: grid;
     grid-template-columns: minmax(0, 1.4fr) minmax(0, .8fr) minmax(0, .8fr);
     align-items: end; gap: 10px 12px;
+  }
+  /* 2027-01-01：衣橱表单第一行加「人物名字」→ 衣橱页改四列（人格页保持三列） */
+  #settings-wardrobe .wardrobe-row {
+    grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, .7fr) minmax(0, .7fr);
   }
   :is(#settings-wardrobe, #settings-personality) .wardrobe-row input[type="text"],
   :is(#settings-wardrobe, #settings-personality) .wardrobe-row select { width: 100%; }
@@ -2538,10 +2553,17 @@
     background: transparent;
     color: var(--muted);
   }
-  #settings-wardrobe #wardrobe-delete:hover:not(:disabled),
-  #settings-personality #personality-delete:hover:not(:disabled) {
-    color: var(--danger);
-    border-color: var(--danger);
+  /* 有选中项时按钮已可用：恢复与同排按钮一致的亮色，不再像禁用态 */
+  #settings-wardrobe #wardrobe-delete:not(:disabled),
+  #settings-personality #personality-delete:not(:disabled) {
+    background: var(--soft) !important;
+    border-color: var(--border) !important;
+    color: var(--fg) !important;
+  }
+  #settings-wardrobe #wardrobe-delete:not(:disabled):hover,
+  #settings-personality #personality-delete:not(:disabled):hover {
+    color: var(--danger) !important;
+    border-color: var(--danger) !important;
   }
   /* 私聊 Bot 行：头像 + 名字合并成一个块，双击开角色弹窗 */
   #private-peers > li > .peer-identity {
@@ -5040,11 +5062,6 @@
               <button class="maibot-button" type="button" id="img-workflow-upload">上传工作流</button>
               <button class="maibot-button" type="button" id="img-add-model">添加模型</button>
             </div>
-            <div class="img-workflow-hints">
-              <p>随机造型素材库：MaiBot\plugins\maiknock\chatroom\imagegen\prompts\templates\persona_keywords.toml</p>
-              <p>造型变更检测词表：MaiBot\plugins\maiknock\chatroom\imagegen\prompts\templates\appearance_change_keywords.toml</p>
-              <p>采用了先正则匹配后LLM兜底的机制，这两份词表是正则匹配的规则，你可以改成自己想要的风格，但前提是遵守格式。</p>
-            </div>
           </section>
 
           <section class="img-card" id="img-draw-card">
@@ -5083,7 +5100,7 @@
                     <option value="elder">老年</option>
                   </select>
                 </div>
-                <!-- 2026-12-30：角色栏（位于性别/年龄右侧）：操作区「添加角色」+ 显示区（角色标签 + 翻页器，超过 5 个才出现）。
+                <!-- 2026-12-30：角色栏（位于性别/年龄右侧）：操作区「添加角色」+ 显示区（角色标签 + 翻页器，超过 4 个才出现）。
                      有标签时性别/年龄隐藏，角色栏占满该行；造型来源 = 衣橱已有造型 + 各 Bot 私人造型（随剧情变化）。
                      2026-12-30 图生图：「添加图片」在「添加角色」右侧；点它进入参考图模式（性别/年龄/添加角色/角色栏隐藏，
                      该行由参考图标签占据；删光标签自动退出；参考图只存页面内存、不持久化）。 -->
@@ -5129,7 +5146,7 @@
                       <label id="img-label-lang-en"><input type="radio" name="img-prompt-language" value="en" checked>英文</label>
                     </span>
                   </span>
-                  <span class="img-language-hint">决定最终交给绘图模型的提示词语言，根据你的底模特性来选择。</span>
+                  <span class="img-language-hint">生图模型最终收到的提示词语言。</span>
                 </span>
                 <!-- 2026-12-20：提示词风格（SFW → templates，NSFW → templates/NSFW） -->
                 <span class="img-language" id="img-prompt-style-choice">
@@ -5139,7 +5156,7 @@
                       <label id="img-label-style-nsfw"><input type="radio" name="img-prompt-style" value="nsfw">NSFW</label>
                     </span>
                   </span>
-                  <span class="img-nsfw-warning">NSFW 要看宿主侧工具模型的脸色——如果那边尺度保守，这里选了也白选，甚至可能被反驳。</span>
+                  <span class="img-nsfw-warning">宿主侧工具岗模型的尺度决定了NSFW尺度。</span>
                 </span>
               </div>
             </div>
@@ -5206,12 +5223,17 @@
               <select id="wardrobe-select" aria-label="已有的人物造型"></select>
               <!-- 2026-12-30：管理区搜索框（下拉框右侧）：输入关键字后鼠标移出搜索框，下拉选项按名字 like 过滤、只显示匹配项 -->
               <input type="text" id="wardrobe-search" class="wardrobe-search" maxlength="40" autocomplete="off"
-                     placeholder="搜索造型" aria-label="搜索已有造型" title="输入关键字，鼠标移出后下拉框只显示名字包含该关键字的造型">
+                     placeholder="搜索造型" aria-label="搜索已有造型">
               <button class="maibot-button" type="button" id="wardrobe-add">添加造型</button>
               <!-- 2026-12-31：复制造型（在「添加造型」后面）：把当前选中的造型复制成一个新造型，
                    新名字 = 原名字_时间戳（秒级）；五要素原样复制，参考图只带公账指纹引用（不重新上传 / 不复制图片文件） -->
-              <button class="maibot-button" type="button" id="wardrobe-copy" title="以当前选中的造型为底复制出一个新造型（名字 = 原名字_时间戳；五要素和参考图一起带上）" disabled>复制造型</button>
+              <button class="maibot-button" type="button" id="wardrobe-copy" disabled>复制造型</button>
               <button class="maibot-button maibot-button-plain" type="button" id="wardrobe-delete">删除造型</button>
+            </div>
+            <!-- 2027-01-01：从图片页移来的两份词表位置说明（删掉原第三句机制说明） -->
+            <div class="wardrobe-keyword-hints">
+              <p>随机造型素材库：MaiBot\plugins\maiknock\chatroom\imagegen\prompts\templates\persona_keywords.toml</p>
+              <p>造型变更检测词表：MaiBot\plugins\maiknock\chatroom\imagegen\prompts\templates\appearance_change_keywords.toml</p>
             </div>
             <div class="wardrobe-ai" id="wardrobe-ai">
               <textarea id="wardrobe-ai-desc" rows="4" maxlength="2000" autocomplete="off"
@@ -5226,17 +5248,21 @@
                        aria-label="选择造型图片（一次一张，最大 5MB）" title="选一张模特 / 穿搭图片，让 AI 逆向反推身材、发型、服装（一次一张，JPG/PNG/WebP，最大 5MB）">
                 <input type="text" id="wardrobe-ai-name" class="wardrobe-ai-preset-name" maxlength="24" autocomplete="off"
                        placeholder="预设造型名字" aria-label="预设造型名字" title="填了就按这个名字保存，否则就让随机。">
+                <!-- 2027-01-01：许愿池手动指定造型的人物名字（填了就严格照搬，没填由模型按描述决定） -->
+                <input type="text" id="wardrobe-ai-person-name" class="wardrobe-ai-preset-person-name" maxlength="60" autocomplete="off"
+                       placeholder="预设人物名字" aria-label="预设人物名字" title="填了就按这个名字作为人物名字保存，否则由模型按描述决定。">
+                <!-- 2026-12-29：AI 行性别 / 年龄下拉（与表单里的性别 / 年龄同一份值、双向同步；没有「随机」按钮）：
+                     它们让用户专心描述气质 / 风格，不用在描述里反复提尺度、性别、年龄；点 AI 时作为偏好传给大模型 -->
+                <select id="wardrobe-ai-gender" aria-label="衣橱性别"></select>
+                <select id="wardrobe-ai-age" aria-label="衣橱年龄"></select>
                 <!-- 2026-12-29：衣橱尺度单选（SFW / NSFW）：控制台衣橱专用，与聊天室页面的 18禁开关严格分流、互不影响；
-                     选 NSFW 时「AI 添加 / 修改造型」按钮变粉红 #DB5E86，选回 SFW 恢复主题绿；AI 推荐与「随机」按钮都按它选模板 / 词区 -->
+                     选 NSFW 时「AI 添加 / 修改造型」按钮变粉红 #DB5E86，选回 SFW 恢复主题绿；AI 推荐与「随机」按钮都按它选模板 / 词区
+                     2027-01-01：移到年龄右侧 -->
                 <span class="wardrobe-ai-style-choice" id="wardrobe-ai-style-choice" role="radiogroup" aria-label="衣橱尺度">
                   <span class="wardrobe-ai-style-label">尺度</span>
                   <label><input type="radio" name="wardrobe-ai-style" value="sfw" checked>SFW</label>
                   <label><input type="radio" name="wardrobe-ai-style" value="nsfw">NSFW</label>
                 </span>
-                <!-- 2026-12-29：AI 行性别 / 年龄下拉（与表单里的性别 / 年龄同一份值、双向同步；没有「随机」按钮）：
-                     它们让用户专心描述气质 / 风格，不用在描述里反复提尺度、性别、年龄；点 AI 时作为偏好传给大模型 -->
-                <select id="wardrobe-ai-gender" aria-label="衣橱性别"></select>
-                <select id="wardrobe-ai-age" aria-label="衣橱年龄"></select>
                 <div class="wardrobe-status" id="wardrobe-status" role="status" aria-live="polite"></div>
               </div>
             </div>
@@ -5245,6 +5271,14 @@
                 <label class="wardrobe-field">
                   <span class="wardrobe-label">造型名字</span>
                   <input type="text" id="wardrobe-name" maxlength="24" autocomplete="off" placeholder="起个名字才会保存">
+                </label>
+                <!-- 2027-01-01：人物名字 —— 给控制台「图片-快速绘图」的「添加角色」当默认角色名（同一人物的多套造型填同一个名字，
+                     如"尔尔1/尔尔2"都填"尔尔"）；可留空（留空时快速绘图退回用造型名字）；聊天室人物造型弹窗不用它 -->
+                <label class="wardrobe-field">
+                  <span class="wardrobe-label">人物名字</span>
+                  <input type="text" id="wardrobe-person-name" maxlength="60" autocomplete="off"
+                         placeholder="快速绘图默认角色名（可留空）"
+                         title="快速绘图「添加角色」选这套造型时，默认角色名用它（同一人物的多套造型填同一个名字，允许重复）；留空则退回用造型名字">
                 </label>
                 <label class="wardrobe-field">
                   <span class="wardrobe-label">性别</span>
@@ -5289,7 +5323,7 @@
               </select>
               <!-- 2026-12-30：管理区搜索框（下拉框右侧）：输入关键字后鼠标移出搜索框，下拉选项按名字 like 过滤、只显示匹配项 -->
               <input type="text" id="personality-search" class="wardrobe-search" maxlength="40" autocomplete="off"
-                     placeholder="搜索人格" aria-label="搜索已有人格" title="输入关键字，鼠标移出后下拉框只显示名字包含该关键字的人格">
+                     placeholder="搜索人格" aria-label="搜索已有人格">
               <button class="maibot-button" type="button" id="personality-add">添加人格</button>
               <button class="maibot-button maibot-button-plain" type="button" id="personality-delete">删除人格</button>
             </div>
@@ -20912,6 +20946,8 @@
     }
     return {
       name: String(($("wardrobe-name") || {}).value || "").trim(),
+      // 2027-01-01：人物名字（快速绘图「添加角色」默认角色名；可空、允许重复）
+      person_name: String(($("wardrobe-person-name") || {}).value || "").trim(),
       gender: String(($("wardrobe-gender") || {}).value || ""),
       age: age,
       body: String(($("wardrobe-body") || {}).value || "").trim(),
@@ -20961,6 +20997,10 @@
     var d = data || {};
     var nameEl = $("wardrobe-name");
     if (nameEl) { nameEl.value = String(d.name || ""); }
+    // 2027-01-01：人物名字（数据里没有就清空——切换 / 新增 / 删除都要归位；
+    // AI 推荐回填想保留现值时由调用方先读旧值自己传进来）
+    var personEl = $("wardrobe-person-name");
+    if (personEl) { personEl.value = String(d.person_name || ""); }
     fillWardrobeGender(String(d.gender || ""));
     fillWardrobeAge(String(d.age || ""));
     ["body", "hair", "clothing"].forEach(function (field) {
@@ -21191,6 +21231,11 @@
     var el = $("wardrobe-ai-name");
     return el ? String(el.value || "").trim() : "";
   }
+  // 2027-01-01：许愿池「预设人物名字」输入框（"" = 没填，交给模型 / 沿用原名）
+  function wardrobePresetPersonNameValue() {
+    var el = $("wardrobe-ai-person-name");
+    return el ? String(el.value || "").trim() : "";
+  }
 
   // 预设名字重名校验（鼠标离开输入框时触发）：与衣橱现有造型重名 → 返回 true（禁用 AI 按钮并提示）；
   // 修改模式下与当前正在修改的这个造型自己同名不算重名（与「造型名字不能重复」同口径：去首尾空格）
@@ -21228,6 +21273,8 @@
     if (mode === "all" || mode === "name") {
       var nameEl = $("wardrobe-ai-name");
       if (nameEl) { nameEl.value = ""; nameEl.classList.remove("is-dup"); }
+      var personNameEl = $("wardrobe-ai-person-name");
+      if (personNameEl) { personNameEl.value = ""; }
       wardrobeState.nameDup = false;
     }
     if (mode === "all" || mode === "image") {
@@ -21572,6 +21619,8 @@
     }).filter(function (x) { return !!x; });
     var payload = {
       name: newName,
+      // 2027-01-01：人物名字原样带上（复制出来的是同一人物的另一套造型）
+      person_name: String(src.person_name || ""),
       gender: String(src.gender || ""),
       age: String(src.age || ""),
       body: String(src.body || ""),
@@ -21810,7 +21859,8 @@
         prompt_style: wardrobeAiStyleValue(),
         gender: wardrobeAiIdentityValue("gender"),
         age: wardrobeAiIdentityValue("age"),
-        preset_name: wardrobePresetNameValue()
+        preset_name: wardrobePresetNameValue(),
+        person_name: wardrobePresetPersonNameValue()
       };
       if (uploadedId) { jobArgs.image_upload_id = uploadedId; }
       return runLlmJob("wardrobe_recommend", jobArgs);
@@ -21818,9 +21868,12 @@
       if (!res || !res.ok) { throw new Error((res && res.error) || (aiLabel + "失败")); }
       // 回填操作区（名字：预设名字有值=严格照搬；没值修改模式=原名、新增模式=新名字已本地去重）
       wardrobeState.aiSaveDeferred = false;
+      // 2027-01-01：人物名字——AI 没给出（空）时保留输入框现值，不给用户填的值悄悄抹掉
+      var prevPerson = String(($("wardrobe-person-name") || {}).value || "");
       wardrobeFillForm({
         name: res.name, gender: res.gender, age: res.age,
-        body: res.body, hair: res.hair, clothing: res.clothing
+        body: res.body, hair: res.hair, clothing: res.clothing,
+        person_name: String(res.person_name || prevPerson || "")
       });
       // 2026-12-31：Bot 私人造型的名字只读（回填后还原成 Bot 名字，不采用模型起的新名字）
       if (targetBotId) {
@@ -21863,7 +21916,7 @@
     if (copyBtn) { copyBtn.onclick = wardrobeCopySelected; }
     var delBtn = $("wardrobe-delete");
     if (delBtn) { delBtn.onclick = wardrobeDeleteSelected; }
-    ["name", "body", "hair", "clothing"].forEach(function (field) {
+    ["name", "person-name", "body", "hair", "clothing"].forEach(function (field) {
       var el = $("wardrobe-" + field);
       if (el) { el.oninput = function () { scheduleWardrobeSave(); }; }
     });
@@ -22514,6 +22567,9 @@
     var genOutfit = !!(genOutfitEl && genOutfitEl.checked);
     var hint = "";
     var savedName = "";
+    // 2027-01-01：机器人昵称提到函数作用域（第二个 then 里读不到第一个 then 的 res 参数，
+    // 曾写成 res.nickname 直接 ReferenceError「res is not defined」——与 targetBotId 同款坑）
+    var savedNickname = "";
     personalityState.aiBusy = true;
     personalityState.aiSaveDeferred = false;
     if (btn) { btn.textContent = editing ? "修改中…" : "添加中…"; }
@@ -22535,6 +22591,7 @@
       // 回填操作区（修改模式：名字不变；新增模式：新名字已本地去重）
       personalityState.aiSaveDeferred = false;
       hint = String(res.appearance_hint || "").trim();
+      savedNickname = String(res.nickname || "");
       personalityFillForm({
         name: res.name, nickname: res.nickname, persona: res.persona,
         behavior_style: res.behavior_style, reply_style: res.reply_style,
@@ -22553,19 +22610,22 @@
       }
       // 2026-12-29：勾选「生成对应造型」→ 人格保存成功后，用人格 LLM 给出的「简单造型描述」
       // 串行调一次衣橱的 AI 添加造型（业务语义 = 在衣橱页手动点一遍「AI 添加造型」），结果新增存入衣橱。
+      // 2027-01-01：人物名字由「机器人昵称」传入（preset 口径严格照搬），人格与造型不会叫两个名字。
       if (!hint) {
         // 部分失败：人格已生成并保存，只是模型没给造型描述 → 保留人格，只提示造型没生成
         setPersonalityStatus("人格已生成，造型没生成出来：模型没给出造型描述", true);
         return null;
       }
       setPersonalityStatus("人格已生成，AI 正在想造型…", false);
-      return runLlmJob("wardrobe_recommend", { description: hint, outfit_id: "", prompt_style: personalityRandomStyleValue() }).then(function (outfitRes) {
+      var outfitPersonName = String(savedNickname || personalityReadForm().nickname || "").trim();
+      return runLlmJob("wardrobe_recommend", { description: hint, outfit_id: "", prompt_style: personalityRandomStyleValue(), person_name: outfitPersonName }).then(function (outfitRes) {
         if (!outfitRes || !outfitRes.ok) { throw new Error((outfitRes && outfitRes.error) || "模型没返回造型"); }
         return enqueueAction("wardrobe_save", {
           outfit_id: "",
           outfit_json: JSON.stringify({
             name: outfitRes.name, gender: outfitRes.gender, age: outfitRes.age,
-            body: outfitRes.body, hair: outfitRes.hair, clothing: outfitRes.clothing
+            body: outfitRes.body, hair: outfitRes.hair, clothing: outfitRes.clothing,
+            person_name: String(outfitRes.person_name || outfitPersonName || "")
           })
         });
       }).then(function (saveRes) {
@@ -23578,15 +23638,14 @@
         imgChanged();
       };
     });
-    // 2026-12-21：控制台性别/年龄下拉框 —— 显示文本随「提示词最终语言」切换，value 恒定。
+    // 2026-12-21：控制台性别/年龄下拉框 —— value 恒定；2027-01-01：取消英文展示模式，前端恒显示中文
+    // （最终提示词语言选英文时仍照常传英文给后端，后端映射表不动）
     var IDENTITY_LABELS = {
       zh: { gender: ["空白", "女", "男"], age: ["空白", "儿童", "少年", "青年", "中年", "老年"],
-            gLabel: "性别", aLabel: "年龄" },
-      en: { gender: ["blank", "female", "male"], age: ["blank", "child", "teenager", "young adult", "middle-aged", "elderly"],
-            gLabel: "Gender", aLabel: "Age" }
+            gLabel: "性别", aLabel: "年龄" }
     };
     function imgSyncIdentitySelects() {
-      var dict = IDENTITY_LABELS[imgState.promptLanguage] || IDENTITY_LABELS.zh;
+      var dict = IDENTITY_LABELS.zh;
       var gSel = $("img-console-gender");
       var aSel = $("img-console-age");
       if (gSel) {
@@ -23614,7 +23673,7 @@
     // ── 角色栏（2026-12-30）：快速绘图多人角色的模块化造型选择 ──────────────
     // 每个标签带一份「冻结快照」（性别/年龄/身材/发型/服装）+ 来源 + 角色名；
     // 选项来自衣橱已有造型 + 各 Bot 的私人造型（随剧情变化）。只在重新选择造型时刷新快照。
-    var ROLE_TABS_PER_PAGE = 5;
+    var ROLE_TABS_PER_PAGE = 4; // 2026-12-31：角色栏每行 4 个，与 .img-role-tabs 四列网格对齐
     var ROLE_GROUP_LABELS = { wardrobe: "衣橱已有造型", bot: "Bot 私人造型（随剧情变化）" };
     var roleMenuToken = 0;
     function imgRoleText(value) { return String(value == null ? "" : value); }
@@ -23774,7 +23833,9 @@
         }
         if (!snap) { imgMessage("这个造型在衣橱里已经找不到了，请重新选择。", true); imgRoleCloseMenus(); return; }
         labelText = imgRoleText(snap.name).trim() || sourceId;
-        defaultName = labelText;
+        // 2027-01-01：默认角色名优先用衣橱「人物名字」（如"尔尔1/尔尔2"都是"尔尔"），
+        // 没填人物名字再退回造型名字；输入框仍可手改（改过并保存的角色名不受影响）。
+        defaultName = imgRoleText(snap.person_name).trim() || labelText;
         // 2026-12-30 图生图：衣橱造型自带参考图指纹（「添加角色」悄悄带图）
         refIds = imgRoleRefIds(snap.ref_images);
       } else if (source === "bot") {
@@ -23855,11 +23916,11 @@
       nameInput.type = "text";
       nameInput.className = "img-role-name";
       nameInput.maxLength = 60;
-      nameInput.placeholder = "角色名字";
+      nameInput.placeholder = "人物名字";
       nameInput.value = tag.name || "";
-      nameInput.setAttribute("aria-label", "角色名字");
-      // 输入过程中不整栏重建（避免输入框失焦），只写回标签状态并触发自动保存
-      nameInput.oninput = function () { tag.name = nameInput.value; imgChanged(); };
+      nameInput.setAttribute("aria-label", "人物名字");
+      // 输入过程中不整栏重建（避免输入框失焦），只写回标签状态、触发自动保存并即时刷新按钮禁用态
+      nameInput.oninput = function () { tag.name = nameInput.value; imgChanged(); imgSyncTrialControls(); };
 
       var delBtn = document.createElement("button");
       delBtn.type = "button";
@@ -23918,13 +23979,13 @@
         }
         var name = imgRoleText(tag.name).trim();
         if (!name) {
-          return { characters: [], error: "第 " + (i + 1) + " 个角色还没填角色名字。" };
+          return { characters: [], error: "第 " + (i + 1) + " 个角色还没填人物名字。" };
         }
         if (name.length > 60) {
           return { characters: [], error: "第 " + (i + 1) + " 个角色的名字太长了（最多 60 个字）。" };
         }
         if (Object.prototype.hasOwnProperty.call(seen, name)) {
-          return { characters: [], error: "角色名字不能重复：『" + name + "』已经用过了。" };
+          return { characters: [], error: "人物名字不能重复：『" + name + "』已经用过了。" };
         }
         seen[name] = true;
         out.push({
@@ -23944,8 +24005,26 @@
         var tag = imgRoleTagFrom({});
         imgState.consoleCharacters.push(tag);
         imgState.rolePage = Math.floor((imgState.consoleCharacters.length - 1) / ROLE_TABS_PER_PAGE);
-        imgRenderRoleBar();
-        imgChanged();
+        // 2027-01-01：默认选中「Bot 私人造型」第一个，不让角色栏空着；没有 Bot 造型时退回衣橱第一个
+        var sources = imgState.roleSources || {};
+        var bots = Array.isArray(sources.bots) ? sources.bots : [];
+        var outfits = Array.isArray(sources.outfits) ? sources.outfits : [];
+        var firstBot = null;
+        var firstOutfit = null;
+        for (var bi = 0; bi < bots.length; bi += 1) {
+          if (imgRoleText(bots[bi] && bots[bi].member_id).trim()) { firstBot = bots[bi]; break; }
+        }
+        for (var oi = 0; oi < outfits.length; oi += 1) {
+          if (imgRoleText(outfits[oi] && outfits[oi].outfit_id).trim()) { firstOutfit = outfits[oi]; break; }
+        }
+        if (firstBot) {
+          imgRoleChoose(tag, "bot", imgRoleText(firstBot.member_id).trim());
+        } else if (firstOutfit) {
+          imgRoleChoose(tag, "wardrobe", imgRoleText(firstOutfit.outfit_id).trim());
+        } else {
+          imgRenderRoleBar();
+          imgChanged();
+        }
       };
     }
     var rolePrevBtn = $("img-role-page-prev");
@@ -24008,6 +24087,8 @@
       var refStrip = $("img-ref-strip");
       if (refStrip) { refStrip.hidden = !refMode; }
       imgRefSyncHint();
+      // 2027-01-01：角色/参考图模式切换或角色栏重绘时同步「人物名字」空值禁用态
+      if (typeof imgSyncTrialControls === "function") { imgSyncTrialControls(); }
     }
     // 当前模型不支持参考图时只提示、不拦截（不展示任何「文生图/图生图」模型标签）
     function imgRefSyncHint() {
@@ -24337,6 +24418,10 @@
       var busy = imgTrial.running || imgTrial.cancelling || !!submitting;
       var promptBusy = !!imgState.promptBusy;
       var promptKind = promptBusy ? String(imgState.promptKind || "") : "";
+      // 2027-01-01：角色模式（有角色标签、非参考图模式）下，任一「人物名字」为空就禁用开始绘图 / 提示词优化
+      var roleNameMissing = !imgRefMode() && (imgState.consoleCharacters || []).some(function (tag) {
+        return !String((tag && tag.name) || "").trim();
+      });
       var cancelRemakeBtn = $("img-cancel-remake");
       var remakeImgBtn = $("trial-image-remake");
       var remake = !!imgTrial.remakeJobId;
@@ -24351,7 +24436,7 @@
           : (remake ? "开始重制" : "开始绘图");
         startBtn.disabled = running
           ? !!imgTrial.cancelling
-          : (!!submitting || promptBusy);
+          : (!!submitting || promptBusy || roleNameMissing);
       }
       if (cancelRemakeBtn) {
         cancelRemakeBtn.hidden = !remake;
@@ -24368,7 +24453,7 @@
       if (optimizeBtn) {
         var optimizeRunning = promptBusy && promptKind === "optimize";
         optimizeBtn.textContent = optimizeRunning ? "取消提示词优化" : "提示词优化";
-        optimizeBtn.disabled = running || !!submitting || (promptBusy && !optimizeRunning);
+        optimizeBtn.disabled = running || !!submitting || (promptBusy && !optimizeRunning) || (roleNameMissing && !optimizeRunning);
       }
     }
     function imgDecodeBlob(encoded, mime) {

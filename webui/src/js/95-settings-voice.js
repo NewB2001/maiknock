@@ -1617,6 +1617,8 @@
     }
     return {
       name: String(($("wardrobe-name") || {}).value || "").trim(),
+      // 2027-01-01：人物名字（快速绘图「添加角色」默认角色名；可空、允许重复）
+      person_name: String(($("wardrobe-person-name") || {}).value || "").trim(),
       gender: String(($("wardrobe-gender") || {}).value || ""),
       age: age,
       body: String(($("wardrobe-body") || {}).value || "").trim(),
@@ -1666,6 +1668,10 @@
     var d = data || {};
     var nameEl = $("wardrobe-name");
     if (nameEl) { nameEl.value = String(d.name || ""); }
+    // 2027-01-01：人物名字（数据里没有就清空——切换 / 新增 / 删除都要归位；
+    // AI 推荐回填想保留现值时由调用方先读旧值自己传进来）
+    var personEl = $("wardrobe-person-name");
+    if (personEl) { personEl.value = String(d.person_name || ""); }
     fillWardrobeGender(String(d.gender || ""));
     fillWardrobeAge(String(d.age || ""));
     ["body", "hair", "clothing"].forEach(function (field) {
@@ -1896,6 +1902,11 @@
     var el = $("wardrobe-ai-name");
     return el ? String(el.value || "").trim() : "";
   }
+  // 2027-01-01：许愿池「预设人物名字」输入框（"" = 没填，交给模型 / 沿用原名）
+  function wardrobePresetPersonNameValue() {
+    var el = $("wardrobe-ai-person-name");
+    return el ? String(el.value || "").trim() : "";
+  }
 
   // 预设名字重名校验（鼠标离开输入框时触发）：与衣橱现有造型重名 → 返回 true（禁用 AI 按钮并提示）；
   // 修改模式下与当前正在修改的这个造型自己同名不算重名（与「造型名字不能重复」同口径：去首尾空格）
@@ -1933,6 +1944,8 @@
     if (mode === "all" || mode === "name") {
       var nameEl = $("wardrobe-ai-name");
       if (nameEl) { nameEl.value = ""; nameEl.classList.remove("is-dup"); }
+      var personNameEl = $("wardrobe-ai-person-name");
+      if (personNameEl) { personNameEl.value = ""; }
       wardrobeState.nameDup = false;
     }
     if (mode === "all" || mode === "image") {
@@ -2277,6 +2290,8 @@
     }).filter(function (x) { return !!x; });
     var payload = {
       name: newName,
+      // 2027-01-01：人物名字原样带上（复制出来的是同一人物的另一套造型）
+      person_name: String(src.person_name || ""),
       gender: String(src.gender || ""),
       age: String(src.age || ""),
       body: String(src.body || ""),
@@ -2515,7 +2530,8 @@
         prompt_style: wardrobeAiStyleValue(),
         gender: wardrobeAiIdentityValue("gender"),
         age: wardrobeAiIdentityValue("age"),
-        preset_name: wardrobePresetNameValue()
+        preset_name: wardrobePresetNameValue(),
+        person_name: wardrobePresetPersonNameValue()
       };
       if (uploadedId) { jobArgs.image_upload_id = uploadedId; }
       return runLlmJob("wardrobe_recommend", jobArgs);
@@ -2523,9 +2539,12 @@
       if (!res || !res.ok) { throw new Error((res && res.error) || (aiLabel + "失败")); }
       // 回填操作区（名字：预设名字有值=严格照搬；没值修改模式=原名、新增模式=新名字已本地去重）
       wardrobeState.aiSaveDeferred = false;
+      // 2027-01-01：人物名字——AI 没给出（空）时保留输入框现值，不给用户填的值悄悄抹掉
+      var prevPerson = String(($("wardrobe-person-name") || {}).value || "");
       wardrobeFillForm({
         name: res.name, gender: res.gender, age: res.age,
-        body: res.body, hair: res.hair, clothing: res.clothing
+        body: res.body, hair: res.hair, clothing: res.clothing,
+        person_name: String(res.person_name || prevPerson || "")
       });
       // 2026-12-31：Bot 私人造型的名字只读（回填后还原成 Bot 名字，不采用模型起的新名字）
       if (targetBotId) {
@@ -2568,7 +2587,7 @@
     if (copyBtn) { copyBtn.onclick = wardrobeCopySelected; }
     var delBtn = $("wardrobe-delete");
     if (delBtn) { delBtn.onclick = wardrobeDeleteSelected; }
-    ["name", "body", "hair", "clothing"].forEach(function (field) {
+    ["name", "person-name", "body", "hair", "clothing"].forEach(function (field) {
       var el = $("wardrobe-" + field);
       if (el) { el.oninput = function () { scheduleWardrobeSave(); }; }
     });
@@ -3051,6 +3070,9 @@
     var genOutfit = !!(genOutfitEl && genOutfitEl.checked);
     var hint = "";
     var savedName = "";
+    // 2027-01-01：机器人昵称提到函数作用域（第二个 then 里读不到第一个 then 的 res 参数，
+    // 曾写成 res.nickname 直接 ReferenceError「res is not defined」——与 targetBotId 同款坑）
+    var savedNickname = "";
     personalityState.aiBusy = true;
     personalityState.aiSaveDeferred = false;
     if (btn) { btn.textContent = editing ? "修改中…" : "添加中…"; }
@@ -3072,6 +3094,7 @@
       // 回填操作区（修改模式：名字不变；新增模式：新名字已本地去重）
       personalityState.aiSaveDeferred = false;
       hint = String(res.appearance_hint || "").trim();
+      savedNickname = String(res.nickname || "");
       personalityFillForm({
         name: res.name, nickname: res.nickname, persona: res.persona,
         behavior_style: res.behavior_style, reply_style: res.reply_style,
@@ -3090,19 +3113,22 @@
       }
       // 2026-12-29：勾选「生成对应造型」→ 人格保存成功后，用人格 LLM 给出的「简单造型描述」
       // 串行调一次衣橱的 AI 添加造型（业务语义 = 在衣橱页手动点一遍「AI 添加造型」），结果新增存入衣橱。
+      // 2027-01-01：人物名字由「机器人昵称」传入（preset 口径严格照搬），人格与造型不会叫两个名字。
       if (!hint) {
         // 部分失败：人格已生成并保存，只是模型没给造型描述 → 保留人格，只提示造型没生成
         setPersonalityStatus("人格已生成，造型没生成出来：模型没给出造型描述", true);
         return null;
       }
       setPersonalityStatus("人格已生成，AI 正在想造型…", false);
-      return runLlmJob("wardrobe_recommend", { description: hint, outfit_id: "", prompt_style: personalityRandomStyleValue() }).then(function (outfitRes) {
+      var outfitPersonName = String(savedNickname || personalityReadForm().nickname || "").trim();
+      return runLlmJob("wardrobe_recommend", { description: hint, outfit_id: "", prompt_style: personalityRandomStyleValue(), person_name: outfitPersonName }).then(function (outfitRes) {
         if (!outfitRes || !outfitRes.ok) { throw new Error((outfitRes && outfitRes.error) || "模型没返回造型"); }
         return enqueueAction("wardrobe_save", {
           outfit_id: "",
           outfit_json: JSON.stringify({
             name: outfitRes.name, gender: outfitRes.gender, age: outfitRes.age,
-            body: outfitRes.body, hair: outfitRes.hair, clothing: outfitRes.clothing
+            body: outfitRes.body, hair: outfitRes.hair, clothing: outfitRes.clothing,
+            person_name: String(outfitRes.person_name || outfitPersonName || "")
           })
         });
       }).then(function (saveRes) {
@@ -4115,15 +4141,14 @@
         imgChanged();
       };
     });
-    // 2026-12-21：控制台性别/年龄下拉框 —— 显示文本随「提示词最终语言」切换，value 恒定。
+    // 2026-12-21：控制台性别/年龄下拉框 —— value 恒定；2027-01-01：取消英文展示模式，前端恒显示中文
+    // （最终提示词语言选英文时仍照常传英文给后端，后端映射表不动）
     var IDENTITY_LABELS = {
       zh: { gender: ["空白", "女", "男"], age: ["空白", "儿童", "少年", "青年", "中年", "老年"],
-            gLabel: "性别", aLabel: "年龄" },
-      en: { gender: ["blank", "female", "male"], age: ["blank", "child", "teenager", "young adult", "middle-aged", "elderly"],
-            gLabel: "Gender", aLabel: "Age" }
+            gLabel: "性别", aLabel: "年龄" }
     };
     function imgSyncIdentitySelects() {
-      var dict = IDENTITY_LABELS[imgState.promptLanguage] || IDENTITY_LABELS.zh;
+      var dict = IDENTITY_LABELS.zh;
       var gSel = $("img-console-gender");
       var aSel = $("img-console-age");
       if (gSel) {
@@ -4151,7 +4176,7 @@
     // ── 角色栏（2026-12-30）：快速绘图多人角色的模块化造型选择 ──────────────
     // 每个标签带一份「冻结快照」（性别/年龄/身材/发型/服装）+ 来源 + 角色名；
     // 选项来自衣橱已有造型 + 各 Bot 的私人造型（随剧情变化）。只在重新选择造型时刷新快照。
-    var ROLE_TABS_PER_PAGE = 5;
+    var ROLE_TABS_PER_PAGE = 4; // 2026-12-31：角色栏每行 4 个，与 .img-role-tabs 四列网格对齐
     var ROLE_GROUP_LABELS = { wardrobe: "衣橱已有造型", bot: "Bot 私人造型（随剧情变化）" };
     var roleMenuToken = 0;
     function imgRoleText(value) { return String(value == null ? "" : value); }
@@ -4311,7 +4336,9 @@
         }
         if (!snap) { imgMessage("这个造型在衣橱里已经找不到了，请重新选择。", true); imgRoleCloseMenus(); return; }
         labelText = imgRoleText(snap.name).trim() || sourceId;
-        defaultName = labelText;
+        // 2027-01-01：默认角色名优先用衣橱「人物名字」（如"尔尔1/尔尔2"都是"尔尔"），
+        // 没填人物名字再退回造型名字；输入框仍可手改（改过并保存的角色名不受影响）。
+        defaultName = imgRoleText(snap.person_name).trim() || labelText;
         // 2026-12-30 图生图：衣橱造型自带参考图指纹（「添加角色」悄悄带图）
         refIds = imgRoleRefIds(snap.ref_images);
       } else if (source === "bot") {
@@ -4392,11 +4419,11 @@
       nameInput.type = "text";
       nameInput.className = "img-role-name";
       nameInput.maxLength = 60;
-      nameInput.placeholder = "角色名字";
+      nameInput.placeholder = "人物名字";
       nameInput.value = tag.name || "";
-      nameInput.setAttribute("aria-label", "角色名字");
-      // 输入过程中不整栏重建（避免输入框失焦），只写回标签状态并触发自动保存
-      nameInput.oninput = function () { tag.name = nameInput.value; imgChanged(); };
+      nameInput.setAttribute("aria-label", "人物名字");
+      // 输入过程中不整栏重建（避免输入框失焦），只写回标签状态、触发自动保存并即时刷新按钮禁用态
+      nameInput.oninput = function () { tag.name = nameInput.value; imgChanged(); imgSyncTrialControls(); };
 
       var delBtn = document.createElement("button");
       delBtn.type = "button";
@@ -4455,13 +4482,13 @@
         }
         var name = imgRoleText(tag.name).trim();
         if (!name) {
-          return { characters: [], error: "第 " + (i + 1) + " 个角色还没填角色名字。" };
+          return { characters: [], error: "第 " + (i + 1) + " 个角色还没填人物名字。" };
         }
         if (name.length > 60) {
           return { characters: [], error: "第 " + (i + 1) + " 个角色的名字太长了（最多 60 个字）。" };
         }
         if (Object.prototype.hasOwnProperty.call(seen, name)) {
-          return { characters: [], error: "角色名字不能重复：『" + name + "』已经用过了。" };
+          return { characters: [], error: "人物名字不能重复：『" + name + "』已经用过了。" };
         }
         seen[name] = true;
         out.push({
@@ -4481,8 +4508,26 @@
         var tag = imgRoleTagFrom({});
         imgState.consoleCharacters.push(tag);
         imgState.rolePage = Math.floor((imgState.consoleCharacters.length - 1) / ROLE_TABS_PER_PAGE);
-        imgRenderRoleBar();
-        imgChanged();
+        // 2027-01-01：默认选中「Bot 私人造型」第一个，不让角色栏空着；没有 Bot 造型时退回衣橱第一个
+        var sources = imgState.roleSources || {};
+        var bots = Array.isArray(sources.bots) ? sources.bots : [];
+        var outfits = Array.isArray(sources.outfits) ? sources.outfits : [];
+        var firstBot = null;
+        var firstOutfit = null;
+        for (var bi = 0; bi < bots.length; bi += 1) {
+          if (imgRoleText(bots[bi] && bots[bi].member_id).trim()) { firstBot = bots[bi]; break; }
+        }
+        for (var oi = 0; oi < outfits.length; oi += 1) {
+          if (imgRoleText(outfits[oi] && outfits[oi].outfit_id).trim()) { firstOutfit = outfits[oi]; break; }
+        }
+        if (firstBot) {
+          imgRoleChoose(tag, "bot", imgRoleText(firstBot.member_id).trim());
+        } else if (firstOutfit) {
+          imgRoleChoose(tag, "wardrobe", imgRoleText(firstOutfit.outfit_id).trim());
+        } else {
+          imgRenderRoleBar();
+          imgChanged();
+        }
       };
     }
     var rolePrevBtn = $("img-role-page-prev");
@@ -4545,6 +4590,8 @@
       var refStrip = $("img-ref-strip");
       if (refStrip) { refStrip.hidden = !refMode; }
       imgRefSyncHint();
+      // 2027-01-01：角色/参考图模式切换或角色栏重绘时同步「人物名字」空值禁用态
+      if (typeof imgSyncTrialControls === "function") { imgSyncTrialControls(); }
     }
     // 当前模型不支持参考图时只提示、不拦截（不展示任何「文生图/图生图」模型标签）
     function imgRefSyncHint() {
@@ -4874,6 +4921,10 @@
       var busy = imgTrial.running || imgTrial.cancelling || !!submitting;
       var promptBusy = !!imgState.promptBusy;
       var promptKind = promptBusy ? String(imgState.promptKind || "") : "";
+      // 2027-01-01：角色模式（有角色标签、非参考图模式）下，任一「人物名字」为空就禁用开始绘图 / 提示词优化
+      var roleNameMissing = !imgRefMode() && (imgState.consoleCharacters || []).some(function (tag) {
+        return !String((tag && tag.name) || "").trim();
+      });
       var cancelRemakeBtn = $("img-cancel-remake");
       var remakeImgBtn = $("trial-image-remake");
       var remake = !!imgTrial.remakeJobId;
@@ -4888,7 +4939,7 @@
           : (remake ? "开始重制" : "开始绘图");
         startBtn.disabled = running
           ? !!imgTrial.cancelling
-          : (!!submitting || promptBusy);
+          : (!!submitting || promptBusy || roleNameMissing);
       }
       if (cancelRemakeBtn) {
         cancelRemakeBtn.hidden = !remake;
@@ -4905,7 +4956,7 @@
       if (optimizeBtn) {
         var optimizeRunning = promptBusy && promptKind === "optimize";
         optimizeBtn.textContent = optimizeRunning ? "取消提示词优化" : "提示词优化";
-        optimizeBtn.disabled = running || !!submitting || (promptBusy && !optimizeRunning);
+        optimizeBtn.disabled = running || !!submitting || (promptBusy && !optimizeRunning) || (roleNameMissing && !optimizeRunning);
       }
     }
     function imgDecodeBlob(encoded, mime) {

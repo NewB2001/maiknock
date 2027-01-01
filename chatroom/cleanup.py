@@ -38,6 +38,7 @@ import shutil
 import sqlite3
 import time
 import urllib.error
+import uuid
 import urllib.request
 from http.cookiejar import CookieJar
 from pathlib import Path
@@ -615,20 +616,25 @@ def preview_cleanup(
         if memory_db.is_file():
             conn = _connect(memory_db)
             try:
-                clause = (
-                    "source LIKE 'chat_summary:%' AND ("
-                    + " OR ".join([f"source LIKE ?" for _ in sessions]) + ")"
+                targets = _collect_reset_memory_targets(conn, sessions)
+                target_paragraphs = len(targets.get("paragraphs") or [])
+                report["counts"]["memory.summary_paragraphs"] = target_paragraphs
+                if sessions:
+                    report["counts"]["memory.checkpoints"] = _count(
+                        conn, "chat_summary_checkpoints", f"chat_id IN ({ph_s})", sessions,
+                    )
+                    args = [f"%:{s}%" for s in sessions]
+                    report["counts"]["memory.episodes"] = _count(
+                        conn, "episodes", " OR ".join(["source LIKE ?" for _ in sessions]), args,
+                    )
+                else:
+                    report["counts"]["memory.checkpoints"] = 0
+                    report["counts"]["memory.episodes"] = len(targets.get("episodes") or [])
+                report["counts"]["memory.relations"] = (
+                    len(targets.get("relations") or [])
+                    + len(targets.get("deleted_relations") or [])
                 )
-                args = [f"%:{s}%" for s in sessions]
-                report["counts"]["memory.summary_paragraphs"] = _count(
-                    conn, "paragraphs", clause, args,
-                )
-                report["counts"]["memory.checkpoints"] = _count(
-                    conn, "chat_summary_checkpoints", f"chat_id IN ({ph_s})", sessions,
-                )
-                report["counts"]["memory.episodes"] = _count(
-                    conn, "episodes", " OR ".join(["source LIKE ?" for _ in sessions]), args,
-                )
+                report["counts"]["memory.facts"] = len(targets.get("claims") or [])
             finally:
                 conn.close()
     except sqlite3.Error as exc:
@@ -1038,6 +1044,42 @@ def _purge_main_db(main_db: Path, sessions: Sequence[str]) -> Dict[str, Any]:
             cur = conn.execute(f"DELETE FROM {table} WHERE {col} IN ({ph_s})", list(sessions))
             out["counts"][table] = int(cur.rowcount or 0)
 
+        # 2027-01-01：聊天室用户（webui 平台）在宿主通讯录里的旧名片 / 个体也属于
+        # 聊天室数据；不清会留「达不刈」这类孤儿名片。真实 QQ 平台名片不动。
+        if _table_exists(conn, "person_info") and "platform" in _columns(conn, "person_info"):
+            cur = conn.execute(
+                "DELETE FROM person_info WHERE LOWER(COALESCE(platform, '')) = 'webui'"
+            )
+            out["counts"]["person_info_webui_deleted"] = int(cur.rowcount or 0)
+        if _table_exists(conn, "individuals"):
+            icols = _columns(conn, "individuals")
+            if {"individual_id", "profile_sources_json"} <= icols:
+                individual_ids: List[str] = []
+                for row in conn.execute(
+                    "SELECT individual_id, profile_sources_json FROM individuals"
+                ).fetchall():
+                    raw = str(row[1] or "")
+                    try:
+                        sources = json.loads(raw) if raw else []
+                    except (ValueError, TypeError):
+                        sources = []
+                    if not isinstance(sources, list) or not sources:
+                        continue
+                    platforms = [
+                        str(item.get("platform") or "").strip().lower()
+                        for item in sources if isinstance(item, dict)
+                    ]
+                    if platforms and all(p == "webui" for p in platforms):
+                        iid = str(row[0] or "").strip()
+                        if iid:
+                            individual_ids.append(iid)
+                if individual_ids:
+                    cur = conn.execute(
+                        f"DELETE FROM individuals WHERE individual_id IN ({_placeholders(individual_ids)})",
+                        individual_ids,
+                    )
+                    out["counts"]["individuals_webui_deleted"] = int(cur.rowcount or 0)
+
         # jargon_learning_records 被 jargon_evidence_links 引用 ⇒ 先收 id 再删子表
         if _table_exists(conn, "jargon_learning_records") and _table_exists(conn, "jargon_evidence_links"):
             ids = [
@@ -1178,92 +1220,869 @@ def _purge_webui_profiles(conn: sqlite3.Connection, person_ids: Sequence[str]) -
     return counts
 
 
+def _mem_json_obj(raw: Any) -> Dict[str, Any]:
+    """容错解析记忆库里的 JSON 字段（metadata 历史上有 str / bytes 两种形态）。"""
+    if isinstance(raw, (bytes, bytearray)):
+        try:
+            raw = raw.decode("utf-8", "replace")
+        except Exception:  # noqa: BLE001
+            return {}
+    if not isinstance(raw, str) or not raw.strip():
+        return {}
+    try:
+        value = json.loads(raw)
+    except (ValueError, TypeError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _mem_chunks(values: Sequence[Any], size: int = 200):
+    cleaned = [str(v).strip() for v in values if str(v or "").strip()]
+    for index in range(0, len(cleaned), size):
+        yield cleaned[index:index + size]
+
+
+def _collect_reset_memory_targets(
+    conn: sqlite3.Connection, sessions: Sequence[str]
+) -> Dict[str, Any]:
+    """2027-01-01：一次性盘清「重置插件数据」要清的记忆库对象。
+
+    2027-01-01 用户实测：旧重置只软删了一部分段落，关系表（无 is_deleted 列）
+    完全没动、旧聊天室的实体/事实/删除历史也留在表面 ⇒ 宿主「文字记录/记忆流」
+    还能看到旧数据。这里按**聊天室归属**统一收集：
+      - 当前账本会话 + 记忆库段落 metadata 里 platform=webui 的会话；
+      - webui 人物（含历史 observed_person_names / person_fact 段落里的旧 pid）；
+      - 旧版插件删除原因（chatroom:* / maiknock-*）留下的段落；
+      - 插件自有事实（maiknock_plot_appointment / maiknock_heard_utterance 等）；
+      - 以及由这些段落/事实串出来的关系、实体、episode、删除操作。
+    真实 QQ 会话（无 webui 平台标记、chat_id 不在聊天室会话集合里）不进目标。
+    """
+    conn.row_factory = sqlite3.Row
+    tables = {
+        str(row[0]) for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'"
+        )
+    }
+    col_cache: Dict[str, Set[str]] = {}
+
+    def cols(name: str) -> Set[str]:
+        if name not in col_cache:
+            col_cache[name] = _columns(conn, name) if name in tables else set()
+        return col_cache[name]
+
+    chat_sessions: Set[str] = {
+        str(item).strip() for item in (sessions or []) if str(item or "").strip()
+    }
+    webui_pids: Set[str] = set()
+    try:
+        for pid in _collect_chatroom_person_ids(conn, sorted(chat_sessions)):
+            pid = str(pid or "").strip()
+            if pid:
+                webui_pids.add(pid)
+    except Exception:  # noqa: BLE001
+        pass
+    if "person_identities" in tables:
+        for row in conn.execute("SELECT * FROM person_identities"):
+            platform = str(row["platform"] or "").strip().lower()
+            uid = str(row["user_id"] or "").strip()
+            pid = str(row["person_id"] or "").strip()
+            if platform == "webui" and uid not in {"self", "owner"} and pid:
+                webui_pids.add(pid)
+    if "observed_person_names" in tables:
+        for row in conn.execute("SELECT * FROM observed_person_names"):
+            if str(row["platform"] or "").strip().lower() != "webui":
+                continue
+            pid = str(row["person_id"] or "").strip()
+            if pid:
+                webui_pids.add(pid)
+            gid = str(row["group_id"] or "").strip()
+            if gid.startswith("webui_virtual_group_"):
+                chat_sessions.add(hashlib.md5(("webui_" + gid).encode()).hexdigest())
+
+    para_infos: List[Dict[str, Any]] = []
+    if "paragraphs" in tables and "hash" in cols("paragraphs"):
+        pcols = cols("paragraphs")
+        sel = [name for name in ("hash", "source", "metadata", "deletion_reason") if name in pcols]
+        for row in conn.execute(f"SELECT {','.join(sel)} FROM paragraphs"):
+            meta = _mem_json_obj(row["metadata"] if "metadata" in pcols else "")
+            source = str(row["source"] or "").strip() if "source" in pcols else ""
+            platform = str(meta.get("platform") or "").strip().lower()
+            cids: Set[str] = set()
+            raw_cid = meta.get("chat_id")
+            if isinstance(raw_cid, str) and raw_cid.strip():
+                cids.add(raw_cid.strip())
+            raw_cids = meta.get("chat_ids")
+            if isinstance(raw_cids, list):
+                for item in raw_cids:
+                    if isinstance(item, str) and item.strip():
+                        cids.add(item.strip())
+            for prefix in (
+                "chat_summary:", "memory:", "chat_stream:",
+                "chat_history:", "maibot.chat_history:",
+            ):
+                if source.startswith(prefix):
+                    sid = source[len(prefix):].strip()
+                    if sid:
+                        cids.add(sid)
+            pid = str(meta.get("person_id") or "").strip()
+            if source.startswith("person_fact:") and not pid:
+                pid = source.split(":", 1)[1].strip()
+            meta_pids: Set[str] = set()
+            raw_pids = meta.get("person_ids")
+            if isinstance(raw_pids, list):
+                for item in raw_pids:
+                    if isinstance(item, str) and item.strip():
+                        meta_pids.add(item.strip())
+            attr = meta.get("attribution_fact_people")
+            if isinstance(attr, dict):
+                for values in attr.values():
+                    if isinstance(values, list):
+                        for item in values:
+                            if isinstance(item, str) and item.strip():
+                                meta_pids.add(item.strip())
+            reason = str(row["deletion_reason"] or "").strip() if "deletion_reason" in pcols else ""
+            para_infos.append({
+                "hash": str(row["hash"] or "").strip(),
+                "source": source,
+                "platform": platform,
+                "cids": cids,
+                "pid": pid,
+                "meta_pids": meta_pids,
+                "reason": reason,
+            })
+
+    # 先按「明确属于聊天室」的段落扩展会话 / 人物集合，再反复归类其余段落。
+    for item in para_infos:
+        reason = item["reason"]
+        if item["platform"] == "webui" or reason.startswith(("chatroom:", "maiknock-")):
+            chat_sessions.update(item["cids"])
+            if item["platform"] == "webui" and item["pid"]:
+                webui_pids.add(item["pid"])
+    target_paragraphs: Set[str] = set()
+    changed = True
+    while changed:
+        changed = False
+        for item in para_infos:
+            phash = item["hash"]
+            if not phash or phash in target_paragraphs:
+                continue
+            reason = item["reason"]
+            hit = (
+                item["platform"] == "webui"
+                or reason.startswith(("chatroom:", "maiknock-"))
+                or bool(item["cids"] & chat_sessions)
+                or (item["source"].startswith("person_fact:") and item["pid"] in webui_pids)
+                or (item["pid"] in webui_pids)
+                or bool(item["meta_pids"] & webui_pids)
+            )
+            if not hit:
+                continue
+            target_paragraphs.add(phash)
+            changed = True
+            if item["cids"]:
+                chat_sessions.update(item["cids"])
+            if item["platform"] == "webui" and item["pid"]:
+                webui_pids.add(item["pid"])
+
+    target_claims: Set[str] = set()
+    affected_pids: Set[str] = set(webui_pids)
+    if "fact_claims" in tables:
+        for row in conn.execute("SELECT * FROM fact_claims"):
+            cid = str(row["claim_id"] or "").strip()
+            if not cid:
+                continue
+            st = str(row["scope_type"] or "").strip()
+            sid = str(row["scope_id"] or "").strip()
+            fkey = str(row["fact_key"] or "").strip()
+            hit = (
+                fkey.startswith("maiknock_")
+                or (st == "chat" and sid in chat_sessions)
+                or (st == "person" and sid in webui_pids)
+                or (sid and sid in chat_sessions)
+            )
+            if hit:
+                target_claims.add(cid)
+                if st == "person" and sid:
+                    affected_pids.add(sid)
+
+    if "fact_evidence" in tables:
+        ev_rows = [dict(row) for row in conn.execute("SELECT * FROM fact_evidence")]
+        changed = True
+        while changed:
+            changed = False
+            for row in ev_rows:
+                cid = str(row.get("claim_id") or "").strip()
+                etype = str(row.get("evidence_type") or "").strip().lower()
+                eid = str(row.get("evidence_id") or "").strip()
+                emeta = _mem_json_obj(row.get("metadata_json"))
+                chat_hit = False
+                raw_cid = emeta.get("chat_id")
+                if isinstance(raw_cid, str) and raw_cid.strip() in chat_sessions:
+                    chat_hit = True
+                raw_cids = emeta.get("chat_ids")
+                if isinstance(raw_cids, list) and any(
+                    isinstance(x, str) and x.strip() in chat_sessions for x in raw_cids
+                ):
+                    chat_hit = True
+                pid_hit = bool(
+                    eid.startswith("person_fact:")
+                    and eid.split(":", 1)[1].strip() in webui_pids
+                )
+                if cid in target_claims and etype == "paragraph" and eid:
+                    if eid not in target_paragraphs:
+                        target_paragraphs.add(eid)
+                        changed = True
+                if eid and eid in target_paragraphs and cid and cid not in target_claims:
+                    target_claims.add(cid)
+                    changed = True
+                if cid and (chat_hit or pid_hit) and cid not in target_claims:
+                    target_claims.add(cid)
+                    changed = True
+                if (
+                    cid and etype == "source" and eid
+                    and any(sid and sid in eid for sid in chat_sessions)
+                    and cid not in target_claims
+                ):
+                    target_claims.add(cid)
+                    changed = True
+
+    target_relations: Set[str] = set()
+    if "relations" in tables:
+        rcols = cols("relations")
+        for row in conn.execute("SELECT * FROM relations"):
+            rhash = str(row["hash"] or "").strip()
+            source_paragraph = str(row["source_paragraph"] or "").strip() if "source_paragraph" in rcols else ""
+            rmeta = _mem_json_obj(row["metadata"] if "metadata" in rcols else "")
+            ext = str(rmeta.get("external_id") or "")
+            if not rhash:
+                continue
+            if source_paragraph in target_paragraphs or (
+                ext and any(sid and sid in ext for sid in chat_sessions)
+            ):
+                target_relations.add(rhash)
+
+    target_deleted_relations: Set[str] = set()
+    if "deleted_relations" in tables:
+        drcols = cols("deleted_relations")
+        for row in conn.execute("SELECT * FROM deleted_relations"):
+            rhash = str(row["hash"] or "").strip()
+            source_paragraph = str(row["source_paragraph"] or "").strip() if "source_paragraph" in drcols else ""
+            rmeta = _mem_json_obj(row["metadata"] if "metadata" in drcols else "")
+            ext = str(rmeta.get("external_id") or "")
+            if rhash and (
+                rhash in target_relations
+                or source_paragraph in target_paragraphs
+                or (ext and any(sid and sid in ext for sid in chat_sessions))
+            ):
+                target_deleted_relations.add(rhash)
+
+    linked_entities: Set[str] = set()
+    if "paragraph_entities" in tables and target_paragraphs:
+        for chunk in _mem_chunks(sorted(target_paragraphs)):
+            marks = ",".join("?" for _ in chunk)
+            for row in conn.execute(
+                f"SELECT DISTINCT entity_hash FROM paragraph_entities "
+                f"WHERE paragraph_hash IN ({marks})",
+                chunk,
+            ):
+                if row[0]:
+                    linked_entities.add(str(row[0]))
+
+    target_episode_ids: Set[str] = set()
+    if "episode_paragraphs" in tables and target_paragraphs:
+        for chunk in _mem_chunks(sorted(target_paragraphs)):
+            marks = ",".join("?" for _ in chunk)
+            for row in conn.execute(
+                f"SELECT DISTINCT episode_id FROM episode_paragraphs "
+                f"WHERE paragraph_hash IN ({marks})",
+                chunk,
+            ):
+                if row[0]:
+                    target_episode_ids.add(str(row[0]))
+
+    target_ops: Set[str] = set()
+    op_hashes = {h.lower() for h in (target_paragraphs | target_relations | linked_entities) if h}
+
+    def _payload_hit(value: Any) -> bool:
+        if isinstance(value, dict):
+            for key in ("chat_id", "chat_ids"):
+                raw = value.get(key)
+                if isinstance(raw, str) and raw.strip() in chat_sessions:
+                    return True
+                if isinstance(raw, list) and any(
+                    isinstance(x, str) and x.strip() in chat_sessions for x in raw
+                ):
+                    return True
+            return any(_payload_hit(item) for item in value.values())
+        if isinstance(value, list):
+            return any(_payload_hit(item) for item in value)
+        if isinstance(value, str):
+            token = value.strip()
+            if not token:
+                return False
+            if token.lower() in op_hashes:
+                return True
+            if any(
+                token == f"chat_summary:{sid}" or token.startswith(f"chat_summary:{sid}")
+                or token == f"memory:{sid}" or token.startswith(f"memory:{sid}")
+                for sid in chat_sessions
+            ):
+                return True
+            if token.startswith("person_fact:") and token.split(":", 1)[1].strip() in webui_pids:
+                return True
+            return False
+        return False
+
+    if "delete_operations" in tables:
+        opcols = cols("delete_operations")
+        for row in conn.execute("SELECT * FROM delete_operations"):
+            opid = str(row["operation_id"] or "").strip()
+            if not opid:
+                continue
+            reason = str(row["reason"] or "").strip() if "reason" in opcols else ""
+            if reason.startswith(("maiknock", "chatroom:")):
+                target_ops.add(opid)
+                continue
+            for key in ("summary_json", "selector"):
+                if key not in opcols:
+                    continue
+                raw = str(row[key] or "")
+                try:
+                    parsed = json.loads(raw) if raw else None
+                except (ValueError, TypeError):
+                    parsed = raw
+                if _payload_hit(parsed):
+                    target_ops.add(opid)
+                    break
+    if "delete_operation_items" in tables and op_hashes:
+        for chunk in _mem_chunks(sorted(op_hashes)):
+            marks = ",".join("?" for _ in chunk)
+            for row in conn.execute(
+                f"SELECT DISTINCT operation_id FROM delete_operation_items "
+                f"WHERE LOWER(COALESCE(item_hash, '')) IN ({marks})",
+                chunk,
+            ):
+                if row[0]:
+                    target_ops.add(str(row[0]))
+
+    return {
+        "sessions": sorted(chat_sessions),
+        "webui_pids": sorted(webui_pids),
+        "affected_pids": sorted(affected_pids),
+        "paragraphs": sorted(target_paragraphs),
+        "claims": sorted(target_claims),
+        "relations": sorted(target_relations),
+        "deleted_relations": sorted(target_deleted_relations),
+        "linked_entities": sorted(linked_entities),
+        "episodes": sorted(target_episode_ids),
+        "delete_operations": sorted(target_ops),
+    }
+
+
+def _enqueue_memory_runtime_sync(
+    conn: sqlite3.Connection,
+    tables: Set[str],
+    cols,
+    *,
+    paragraphs: Sequence[str],
+    entities: Sequence[str],
+    relations: Sequence[str],
+) -> Dict[str, Any]:
+    """写入宿主自己的存储清理 Outbox，让运行中的宿主同步图快照与向量池。
+
+    背景（2027-01-01）：只改 ``metadata.db`` 清不掉宿主进程内存里的
+    ``graph_store``（/memory/graph 仍返回旧节点，且自动保存会把旧图写回磁盘）
+    和向量池里的旧实体/段落向量。宿主自带的后台循环每 10 秒消费
+    ``storage_cleanup_jobs``：
+      - ``graph_rebuild`` 会调用 ``_rebuild_graph_from_metadata()`` 并保存空图快照；
+      - ``vector_delete`` 会从对应向量池删除这些已不在元数据库里的 id。
+    这里创建一个临时 ``delete_operations``（reason=maiknock_reset_sync，不关联
+    任何聊天流，记忆流不会展示）并挂上任务；清理 worker 结束后会等任务完成并
+    把这套临时记录删掉。Bot 未运行时任务留在队列里，下次启动自动消费。
+    """
+    out: Dict[str, Any] = {"operation_id": "", "queued_jobs": 0, "errors": []}
+    if "storage_cleanup_jobs" not in tables or "delete_operations" not in tables:
+        return out
+    job_cols = cols("storage_cleanup_jobs") if callable(cols) else set()
+    if not {"operation_id", "resource_type", "resource_id", "action",
+            "payload_json", "expected_state_json", "status",
+            "attempt_count", "next_attempt_at", "created_at", "updated_at"}.issubset(job_cols):
+        return out
+
+    now = time.time()
+    op_id = f"del_mkreset_{uuid.uuid4().hex}"
+    job_specs: List[tuple] = []
+    for resource_type, key, values in (
+        ("paragraph", "paragraph_hashes", paragraphs),
+        ("entity", "entity_hashes", entities),
+        ("relation", "relation_hashes", relations),
+    ):
+        for chunk in _mem_chunks(values, 500):
+            if chunk:
+                job_specs.append(
+                    (resource_type, "batch", "vector_delete", {key: chunk})
+                )
+    # 无论本次是否删到目标对象都重建一次图：旧版本遗留的“库空图不空”也能收敛。
+    job_specs.append(("graph", "structure", "graph_rebuild", {}))
+
+    expected_state = json.dumps(
+        {"operation_status": "pending_cleanup"}, ensure_ascii=False
+    )
+    try:
+        conn.execute(
+            """
+            INSERT INTO delete_operations (
+                operation_id, mode, selector, reason, requested_by, status,
+                created_at, restored_at, summary_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)
+            """,
+            (
+                op_id,
+                "reset_sync",
+                json.dumps({"purpose": "maiknock_reset_sync"}, ensure_ascii=False),
+                "maiknock_reset_sync",
+                "maiknock",
+                "pending_cleanup",
+                now,
+                json.dumps(
+                    {
+                        "counts": {
+                            "paragraphs": len(paragraphs),
+                            "entities": len(entities),
+                            "relations": len(relations),
+                            "sources": 0,
+                        },
+                        "sources": [],
+                        "state": "pending_cleanup",
+                        "cleanup_jobs": len(job_specs),
+                    },
+                    ensure_ascii=False,
+                ),
+            ),
+        )
+        for resource_type, resource_id, action, payload in job_specs:
+            conn.execute(
+                """
+                INSERT INTO storage_cleanup_jobs (
+                    operation_id, resource_type, resource_id, action,
+                    payload_json, expected_state_json, status, attempt_count,
+                    next_attempt_at, lease_token, lease_until, last_error,
+                    created_at, updated_at, completed_at
+                ) VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, ?, NULL, NULL, NULL, ?, ?, NULL)
+                """,
+                (
+                    op_id,
+                    resource_type,
+                    resource_id,
+                    action,
+                    json.dumps(payload, ensure_ascii=False),
+                    expected_state,
+                    now,
+                    now,
+                    now,
+                ),
+            )
+        out["operation_id"] = op_id
+        out["queued_jobs"] = len(job_specs)
+    except sqlite3.Error as exc:
+        out["errors"].append(f"写入宿主记忆同步任务失败：{exc}")
+    return out
+
+
+def wait_and_finalize_memory_runtime_sync(
+    memory_db: Path, operation_id: str, timeout_seconds: float = 25.0
+) -> Dict[str, Any]:
+    """等宿主后台消费完同步任务后，删掉临时的 delete_operations/任务记录。
+
+    Bot 未运行或超时则保留任务，宿主下次启动后继续消费；不会阻断重置结果。
+    """
+    out: Dict[str, Any] = {"ok": True, "completed": False, "operation_id": operation_id}
+    op_id = str(operation_id or "").strip()
+    if not op_id or not Path(memory_db).is_file():
+        return out
+    deadline = time.monotonic() + max(0.5, float(timeout_seconds or 0.5))
+    while True:
+        conn: Optional[sqlite3.Connection] = None
+        try:
+            conn = _connect(Path(memory_db), readonly=False, timeout=10.0)
+            conn.row_factory = sqlite3.Row
+            tables = {
+                str(row[0]) for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                )
+            }
+            if "storage_cleanup_jobs" not in tables:
+                out["completed"] = True
+                return out
+            unfinished = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM storage_cleanup_jobs "
+                    "WHERE operation_id = ? AND status IN ('pending','failed','running')",
+                    (op_id,),
+                ).fetchone()[0]
+            )
+            total = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM storage_cleanup_jobs WHERE operation_id = ?",
+                    (op_id,),
+                ).fetchone()[0]
+            )
+            if unfinished == 0:
+                if "delete_operation_items" in tables:
+                    conn.execute(
+                        "DELETE FROM delete_operation_items WHERE operation_id = ?",
+                        (op_id,),
+                    )
+                conn.execute(
+                    "DELETE FROM storage_cleanup_jobs WHERE operation_id = ?",
+                    (op_id,),
+                )
+                conn.execute(
+                    "DELETE FROM delete_operations WHERE operation_id = ?",
+                    (op_id,),
+                )
+                conn.commit()
+                out.update(completed=True, jobs=total, unfinished=0)
+                return out
+            out.update(jobs=total, unfinished=unfinished)
+        except sqlite3.Error as exc:
+            out["ok"] = False
+            out["error"] = f"检查记忆同步任务失败：{exc}"
+            return out
+        finally:
+            if conn is not None:
+                conn.close()
+        if time.monotonic() >= deadline:
+            return out
+        time.sleep(0.5)
+
+
 def _purge_memory_db(
     memory_db: Path, sessions: Sequence[str], *, dry_run: bool = False
 ) -> Dict[str, Any]:
-    """出厂重置记忆库：会话内容 + 聊天室人物画像/fact/episode 全清。
+    """出厂重置记忆库：聊天室相关段落（硬删）+ 关系/实体/事实/画像/残渣全清。
 
-    2026-12-01 用户拍板：「重置数据」= 麦麦忘记聊天室的所有事情（无论人还是房间）。
-    真实 QQ 群友（person_identities.platform != webui）的画像与事实仍保留。
+    2027-01-01 用户实测修正：
+    - 关系表没有 is_deleted 列，旧实现整段跳过 ⇒ 关系遗留在宿主「文字记录」；
+    - 旧重置只软删段落，宿主「记忆流」时间线仍会展示这些软删段落（且重置后
+      自动建流会把同一 session_id 的聊天流重建回来）；
+    - 插件写入 self 名下的剧情设定事实（maiknock_plot_appointment）和旧 webui
+      人物/实体/观察名单没有被清；
+    因此改成按聊天室归属一次性**物理清理**（备份快照在 execute_cleanup 开头已完成），
+    连带清 FTS/词表/证据/验证队列/旧删除操作/孤儿关系实体，真实 QQ 记忆不动。
     """
     out: Dict[str, Any] = {"ok": True, "counts": {}, "errors": [], "warnings": []}
     if not memory_db.is_file():
         return out
-    if not sessions and not memory_db.is_file():
-        return out
-    ph_s = _placeholders(sessions) if sessions else "''"
-    like_args = [f"%:{s}%" for s in sessions]
     try:
-        conn = _connect(memory_db, readonly=False, timeout=10.0)
+        conn = _connect(memory_db, readonly=False, timeout=15.0)
     except sqlite3.Error as exc:
         out["errors"].append(f"打开记忆库失败 {memory_db}：{exc}")
         out["ok"] = False
         return out
+    counts: Dict[str, Any] = out["counts"]
     try:
+        conn.row_factory = sqlite3.Row
         conn.execute("BEGIN IMMEDIATE")
-        now = time.time()
-
-        # ① 会话摘要段落：source 里带 session_id（chat_summary:<sid>）
-        source_clause = " OR ".join(["source LIKE ?" for _ in sessions])
-        if sessions and _table_exists(conn, "paragraphs"):
-            cur = conn.execute(
-                f"UPDATE paragraphs SET is_deleted=1, deleted_at=?, deletion_reason=? "
-                f"WHERE (is_deleted IS NULL OR is_deleted=0) AND ({source_clause})",
-                [now, DELETE_REASON] + like_args,
+        targets = _collect_reset_memory_targets(conn, sessions)
+        tables = {
+            str(row[0]) for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
             )
-            out["counts"]["paragraphs_soft_deleted"] = int(cur.rowcount or 0)
+        }
+        col_cache: Dict[str, Set[str]] = {}
 
-            # ② 只删「已无任何未删段落引用」的孤儿实体/关系
-            for link_table, target_table, link_col in (
-                ("paragraph_entities", "entities", "entity_hash"),
-                ("paragraph_relations", "relations", "relation_hash"),
-            ):
-                if not (_table_exists(conn, link_table) and _table_exists(conn, target_table)):
-                    continue
-                cols = _columns(conn, target_table)
-                if "is_deleted" not in cols:
-                    continue
+        def cols(name: str) -> Set[str]:
+            if name not in col_cache:
+                col_cache[name] = _columns(conn, name) if name in tables else set()
+            return col_cache[name]
+
+        def delete_in_chunks(table: str, column: str, values: Sequence[Any]) -> int:
+            if table not in tables or column not in cols(table) or not values:
+                return 0
+            total = 0
+            for chunk in _mem_chunks(values):
+                marks = ",".join("?" for _ in chunk)
                 cur = conn.execute(
-                    f"UPDATE {target_table} SET is_deleted=1, deleted_at=? "
-                    f"WHERE (is_deleted IS NULL OR is_deleted=0) AND hash IN ("
-                    f" SELECT l.{link_col} FROM {link_table} l"
-                    f" JOIN paragraphs p ON p.hash=l.paragraph_hash"
-                    f" WHERE p.deletion_reason=?"
-                    f") AND hash NOT IN ("
-                    f" SELECT l2.{link_col} FROM {link_table} l2"
-                    f" JOIN paragraphs p2 ON p2.hash=l2.paragraph_hash"
-                    f" WHERE (p2.is_deleted IS NULL OR p2.is_deleted=0)"
-                    f")",
-                    [now, DELETE_REASON],
+                    f'DELETE FROM "{table}" WHERE "{column}" IN ({marks})', chunk
                 )
-                out["counts"][f"{target_table}_orphans_soft_deleted"] = int(cur.rowcount or 0)
+                total += int(cur.rowcount or 0)
+            return total
 
-        # ③ 摘要 checkpoint / Episode（无软删列，物理删；仅命中本会话）
-        for table, where, args in (
-            ("chat_summary_checkpoints", f"chat_id IN ({ph_s})", list(sessions)),
-            ("episodes", source_clause if sessions else "0", like_args),
-        ):
-            if not sessions or not _table_exists(conn, table):
-                continue
-            cur = conn.execute(f"DELETE FROM {table} WHERE {where}", args)
-            out["counts"][f"{table}_deleted"] = int(cur.rowcount or 0)
+        chat_sessions = targets["sessions"]
+        webui_pids = targets["webui_pids"]
+        affected_pids = targets["affected_pids"]
+        paragraphs = targets["paragraphs"]
+        claims = targets["claims"]
+        relations = targets["relations"]
+        deleted_relations = targets["deleted_relations"]
+        counts["chatroom_persons"] = len(webui_pids)
 
-        # ④ 出厂重置：聊天室人物 + 孤儿 pid 的 person_fact / fact 账本 / episodes / 残渣
-        person_ids = _collect_chatroom_person_ids(conn, sessions)
-        out["counts"]["chatroom_persons"] = len(person_ids)
-        residue = purge_fact_episode_residue(
-            conn,
-            person_ids=person_ids,
-            session_ids=list(sessions),
-            reason=DELETE_REASON,
-        )
-        for key, value in residue.items():
-            out["counts"][key] = value
+        # ① 旧的删除操作（记忆流里也会展示；其中含旧段落/来源信息）
+        op_ids = targets["delete_operations"]
+        if op_ids:
+            n = delete_in_chunks("delete_operation_items", "operation_id", op_ids)
+            if n:
+                counts["delete_operation_items_deleted"] = n
+            n = delete_in_chunks("delete_operations", "operation_id", op_ids)
+            if n:
+                counts["delete_operations_deleted"] = n
+            if "storage_cleanup_jobs" in tables and "operation_id" in cols("storage_cleanup_jobs"):
+                delete_in_chunks("storage_cleanup_jobs", "operation_id", op_ids)
 
-        # ⑤ 聊天室人物画像物理删（真群友 platform!=webui 不在列表里）
-        profiles = _purge_webui_profiles(conn, person_ids)
+        # ② 段落附属表：所有带 paragraph_hash 的表（链接/词表/验证/外部引用/版本）
+        if paragraphs:
+            for table in sorted(tables):
+                if table == "paragraphs" or table.startswith("sqlite_"):
+                    continue
+                if "paragraph_hash" not in cols(table):
+                    continue
+                try:
+                    deleted = delete_in_chunks(table, "paragraph_hash", paragraphs)
+                except sqlite3.Error:
+                    continue
+                if deleted:
+                    counts[f"{table}_deleted"] = counts.get(f"{table}_deleted", 0) + deleted
+
+        # ③ checkpoint / episodes / rebuild 队列 / 外部引用
+        if "chat_summary_checkpoints" in tables and "chat_id" in cols("chat_summary_checkpoints"):
+            n = delete_in_chunks("chat_summary_checkpoints", "chat_id", chat_sessions)
+            if n:
+                counts["chat_summary_checkpoints_deleted"] = n
+        episode_ids = targets["episodes"]
+        if episode_ids and "episodes" in tables and "episode_id" in cols("episodes"):
+            n = delete_in_chunks("episodes", "episode_id", episode_ids)
+            if n:
+                counts["episodes_deleted"] = n
+        if "episode_paragraphs" in tables and "episodes" in tables:
+            cur = conn.execute(
+                "DELETE FROM episode_paragraphs WHERE episode_id NOT IN "
+                "(SELECT episode_id FROM episodes)"
+            )
+            if int(cur.rowcount or 0):
+                counts["episode_paragraphs_orphan_deleted"] = int(cur.rowcount or 0)
+        if "episode_rebuild_sources" in tables and "source" in cols("episode_rebuild_sources"):
+            n = 0
+            for sid in chat_sessions:
+                cur = conn.execute(
+                    "DELETE FROM episode_rebuild_sources WHERE source LIKE ?",
+                    (f"%:{sid}%",),
+                )
+                n += int(cur.rowcount or 0)
+            for pid in webui_pids:
+                cur = conn.execute(
+                    "DELETE FROM episode_rebuild_sources WHERE source LIKE ?",
+                    (f"person_fact:{pid}%",),
+                )
+                n += int(cur.rowcount or 0)
+            if n:
+                counts["episode_rebuild_sources_deleted"] = n
+        if "external_memory_refs" in tables:
+            n = 0
+            if "paragraph_hash" in cols("external_memory_refs"):
+                # 已在 ② 按目标段落删过；这里继续按 metadata/source 兜底
+                pass
+            if "metadata_json" in cols("external_memory_refs"):
+                for sid in chat_sessions:
+                    cur = conn.execute(
+                        "DELETE FROM external_memory_refs WHERE CAST(metadata_json AS TEXT) LIKE ? "
+                        "OR CAST(metadata_json AS TEXT) LIKE ?",
+                        (f'%"chat_id": "{sid}"%', f'%"chat_id":"{sid}"%'),
+                    )
+                    n += int(cur.rowcount or 0)
+                for pid in webui_pids:
+                    cur = conn.execute(
+                        "DELETE FROM external_memory_refs WHERE CAST(metadata_json AS TEXT) LIKE ? "
+                        "OR CAST(metadata_json AS TEXT) LIKE ?",
+                        (f'%"person_id": "{pid}"%', f'%"person_id":"{pid}"%'),
+                    )
+                    n += int(cur.rowcount or 0)
+            if "external_id" in cols("external_memory_refs"):
+                for pid in webui_pids:
+                    cur = conn.execute(
+                        "DELETE FROM external_memory_refs WHERE external_id LIKE ?",
+                        (f"person_fact:{pid}%",),
+                    )
+                    n += int(cur.rowcount or 0)
+            if n:
+                counts["external_memory_refs_deleted"] = n
+
+        # ④ fact 账本 / 证据 / 转移 / 验证队列
+        if "fact_evidence" in tables:
+            evcols = cols("fact_evidence")
+            n = 0
+            n += delete_in_chunks("fact_evidence", "claim_id", claims)
+            if "evidence_id" in evcols:
+                n += delete_in_chunks("fact_evidence", "evidence_id", paragraphs)
+            if "metadata_json" in evcols:
+                for sid in chat_sessions:
+                    cur = conn.execute(
+                        "DELETE FROM fact_evidence WHERE CAST(metadata_json AS TEXT) LIKE ? "
+                        "OR CAST(metadata_json AS TEXT) LIKE ?",
+                        (f'%"chat_id": "{sid}"%', f'%"chat_id":"{sid}"%'),
+                    )
+                    n += int(cur.rowcount or 0)
+            if "evidence_id" in evcols:
+                for pid in webui_pids:
+                    cur = conn.execute(
+                        "DELETE FROM fact_evidence WHERE evidence_id LIKE ?",
+                        (f"person_fact:{pid}%",),
+                    )
+                    n += int(cur.rowcount or 0)
+            if n:
+                counts["fact_evidence_deleted"] = n
+        if "fact_transitions" in tables and claims:
+            n = 0
+            for chunk in _mem_chunks(claims):
+                marks = ",".join("?" for _ in chunk)
+                cur = conn.execute(
+                    f"DELETE FROM fact_transitions WHERE old_claim_id IN ({marks}) "
+                    f"OR new_claim_id IN ({marks})",
+                    chunk + chunk,
+                )
+                n += int(cur.rowcount or 0)
+            if n:
+                counts["fact_transitions_deleted"] = n
+        if "fact_claims" in tables and claims:
+            n = delete_in_chunks("fact_claims", "claim_id", claims)
+            if n:
+                counts["fact_claims_deleted"] = n
+        if "person_fact_verification" in tables:
+            n = delete_in_chunks("person_fact_verification", "person_id", affected_pids)
+            if n:
+                counts["person_fact_verification_deleted"] = n
+        if "person_writeback_candidates" in tables:
+            n = delete_in_chunks("person_writeback_candidates", "person_id", affected_pids)
+            if n:
+                counts["person_writeback_candidates_deleted"] = n
+        if "person_profile_snapshots" in tables and claims:
+            n = 0
+            for claim_id in claims:
+                cur = conn.execute(
+                    "DELETE FROM person_profile_snapshots WHERE fact_claim_ids_json LIKE ?",
+                    (f"%{claim_id}%",),
+                )
+                n += int(cur.rowcount or 0)
+            if n:
+                counts["profile_snapshots_claim_deleted"] = n
+        if "person_profile_refresh_queue" in tables:
+            n = 0
+            for pid in sorted(set(affected_pids) | {"self"}):
+                cur = conn.execute(
+                    "DELETE FROM person_profile_refresh_queue WHERE person_id = ?",
+                    (pid,),
+                )
+                n += int(cur.rowcount or 0)
+            cur = conn.execute(
+                "DELETE FROM person_profile_refresh_queue WHERE reason LIKE 'maiknock%'"
+            )
+            n += int(cur.rowcount or 0)
+            if n:
+                counts["profile_refresh_queue_deleted"] = n
+        if "observed_person_names" in tables and "platform" in cols("observed_person_names"):
+            cur = conn.execute(
+                "DELETE FROM observed_person_names WHERE LOWER(COALESCE(platform, '')) = 'webui'"
+            )
+            if int(cur.rowcount or 0):
+                counts["observed_person_names_deleted"] = int(cur.rowcount or 0)
+        if "memory_feedback_tasks" in tables and "session_id" in cols("memory_feedback_tasks"):
+            n = delete_in_chunks("memory_feedback_tasks", "session_id", chat_sessions)
+            if n:
+                counts["memory_feedback_tasks_deleted"] = n
+
+        # ⑤ 关系 / 墓碑关系：物理删（含关系链接表、图谱映射、回收站）
+        if relations:
+            for table in sorted(tables):
+                if table == "relations" or table.startswith("sqlite_"):
+                    continue
+                if "relation_hash" not in cols(table):
+                    continue
+                try:
+                    delete_in_chunks(table, "relation_hash", relations)
+                except sqlite3.Error:
+                    continue
+            n = delete_in_chunks("relations", "hash", relations)
+            if n:
+                counts["relations_deleted"] = n
+        all_deleted_relations = set(deleted_relations) | set(relations)
+        if all_deleted_relations and "deleted_relations" in tables:
+            n = delete_in_chunks("deleted_relations", "hash", sorted(all_deleted_relations))
+            # 也按 source_paragraph 清（老墓碑的 hash 可能与现存关系不同）
+            if "source_paragraph" in cols("deleted_relations"):
+                n += delete_in_chunks(
+                    "deleted_relations", "source_paragraph", paragraphs
+                )
+            if n:
+                counts["deleted_relations_deleted"] = n
+
+        # ⑥ 段落本体：硬删（备份快照已包含原库）——宿主记忆流不再出现旧段落
+        if paragraphs and "paragraphs" in tables:
+            n = 0
+            for chunk in _mem_chunks(paragraphs):
+                marks = ",".join("?" for _ in chunk)
+                cur = conn.execute(
+                    f"DELETE FROM paragraphs WHERE hash IN ({marks})", chunk
+                )
+                n += int(cur.rowcount or 0)
+            counts["paragraphs_soft_deleted"] = n   # 兼容旧前端报告键名
+            counts["paragraphs_hard_deleted"] = n
+
+        # ⑦ 实体：删完目标段落后没有剩余段落引用的（含旧孤儿零链接实体）
+        deleted_entities: List[str] = []
+        if "entities" in tables and "hash" in cols("entities"):
+            candidates: Set[str] = set(targets["linked_entities"])
+            if "paragraph_entities" in tables:
+                remaining_links = {
+                    str(row[0]) for row in conn.execute(
+                        "SELECT DISTINCT pe.entity_hash FROM paragraph_entities pe "
+                        "JOIN paragraphs p ON p.hash = pe.paragraph_hash"
+                    )
+                    if row[0]
+                }
+                for row in conn.execute("SELECT hash FROM entities"):
+                    h = str(row[0] or "").strip()
+                    if h and h not in remaining_links:
+                        candidates.add(h)
+                candidates -= remaining_links
+            if candidates:
+                if "paragraph_entities" in tables:
+                    n = delete_in_chunks(
+                        "paragraph_entities", "entity_hash", sorted(candidates)
+                    )
+                    if n:
+                        counts["paragraph_entities_deleted"] = counts.get(
+                            "paragraph_entities_deleted", 0
+                        ) + n
+                for table in sorted(tables):
+                    if table in ("entities", "paragraph_entities") or table.startswith("sqlite_"):
+                        continue
+                    if "entity_hash" not in cols(table):
+                        continue
+                    try:
+                        delete_in_chunks(table, "entity_hash", sorted(candidates))
+                    except sqlite3.Error:
+                        continue
+                n = delete_in_chunks("entities", "hash", sorted(candidates))
+                deleted_entities = sorted(candidates)
+                if n:
+                    counts["entities_deleted"] = n
+
+        # ⑧ 聊天室人物画像物理删（真群友 platform!=webui 不在列表里）
+        profiles = _purge_webui_profiles(conn, webui_pids)
         for key, value in profiles.items():
-            out["counts"][f"profile.{key}"] = value
+            counts[f"profile.{key}"] = value
+
+        # ⑨ 宿主运行时同步：图快照/向量池由宿主清理队列重建和删除
+        runtime_sync = _enqueue_memory_runtime_sync(
+            conn, tables, cols,
+            paragraphs=paragraphs,
+            entities=deleted_entities,
+            relations=sorted(set(relations) | set(all_deleted_relations)),
+        )
+        out["runtime_sync"] = runtime_sync
+        if runtime_sync.get("errors"):
+            out["errors"].extend(runtime_sync["errors"])
+            out["ok"] = False
 
         conn.commit()
     except sqlite3.Error as exc:
@@ -1272,9 +2091,16 @@ def _purge_memory_db(
         out["ok"] = False
     finally:
         conn.close()
-    out["warnings"].append(
-        "向量库 / 图谱文件未改动：宿主检索层已按 is_deleted 过滤，进程内存里的向量需重启该 Bot 才释放。"
-    )
+    if out.get("runtime_sync", {}).get("operation_id"):
+        out["warnings"].append(
+            "宿主记忆图谱/向量池由后台清理队列同步："
+            f"已排队 {out['runtime_sync'].get('queued_jobs', 0)} 个同步任务"
+            "（宿主运行中约 10 秒内重建图并删除旧向量；Bot 未运行时在下次启动后自动处理）。"
+        )
+    else:
+        out["warnings"].append(
+            "当前宿主记忆库不支持同步队列：图谱/向量残留可能仍在内存里，重启该 Bot 后会按库重建。"
+        )
     out["warnings"].append(
         "其他 Bot 工作目录下的记忆未改动：那是它们各自的记忆，按 Bot 清会误伤真实群聊内容。"
     )
@@ -1369,11 +2195,18 @@ def execute_cleanup(
         ("main", _purge_main_db(main_db, sessions)),
         ("memory", _purge_memory_db(memory_db, sessions)),
     )
+    memory_runtime_sync: Dict[str, Any] = {}
     for name, result in results:
         for key, value in (result.get("counts") or {}).items():
             report["counts"][f"{name}.{key}"] = value
         report["errors"].extend(result.get("errors") or [])
         report["warnings"].extend(result.get("warnings") or [])
+        if name == "memory":
+            memory_runtime_sync = result.get("runtime_sync") or {}
+    report["memory_runtime_sync"] = {
+        **(memory_runtime_sync or {}),
+        "operation_id": (memory_runtime_sync or {}).get("operation_id", ""),
+    }
 
     # ④ 会话级 schedules 文件：删目标会话 + 主库/账本都认不出的孤儿（2026-12-04）
     #    旧实现只按 target.sessions 删 ⇒ 房间/成员先被删掉后 sid 反推不出来，

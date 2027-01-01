@@ -147,7 +147,8 @@ def _classify_failure(error: Any) -> str:
     # ★ 2026-12-26：解密预检失败（加密工作流在调用线上模型前先探测本地解密 ComfyUI）
     #   必须与「线上 / 绘图服务连不上」分开 —— 否则文案看着像线上模型不可用。
     if "解密环节失败" in raw:
-        if ("无法连接绘图服务" in raw or "本地 ComfyUI 响应异常" in raw
+        if ("连不上本地绘图服务" in raw or "连不上绘图服务" in raw
+                or "无法连接绘图服务" in raw or "本地 ComfyUI 响应异常" in raw
                 or "Connection refused" in raw or "ConnectionRefusedError" in raw
                 or "URLError" in raw):
             return "decrypt_local"
@@ -164,8 +165,8 @@ def _classify_failure(error: Any) -> str:
     if ("不存在或配置无效" in raw or "未配置生图模型" in raw
             or "没有配置生图模型" in raw or "模型不存在" in raw):
         return "config_model"
-    if ("无法连接绘图服务" in raw or "Connection refused" in raw
-            or "ConnectionRefusedError" in raw):
+    if ("连不上绘图服务" in raw or "连不上本地绘图服务" in raw or "无法连接绘图服务" in raw
+            or "Connection refused" in raw or "ConnectionRefusedError" in raw):
         return "config_connect"
     # ★ 2026-12-17：绘卷/ComfyUI 的内容审核节点（RHAuditException: Porn 等）
     #   拒绝画面 ⇒ 图确实生成不了，但必须说清楚是「审核」而不是「服务挂了」。

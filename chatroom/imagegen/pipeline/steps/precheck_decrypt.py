@@ -88,9 +88,10 @@ def probe_local_service(model_config: Dict[str, Any], timeout: float = 5.0) -> O
         with opener.open(request, timeout=timeout) as response:
             if int(getattr(response, "status", 200) or 200) == 200:
                 return None
-        return "无法连接绘图服务（本地 ComfyUI 响应异常）"
+        return "连不上本地绘图服务（ComfyUI）：本地服务没启动，或请求地址/端口不对。请先启动本地 ComfyUI，或检查模型里的地址（详细报错见日志）"
     except Exception as exc:  # noqa: BLE001
-        return f"无法连接绘图服务（{type(exc).__name__}: {exc}）"
+        logger.warning("探测本地 ComfyUI 失败: %s: %s", type(exc).__name__, exc)
+        return "连不上本地绘图服务（ComfyUI）：本地服务没启动，或请求地址/端口不对。请先启动本地 ComfyUI，或检查模型里的地址（详细报错见日志）"
 
 
 class PrecheckDecrypt(BaseStep):

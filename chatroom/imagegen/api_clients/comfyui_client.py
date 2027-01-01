@@ -633,7 +633,7 @@ class ComfyUIClient(BaseApiClient):
         """同步提交工作流到 ComfyUI，返回 (prompt_id, 失败原因)。
 
         失败原因分三类，不再笼统说「请检查服务是否运行」：
-        - 连不上服务（网络/代理/服务未启动）→ 「无法连接绘图服务（异常类型: 详情）」
+        - 连不上服务（网络/代理/服务未启动）→ 「连不上绘图服务：远程地址/网络不通，或本地 ComfyUI 没启动…」
         - 服务返回非 200 → 「绘图服务返回 HTTP <状态码>：<响应摘要>」
         - 服务返回 200 但没有 prompt_id（RunningHub 网关拒收时就是 200 + 空 JSON）→
           「绘图服务已响应但拒绝任务（HTTP 200，无任务号）：<响应摘要>」
@@ -693,8 +693,11 @@ class ComfyUIClient(BaseApiClient):
             )
             return None, f"绘图服务返回 HTTP {e.code}：{snippet or '空响应'}"
         except Exception as e:
-            logger.error(f"{self.log_prefix} (ComfyUI) 提交任务异常: {e}")
-            return None, f"无法连接绘图服务（{type(e).__name__}: {e}）"
+            logger.error(f"{self.log_prefix} (ComfyUI) 提交任务异常: {type(e).__name__}: {e}")
+            return None, (
+                "连不上绘图服务：远程地址/网络不通，或本地 ComfyUI 没启动。"
+                "请检查模型里的请求地址和端口，或先启动本地 ComfyUI（详细报错见日志）"
+            )
 
     def _poll_history_sync(self, base_url: str, prompt_id: str, opener: urllib.request.OpenerDirector, timeout: int = 600) -> Optional[ComfyOutputImage]:
         """同步轮询 ComfyUI history，等待任务完成并返回输出图片定位信息。
