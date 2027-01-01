@@ -58,6 +58,85 @@ THUMB_MIMES = {
     "image/webp", "image/bmp", "image/avif",
 }
 
+#: 2027-01-02 W-04：参考图上传后、造型保存前的暂存引用保护。
+#: 存在 meta 表 value（JSON {media_id: 上传时间戳}），GC 期间视为有引用；
+#: 超过 PENDING_REF_TTL_SEC 自动失效（与上传暂存 30 分钟同口径）。
+PENDING_REF_META_KEY = "ref_pending_json"
+PENDING_REF_TTL_SEC = 1800.0
+PENDING_REF_MAX = 500
+
+
+def _valid_media_digest(value: Any) -> str:
+    digest = str(value or "").strip().lower()
+    if len(digest) == 64 and all(ch in "0123456789abcdef" for ch in digest):
+        return digest
+    return ""
+
+
+def _load_pending_refs(conn: Any, now: Optional[float] = None) -> dict:
+    """读 meta 里的未过期暂存参考图指纹 → {digest: 上传时间戳}；坏数据当空。"""
+    now_t = time.time() if now is None else float(now)
+    try:
+        row = conn.execute(
+            "SELECT value FROM meta WHERE key = ?", (PENDING_REF_META_KEY,)
+        ).fetchone()
+    except Exception:  # noqa: BLE001 - 老库 / 离线测试可能没有 meta 表
+        return {}
+    if row is None:
+        return {}
+    raw = str(row[0] or "").strip()
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    out: dict = {}
+    for key, value in data.items():
+        digest = _valid_media_digest(key)
+        if not digest:
+            continue
+        try:
+            ts = float(value)
+        except (TypeError, ValueError):
+            continue
+        if ts > 0 and now_t - ts <= PENDING_REF_TTL_SEC:
+            out[digest] = ts
+    return out
+
+
+def _pending_ref_ids(conn: Any) -> Set[str]:
+    return set(_load_pending_refs(conn).keys())
+
+
+def mark_pending_ref(conn: Any, media_id: Any, now: Optional[float] = None) -> None:
+    """把刚上传、尚未挂到造型行的参考图登记为暂存引用（写事务内调用）。
+
+    GC 读取 :func:`_referenced_media_ids` 时会把这些指纹视为有引用，避免
+    「新建造型还没起名字保存」或「保存前 500ms 防抖窗口」期间被删掉；
+    超过 30 分钟自动过期，不长期保留孤儿。
+    """
+    digest = _valid_media_digest(media_id)
+    if not digest:
+        return
+    now_t = time.time() if now is None else float(now)
+    data = _load_pending_refs(conn, now=now_t)
+    data[digest] = now_t
+    if len(data) > PENDING_REF_MAX:
+        data = dict(sorted(data.items(), key=lambda kv: kv[1], reverse=True)[:PENDING_REF_MAX])
+    try:
+        conn.execute(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
+            (
+                PENDING_REF_META_KEY,
+                json.dumps(data, ensure_ascii=False, separators=(",", ":")),
+            ),
+        )
+    except Exception:  # noqa: BLE001 - meta 写入失败不影响上传本身
+        pass
+
 
 def normalize_mime(mime: str) -> str:
     """取 MIME 本体（去参数、小写）；空值按二进制流处理。"""
@@ -230,6 +309,11 @@ def _referenced_media_ids(conn: Any) -> Set[str]:
                         refs.add(digest)
         except Exception:  # noqa: BLE001 - 老库可能还没补列
             pass
+    # 2027-01-02 W-04：未保存草稿的参考图暂存引用同样受保护（30 分钟过期）
+    try:
+        refs.update(_pending_ref_ids(conn))
+    except Exception:  # noqa: BLE001
+        pass
     return refs
 
 

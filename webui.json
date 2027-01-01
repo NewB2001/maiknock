@@ -1972,6 +1972,11 @@
               "type": "string",
               "required": false,
               "max_length": 16
+            },
+            "identity_prefix": {
+              "type": "string",
+              "required": false,
+              "max_length": 32
             }
           }
         },

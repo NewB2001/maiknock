@@ -164,6 +164,7 @@ async def recommend_personality(
     log_prefix: str = "[人格AI推荐]",
     timeout_seconds: float = LLM_TIMEOUT_SECONDS,
     prompt_style: str = "sfw",
+    identity_prefix: str = "",
 ) -> Tuple[bool, Any]:
     """按描述生成一套人格，返回 (成功, 字段字典 或 错误文案)。
 
@@ -182,12 +183,15 @@ async def recommend_personality(
     template, template_error = load_personality_template(style)
     if template_error:
         return False, template_error
+    # 2027-01-02 P-04：随机区性别 / 年龄前缀不计入用户原文 2000 字上限
+    prefix = str(identity_prefix or "").strip()[:32]
+    llm_description = (prefix + raw) if prefix else raw
 
     is_update = str(mode or "").strip().lower() == "update" and isinstance(existing, Mapping)
     current = {field: str((existing or {}).get(field) or "").strip() for field in PERSONALITY_FIELDS}
     payload = {
         "mode": "update" if is_update else "create",
-        "description": raw,
+        "description": llm_description,
         "existing": current,
     }
     messages = [
@@ -200,7 +204,7 @@ async def recommend_personality(
     if llm is None or not hasattr(llm, "generate"):
         return False, "当前宿主不支持 llm.generate 能力，没法帮你写人格"
 
-    logger.info("%s 开始（模式=%s，尺度=%s，描述%d字）", log_prefix, payload["mode"], style, len(raw))
+    logger.info("%s 开始（模式=%s，尺度=%s，描述%d字）", log_prefix, payload["mode"], style, len(raw))  # P-04: 前缀不计入原文长度
     last_error = ""
     for attempt in range(_LLM_ATTEMPTS):
         # 第二次降温度，减少空响应 / 格式漂移。

@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import inspect
 import json
 import logging
 import math
@@ -5153,7 +5154,8 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         return {"ok": True, "deleted": deleted, "presets": self._personality_meta_list(presets)}
 
     async def shell_personality_recommend(
-        self, description: str = "", preset_id: str = "", prompt_style: str = "sfw"
+        self, description: str = "", preset_id: str = "", prompt_style: str = "sfw",
+        identity_prefix: str = "",
     ) -> Dict[str, Any]:
         """人格「许愿池」：按用户描述写出一套七要素人格。
 
@@ -5185,6 +5187,7 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
             existing=existing,
             existing_names=names,
             prompt_style=prompt_style,
+            identity_prefix=identity_prefix,
         )
         if not ok:
             return {"ok": False, "error": payload}
@@ -5914,7 +5917,7 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
             fields = decision.get("fields") or {}
             if not fields:
                 return
-            await self._alread(ledger.set_character_appearance, member_id, fields, "chat")
+            await self._alwrite(ledger.set_character_appearance, member_id, fields, "chat")
             # 2026-12-30 图生图 P5（规则 A）：台词换装后旧参考图已与造型不符 → 清空该角色自己这一行的参考图
             try:
                 await self._alwrite(ledger.set_character_ref_images, member_id, [], sync_dynamic=True)
@@ -12259,6 +12262,25 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         fn = getattr(self, method_name, None)
         if fn is None or not callable(fn):
             return {"ok": False, "error": "任务处理函数不可用"}
+        # 2027-01-02 P-03：只把目标方法认识的参数传进去，旧页面多带的键
+        # （如实测日志里的 prefs）不再直接抛 TypeError 原文给用户。
+        try:
+            accepted = {
+                name for name, param in inspect.signature(fn).parameters.items()
+                if param.kind in (
+                    inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                    inspect.Parameter.KEYWORD_ONLY,
+                )
+            }
+            unknown = sorted(k for k in args if k not in accepted)
+            if unknown:
+                _log.warning(
+                    "[聊天室][异步LLM] 忽略未知任务参数 kind=%s：%s",
+                    kind, "、".join(unknown)[:120],
+                )
+                args = {k: v for k, v in args.items() if k in accepted}
+        except (TypeError, ValueError):
+            pass
         job_id = "llmjob_%s_%s" % (int(time.time() * 1000), uuid.uuid4().hex[:8])
         now = time.time()
         with self._llm_jobs_lock:
@@ -12287,11 +12309,16 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
                         "created_at": now,
                     }
             except Exception as exc:  # noqa: BLE001
-                _log.warning("[聊天室][异步LLM] 任务失败 kind=%s：%r", kind, exc)
+                err_text = str(exc) or "生成失败"
+                if isinstance(exc, TypeError) and "unexpected keyword argument" in err_text:
+                    _log.warning("[聊天室][异步LLM] 参数不匹配 kind=%s：%r", kind, exc)
+                    err_text = "页面版本过旧，请刷新页面后重试"
+                else:
+                    _log.warning("[聊天室][异步LLM] 任务失败 kind=%s：%r", kind, exc)
                 with self._llm_jobs_lock:
                     self._llm_jobs[job_id] = {
                         "status": "failed", "result": None,
-                        "error": str(exc) or "生成失败", "created_at": now,
+                        "error": err_text, "created_at": now,
                     }
 
         task = asyncio.create_task(_run(), name="maiknock:llmjob:%s" % job_id)

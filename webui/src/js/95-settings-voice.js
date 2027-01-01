@@ -39,18 +39,24 @@
   }
 
   // 性别下拉：value 恒为 female/male（后端仍按 prompt_language 动态走）；
-  // 2026-12-29：弹窗显示恒为中文，不随提示词最终语言切换；认不出的值按默认「女」。
+  // 2026-12-29：弹窗显示恒为中文，不随提示词最终语言切换；
+  // 2027-01-02 W-02：恢复空白项（空字段不写死、不默认性别女），认不出的值按空白。
   function fillAppearanceGender(select, current) {
     if (!select) { return; }
     var dict = APPEARANCE_IDENTITY_LABELS.zh;
     select.innerHTML = "";
+    var blank = document.createElement("option");
+    blank.value = "";
+    blank.textContent = dict.auto || "自动跟随剧情";
+    select.appendChild(blank);
     APPEARANCE_GENDER_VALUES.forEach(function (value, i) {
       var opt = document.createElement("option");
       opt.value = value;
       opt.textContent = dict.gender[i];
       select.appendChild(opt);
     });
-    select.value = APPEARANCE_GENDER_VALUES.indexOf(current) >= 0 ? current : APPEARANCE_GENDER_VALUES[0];
+    var raw = String(current || "").trim();
+    select.value = APPEARANCE_GENDER_VALUES.indexOf(raw) >= 0 ? raw : "";
   }
 
   // 年龄下拉：自动生成 + 五档；value 恒为 child/teen/young/middle/elder（后端仍动态）。
@@ -102,10 +108,6 @@
   var appearanceDynamicRefImages = [];
   var appearanceRefPickingIndex = -1;
 
-  function appearanceWardrobeGenderKey(value) {
-    return String(value || "").trim().toLowerCase() === "male" ? "male" : "female";
-  }
-
   function appearanceDynamicHasValue(data) {
     if (!data) { return false; }
     return APPEARANCE_FIELDS.some(function (field) {
@@ -116,7 +118,8 @@
   function appearanceFormMatchesOutfit(outfit) {
     if (!outfit) { return false; }
     var form = readAppearanceForm();
-    if (appearanceWardrobeGenderKey(form.gender) !== appearanceWardrobeGenderKey(outfit.gender)) { return false; }
+    // 2027-01-02 W-02：五项按原始值精确比较（空性别不再被当成女，避免下拉回显错预设名）
+    if (String(form.gender || "").trim().toLowerCase() !== String(outfit.gender || "").trim().toLowerCase()) { return false; }
     return APPEARANCE_TEXT_FIELDS.every(function (field) {
       return String(form[field] || "").trim() === String(outfit[field] || "").trim();
     }) && String(form.age || "").trim() === String(outfit.age || "").trim();
@@ -652,6 +655,15 @@
     autoGrowIdentityTextareas();
   }
 
+  // 2027-01-02 P-02：读取当前人格 / 人格详情期间锁住表单，避免用户输入被返回内容覆盖
+  function identitySetFormDisabled(disabled) {
+    var flag = !!disabled;
+    IDENTITY_FORM_FIELDS.forEach(function (pair) {
+      var el = identityField(pair[0]);
+      if (el) { el.disabled = flag; }
+    });
+  }
+
   // 2026-12-29：五个文本框自适应高度（内容多高框就多高，隐藏内部滚动条与拖拽角标，整页只留外层一条滚动条）
   function autoGrowIdentityTextareas() {
     IDENTITY_TEXT_FIELDS.forEach(function (field) {
@@ -772,12 +784,15 @@
       identityState.botId = "";
       identityState.presets = [];
       identityState.saved = null;
+      identityState.detailToken = (identityState.detailToken || 0) + 1;
+      identitySetFormDisabled(false);
       setIdentityStatus("这只角色不是 Bot，没有可读写的人格", true);
       renderIdentityPresetSelect();
       return;
     }
     identityState.botId = botId;
     identityState.detailToken = (identityState.detailToken || 0) + 1;
+    identitySetFormDisabled(true);
     setIdentityStatus("读取中…", false);
     enqueueQuery("bot_personality_get", { bot_id: botId }).then(function (res) {
       if (!res || !res.ok) { throw new Error((res && res.error) || "读取失败"); }
@@ -785,10 +800,12 @@
       identityState.presets = Array.isArray(res.presets) ? res.presets : [];
       identityState.saved = res.personality || {};
       fillIdentityForm(identityState.saved);
+      identitySetFormDisabled(false);
       renderIdentityPresetSelect();
       setIdentityStatus("", false);
     }).catch(function (error) {
       if (roleDetailMemberId !== memberId || identityState.botId !== botId) { return; }
+      identitySetFormDisabled(false);
       setIdentityStatus("读取失败：" + (error && error.message ? error.message : error), true);
     });
   }
@@ -812,29 +829,40 @@
     if (!select) { return; }
     var picked = String(select.value || "");
     if (picked === IDENTITY_CURRENT_VALUE) {
+      // 2027-01-02 P-02：切回「当前生效人格」时作废在途的详情读取并恢复表单可编辑
+      identityState.detailToken = (identityState.detailToken || 0) + 1;
+      identitySetFormDisabled(false);
       fillIdentityForm(identityState.saved || {});
       renderIdentityPresetSelect();
       setIdentityStatus("", false);
       return;
     }
     var preset = identityFindPreset(picked);
-    if (!preset) { renderIdentityPresetSelect(); return; }
+    if (!preset) {
+      identityState.detailToken = (identityState.detailToken || 0) + 1;
+      identitySetFormDisabled(false);
+      renderIdentityPresetSelect();
+      return;
+    }
     // ★ N-02：详情按需读取（列表只有元信息）
     var forBot = String(identityState.botId || "");
     var forMember = roleDetailMemberId;
     var token = (identityState.detailToken || 0) + 1;
     identityState.detailToken = token;
+    identitySetFormDisabled(true);
     setIdentityStatus("读取人格中…", false);
     enqueueQuery("personality_detail", { preset_id: picked }).then(function (res) {
       if (identityState.detailToken !== token) { return; }
       if (!res || !res.ok) { throw new Error((res && res.error) || "读取人格失败"); }
       if (forMember !== roleDetailMemberId || String(identityState.botId || "") !== forBot) { return; }
       fillIdentityForm(res.preset || {});
+      identitySetFormDisabled(false);
       renderIdentityPresetSelect();
       setIdentityStatus("", false);
       saveIdentity();
     }).catch(function (error) {
       if (identityState.detailToken !== token) { return; }
+      identitySetFormDisabled(false);
       setIdentityStatus("读取人格失败：" + (error && error.message ? error.message : error), true);
       renderIdentityPresetSelect();
     });
@@ -2125,10 +2153,10 @@
       wardrobeState.selectedId = "";
     }
     var delBtn = $("wardrobe-delete");
-    if (delBtn) { delBtn.disabled = !wardrobeState.selectedId || wardrobeIsBotId(wardrobeState.selectedId); }
+    if (delBtn) { delBtn.disabled = !!wardrobeState.aiBusy || !wardrobeState.selectedId || wardrobeIsBotId(wardrobeState.selectedId); }
     // 2026-12-31：复制造型要有选中造型才能点（没选中 / 复制进行中禁用）
     var copyBtn = $("wardrobe-copy");
-    if (copyBtn) { copyBtn.disabled = !wardrobeState.selectedId || !!wardrobeState.copyBusy; }
+    if (copyBtn) { copyBtn.disabled = !wardrobeState.selectedId || !!wardrobeState.copyBusy || !!wardrobeState.aiBusy; }
     // 2027-01-01：复制造型提示词同样要有选中造型（读当前表单六项，不依赖后端）
     var copyPromptBtn = $("wardrobe-copy-prompt");
     if (copyPromptBtn) { copyPromptBtn.disabled = !wardrobeState.selectedId; }
@@ -2226,6 +2254,7 @@
 
   // 管理区下拉框切换：选中已有造型 → 回填操作区；选占位项 → 操作区清空
   function wardrobeSelectOutfit(outfitId) {
+    if (wardrobeState.aiBusy) { renderWardrobeSelect(); return; }
     wardrobeFlushPendingSave();
     var id = String(outfitId || "");
     var outfit = wardrobeFindOutfit(id);
@@ -2250,6 +2279,7 @@
 
   // 「添加造型」：清空操作区腾出位置（等同取消选中 + 清空六项 + 清空描述草稿）
   function wardrobeAddNew() {
+    if (wardrobeState.aiBusy) { return; }
     wardrobeFlushPendingSave();
     wardrobeState.selectedId = "";
     wardrobeFillForm({});
@@ -2269,7 +2299,7 @@
   // 新名字 = 原名字 + "_" + 时间戳（秒级 Unix 时间戳）；性别 / 年龄 / 身材 / 发型 / 服装 五要素原样复制；
   // 参考图只把原造型的公账指纹清单原样带上（同一个 sha 引用，不重新上传、不复制图片文件）。
   function wardrobeCopySelected() {
-    if (wardrobeState.copyBusy) { return Promise.resolve(null); }
+    if (wardrobeState.copyBusy || wardrobeState.aiBusy) { return Promise.resolve(null); }
     wardrobeFlushPendingSave();
     var srcId = wardrobeState.selectedId || "";
     if (!srcId) {
@@ -2460,7 +2490,7 @@
   }
 
   function wardrobeDoDelete(outfitId) {
-    if (wardrobeIsBotId(outfitId)) { return; }
+    if (wardrobeIsBotId(outfitId) || wardrobeState.aiBusy) { return; }
     enqueueAction("wardrobe_delete", { outfit_id: outfitId }).then(function (res) {
       if (!res || !res.ok) { throw new Error((res && res.error) || "删除失败"); }
       wardrobeCancelPendingSave();
@@ -2482,7 +2512,7 @@
 
   function wardrobeDeleteSelected() {
     var id = wardrobeState.selectedId;
-    if (!id) { return; }
+    if (!id || wardrobeState.aiBusy) { return; }
     if (wardrobeIsBotId(id)) {
       setWardrobeStatus("Bot 私人造型不能删除（它的肉身是 Bot 自己那一行造型，只能改内容）", true);
       return;
@@ -2515,10 +2545,20 @@
   function wardrobeSyncAiButton() {
     var btn = $("wardrobe-ai-btn");
     var descEl = $("wardrobe-ai-desc");
+    // 2027-01-02 W-01：AI 在途期间锁住会改变目标造型的控件，避免结果写错对象
+    var aiBusyNow = !!wardrobeState.aiBusy;
+    var selectEl = $("wardrobe-select");
+    if (selectEl) { selectEl.disabled = aiBusyNow; }
+    var addBtnEl = $("wardrobe-add");
+    if (addBtnEl) { addBtnEl.disabled = aiBusyNow; }
+    var delBtnEl = $("wardrobe-delete");
+    if (delBtnEl) { delBtnEl.disabled = aiBusyNow || !wardrobeState.selectedId || wardrobeIsBotId(wardrobeState.selectedId); }
+    var copyBtnEl = $("wardrobe-copy");
+    if (copyBtnEl) { copyBtnEl.disabled = aiBusyNow || !wardrobeState.selectedId || !!wardrobeState.copyBusy; }
     if (!btn) { return; }
     // 2026-12-29：尺度选 NSFW 时 AI 按钮变粉红（#DB5E86），选 SFW 恢复主题绿
     btn.classList.toggle("is-nsfw", wardrobeAiStyleValue() === "nsfw");
-    if (wardrobeState.aiBusy) { btn.disabled = true; return; }
+    if (aiBusyNow) { btn.disabled = true; return; }
     btn.textContent = wardrobeAiLabel();
     // 2026-12-30 逆向区：可用 =（描述有字 或 选了合法图片）且 预设名字不重名 且 图片没在上传
     var hasDesc = !!(descEl && String(descEl.value || "").trim());
@@ -2539,7 +2579,10 @@
       setWardrobeStatus("造型名字和现有造型重复，请换一个名字", true);
       return;
     }
-    var editing = !!wardrobeState.selectedId;
+    // 2027-01-02 W-01：发起时锁定目标造型，AI 返回后只写回这个目标，避免覆盖等待期间切换到的造型
+    var launchTargetId = String(wardrobeState.selectedId || "");
+    var targetBotId = wardrobeIsBotId(launchTargetId) ? launchTargetId.slice(WARDROBE_BOT_PREFIX.length) : "";
+    var editing = !!launchTargetId;
     var aiLabel = wardrobeAiLabel();
     wardrobeState.aiBusy = true;
     wardrobeState.aiSaveDeferred = false;
@@ -2549,7 +2592,7 @@
     var uploadedId = "";
     // 2027-01-01：targetBotId 提到函数作用域（原来写在第一个 then 里，后续 then 读不到 → ReferenceError「targetBotId is not defined」，
     // 表单已回填却保存失败，一刷新就丢）。选中 Bot 私人造型时这里记它的 member_id，后面回填名字用。
-    var targetBotId = "";
+    // 2027-01-02 W-01：targetBotId 改在发起时按 launchTargetId 计算，不再在 .then 里读当前选中。
     // 防抖中的改动先落盘（修改模式后端按库里现有五要素为底，别漏了刚改的）
     var flushed = wardrobeState.saveTimer ? wardrobeSave() : Promise.resolve(null);
     flushed.then(function () {
@@ -2569,15 +2612,13 @@
         throw err;
       });
     }).then(function () {
-      var targetId = wardrobeState.selectedId || "";
-      // 2026-12-31：选中的是 Bot 私人造型（不是衣橱造型）→ 生成走「新造型」口径（不带衣橱 outfit_id），
-      // 结果回填表单后由 wardrobeSave 写回该 Bot 自己那一行（不新增衣橱造型）。
-      targetBotId = wardrobeIsBotId(targetId) ? targetId.slice(WARDROBE_BOT_PREFIX.length) : "";
+      // 2027-01-02 W-01：目标已锁定在发起时的 launchTargetId；Bot 私人造型走「新造型」口径
+      // （不带衣橱 outfit_id），结果回填表单后由 wardrobeSave 写回该 Bot 自己那一行。
       // 2026-12-29：改走后台任务轮询（runLlmJob）——输出额度提到 6144 后思考时间变长，
       // 直连会被宿主 WebUI 单次插件调用 10 秒硬限掐断（同人格许愿池）。
       var jobArgs = {
         description: description,
-        outfit_id: targetBotId ? "" : targetId,
+        outfit_id: targetBotId ? "" : launchTargetId,
         prompt_style: wardrobeAiStyleValue(),
         gender: wardrobeAiIdentityValue("gender"),
         age: wardrobeAiIdentityValue("age"),
@@ -2588,6 +2629,11 @@
       return runLlmJob("wardrobe_recommend", jobArgs);
     }).then(function (res) {
       if (!res || !res.ok) { throw new Error((res && res.error) || (aiLabel + "失败")); }
+      // 2027-01-02 W-01：目标被切走（极端异步场景）⇒ 不覆盖任何数据，也不触发自动保存
+      if (String(wardrobeState.selectedId || "") !== launchTargetId) {
+        setWardrobeStatus("已切换造型，本次 AI 结果未保存；请切回目标后再重试", true);
+        return null;
+      }
       // 回填操作区（名字：预设名字有值=严格照搬；没值修改模式=原名、新增模式=新名字已本地去重）
       wardrobeState.aiSaveDeferred = false;
       // 2027-01-01：人物名字——AI 没给出（空）时保留输入框现值，不给用户填的值悄悄抹掉
@@ -2610,10 +2656,9 @@
       return wardrobeSave();
     }).then(function (saved) {
       // 2026-12-29：成功后给明确反馈（绿色 ✓ + 造型名），不用盯文本框也知道成了
-      if (saved) {
-        var savedName = String((saved.outfit && saved.outfit.name) || wardrobeReadForm().name || "");
-        setWardrobeStatus((editing ? "已修改造型「" : "已添加造型「") + savedName + "」", "ok");
-      }
+      if (!saved) { return; }
+      var savedName = String((saved.outfit && saved.outfit.name) || wardrobeReadForm().name || "");
+      setWardrobeStatus((editing ? "已修改造型「" : "已添加造型「") + savedName + "」", "ok");
     }).catch(function (error) {
       wardrobeState.imageUploading = false;
       setWardrobeStatus(aiLabel + "失败：" + (error && error.message ? error.message : error), true);
@@ -2797,6 +2842,15 @@
     personalitySyncCounts();
   }
 
+  // 2027-01-02 P-02：按需读取人格详情期间锁住表单，避免用户输入被返回内容覆盖
+  function personalitySetFormDisabled(disabled) {
+    var flag = !!disabled;
+    PERSONALITY_FORM_FIELDS.forEach(function (pair) {
+      var el = $("personality-" + pair[0]);
+      if (el) { el.disabled = flag; }
+    });
+  }
+
   function personalityFindPreset(presetId) {
     var id = String(presetId || "");
     for (var i = 0; i < personalityState.presets.length; i += 1) {
@@ -2825,7 +2879,7 @@
       personalityState.selectedId = "";
     }
     var delBtn = $("personality-delete");
-    if (delBtn) { delBtn.disabled = !personalityState.selectedId; }
+    if (delBtn) { delBtn.disabled = !!personalityState.aiBusy || !personalityState.selectedId; }
   }
 
   function personalityCancelPendingSave() {
@@ -2868,6 +2922,7 @@
 
   // 管理区下拉框切换：选中已有人格 → 按需取详情回填操作区；选占位项 → 操作区清空
   function personalitySelectPreset(presetId) {
+    if (personalityState.aiBusy) { renderPersonalitySelect(); return; }
     personalityFlushPendingSave();
     var id = String(presetId || "");
     var preset = personalityFindPreset(id);
@@ -2877,6 +2932,7 @@
       personalityState.selectedId = "";
       personalityState.detailToken = (personalityState.detailToken || 0) + 1;
       personalityState.detailLoading = false;
+      personalitySetFormDisabled(false);
       personalityFillForm({});
       setPersonalityStatus("", false);
       renderPersonalitySelect();
@@ -2887,6 +2943,7 @@
     personalityState.detailToken = (personalityState.detailToken || 0) + 1;
     var token = personalityState.detailToken;
     personalityState.detailLoading = true;
+    personalitySetFormDisabled(true);
     setPersonalityStatus("读取人格中…", false);
     renderPersonalitySelect();
     personalitySyncAiButton();
@@ -2902,16 +2959,19 @@
     }).then(function () {
       if (personalityState.detailToken !== token) { return; }
       personalityState.detailLoading = false;
+      personalitySetFormDisabled(false);
       personalitySyncAiButton();
     });
   }
 
   // 「添加人格」：清空操作区腾出位置（等同取消选中 + 清空七项 + 清空描述草稿）
   function personalityAddNew() {
+    if (personalityState.aiBusy) { return; }
     personalityFlushPendingSave();
     personalityState.selectedId = "";
     personalityState.detailToken = (personalityState.detailToken || 0) + 1;
     personalityState.detailLoading = false;
+    personalitySetFormDisabled(false);
     personalityFillForm({});
     var descEl = $("personality-ai-desc");
     if (descEl) { descEl.value = ""; }
@@ -2971,11 +3031,15 @@
   }
 
   function personalityDoDelete(presetId) {
+    if (personalityState.aiBusy) { return; }
     enqueueAction("personality_delete", { preset_id: presetId }).then(function (res) {
       if (!res || !res.ok) { throw new Error((res && res.error) || "删除失败"); }
       personalityCancelPendingSave();
       personalityState.presets = Array.isArray(res.presets) ? res.presets : [];
       personalityState.selectedId = "";
+      personalityState.detailLoading = false;
+      personalityState.detailToken = (personalityState.detailToken || 0) + 1;
+      personalitySetFormDisabled(false);
       personalityFillForm({});
       var descEl = $("personality-ai-desc");
       if (descEl) { descEl.value = ""; }
@@ -2989,7 +3053,7 @@
 
   function personalityDeleteSelected() {
     var id = personalityState.selectedId;
-    if (!id) { return; }
+    if (!id || personalityState.aiBusy) { return; }
     var preset = personalityFindPreset(id) || {};
     var name = String(preset.name || "");
     var doDelete = function () { personalityDoDelete(id); };
@@ -3013,12 +3077,21 @@
     var btn = $("personality-ai-btn");
     var descEl = $("personality-ai-desc");
     var randomBtn = $("personality-random-btn");
+    var aiBusyNow = !!personalityState.aiBusy;
+    // 2027-01-02 P-01：AI 在途期间锁住会改变目标人格的控件，避免结果写错对象
+    var selEl = $("personality-select");
+    if (selEl) { selEl.disabled = aiBusyNow; }
+    var addBtnEl = $("personality-add");
+    if (addBtnEl) { addBtnEl.disabled = aiBusyNow; }
+    var delBtnEl = $("personality-delete");
+    if (delBtnEl) { delBtnEl.disabled = aiBusyNow || !personalityState.selectedId; }
     // 2026-12-29：随机按钮与 AI 在途互斥（生成期间不让描述被换掉）
-    if (randomBtn) { randomBtn.disabled = !!personalityState.aiBusy; }
+    // 2027-01-02 P-02：读取人格详情期间同样禁用随机 / AI 按钮
+    if (randomBtn) { randomBtn.disabled = aiBusyNow || !!personalityState.detailLoading; }
     if (!btn) { return; }
     // 2026-12-29：尺度选 NSFW 时 AI 按钮变粉红（#DB5E86），选 SFW 恢复主题绿
     btn.classList.toggle("is-nsfw", personalityRandomStyleValue() === "nsfw");
-    if (personalityState.aiBusy) { btn.disabled = true; return; }
+    if (aiBusyNow || personalityState.detailLoading) { btn.disabled = true; return; }
     btn.textContent = personalityAiLabel();
     btn.disabled = !(descEl && String(descEl.value || "").trim());
   }
@@ -3112,13 +3185,16 @@
     var btn = $("personality-ai-btn");
     var genOutfitEl = $("personality-gen-outfit");
     var description = descEl ? String(descEl.value || "").trim() : "";
-    if (!description || personalityState.aiBusy) { return; }
+    if (!description || personalityState.aiBusy || personalityState.detailLoading) { return; }
     // 2026-12-29：随机区选了性别 / 年龄就在喂给大模型的描述前拼上「女，少年，」前缀（没选不拼）；
+    // 2027-01-02 P-04：前缀单独传给后端，由后端先按用户原文校验 2000 字上限后再拼，避免写满被顶超。
     // 描述框保持干净，词表短语本身也不再写性别、年龄。
-    var llmDescription = personalityRandomIdentityPrefix() + description;
+    var identityPrefix = personalityRandomIdentityPrefix();
     // 2026-12-29：随机区尺度单选决定是否给大模型追加「NSFW 尺度补充」（nsfw 注入 / sfw 维持现状）
     var promptStyle = personalityRandomStyleValue();
-    var editing = !!personalityState.selectedId;
+    // 2027-01-02 P-01：发起时锁定目标人格，AI 返回后只写回这个目标，避免覆盖等待期间切换到的人格
+    var launchTargetId = String(personalityState.selectedId || "");
+    var editing = !!launchTargetId;
     var aiLabel = personalityAiLabel();
     var genOutfit = !!(genOutfitEl && genOutfitEl.checked);
     var hint = "";
@@ -3134,16 +3210,23 @@
     // 防抖中的改动先落盘（修改模式后端按库里现有七要素为底，别漏了刚改的）
     var flushed = personalityState.saveTimer ? personalitySave() : Promise.resolve(null);
     flushed.then(function () {
-      var targetId = personalityState.selectedId || "";
+      // 2027-01-02 P-01：目标已锁定在发起时的 launchTargetId
+      var targetId = launchTargetId;
       // 2026-12-29：走后台任务轮询（runLlmJob）——宿主 WebUI 对单次插件调用硬限 10 秒，
       // 思考型模型写完整七要素经常超过 10 秒，直连会被「插件调用超时」掐断。
       return runLlmJob("personality_recommend", {
-        description: llmDescription,
+        description: description,
+        identity_prefix: identityPrefix,
         preset_id: targetId,
         prompt_style: promptStyle
       });
     }).then(function (res) {
       if (!res || !res.ok) { throw new Error((res && res.error) || (aiLabel + "失败")); }
+      // 2027-01-02 P-01：目标被切走（极端异步场景）⇒ 不覆盖任何数据，也不触发自动保存
+      if (String(personalityState.selectedId || "") !== launchTargetId) {
+        setPersonalityStatus("已切换人格，本次 AI 结果未保存；请切回目标后再重试", true);
+        return null;
+      }
       // 回填操作区（修改模式：名字不变；新增模式：新名字已本地去重）
       personalityState.aiSaveDeferred = false;
       hint = String(res.appearance_hint || "").trim();
@@ -5226,9 +5309,10 @@
         imgState.promptToken = token;
         imgSetPromptBusy(true, "random");
         imgMessage("正在从词表随机并交给 LLM 润色，请稍候…");
-        // 2026-12-30 图生图：随机生成提示词不喂图、不管图（固定代码随机抽取）；参考图模式下不参考隐藏的性别/年龄
+        // 2026-12-30 图生图：随机生成提示词不喂图、不管图（固定代码随机抽取）；
+        // 2027-01-02 W-05：参考图模式或角色栏模式下，隐藏的性别 / 年龄都不参与
         var randomArgs = imgPromptOptions();
-        if (imgRefMode()) { randomArgs.gender = ""; randomArgs.age = ""; }
+        if (imgRefMode() || imgRoleTagCount() > 0) { randomArgs.gender = ""; randomArgs.age = ""; }
         runLlmJob("img_random_prompt", randomArgs, token).then(function (res) {
           if (!res || !res.success) { throw new Error((res && res.error) || "随机生成失败"); }
           if (promptEl) { promptEl.value = String(res.prompt || ""); }

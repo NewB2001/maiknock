@@ -768,13 +768,15 @@ class ChatroomApiMixin:
 
     @API("shell_personality_recommend", description="人格许愿池：按描述写出七要素人格（选中已有人格=修改，未选中=新增）", version="1")
     async def shell_personality_recommend(
-        self, description: str = "", preset_id: str = "", prompt_style: str = "sfw"
+        self, description: str = "", preset_id: str = "", prompt_style: str = "sfw",
+        identity_prefix: str = "",
     ) -> Dict[str, Any]:
         return await self._svc_call(
             "shell_personality_recommend",
             description=description,
             preset_id=preset_id,
             prompt_style=prompt_style,
+            identity_prefix=identity_prefix,
         )
 
     # ── 每只 Bot 的当前人格（2026-12-29）：聊天室「身份与人格」页读写 ──────

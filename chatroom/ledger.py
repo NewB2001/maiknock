@@ -49,6 +49,7 @@ from .mediastore import (
     data_uri_chunk_count,
     ext_for_mime,
     gc_unreferenced_media,
+    mark_pending_ref,
     normalize_mime,
     orphan_voice_ids,
     parse_data_uri,
@@ -1497,6 +1498,8 @@ class ChatroomLedger(ReadStateMixin):
         try:
             with self.write() as conn:
                 self._insert_media_blob(conn, info)
+                # 2027-01-02 W-04：上传后先挂 30 分钟暂存引用，防止未保存草稿被 GC 误删
+                mark_pending_ref(conn, mid)
         except Exception:  # noqa: BLE001
             return None
         clean_mime = normalize_mime(mime)
