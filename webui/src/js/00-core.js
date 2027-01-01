@@ -139,6 +139,9 @@
     // ★ 2026-12-10：群聊「停止本轮」按房间持久化 —— 等账本在途单回来后
     //   逐房间恢复按钮；切房间只显示属于那一间的那一个（不会串台）。
     roomTurns: {},
+    // ★ 2027-01-02 群聊体检 G-03：房间最近幕的轮次状态（segment_id → open/done/timeout），
+    //   来自 shell_timeline.turn_states；后端提前整幕 timeout 时前端当场收尾。
+    roomTurnStates: {},
     // ★ 2026-12-13：群聊「替我想」虚拟轮按房间存 —— 房间A/B可同时想，各自窗口独立显示。
     suggestGroupTurns: {},
     // ★ 2026-12-13：群聊「替我想」当前操作的行（{roomId,index,memberId}）——行=一条聊天流

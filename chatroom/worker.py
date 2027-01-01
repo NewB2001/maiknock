@@ -391,6 +391,13 @@ class DeliveryWorker:
             )
         if not await self._send_one(await self._strip_self_mentions(task)):
             return False
+        # ★ 2027-01-02 群聊体检 G-02：只读单（先看/看全/补投/旁听）没有回复可等，
+        #   递出即收口；不收口会永久停在 delivered ⇒ 回读循环每秒重扫宿主群流，
+        #   还会被在途轮判据当成「幽灵在途」。
+        try:
+            await self._ledger.run(self._ledger.mark_collected, did)
+        except Exception as exc:  # noqa: BLE001
+            self._log.warning("[聊天室] 只读单收口失败（%s）：%r", did[:40], exc)
         if not await self._close_valve_for_silent(group_id):
             self._log.warning("[聊天室] 静默者投后关阀未核实（有开口风险）：%s", did[:40])
         await self._notify_heard(task)
@@ -526,6 +533,15 @@ class DeliveryWorker:
                     self._bot_id[:12], did[:40],
                 )
                 return False
+            # ★ 2027-01-02 群聊体检 G-02：先看单 / 其余台词行旁听单递出即收口。
+            try:
+                await self._ledger.run(self._ledger.mark_collected, did)
+            except Exception as exc:  # noqa: BLE001
+                self._log.warning("[聊天室] 先看单收口失败（%s）：%r", did[:40], exc)
+            # 其余台词行旁听单是用户自己说的话，不是「听别人说」⇒ 不补写旁听记忆
+            # （与第一行台词单同口径）；先看单（别的 Bot 的话）照旧补写。
+            if _LISTEN_LINE_RE.search(did):
+                continue
             await self._notify_heard(row)
         self._log.info(
             "[聊天室] 已先看 %d 条发言，再递台词（Bot %s）", len(sees), self._bot_id[:12]

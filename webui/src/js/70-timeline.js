@@ -347,6 +347,11 @@
         }
         if (!older && isFinite(remoteEpoch)) { timelineEpochSeenByRoom[roomId] = remoteEpoch; }
       }
+      // ★ 2027-01-02 群聊体检 G-03：记录后端轮次状态（timeout 时等待轮可提前收尾）
+      if (data && data.turn_states && typeof data.turn_states === "object") {
+        if (!state.roomTurnStates) { state.roomTurnStates = {}; }
+        state.roomTurnStates[roomId] = data.turn_states;
+      }
       var incoming = (data && data.segments) || [];
       old = state.timeline[roomId] || [];
       var firstPage = force || !wasInitialized || resetToLatest;

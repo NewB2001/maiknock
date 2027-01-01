@@ -327,6 +327,9 @@
       // 2026-12-06：禁言状态变了 ⇒ 重算剧本窗/时光机的禁用态（原来漏了，全禁言后按钮没灰）
       updateWindowDisabled();
       syncFreezeUi();
+      // ★ 2027-01-02 群聊体检 G-04：禁言/解除禁言后重算「发送消息」禁用态与提示，
+      //   否则全禁言后按钮仍可点（或解除后仍灰着）。
+      updateSubmitButtons();
       // 已打开的「回到此处」气泡里的重放按钮也要跟着更新（它是禁言前就建好的 DOM）
       refreshReplayDisabled();
     } catch (error) {

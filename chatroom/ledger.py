@@ -5047,6 +5047,10 @@ class ChatroomLedger(ReadStateMixin):
             "SELECT segment_id, room_id FROM delivery"
             " WHERE group_id <> '' AND segment_id <> ''"
             " AND target_bot_id = ?"
+            # ★ 2027-01-02 群聊体检 G-05：旁听单/只读单没有「等待回复」语义，
+            #   不能当台词单超时（否则正常幕 180s 后误报「群聊超时·整幕收口」）。
+            " AND delivery_id NOT GLOB '*_listen[0-9]*'"
+            " AND delivery_id NOT GLOB 'see_*'"
             " AND ((state = ? AND delivered_at != '' AND delivered_at <= ?)"
             "      OR (delivered_at = '' AND created_at != '' AND created_at <= ?))"
         )
@@ -5839,9 +5843,12 @@ class ChatroomLedger(ReadStateMixin):
             return []
         # ⚠️ 用 substr 而不是 LIKE + ESCAPE：SQLite 对 ESCAPE 表达式挑版本，
         #    而「前 4 个字符是不是 see_」用 substr 判最直接、零歧义。
+        # ★ 2027-01-02 群聊体检 G-01：接话者的「其余台词行」是 `_listen...` 旁听单，
+        #   它们也必须和先看单一起在台词单**之前**递出（否则 Bot 只看第一行就回复）。
         sql = (
             "SELECT * FROM delivery WHERE target_bot_id = ? AND state = ?"
-            " AND substr(delivery_id, 1, 4) = 'see_'"
+            " AND (substr(delivery_id, 1, 4) = 'see_'"
+            "      OR delivery_id GLOB '*_listen[0-9]*')"
         )
         params: List[Any] = [bid, DELIVERY_PENDING]
         if room_id:
@@ -5921,7 +5928,17 @@ class ChatroomLedger(ReadStateMixin):
                 " ORDER BY seq",
                 (target_bot_id, DELIVERY_DELIVERED),
             ).fetchall()
-        return [dict(row) for row in rows]
+        # ★ 2027-01-02 群聊体检 G-02：只读单（先看/看全/补投/旁听/静默回退）永远不会有
+        #   回复，不能算「等回复的已递出单」——否则一旦残留 delivered 就会让回读循环
+        #   永久每 1 秒重扫宿主群流；这里统一排除（与 _INFLIGHT_EXEMPT_RES 同口径）。
+        out: List[Dict[str, Any]] = []
+        for row in rows:
+            data = dict(row)
+            did = str(data.get("delivery_id") or "")
+            if did and any(rx.search(did) for rx in _INFLIGHT_EXEMPT_RES):
+                continue
+            out.append(data)
+        return out
 
     def mark_deliveries_collected(self, target_bot_id: str) -> int:
         """把该 Bot 已投递完的投递标记为 collected。"""
@@ -6072,6 +6089,28 @@ class ChatroomLedger(ReadStateMixin):
             data = dict(row)
             data["plan"] = _decode_config_json(data.get("plan_json"))
             out.append(data)
+        return out
+
+    def room_turn_states(self, room_id: str, limit: int = 30) -> Dict[str, str]:
+        """该房间最近若干幕的轮次状态（segment_id → open/done/timeout）。
+
+        ★ 2027-01-02 群聊体检 G-03：后端「单 Bot 超时 ⇒ 整幕收口」比前端
+        「波数×上限」更早，前端需要能看到 timeout 才能当场收尾而不是干等。
+        """
+        rid = str(room_id or "")
+        if not rid:
+            return {}
+        with self.read() as conn:
+            rows = conn.execute(
+                "SELECT segment_id, state FROM turn WHERE room_id = ?"
+                " ORDER BY created_at DESC, turn_id DESC LIMIT ?",
+                (rid, int(limit)),
+            ).fetchall()
+        out: Dict[str, str] = {}
+        for row in rows:
+            sid = str(row["segment_id"] or "")
+            if sid and sid not in out:
+                out[sid] = str(row["state"] or "")
         return out
 
     def turn_deliveries(self, turn_id: str) -> List[Dict[str, Any]]:

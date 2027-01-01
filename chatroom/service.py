@@ -71,6 +71,7 @@ from .ledger import (
     default_proactive_config, master_nsfw_enabled,
     parse_proactive_config, serialize_proactive_config,
     REF_IMAGE_LIMIT, parse_ref_images,
+    _INFLIGHT_EXEMPT_RES,
 )
 
 #: 新消息未读计数的 meta 键（2026-12-05）：{room:{room_id:n}, peer:{peer_id:n}}
@@ -2950,16 +2951,18 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         await self.persist_state()
         return False
 
-    async def persist_state(self) -> None:
+    async def persist_state(self) -> bool:
         """把当前房间/群员/名单写回账本。
 
         ⚠️ **写操作挪到线程里**（同步 SQLite 写跨进程抢锁会阻塞事件循环）。
+        ★ 2027-01-02 群聊体检 G-07：失败不再静默吞掉 —— 记日志并返回 False，
+        由 api._svc_call 把「保存失败」写进结果 warnings 提示用户。
         """
         # 2026-12-01：写隔离统一交给账本的 readonly 开关（写事务提交时回滚），
         import asyncio as _asyncio
         ledger = self._ledger()
         if ledger is None:
-            return
+            return True
         try:
             await ledger.run(
                 ledger.save_state,
@@ -2973,8 +2976,10 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
                 set(self.live_bot_ids()),  # 已删 Bot 不许被陈旧内存态写回
                 set(self._member_baseline) if self._member_baseline is not None else None,
             )
-        except Exception:  # noqa: BLE001
-            return
+            return True
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[聊天室] 保存状态失败（改动只在内存，重载后可能丢失）：%r", exc)
+            return False
 
     async def refresh_before_write(self) -> None:
         """★ 2026-12-06 方案 A「写前先刷新」：要动内存并落盘之前，先对齐账本。
@@ -3391,14 +3396,21 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
                 return []
         grouped: Dict[str, Dict[str, Any]] = {}
         seen: set[str] = set()
+        exempt = tuple(_INFLIGHT_EXEMPT_RES or ())
         for row in list(delivered) + list(pending) + list(private_flows):
             did = str(row.get("delivery_id") or "")
             if did and did in seen:
                 continue
             if did:
                 seen.add(did)
+            # ★ 2027-01-02 群聊体检 G-02/G-06：只读单（先看/看全/补投/旁听）不是在途轮，
+            #   不能把房间永久当成「还在等回复」，也不能盖掉真实台词单的 turn_id。
+            if did and any(rx.search(did) for rx in exempt):
+                continue
             room = str(row.get("room_id") or "")
             if not room:
+                continue
+            if not room.startswith("private_") and not str(row.get("turn_id") or ""):
                 continue
             cur = grouped.get(room)
             if cur is None:
@@ -3421,6 +3433,33 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
                     cur["my_member_id"] = mine
                 grouped[room] = cur
             cur["count"] += 1
+        # ★ 2027-01-02 群聊体检 G-06：恢复轮补齐 expected_bots / wave_count，
+        #   前端 resumeRealBeat 不再因缺 expected 而把「第一个 Bot 回复」误判收尾。
+        for cur in grouped.values():
+            room = str(cur.get("room_id") or "")
+            if room.startswith("private_"):
+                continue
+            tid = str(cur.get("turn_id") or "")
+            if not tid:
+                continue
+            turn = await self._alread(ledger.get_turn, tid)
+            plan = (turn or {}).get("plan") if isinstance(turn, dict) else {}
+            if not isinstance(plan, dict):
+                plan = {}
+            speakers = []
+            try:
+                speakers = [str(x) for x in (plan.get("speakers") or []) if str(x)]
+            except Exception:  # noqa: BLE001
+                speakers = []
+            waves_raw = plan.get("waves")
+            waves = waves_raw if isinstance(waves_raw, list) else []
+            try:
+                wave_count = max(1, sum(1 for w in waves if w))
+            except Exception:  # noqa: BLE001
+                wave_count = 1
+            if speakers:
+                cur["expected_bots"] = speakers
+            cur["wave_count"] = wave_count
         return list(grouped.values())
 
     async def _alread(self, func: Any, *args: Any, **kwargs: Any) -> Any:
@@ -11035,6 +11074,16 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
             since = int(since_seq or 0)
         except (TypeError, ValueError):
             since = 0
+        # ★ 2027-01-02 群聊体检 G-03：把最近幕的 turn 状态带给前端，
+        #   后端提前整幕 timeout 时轮询能当场收尾，不再按「波数×上限」空等。
+        turn_states: Dict[str, str] = {}
+        if ledger is not None:
+            try:
+                _raw_states = await self._alread(ledger.room_turn_states, room_id)
+                if isinstance(_raw_states, dict):
+                    turn_states = {str(k): str(v) for k, v in _raw_states.items()}
+            except Exception:  # noqa: BLE001
+                turn_states = {}
         if ledger is not None and since > 0:
             delta = await self._alread(
                 ledger.list_timeline_delta, room_id, since, limit=30
@@ -11047,6 +11096,7 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
                 "total": int(delta.get("total") or 0),
                 "latest_seq": int(delta.get("latest_seq") or 0),
                 "epoch": int(delta.get("epoch") or 0),
+                "turn_states": turn_states,
             }
         if ledger is not None:
             page = await self._alread(
@@ -11062,6 +11112,7 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
             "next_before_seq": page.get("next_before_seq"),
             "total": int(page.get("total") or 0),
             "epoch": int(page.get("epoch") or 0),
+            "turn_states": turn_states,
         }
 
     async def _timeline_for_page(self, first_only: bool = False) -> Dict[str, Any]:
@@ -11618,6 +11669,13 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
             return {"ok": False, "error": resolved}
         if not resolved:
             return {"ok": False, "error": "这一幕还没有台词"}
+        # ★ 2027-01-02 群聊体检 G-08：一幕正文合计上限，避免超大 payload 撞宿主 IPC 上限
+        _total_chars = sum(len(str(item.get("text") or "")) for item in resolved)
+        if _total_chars > 12000:
+            return {
+                "ok": False,
+                "error": "这一幕台词总字数超过 12000 字上限，请分两幕发送",
+            }
         # 2026-12-21：消息层造型更新（与生图解耦）——用户代写的每行台词都可能改造型。
         #   只做同步预筛 + 起后台任务，不阻塞本幕投递。
         for line in resolved:
@@ -11634,6 +11692,25 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         bots = await self._room_bot_members_live(room)
         if not bots:
             return {"ok": False, "error": "这个房间里还没有麦麦 Bot，先在左边「群员」里加一个"}
+        # ★ 2027-01-02 群聊体检 G-04：全禁言 / 全是傀儡 Bot 时没人能接话，
+        #   不能再建一条空轮让前端干等 180 秒，直接给明确业务错误。
+        try:
+            _muted_ids = await self._muted_member_ids(str(room.get("room_id") or ""))
+        except Exception:  # noqa: BLE001
+            _muted_ids = set()
+        try:
+            _puppet_ids = await self._puppet_member_ids()
+        except Exception:  # noqa: BLE001
+            _puppet_ids = set()
+        if not [
+            b for b in bots
+            if str(b.get("member_id") or "") not in _muted_ids
+            and str(b.get("member_id") or "") not in _puppet_ids
+        ]:
+            return {
+                "ok": False,
+                "error": "房间里的 Bot 都被禁言（或都是傀儡），没有能接话的 Bot",
+            }
         # ★ 2026-12-06：**保序**去重 —— 勾选顺序就是接话顺序（用户拍板）。
         #   旧写法用 set，顺序按字符串哈希随机 ⇒ 勾「1雏田 2小樱」结果小樱先开口。
         named = formation.ordered_unique(speakers or [])

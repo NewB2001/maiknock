@@ -1000,7 +1000,13 @@
               strategy_label: flow.label || "等待接话",
               started_at: nowMsFromClock(flow.created_at),
               real: true,
-              restored: true
+              restored: true,
+              // ★ 2027-01-02 群聊体检 G-06：恢复轮补齐字段（后端 inflight_turns 已带）
+              expected: flow.expected_bots || [],
+              wave_count: Math.max(1, Number(flow.wave_count || 0) || 1),
+              want_image_map: (typeof snapshotGroupWantImage === "function")
+                ? snapshotGroupWantImage(room, flow.expected_bots || [])
+                : undefined
             };
           }
         }

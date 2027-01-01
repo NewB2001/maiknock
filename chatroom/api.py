@@ -101,13 +101,21 @@ class ChatroomApiMixin:
                     }
             result = await getattr(svc, method_name)(*args, **kwargs)
             if method_name in self._MUTATING and isinstance(result, dict) and result.get("ok"):
-                await svc.persist_state()
+                # ★ 2027-01-02 群聊体检 G-07：落盘失败不能再静默当成功。
+                _persisted: Any = True
+                try:
+                    _persisted = await svc.persist_state()
+                except Exception as exc:  # noqa: BLE001
+                    _persisted = False
+                    _log.warning("[聊天室] 保存状态异常（%s）：%r", method_name, exc)
                 # ⚠️ 2026-12-06 P1「失败不静默」：改动**成功**但收尾没成
                 #   （宿主聊天流补建失败 / 相通组同步失败）时，把失败**如实
                 #   带给前端**（写进结果里的 warnings），由前端写进提示栏；
                 #   插件日志照旧记一份。**不把 ok 改成 false** ——
                 #   数据本身（房间/群员/禁言）已经改成功了，失败的是收尾。
                 warnings = []
+                if _persisted is False:
+                    warnings.append("保存状态失败：本次改动只在本页内存，重载后可能丢失")
                 # 2026-12-02：改动成功后确保宿主侧有对应聊天流（跨流记忆前置件）。
                 # 只补建、不删流；失败只记日志，绝不影响本次操作的成功返回。
                 try:

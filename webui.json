@@ -779,7 +779,7 @@
             "lines": {
               "type": "array",
               "required": false,
-              "max_items": 200,
+              "max_items": 30,
               "items": {
                 "type": "object",
                 "required": true,

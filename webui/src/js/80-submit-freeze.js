@@ -64,14 +64,17 @@
     });
     var beatButton = $("submit-beat");
     var roomBusy = !!busyRoom();
+    var roomNoSpeak = (typeof roomNoSpeakableBots === "function") && roomNoSpeakableBots();
     if (beatButton) {
       // 2026-12-08：单角色样式下发送依据是「大输入框 + 那一份附件」，不是台词行
       var simpleText = $("group-simple-text");
       var hasSimple = !!((simpleText && simpleText.value.trim())
         || state.groupSimpleAttach.length);
       var hasContent = single ? hasSimple : hasScript;
-      beatButton.disabled = !hasContent || roomBusy;
-      beatButton.title = roomBusy ? "等 Bot 回复中，去别的房间接着写" : "";
+      beatButton.disabled = !hasContent || roomBusy || roomNoSpeak;
+      beatButton.title = roomBusy
+        ? "等 Bot 回复中，去别的房间接着写"
+        : (roomNoSpeak ? "房间里的 Bot 都被禁言（或都是傀儡），没有能接话的 Bot" : "");
     }
     var simpleBox = $("group-simple-text");
     if (simpleBox) {
@@ -161,6 +164,30 @@
       }
     }
 
+    // ★ 2027-01-02 群聊体检 G-04：没人能接话的房间直接说明，不发出去空等。
+    if (typeof roomNoSpeakableBots === "function" && roomNoSpeakableBots()) {
+      showError("房间里的 Bot 都被禁言（或都是傀儡），没有能接话的 Bot");
+      return;
+    }
+    // ★ 2027-01-02 群聊体检 G-08：提交前按宿主口径（整个 args JSON 的 UTF-8 字节数
+    //   上限 64 KiB）先拦一道，给出可解释的中文提示而不是让宿主直接报 JSON 超限。
+    var _probeArgs = {
+      room_id: room.room_id,
+      lines: lines,
+      speakers: state.speakerOrder.slice(),
+      auto_reply: state.autoReply
+    };
+    var _argBytes = 0;
+    try {
+      var _probeJson = JSON.stringify(_probeArgs);
+      _argBytes = (typeof TextEncoder !== "undefined")
+        ? new TextEncoder().encode(_probeJson).length
+        : unescape(encodeURIComponent(_probeJson)).length;
+    } catch (e) { _argBytes = 0; }
+    if (_argBytes > 60000) {
+      showError("这一幕台词太长（约 " + Math.ceil(_argBytes / 1024) + " KiB，超过单次发送约 60 KiB 上限），请分两幕发送。");
+      return;
+    }
     var button = $("submit-beat");
     button.disabled = true;
     try {
@@ -391,6 +418,9 @@
       await new Promise(function (resolve) { setTimeout(resolve, 1000); });
       if (token !== state.turnToken) { return; }
       await loadRoomTimeline(targetRoom);
+      // ★ 2027-01-02 群聊体检 G-03：后端已整幕 timeout ⇒ 立即收尾，不等波数×上限。
+      var _pollSegState = ((state.roomTurnStates || {})[targetRoom] || {})[plan.segment_id || ""] || "";
+      if (_pollSegState === "timeout") { break; }
       var segs = state.timeline[targetRoom] || [];
       var last = null;
       for (var i = segs.length - 1; i >= 0; i -= 1) {
@@ -487,6 +517,10 @@
       await new Promise(function (resolve) { setTimeout(resolve, 1000); });
       if (token !== state.turnToken) { return; }
       await loadRoomTimeline(roomId);
+      // ★ 2027-01-02 群聊体检 G-03：恢复轮同样感知后端整幕 timeout。
+      var _resSegId = (state.turn && state.turn.segment_id) || "";
+      var _resSegState = ((state.roomTurnStates || {})[roomId] || {})[_resSegId] || "";
+      if (_resSegState === "timeout") { break; }
       var segs = state.timeline[roomId] || [];
       var last = null;
       for (var i = segs.length - 1; i >= 0; i -= 1) {

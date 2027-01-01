@@ -5805,6 +5805,9 @@
     // ★ 2026-12-10：群聊「停止本轮」按房间持久化 —— 等账本在途单回来后
     //   逐房间恢复按钮；切房间只显示属于那一间的那一个（不会串台）。
     roomTurns: {},
+    // ★ 2027-01-02 群聊体检 G-03：房间最近幕的轮次状态（segment_id → open/done/timeout），
+    //   来自 shell_timeline.turn_states；后端提前整幕 timeout 时前端当场收尾。
+    roomTurnStates: {},
     // ★ 2026-12-13：群聊「替我想」虚拟轮按房间存 —— 房间A/B可同时想，各自窗口独立显示。
     suggestGroupTurns: {},
     // ★ 2026-12-13：群聊「替我想」当前操作的行（{roomId,index,memberId}）——行=一条聊天流
@@ -6639,6 +6642,22 @@
     var rows = document.querySelectorAll("#members-bot > li");
     if (!rows.length) { return false; }
     return Array.prototype.every.call(rows, function (li) { return li.classList.contains("is-muted"); });
+  }
+  // ★ 2027-01-02 群聊体检 G-04：这个房间是否「没有任何能接话的正常 Bot」——
+  //   全部正常 Bot 被禁言，或房间里只有傀儡 Bot / 我的角色（没有正常 Bot）。
+  function roomNoSpeakableBots() {
+    var room = currentRoom();
+    if (!room) { return false; }
+    var ids = (room.member_ids || []).map(function (id) { return String(id); });
+    if (!ids.length) { return false; }
+    var muted = mutedMemberIds(room);
+    var normalBots = [];
+    ids.forEach(function (id) {
+      var m = memberById(id);
+      if (m && m.kind === "bot" && !m.puppet) { normalBots.push(String(m.member_id || id)); }
+    });
+    if (!normalBots.length) { return true; }
+    return normalBots.every(function (id) { return !!muted[id]; });
   }
   // 2026-12-06：刷新所有已打开的「回到此处」气泡里的重放按钮（气泡可能早于禁言变化就建好了）
   function refreshReplayDisabled() {
@@ -8667,6 +8686,9 @@
       // 2026-12-06：禁言状态变了 ⇒ 重算剧本窗/时光机的禁用态（原来漏了，全禁言后按钮没灰）
       updateWindowDisabled();
       syncFreezeUi();
+      // ★ 2027-01-02 群聊体检 G-04：禁言/解除禁言后重算「发送消息」禁用态与提示，
+      //   否则全禁言后按钮仍可点（或解除后仍灰着）。
+      updateSubmitButtons();
       // 已打开的「回到此处」气泡里的重放按钮也要跟着更新（它是禁言前就建好的 DOM）
       refreshReplayDisabled();
     } catch (error) {
@@ -11033,6 +11055,11 @@
           }
         }
         if (!older && isFinite(remoteEpoch)) { timelineEpochSeenByRoom[roomId] = remoteEpoch; }
+      }
+      // ★ 2027-01-02 群聊体检 G-03：记录后端轮次状态（timeout 时等待轮可提前收尾）
+      if (data && data.turn_states && typeof data.turn_states === "object") {
+        if (!state.roomTurnStates) { state.roomTurnStates = {}; }
+        state.roomTurnStates[roomId] = data.turn_states;
       }
       var incoming = (data && data.segments) || [];
       old = state.timeline[roomId] || [];
@@ -16392,14 +16419,17 @@
     });
     var beatButton = $("submit-beat");
     var roomBusy = !!busyRoom();
+    var roomNoSpeak = (typeof roomNoSpeakableBots === "function") && roomNoSpeakableBots();
     if (beatButton) {
       // 2026-12-08：单角色样式下发送依据是「大输入框 + 那一份附件」，不是台词行
       var simpleText = $("group-simple-text");
       var hasSimple = !!((simpleText && simpleText.value.trim())
         || state.groupSimpleAttach.length);
       var hasContent = single ? hasSimple : hasScript;
-      beatButton.disabled = !hasContent || roomBusy;
-      beatButton.title = roomBusy ? "等 Bot 回复中，去别的房间接着写" : "";
+      beatButton.disabled = !hasContent || roomBusy || roomNoSpeak;
+      beatButton.title = roomBusy
+        ? "等 Bot 回复中，去别的房间接着写"
+        : (roomNoSpeak ? "房间里的 Bot 都被禁言（或都是傀儡），没有能接话的 Bot" : "");
     }
     var simpleBox = $("group-simple-text");
     if (simpleBox) {
@@ -16489,6 +16519,30 @@
       }
     }
 
+    // ★ 2027-01-02 群聊体检 G-04：没人能接话的房间直接说明，不发出去空等。
+    if (typeof roomNoSpeakableBots === "function" && roomNoSpeakableBots()) {
+      showError("房间里的 Bot 都被禁言（或都是傀儡），没有能接话的 Bot");
+      return;
+    }
+    // ★ 2027-01-02 群聊体检 G-08：提交前按宿主口径（整个 args JSON 的 UTF-8 字节数
+    //   上限 64 KiB）先拦一道，给出可解释的中文提示而不是让宿主直接报 JSON 超限。
+    var _probeArgs = {
+      room_id: room.room_id,
+      lines: lines,
+      speakers: state.speakerOrder.slice(),
+      auto_reply: state.autoReply
+    };
+    var _argBytes = 0;
+    try {
+      var _probeJson = JSON.stringify(_probeArgs);
+      _argBytes = (typeof TextEncoder !== "undefined")
+        ? new TextEncoder().encode(_probeJson).length
+        : unescape(encodeURIComponent(_probeJson)).length;
+    } catch (e) { _argBytes = 0; }
+    if (_argBytes > 60000) {
+      showError("这一幕台词太长（约 " + Math.ceil(_argBytes / 1024) + " KiB，超过单次发送约 60 KiB 上限），请分两幕发送。");
+      return;
+    }
     var button = $("submit-beat");
     button.disabled = true;
     try {
@@ -16719,6 +16773,9 @@
       await new Promise(function (resolve) { setTimeout(resolve, 1000); });
       if (token !== state.turnToken) { return; }
       await loadRoomTimeline(targetRoom);
+      // ★ 2027-01-02 群聊体检 G-03：后端已整幕 timeout ⇒ 立即收尾，不等波数×上限。
+      var _pollSegState = ((state.roomTurnStates || {})[targetRoom] || {})[plan.segment_id || ""] || "";
+      if (_pollSegState === "timeout") { break; }
       var segs = state.timeline[targetRoom] || [];
       var last = null;
       for (var i = segs.length - 1; i >= 0; i -= 1) {
@@ -16815,6 +16872,10 @@
       await new Promise(function (resolve) { setTimeout(resolve, 1000); });
       if (token !== state.turnToken) { return; }
       await loadRoomTimeline(roomId);
+      // ★ 2027-01-02 群聊体检 G-03：恢复轮同样感知后端整幕 timeout。
+      var _resSegId = (state.turn && state.turn.segment_id) || "";
+      var _resSegState = ((state.roomTurnStates || {})[roomId] || {})[_resSegId] || "";
+      if (_resSegState === "timeout") { break; }
       var segs = state.timeline[roomId] || [];
       var last = null;
       for (var i = segs.length - 1; i >= 0; i -= 1) {
@@ -28188,7 +28249,13 @@
               strategy_label: flow.label || "等待接话",
               started_at: nowMsFromClock(flow.created_at),
               real: true,
-              restored: true
+              restored: true,
+              // ★ 2027-01-02 群聊体检 G-06：恢复轮补齐字段（后端 inflight_turns 已带）
+              expected: flow.expected_bots || [],
+              wave_count: Math.max(1, Number(flow.wave_count || 0) || 1),
+              want_image_map: (typeof snapshotGroupWantImage === "function")
+                ? snapshotGroupWantImage(room, flow.expected_bots || [])
+                : undefined
             };
           }
         }

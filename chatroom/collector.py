@@ -1624,12 +1624,15 @@ class ReplyCollector:
                             voice_hash, room_id, message_id, voice_id,
                             bot_id=self._bot_id,
                         )
-                elif text:
-                    # ⚠️ 文本回复（还没带语音）写好后，多盯 30 秒别停读
+                elif text and written:
+                    # ⚠️ 文本回复（还没带语音）**新写入**时，多盯 30 秒别停读
                     #    （2026-12-01 实测）：TTS 语音与文本是同一条回复拆成的
                     #    两条消息，语音那条晚几十毫秒才到。立刻停读 ⇒ 语音漏采，
                     #    直到下一条消息触发重读才补上，此时 300s 同文窗已过
                     #    ⇒ 语音原地复制一份、变重复气泡。
+                    # ★ 2027-01-02 群聊体检 G-09（实机发现）：必须限定 written！
+                    #   旧消息每轮被重扫都会走到这里续 30 秒 ⇒ _voice_pending 永不过期 ⇒
+                    #   回读循环永久每秒重扫整条流（文字/群聊回复一次就触发）。
                     self._voice_pending[session_id] = (room_id, time.time() + 30.0)
                 # ★ 2026-12-16（群聊补图漏采）：图片开关的补图是**回复收口之后**
                 #   由插件再发一条（`_chatroom_send_image`，实测晚 36s）。群聊这边

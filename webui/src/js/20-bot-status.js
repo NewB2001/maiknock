@@ -389,6 +389,22 @@
     if (!rows.length) { return false; }
     return Array.prototype.every.call(rows, function (li) { return li.classList.contains("is-muted"); });
   }
+  // ★ 2027-01-02 群聊体检 G-04：这个房间是否「没有任何能接话的正常 Bot」——
+  //   全部正常 Bot 被禁言，或房间里只有傀儡 Bot / 我的角色（没有正常 Bot）。
+  function roomNoSpeakableBots() {
+    var room = currentRoom();
+    if (!room) { return false; }
+    var ids = (room.member_ids || []).map(function (id) { return String(id); });
+    if (!ids.length) { return false; }
+    var muted = mutedMemberIds(room);
+    var normalBots = [];
+    ids.forEach(function (id) {
+      var m = memberById(id);
+      if (m && m.kind === "bot" && !m.puppet) { normalBots.push(String(m.member_id || id)); }
+    });
+    if (!normalBots.length) { return true; }
+    return normalBots.every(function (id) { return !!muted[id]; });
+  }
   // 2026-12-06：刷新所有已打开的「回到此处」气泡里的重放按钮（气泡可能早于禁言变化就建好了）
   function refreshReplayDisabled() {
     var allMuted = roomAllBotsMuted();
