@@ -1,6 +1,17 @@
 # -*- coding: utf-8 -*-
 """MaiKnock 虚构时间线 —— 纯逻辑状态模型。
 
+★ 现行口径（2026-12-27 国强拍板：失忆窗口 / 失忆声明退役）：
+  回档只做两件事——① 改剧情时间（mode / offset_sec）；② 由调用方把回退点之后的
+  幕 / 宿主聊天记录 / 记忆库 / 宿主内存上下文真正删干净（`plugin.apply_timeline_silent_back`、
+  `service._silent_memory_delete` 等）。既然内容已真删，就不再挂隐藏窗口、不再生成
+  失忆声明，也不再依赖遮蔽层让模型「假装忘了」。
+  ⇒ `plan_forward` / `plan_backward` / `plan_set_story_time` 都会调用
+  `clear_hidden_window()` 清空旧落盘可能残留的窗口字段与声明；
+  `plugin._f2_state_for` 每轮取状态后也会再清一次。
+  ⇒ 下方第 4~6 条与 `hidden_window` 字段是 **2026-12-27 之前的历史设计**；字段仍被
+  `from_dict` 读取并被 `clear_hidden_window` 清理，正常流程下 `has_hidden_window()` 恒为 False。
+
 设计约束（架构师定稿，见《MaiKnock-时间回滚设计.md》第七节 / 第十二节）：
 
 1. **本模块无 IO、无宿主依赖**，全部是纯数据类与纯函数
@@ -8,27 +19,26 @@
 2. **遮蔽判定全部在真实轴、全部在 relabel 之前完成**；
    `offset_sec` 只在 relabel（把真实时间翻译成故事时间）时出现一次。
    —— 这条是风险 H 的解法，也是本模块存在的理由。
+   （现行窗口已退役，`is_hidden` 仅对旧落盘/兼容构造的状态有意义。）
 3. `story_now` / `to_fiction` 是**派生量**，由 `offset_sec` 现算，**不落盘**。
-   落盘的独立量只有五个：`mode` / `offset_sec` / `boundary_ts` /
-   `hidden_until_ts` / `declaration`。
-4. 隐藏区间是**真实 epoch 的左开右闭区间** `(boundary_ts, hidden_until_ts]`，
-   描述「哪些真实时刻的消息要被藏起来」。
+   持久化字段以 `TimelineState.to_dict()` 为准：现行使用 `mode` / `offset_sec` /
+   `narrative` / `narrative_segment`；`boundary_ts` / `hidden_until_ts` /
+   `hidden_span_sec` / `declaration` / `declaration_history` 为历史字段，只读兼容。
+4. 历史（2026-11-21 PM 拍板，2026-12-27 退役）：隐藏区间曾是**真实 epoch 的左开右闭
+   区间** `(boundary_ts, hidden_until_ts]`，描述「哪些真实时刻的消息要被藏起来」。
    - 左开：不藏 `boundary_ts` 那一秒（属于「现在这一侧」）
    - 右闭：**藏** `hidden_until_ts`（回退命令自己那一刻）
-5. 不变式：
-   - **幕判据路径**（`plan_backward(..., hide_boundary=B>0)`，2026-12-04）：
-       boundary_ts = B（被倒车扫掉的最早一幕的发言时刻）；
-       0 个被扫幕（`hide_boundary=0`）⇒ 不建隐藏区间。
-   - **兜底路径**（未传 hide_boundary，单次回退）：
-       boundary_ts = hidden_until_ts + offset_at_rollback
-     `offset_at_rollback` 是**回退那一刻**的偏移**快照**，不是当前的 `offset_sec`
-     —— 回退之后再推进时间，隐藏区间**不得**跟着变（否则会把新产生的对话也藏掉）。
-6. **每次回退只认这一次**（2026-12-27 国强拍板，取代旧「多次回退取并集」）：
-   隐藏区间**覆盖**为本次回退的区间 `(本次左界, 本次右界]`，不并集累计；
-   声明也按本次区间跨度生成。0 个被扫幕（`hide_boundary=0`）⇒ 只拨表针，
-   不动已有区间。判据是剧情时间：回退到 T ⇒ 只藏剧情时间晚于 T 的内容。
-7. **R6-18**：本模块产出的声明文本**不得包含绝对日期**，
-   否则回退后麦麦能从声明里读出「现在是几月几号」→ 语义穿帮。
+5. 历史不变式（2026-12-04 幕判据路径；2026-12-27 起不再写入窗口）：
+   - `plan_backward(..., hide_boundary=B>0)`：boundary_ts = B（被倒车扫掉的最早一幕的
+     发言时刻）；0 个被扫幕（`hide_boundary=0`）⇒ 不建隐藏区间。
+   - 兜底路径（未传 hide_boundary，单次回退）：boundary_ts =
+     hidden_until_ts + offset_at_rollback（回退那一刻偏移的快照）。
+6. 历史（2026-12-27 起窗口整体退役，此条不再产生任何窗口/声明）：
+   当时规定「每次回退只认这一次」，隐藏区间覆盖写为本次区间、不并集累计，
+   声明按本次剧情时间跨度生成。现行代码把窗口与声明直接清空（见函数说明）。
+7. **R6-18**：叙事文本**不得包含绝对日期**，
+   否则回退后麦麦能从声明/设定卡里读出「现在是几月几号」→ 语义穿帮。
+   现行仍强制约束 `apply_narrative` 写入的剧情提示词（写盘前断言）。
 """
 
 from __future__ import annotations
@@ -45,8 +55,8 @@ try:
 except Exception:  # noqa: BLE001
     DECLARATION_MARKER = "【Maiknock·时间线】"
 
-# ⭐ R6-23 + R6-27：断言与脱敏**共用同一张日期形态表** —— 定义在 date_forms.py，
-# 只改一处就不会再出现「断言放行、脱敏抹掉」这种口径漂移。
+# ⭐ R6-23 + R6-27（历史）：断言与脱敏曾**共用同一张日期形态表**（定义在 date_forms.py）；
+# 2026-12-09 起出站脱敏停用（sanitize_output 恒等），形态表现行主用于断言。
 try:
     from date_forms import (  # type: ignore[import-not-found]
         DATE_FORMS,
@@ -94,24 +104,28 @@ VALID_MODES = (MODE_OFF, MODE_FORWARD, MODE_BACK)
 class TimelineState:
     """虚构时间线的持久化状态。
 
-    字段与设计稿一一对应；除这五个之外的一切都是派生量，不落盘。
+    持久化字段见 ``to_dict()``：现行使用 ``mode`` / ``offset_sec`` /
+    ``narrative`` / ``narrative_segment``；``boundary_ts`` / ``hidden_until_ts`` /
+    ``hidden_span_sec`` / ``declaration`` / ``declaration_history`` 是 2026-12-27
+    失忆窗口退役前的历史字段，只用于读取旧落盘，写回前会被 ``clear_hidden_window`` 清空。
     """
 
     mode: str = MODE_OFF
     #: 累计偏移（秒）。正数 = 故事时间比真实时间晚；负数 = 回退。
     offset_sec: float = 0.0
-    #: 隐藏区间下界（真实 epoch，闭区间）。None = 无隐藏区间。
+    #: 历史字段（2026-12-27 窗口退役）：隐藏区间下界（真实 epoch）。现任入口一律清空为 None。
     boundary_ts: Optional[float] = None
-    #: 隐藏区间上界（真实 epoch，闭区间）。None = 无隐藏区间。
+    #: 历史字段（2026-12-27 窗口退役）：隐藏区间上界（真实 epoch）。现任入口一律清空为 None。
     hidden_until_ts: Optional[float] = None
-    #: ★ 2026-12-27（国强拍板）：本次回退的**剧情时间**跨度（秒，= |回退幅度|）。
-    #: 失忆声明 / 「已隐去」文案按它说；真实区间（boundary..until）只用来做遮蔽。
-    #: 0 / 缺失 = 老数据 ⇒ 文案侧退回按真实区间跨度兜底。
+    #: 历史字段（2026-12-27 窗口退役）：当时本次回退的剧情时间跨度（秒），
+    #: 供旧「已隐去」文案显示；现行 ``describe_state`` 只在读到未清理的旧状态时兜底展示。
     hidden_span_sec: float = 0.0
-    #: 叙事声明（**只保留最新一代**，T-D01 修正，见下）。**不得含绝对日期**（R6-18）。
-    #: 🔴 T-D01（测试岗 2026-11-22 坐实）：旧口径 append-only 会让
-    #:    「最近 5 小时没发生过」和「时间已恢复正常」**同时注入** ⇒ 声明自相矛盾。
-    #:    PM 2026-11-22 04:35 拍板改为「只送最新一代」⇒ 注入的永远只有一份当前语义。
+    #: 历史字段（2026-12-27 失忆窗口退役后不再注入）：旧失忆声明（只保留最新一代）。
+    #: 现行 ``plugin._f2_declaration_text`` 恒返回空串，流程不再生成/注入任何失忆声明；
+    #: 保留字段只为兼容旧落盘与 ``clear_hidden_window`` 清理。
+    #: 🔴 T-D01（测试岗 2026-11-22 坐实，历史）：旧口径 append-only 会让
+    #:    「最近 5 小时没发生过」和「时间已恢复正常」**同时注入** ⇒ 声明自相矛盾；
+    #:    当时 PM 2026-11-22 04:35 拍板改为「只送最新一代」。
     declaration: str = ""
     #: 历史（已退役的）声明代，仅审计用，**不注入模型**。
     declaration_history: Tuple[str, ...] = ()
@@ -195,7 +209,10 @@ class TimelineState:
     def is_hidden(self, real_ts: float) -> bool:
         """该真实时刻的消息是否落在隐藏区间内。
 
-        区间语义（2026-11-21 PM 拍板）：**左开右闭** `(boundary_ts, hidden_until_ts]`。
+        ★ 现行口径（2026-12-27 窗口退役）：正常流程下 ``has_hidden_window()`` 恒为
+        False（``plan_*`` 与 ``plugin._f2_state_for`` 都会清空窗口字段）⇒ 恒返回 False。
+        本方法只为兼容旧落盘 / 手工构造的历史状态保留，历史区间语义（2026-11-21 PM 拍板，
+        2026-12-27 退役）为**左开右闭** `(boundary_ts, hidden_until_ts]`：
 
         - **不含下界**：`boundary_ts` 那一秒的消息属于「现在这一侧」，
           不该被当成「三天前发生的事」藏掉。
@@ -211,7 +228,11 @@ class TimelineState:
         return self.boundary_ts < float(real_ts) <= self.hidden_until_ts
 
     def is_back_mode(self) -> bool:
-        """回退是否正在生效（P9 脱敏的触发条件）。"""
+        """是否处于回退模式（mode == back）。
+
+        ★ 现行口径：只用于状态展示与旧接口兼容；2026-12-09 起 P9 出站脱敏停用，
+        不再以本函数作为脱敏触发条件。
+        """
         return self.mode == MODE_BACK
 
 
@@ -360,8 +381,9 @@ def clear_hidden_window(state: Optional[TimelineState]) -> Optional[TimelineStat
 def plan_forward(state: TimelineState, real_now: float, delta_sec: float) -> TimelineState:
     """推进故事时间（只进不退：delta 必须为正）。
 
-    推进**不产生**隐藏区间，也不改动已有的隐藏区间（风险 D 的配套：
-    回退后推进，藏起来的那段时间不能跟着变）。
+    ★ 2026-12-27（窗口退役）：推进只改 mode / offset_sec，并调用
+    ``clear_hidden_window`` 清掉旧落盘残留的窗口与声明 —— 现行不再产生隐藏区间。
+    历史（2026-12-27 前）：推进不产生新窗口，也不改动已有窗口（风险 D 配套）。
     """
     if delta_sec <= 0:
         raise ValueError("只进不退：推进的步长必须为正数")
@@ -385,7 +407,7 @@ def plan_backward(
 
     ⚠️ **口径统一（R6-20）**：mode 按**新偏移的正负**判定，而不是无条件
     ``MODE_BACK``。否则「先推到未来、再回退」会得到 mode=back 但 offset 仍为
-    正的自相矛盾状态，进而无谓触发 P9 脱敏。
+    正的自相矛盾状态（P9 脱敏已停用，但 mode 语义仍须一致）。
     """
     if delta_sec >= 0:
         raise ValueError("回退的步长必须为负数")
@@ -401,9 +423,10 @@ def plan_set_story_time(
     """把故事时间直接设为某个绝对时刻（等价于一次性设好偏移）。
 
     目标早于当前故事时刻 ⇒「开倒车」，**自动翻译成回退**（PM 2026-11-24 拍板：
-    不再拒绝——跳过的那段时间按 back 语义藏起来，麦麦不会记得）。
-    2026-12-04 幕为准：倒车一律走 `plan_backward`，不再拿 `new_offset < 0`
-    当门——「未来态」也按幕判据决定藏不藏（`hide_boundary` 语义见 plan_backward）。
+    不再拒绝；2026-12-27 窗口退役后只拨剧情时间并清掉旧窗口，不再挂失忆声明，
+    回退点之后的内容由调用方真删）。
+    2026-12-04 幕为准：倒车一律走 `plan_backward`（`hide_boundary` 仅为兼容保留，
+    plan_backward 已不再写入任何窗口字段）。
     """
     target = float(target_story_ts)
     current_story = state.story_now(real_now)
@@ -444,12 +467,12 @@ def apply_narrative(
 
 
 def build_back_declaration(days: float) -> str:
-    """构造回退声明（**失忆档**）。
+    """历史（2026-12-27 失忆窗口退役前）构造回退声明（**失忆档**）；现行流程不调用。
 
-    ⚠️ **文案统一由 `declaration.py` 生成**（2026-11-21 23:45 统一）——
-    之前这里有一份平行实现，导致：① 缺魔数前缀 `【Maiknock·时间线】`
-    ⇒ 注入 items 后无法自识别；② 措辞少了「不要编造」「允许说不记得」两条（机制 3 要求四条）。
-    ⇒ 现在只做转发，避免两套文案漂移。
+    2026-12-27 起回档不再生成/注入失忆声明；本函数在本仓库内无调用方（保留未删）。
+
+    历史说明（2026-11-21 23:45 统一）：文案统一由 `declaration.py` 生成，
+    避免两套文案漂移（魔数前缀 `【Maiknock·时间线】` 与「不要编造」「允许说不记得」措辞）。
     """
     try:
         from declaration import build_declaration  # type: ignore[import-not-found]
@@ -476,11 +499,10 @@ def build_back_declaration(days: float) -> str:
 
 
 def _retire_declaration(state: TimelineState, new_declaration: str) -> Tuple[str, ...]:
-    """把旧代声明退役进历史，返回新的 history 元组（T-D01：「只送最新一代」）。
+    """历史辅助（2026-12-27 失忆声明退役后无调用方）：把旧代声明退役进历史。
 
-    - 当前声明非空 ⇒ 追加进历史；
-    - 当前声明为空（首次启用）⇒ 历史原样保留；
-    - 新声明与当前声明完全相同（同区间连续两次 back）⇒ 不重复退役（幂等）。
+    当时规则（T-D01「只送最新一代」）：当前声明非空 ⇒ 追加进历史；当前为空 ⇒ 历史原样；
+    新旧相同 ⇒ 不重复退役。
     """
     old = (state.declaration or "").strip()
     if not old or old == (new_declaration or "").strip():
@@ -491,19 +513,18 @@ def _retire_declaration(state: TimelineState, new_declaration: str) -> Tuple[str
 def assert_declaration_has_no_absolute_date(declaration: str) -> None:
     """自检：声明里不得出现绝对日期。违反即抛错（R6-18 的强制点）。
 
-    ⚠️ **R6-23**：断言口径必须与 `sanitize_output` 的脱敏口径对齐 ——
+    ⚠️ **R6-23（历史）**：断言口径曾要求与 `sanitize_output` 的脱敏口径对齐 ——
     脱敏会处理「日期 + 时间」与独立日期两类形态（含短日期 `11-21`），
-    断言却只查长日期 ⇒ 「今天是 11-21 开始」能过断言，
-    出了站又被脱敏抹成「今天是 日期已隐去 开始」，两套口径打架。
+    断言却只查长日期 ⇒ 「今天是 11-21 开始」能过断言、出了站又被脱敏抹掉。
+    2026-12-09 起出站脱敏已停用，但断言仍用同一张形态表查全部形态。
 
     ⚠️ **R6-27**：中文绝对日期形态（`2026年11月21日` / `11月21日`）**原本完全不设防** ——
     旧正则只认连字符/空格形态 ⇒ 而中文绝对日期最常见的写法恰恰是这个形态。
-    ⇒ 现在断言与脱敏**共用同一张形态表**（`date_forms.DATE_FORMS`），
-    两侧口径由构造保证一致，不会再漂移。
+    ⇒ 断言与（历史）脱敏仍**共用同一张形态表**（`date_forms.DATE_FORMS`）。
     """
     text = declaration or ""
     # 先剔除相对时长白名单（避免把「最近 3 天」误判成绝对日期），
-    # 再用形态表逐条查 —— 与脱敏层走的是同一张表、同一套顺序。
+    # 再用形态表逐条查 —— 与形态表同一套顺序。
     residue = _RELATIVE_WHITELIST.sub("", text)
     if _DATE_FORMS_READY:
         from date_forms import find_absolute_dates  # type: ignore[import-not-found]
@@ -514,9 +535,9 @@ def assert_declaration_has_no_absolute_date(declaration: str) -> None:
                      _CN_ABS_DATE, _SHORT_DATE, _CN_SHORT_DATE):
             hits.extend(m.group(0) for m in _pat.finditer(residue))
     if hits:
-        # F-02 连带（0.2.3 测试报告）：不回显命中的日期原文——本条报错会经
-        # _send_text 出站，回退态下日期会被脱敏抹成「日期已隐去」，回显等于乱码；
-        # 只报数量 + 指路（改成相对说法）
+        # F-02 连带（0.2.3 测试报告，历史原因）：不回显命中的日期原文——当时本条
+        # 报错经 _send_text 出站会被 P9 脱敏抹成「日期已隐去」导致乱码；现行脱敏已停用，
+        # 仍只报数量 + 指路（改成相对说法）。
         raise ValueError(
             "叙事声明不得包含绝对日期（R6-18）：发现 %d 处，"
             "请改用相对说法（如「三天后」「上周」）" % len(set(hits))
@@ -524,7 +545,8 @@ def assert_declaration_has_no_absolute_date(declaration: str) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 脱敏（P9）：回退生效期间，插件出站消息里的绝对日期一律不出现在正文
+# 脱敏（P9，2026-12-09 已停用）：现行 sanitize_output 恒等返回原文；
+# 下方 legacy 函数仅留档，本仓库内无调用方
 # ---------------------------------------------------------------------------
 
 
@@ -550,7 +572,7 @@ def sanitize_output(state: TimelineState, text: str) -> str:
 
 
 def _sanitize_output_legacy_removed(state: TimelineState, text: str) -> str:
-    """旧实现留档（不再被调用），删掉整段会连带删掉 date_forms 的口径说明。
+    """旧实现留档（本仓库内无调用方），保留供查看旧脱敏口径。
 
     仅在**回退生效**（`mode == back`）时生效；其它情况原样返回。
     - `2026-11-21 18:57:00` → `18:57:00`
@@ -638,15 +660,16 @@ def describe_state(state: TimelineState, real_now: float) -> str:
         if span_sec <= 0:
             span_sec = float(state.hidden_until_ts) - float(state.boundary_ts)
         span_hours = span_sec / 3600.0
-        # 只显示跨度与相对位置，不显示绝对日期（回退生效时绝对日期已隐去，
-        # 且跨天区间只显示时分秒会两端看起来一样 —— 已踩过这个坑）。
+        # 只显示跨度与相对位置，不显示绝对日期（跨天区间只显示时分秒会两端
+        # 看起来一样）。这是历史「已隐去」文案的兜底展示；正常状态已被
+        # clear_hidden_window 清空，走不到本分支。
         if span_hours <= 0:
             # 倒挂区间（理论上不该出现，R6-20 修完后已不可能）——
             # 宁可显示「无」，也不给用户看负数。
             lines.append("已隐去：（无）")
         else:
-            # ★ 2026-12-27：隐藏区间只认**本次回退**（不再并集累计），
-            # 跨度就是这次退掉的那一段，不再写「可能略大于累计偏移」。
+            # 历史兜底（2026-12-27 窗口退役）：正常流程状态已被 clear_hidden_window
+            # 清空，走不到这里；只有读到未清理的旧状态才按残留字段显示跨度。
             lines.append(
                 f"已隐去：最近 {span_hours:.2f} 小时（仅本次回退，不累计）"
             )

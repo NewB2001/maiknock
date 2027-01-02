@@ -82,7 +82,8 @@ class ChatroomApiMixin:
         try:
             svc = self._svc()
             # 2026-12-01：service 刚构造时 _rooms 还是出厂假数据；若此时来写操作，
-            # persist_state 会把假房间落进 mock 库（实测串台）。写前先确保已从账本恢复。
+            # persist_state 会把假房间落进库（实测串台）。写前先确保已从账本恢复。
+            # （2026-12-15 起聊天室恒 real，不再有 mock 演示模式，此守卫仍必要。）
             if not getattr(svc, "_state_restored", False):
                 await svc.restore_state()
             if method_name in self._MUTATING:
@@ -1011,8 +1012,8 @@ class ChatroomApiMixin:
 
         ⚠️ **不物理删**（FR-12）：只是 ``voided=1``，查询时过滤掉。
         ⚠️ 粒度 = **段**，明确拒绝按单条消息回滚（段内半截状态会让账目混乱）。
-        ⚠️ mock 模式下账本里的房间可能不存在 ⇒ 服务端返回 ok 但不做事，
-        由前端做本地作废（壳阶段一直是这么演的）。
+        ⚠️ 历史（2026-12-15 前 mock 演示模式，已删除）：那时房间可能不在账本，
+        服务端返回 ok 但不做事、由前端本地作废；现行恒 real，账本正常有房间。
         ⚠️ ``story_landing``（2026-12-13）：落点口径 —— ``"prev"`` 落到**前一幕**的
         剧情时间（「抹除剧情」）；``"cutoff"``/空 = 老口径，落到**这一幕**的剧情时间
         （「剧情重放」，一个字没改）。

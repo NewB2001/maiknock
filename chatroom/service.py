@@ -8668,25 +8668,28 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
     async def _purge_host_chat_for_stream(
         self, bot_id: str, stream_id: str, boundary: float, until: float,
     ) -> Dict[str, Any]:
-        """把「被忘掉的那一段」在**宿主聊天记录**里也真删掉（2026-12-13）。
+        """把「被忘掉的那一段」在**宿主聊天记录**里也真删掉（2026-12-13 立项）。
 
-        用户实测：注入旁白回到第 3 幕，剧情时间拨回去了，Bot 却还记得第 3、4 幕，
-        还拿这两幕调侃。三层数据里「忘」只做了两层：
+        ★ 现行口径（2026-12-27 起）：``boundary`` / ``until`` 由调用方按**本次回退点**
+          传入（不再读落盘隐藏窗口；窗口已退役），只删 ``(boundary, until]`` 左开右闭；
+          失败只回报告，绝不阻断。
+
+        历史背景（2026-12-13）：用户实测注入旁白回到第 3 幕，Bot 却还记得第 3、4 幕
+        并拿来调侃。当时三层数据里「忘」只做了两层：
 
         ============  ==========================================  ==========
         层            处理                                         状态
         ============  ==========================================  ==========
         插件账本幕    ``truncate_from`` 置灰（页面看不到）          早就做了
-        记忆库摘要    ``memory_forget`` 软删 ``chat_summary:*``    早就做了
+        记忆库摘要    ``memory_forget`` 软删 ``chat_summary:*``    当时只做摘要
         宿主聊天记录  ``mai_messages`` —— **一条没删**             这里补上
         ============  ==========================================  ==========
+        （2026-12-27 起记忆库改为全流深清 ``run_deep``，不再只删摘要。）
 
         宿主每轮把最近消息拼进上下文 ⇒ 不删 ``mai_messages``，
         「忘记」在聊天记录这一层永远是假的（``host_chat_purge.py`` 早就写好了，
         只是**从来没人调用**）。
-
-        口径与遮蔽判据完全一致：只删 ``(boundary, until]``，左开右闭；
-        区间之外（拨表之后新产生的对话）一个字不动。失败只回报告，绝不阻断。
+        区间之外（拨表之后新产生的对话）一个字不动。
         """
         sid = str(stream_id or "").strip()
         if not sid or boundary <= 0 or until <= boundary:
@@ -8713,7 +8716,8 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
 
         - ``add`` / ``set``：把旁白写成 bot 名下的「已定约定」事实 → 宿主自动重算画像。
         - ``back``：① 撤回 target_ts 之后 add 写进去的约定事实；
-                    ② 真删 target_ts 之后产生的对话摘要（同样触发画像重算）。
+                    ② 调 ``_silent_memory_delete`` 做**全流深清**（2026-12-27 起不再只删
+                    单流摘要：摘要 / 人物事实 / 画像 / 长期记忆 / fact 账本一并清，同样触发画像重算）。
         ``set`` 一并删目标时刻之后的旧记忆——剧情被改写，旧记忆不该再撑着画像。
         ⚠️ 2026-12-04 跨 Bot 指挥：``bot_id`` 指定记忆写到**目标 Bot** 名下
            （私聊对方 Bot / 群聊房间内 Bot），不传才落到当前 Bot。
@@ -8903,11 +8907,12 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
 
     @staticmethod
     def _timeline_boundary(plugin: Any, stream_id: str, fallback: float = 0.0) -> float:
-        """读时光机**落盘**的隐藏区间左界，读不到退回现算值。
+        """历史辅助（现行无调用方）：读时光机**落盘**的隐藏区间左界，读不到退回现算值。
 
-        2026-12-03：back 删记忆必须以 Bot 实际隐藏的区间为准——
-        ``plan_backward`` 算的是 ``现在 + 新偏移``（含 add 累积偏移、多次回退并集），
-        不是 ``现在 − 本次幅度``。两者在故事时间被 add 推走后会错位。
+        ★ 2026-12-27 窗口退役后 ``plan_backward`` 会清空窗口字段 ⇒
+        ``plugin.get_timeline_boundary`` 正常返回 0；现行回退边界由调用方按本次操作传入。
+        历史（2026-12-03）：back 删记忆当时以落盘隐藏区间为准，避免故事时间被 add
+        推走后与「现在 − 本次幅度」错位。
         """
         getter = getattr(plugin, "get_timeline_boundary", None)
         if getter is None:
@@ -8925,7 +8930,7 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         self, ledger: Any, room_key: str, boundary_ts: float,
         exclude_segment_id: str = "",
     ) -> Dict[str, Any]:
-        """时光机 back：按落盘隐藏左界把旧段置灰（页面也跟着灰）。
+        """时光机 back：按调用方传入的本次回退左界把旧段置灰（页面也跟着灰）。
 
         ``exclude_segment_id`` 用于私聊——私聊是先投旁白段再改时间，
         不排除的话刚投的旁白会被自己触发的回退灰掉。群聊投递在改时间之后，留空。
@@ -8973,7 +8978,8 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
 
         - 截断点 = 第一个被扫幕的 ``seq``（``truncate_from`` 从这幕起全作废，
           与「回到此处」同句；其后剧情时刻更早的倒挂幕一并扫掉）。
-        - B = 那一幕的 ``created_at − 1s``（隐藏区间左开右闭，减 1 秒才罩得住那幕）。
+        - B = 那一幕的 ``created_at − 1s``（本次回退边界左开右闭，减 1 秒才罩得住那幕；
+          变量沿用旧名 hide_boundary，2026-12-27 窗口退役后只作为删宿主记录/深清的边界）。
         - ``exclude_segment_id``：私聊先投旁白段再改时间，刚投那段不算被扫。
         """
         if new_story_ts is None or float(new_story_ts) <= 0:
@@ -9110,7 +9116,8 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
 
         幕为准：每条流用 `_swept_cutoff` 找被扫幕，有才 `truncate_from`（软作废，
         与「回到此处」L1 同一句）；0 个被扫幕那条流跳过。返回每流报告
-        （含 stream_id 供删摘要、hide_boundary 供隐藏区间）。
+        （含 stream_id 与 hide_boundary；2026-12-27 窗口退役后 hide_boundary
+        只作本次回退清理边界，不再写入隐藏窗口）。
         """
         streams = await self._align_target_streams(ledger, dst_bid, dst_member_id)
         reports: List[Dict[str, Any]] = []
@@ -9240,8 +9247,9 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         幕为准：逐流用 `_swept_cutoff` 找被扫幕（判据 = 页面口径
         「created_at + 冻结偏移 > 新剧情时刻」），有幕才：
         ① `truncate_from` 置灰（软作废，与「回到此处」L1 同一句）；
-        ② `_timeline_memory_apply("back")` 真删该流在 B 之后的对话摘要
-           （``bot_id`` 指定删**哪个 Bot** 的记忆 ⇒ 跨进程也删得到）。
+        ② `_timeline_memory_apply("back")` 做**全流深清**（2026-12-27 起：按各流
+           B 清该 Bot 全部流的摘要 / 人物事实 / 画像 / 长期记忆 / fact 账本；
+           ``bot_id`` 指定清**哪个 Bot** 的记忆 ⇒ 跨进程也删得到）。
         0 个被扫幕 ⇒ 那条流只字不干。
 
         ⚠️ 段读取**含已置灰**（`include_voided=True`）：同一个房间会被多个
@@ -9252,8 +9260,9 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         返回 ``{ok, voided, streams, hide_boundary}``：
         - ``streams[i]`` = `{room_id, kind, stream_id, cutoff_seq, hide_boundary,
           voided, forget}`——`forget` 是该流的记忆删除报告；
-        - ``hide_boundary`` = 各流最小 B（0 = 全部流都没有被扫幕），传给
-          `plan_backward` / `plan_set_story_time` 当隐藏区间左界。
+        - ``hide_boundary`` = 各流最小 B（0 = 全部流都没有被扫幕）。2026-12-27 窗口退役后
+          `plan_backward` / `plan_set_story_time` 不再写隐藏窗口（仅兼容接收该参数）；
+          返回值供调用方做宿主记录清理/深清的本次回退边界。
         """
         bid = str(bot_id or "").strip()
         if not bid or new_story_ts is None or float(new_story_ts) <= 0:
@@ -9458,7 +9467,8 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         segments: List[Dict[str, Any]], cutoff_seq: int,
         landing: str = "", pre_offset: float = 0.0,
     ) -> Dict[str, Any]:
-        """算「回到此处」的**落点**：剧情时刻 + 隐藏区间左界（真实轴）。
+        """算「回到此处」的**落点**：剧情时刻 + 本次回退左界（真实轴；旧称隐藏区间左界，
+        2026-12-27 窗口退役后该边界只用于删宿主记录/记忆深清，不再写入隐藏窗口）。
 
         ★ 2026-12-13 用户拍板：「回到此处-抹除剧情」应当回到**前一幕**的剧情时间
           （第 3 幕抹除 ⇒ 回到第 2 幕的剧情时间），而不是第 3 幕自己的。
@@ -9471,8 +9481,8 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
           作废的幕不参与 ⇒ 前一幕 = 抹掉这一幕之前还站着的最后一场。
 
         返回：
-        - ``stamp``    = 隐藏区间左界（真实 epoch）。抹除口径 = **被点那一幕的发言
-          时刻 − 1s**（这一幕整场都抹掉 ⇒ 整场都得藏干净，与 ``_swept_cutoff``
+        - ``stamp``    = 本次回退左界（真实 epoch，旧称隐藏区间左界）。抹除口径 = **被点那一幕的发言
+          时刻 − 1s**（这一幕整场都抹掉 ⇒ 整场都得清干净，与 ``_swept_cutoff``
           的 B 同一套算法）；老口径 = 被点那一幕的发言时刻。
         - ``story_ts`` = 剧情时刻（真实 epoch）= 落点那一幕的 ``created_at + 冻结偏移``。
         - ``seq``      = 落点那一幕的段号；``mode`` = ``"prev"`` / ``"cutoff"``。
@@ -9887,9 +9897,9 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         target_bid = str(peer.get("bot_id") or "")
         my_bot_id = str(getattr(self._plugin, "_chatroom_bot_id", "") or "")
         cross_bot = bool(target_bid and my_bot_id and target_bid != my_bot_id)
-        # ★ 2026-12-27：私聊双 Bot（我方傀儡）与目标 Bot 走**同一套**扫幕/失忆口径。
+        # ★ 2026-12-27：私聊双 Bot（我方傀儡）与目标 Bot 走**同一套**扫幕/清理口径。
         #   傀儡的剧情时间随后会被一起拨到同一时刻（下面 sback），所以它剧情时间
-        #   晚于回退点的幕/记忆/宿主记录同样要抹掉，失忆窗口同样只认本次。
+        #   晚于回退点的幕/记忆/宿主记录同样要抹掉（窗口已退役，只清账本窗口行）。
         pair_ids = await self._private_pair_bot_ids(
             str(peer_member_id or ""), str(my_member_id or "")
         )
@@ -12064,7 +12074,7 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
             hide_boundary = hb_pv if hb_pv > 0 else 0.0
             # ★ 2026-12-27：私聊双 Bot 时，我方傀儡的剧情时间也会被一起拨回同一
             #   时刻（下面的 clock_only 校准）⇒ 它同样要按剧情时间扫幕、置灰、
-            #   删记忆、写本次失忆窗口（与正常 Bot 同一口径）。
+            #   删记忆、清失忆窗口行（与正常 Bot 同一口径；窗口已退役，不再写入）。
             try:
                 pair_ids_pv = await self._private_pair_bot_ids(
                     str(peer_member_id or ""), str(speaker_id or "")

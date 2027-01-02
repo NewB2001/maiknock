@@ -1,27 +1,39 @@
 # -*- coding: utf-8 -*-
-"""「被时光机抹掉的那段时间」到底在宿主记忆里留下了什么 —— 只读盘点。
+"""「被时光机抹掉的那段时间」到底在宿主记忆里留下了什么 —— 只读盘点（兜底用）。
 
-**为什么需要它（2026-12-09 用户追问「为什么 Bot 提取记忆还要精心挑选」）**
+★ 现行口径（2026-12-27 国强拍板：失忆窗口 / 失忆声明退役）：
+  正常回档已改为**全流深清**（`memory_forget.run_deep`：段落 + 账本 + 画像 + 关系等）
+  + 宿主聊天记录真删 + 清宿主内存上下文（见 `timeline.py` 模块头）⇒ 不再挂隐藏窗口。
+  `plugin._f2_state_for` 每轮会 `clear_hidden_window` 清空窗口字段 ⇒ 插件 hook 路径下
+  不会调用 `plugin._hidden_memory_index`；只有直接调用/手工构造带窗口 state 时才会。
+  ⇒ 本模块是 **R-18b 隐藏窗口期兜底过滤**的只读探针来源，正常回退后不会触发。
+
+**为什么需要它（2026-12-09 用户追问「为什么 Bot 提取记忆还要精心挑选」，历史背景）**
 
 宿主的三路记忆注入（启发式记忆 / 人物画像 / 图片记忆）是在 planner 请求
 **之前**由宿主自己算好的（`reasoning_engine.py:703`），插件只能在
 `maisaka.planner.before_request` 里事后处理。而注入文本里**没有任何时间戳**
-⇒ 插件无法从文本判断哪一条来自被抹掉的时段 ⇒ 旧版只能「整段屏蔽」，
+⇒ 当时插件无法从文本判断哪一条来自被抹掉的时段 ⇒ 旧版只能「整段屏蔽」，
 把窗口之外的合法记忆一起丢掉（用户实测：宿主算 17.5 秒、插件下一行就整段丢）。
 
 本模块提供**精确判据**：直接**只读**打开宿主记忆库
-（`<实例根>/data/a-memorix/metadata/metadata.db`），按与「回到此处」真删记忆
-**同一条时间口径**（`chatroom/memory_forget.py::collect`）找出落在隐藏窗口内的
+（`<实例根>/data/a-memorix/metadata/metadata.db`），找出落在隐藏窗口内的
 段落，得到：
 
-- ``snippets``：这些段落的正文（逐条匹配注入文本用）
+- ``probes``：这些段落的正文探针（逐条匹配注入文本用）
 - ``claim_ids``：这些段落带出来的 fact claim（判断画像快照是否被污染用）
 - ``profile_dirty``：是否有画像快照引用了这些 claim
-- ``observation_texts``：窗口内产生的图片观察文本
+- ``observation_probes``：窗口内产生的图片观察文本探针
 
+⚠️ **时间口径说明**：本模块使用独立的窗口判据，按 ``event_time_start`` /
+``created_at`` 落在 ``(b, u]`` 内逐字段筛选（见下方 SQL）。它与现行回退清理
+`memory_forget.collect_all_after` / `_purge_after_db` 的判据**不同**：
+后者按单点 ``target_ts`` 切，摘要按 ``COALESCE(event_time_end, event_time_start) > T``
+整条删、人物事实按 ``created_at > T``，且不限定 chat_id。本模块正常流程不触发
+（见上），不要把它当成回退清理判据。
 ⚠️ **全程只读**（``file:...?mode=ro``），绝不写宿主记忆库。
-⚠️ 读不到 / 出错 ⇒ ``ok=False`` ⇒ 调用方退回「整段屏蔽」，与旧行为**完全一致**
-   （宁多丢不可漏，绝不因为新逻辑失效而放行被抹掉的记忆）。
+⚠️ 读不到 / 出错 ⇒ ``ok=False`` ⇒ 调用方退回「整段屏蔽」（宁多丢不可漏，
+   绝不因为新逻辑失效而放行被抹掉的记忆）。
 """
 
 from __future__ import annotations
@@ -61,7 +73,7 @@ def make_probe(text: Any) -> str:
 
 @dataclass
 class HiddenMemoryIndex:
-    """一次盘点的结果。``ok=False`` 时调用方必须退回整段屏蔽。"""
+    """隐藏窗口兜底盘点的结果（现行正常流程不触发）。``ok=False`` 时调用方必须退回整段屏蔽。"""
 
     ok: bool = False
     reason: str = ""
@@ -105,6 +117,9 @@ def build_hidden_memory_index(
 ) -> HiddenMemoryIndex:
     """盘点隐藏窗口 ``(boundary_ts, hidden_until_ts]`` 内在宿主记忆库留下的东西。
 
+    仅由 ``plugin._hidden_memory_index`` 在传入的 state 带隐藏窗口时调用；
+    插件 hook 每轮已清窗口，故正常流程不触发（R-18b 兜底）。
+
     :param instance_root: 本 Bot 的实例根（其下有 ``data/a-memorix/metadata/metadata.db``）
     :param boundary_ts: 隐藏左界（**开区间** —— 左界那一幕本身留下）
     :param hidden_until_ts: 隐藏右界（**闭区间**）
@@ -144,9 +159,9 @@ def build_hidden_memory_index(
             idx.reason = "记忆库没有 paragraphs 表"
             return idx
 
-        # 与 memory_forget.collect 同一条时间口径：
-        #   chat_summary 按 event_time_start（准确事件时间）切；
-        #   person_fact 按 created_at（生成时间）切。
+        # 本模块自己的窗口判据（历史派生自 2026-12-05 版 memory_forget.collect，
+        # 现行 collect 已改 COALESCE(event_time_end, event_time_start) 单点判据，不要混同）：
+        #   event_time_start 落在 (b, u] 或 created_at 落在 (b, u] 都算。
         # ⚠️ 刻意**不按 chat_id 限定**：时光机时间线是**每只 Bot 一份**
         #    （tl_self.json），回退对这只 Bot 的所有流一起生效 ⇒ 别的流在窗口内
         #    产生的段落同样属于「已被抹掉」的内容。

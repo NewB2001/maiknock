@@ -866,17 +866,16 @@ SCHEMA: Tuple[str, ...] = (
         updated_at       TEXT NOT NULL DEFAULT ''
     )
     """,
-    # 聊天室「失忆窗口」：**本次回退**抹掉的那一段真实时间区间（per-Bot）。
-    # ★ 2026-12-27（国强拍板）：只认本次回退 —— 每次回退**覆盖写**本行，
-    #   不再「只扩不收」并集累计（旧语义会把历次回退的左界越拉越早，
-    #   失忆话术滚成「最近 5 天」）。
-    # ⚠️ 2026-12-13：宿主把每条聊天流的上下文缓存在**内存**里
-    #    （`HEARTFLOW_ACTIVE_RETENTION_SECONDS = 24h` 才淘汰）⇒ 只删 `mai_messages`
-    #    对「她这一轮怎么想」无效：实测「注入旁白 back 3 分」后宿主库精确删掉了
-    #    暗号原文，她**照样把暗号原样答出来**（planner 的内存上下文里还在）。
-    #    ⇒ 必须有一层「遮蔽」：planner 钩子按这个窗口把上下文条目丢掉。
-    #    窗口写进**共享账本**（不是 tl_self.json）⇒ 两个 Bot 进程的钩子都读得到，
-    #    跨 Bot 操作不需要投递、也不会有「谁先谁后」的问题。
+    # 聊天室「失忆窗口」表（历史；2026-12-27 国强拍板窗口退役）。
+    # ★ 现行口径：回档 = 深清记忆 + 真删宿主聊天记录 + 清宿主内存上下文，
+    #   不再挂隐藏窗口、不再注入失忆声明；回档时 `clear_hidden_window` 删除本表行，
+    #   `plugin._f2_state_for` 每轮也会清空状态里的窗口字段。
+    #   本表只为兼容旧落盘保留（`set_hidden_window` / `get_hidden_window` 标注历史入口）。
+    # 历史（2026-12-13 为什么当时需要它）：宿主把每条聊天流的上下文缓存在**内存**里
+    #    ⇒ 只删 `mai_messages` 对「她这一轮怎么想」无效（实测暗号仍在内存上下文里）；
+    #    当时把窗口写进共享账本（跨 Bot 进程可读）供 planner 钩子遮蔽上下文。
+    # 历史（2026-12-27 前的覆盖写口径）：每次回退覆盖写本行、不并集累计，
+    #    避免历次回退把左界越拉越早。
     """
     CREATE TABLE IF NOT EXISTS hidden_window (
         bot_id       TEXT PRIMARY KEY,
@@ -1043,7 +1042,8 @@ SCHEMA: Tuple[str, ...] = (
 #:    格式：{表名: {列名: "列定义"}}
 MIGRATIONS: Dict[str, Dict[str, str]] = {
     "hidden_window": {
-        # ★ 2026-12-27：本次回退的剧情时间跨度（秒）；失忆话术按它说，不再按真实窗口跨度
+        # 历史字段（2026-12-27 窗口退役）：当时本次回退的剧情时间跨度（秒），
+        # 供旧失忆话术/「已隐去」文案使用；现行不再生成失忆话术，仅为旧库迁移保留。
         "story_span_sec": "REAL NOT NULL DEFAULT 0",
     },
     "character_appearance": {
@@ -1307,8 +1307,9 @@ class ChatroomLedger(ReadStateMixin):
     def __init__(self, path: str, bot_id: str = "", readonly: bool = False) -> None:
         self._path = str(path or "")
         self._bot_id = str(bot_id or "")
-        # 只读模式（2026-12-01）：mock 演示读真实账本数据，但所有写事务提交时回滚。
-        # 一处拦在 write() ⇒ 覆盖 meta / segment / delivery / save_state 等所有写路径。
+        # 遗留只读开关（2026-12-01 为 mock 演示引入；2026-12-15 mock 模式已删除，
+        # plugin.py 现行不传 readonly=True，恒为 False）：本仓库内无调用方传 True，
+        # 参数与分支保留未删；只读时写事务提交回滚，一处拦在 write() ⇒ 覆盖所有写路径。
         self._readonly = bool(readonly)
         self._conn: Optional[sqlite3.Connection] = None
         self._lock = threading.RLock()
@@ -1877,8 +1878,8 @@ class ChatroomLedger(ReadStateMixin):
             import logging as _lg
             _lg.getLogger("plugin.maiknock.webui_companion").warning("动态造型回填失败：%r", exc)
         conn.execute("CREATE INDEX IF NOT EXISTS idx_error_report_last_seen ON error_report(last_seen)")
-        # 只读（mock 演示）：跳过所有**直连写**的启动维护 —— 它们不经过 write()，
-        # 不受 write() 的回滚保护。DDL / 补列是幂等的结构操作，保留。
+        # 遗留只读分支（现行恒 False）：若只读则跳过所有**直连写**的启动维护 ——
+        # 它们不经过 write()，不受 write() 回滚保护。DDL / 补列是幂等结构操作，保留。
         if not self._readonly:
             conn.execute("UPDATE error_report SET last_seen=created_at WHERE last_seen=''")
             try:
@@ -2227,8 +2228,8 @@ class ChatroomLedger(ReadStateMixin):
                 raise
             else:
                 if self._readonly:
-                    # mock 只读：事务内的写对当前连接可见（页面交互照常），
-                    # 但提交时回滚 ⇒ 账本文件一个字节不变，切回 real 看到原样。
+                    # 遗留只读分支（现行恒 False）：事务内写对当前连接可见，
+                    # 提交时回滚 ⇒ 账本文件不变。原为 mock 演示路径，2026-12-15 起未用。
                     conn.execute("ROLLBACK")
                 else:
                     try:
@@ -2373,12 +2374,13 @@ class ChatroomLedger(ReadStateMixin):
         self, bot_id: str, boundary_ts: float, until_ts: float,
         story_span_sec: float = 0.0,
     ) -> Dict[str, Any]:
-        """把该 Bot 的「失忆窗口」**覆盖**为本次回退的区间（不并集累计）。
+        """历史入口（2026-12-27 窗口退役后现行回档不调用）：把失忆窗口覆盖写为本次区间。
 
-        ★ 2026-12-27（国强拍板）：只认这一次回退到哪 —— 与
-        ``timeline.plan_backward`` 的隐藏区间同口径（覆盖写）。
-        旧语义是「只扩不收」的并集，会把历次回退的左界越拉越早。
-        ``story_span_sec`` = 本次回退的**剧情时间**跨度（秒）；失忆话术按它说。
+        现行回档只调用 ``clear_hidden_window`` 删行（不再写窗口，也不再生成失忆声明）；
+        本仓库内除 ``merge_hidden_window`` 转发外无调用方（方法保留未删）。
+
+        历史（2026-12-27 前）：与 ``timeline.plan_backward`` 当时的隐藏区间口径一致，
+        每次回退覆盖写、不并集累计；``story_span_sec`` = 本次回退的剧情时间跨度。
         """
         bid = str(bot_id or "").strip()
         try:
@@ -2404,7 +2406,8 @@ class ChatroomLedger(ReadStateMixin):
         self, bot_id: str, boundary_ts: float, until_ts: float,
         story_span_sec: float = 0.0,
     ) -> Dict[str, Any]:
-        """旧名兼容入口：2026-12-27 起语义已改为**覆盖写**（等同 set_hidden_window）。"""
+        """旧名兼容入口（历史）：2026-12-27 起语义改为覆盖写，等同 set_hidden_window；
+        窗口退役后现行流程同样不再调用。"""
         return self.set_hidden_window(bot_id, boundary_ts, until_ts, story_span_sec)
 
     def clear_hidden_window(self, bot_id: str) -> Dict[str, Any]:
@@ -2417,7 +2420,7 @@ class ChatroomLedger(ReadStateMixin):
         return {"ok": True, "bot_id": bid, "cleared": int(cur.rowcount or 0)}
 
     def get_hidden_window(self, bot_id: str) -> Optional[Dict[str, Any]]:
-        """读该 Bot 的失忆窗口；没抹过任何时段 ⇒ None。"""
+        """历史入口：读该 Bot 的失忆窗口行；现行回档后该行已清空/不存在 ⇒ None。"""
         bid = str(bot_id or "").strip()
         if not bid:
             return None
@@ -4589,7 +4592,8 @@ class ChatroomLedger(ReadStateMixin):
         与 ``truncate_from`` 的区别：
         - ``truncate_from`` 按**段序号**切（「回到此处」点幕用）；
         - 本方法按**真实时间**切（时光机 back 填「退 N 小时」用），
-          边界来自时间线落盘的 ``boundary_ts``（与 Bot 的隐藏区间同一条轴）。
+          边界由调用方按本次回退点传入（真实轴；2026-12-27 窗口退役后不再读
+          ``hidden_window`` 表或落盘窗口字段）。
 
         ``exclude_segment_id``：私聊时光机**先投旁白段、后改时间**，置灰时
         必须把刚投的那一段排除，否则新旁白会被自己刚触发的回退灰掉。
@@ -7637,7 +7641,7 @@ class ChatroomLedger(ReadStateMixin):
         - 已是持有者 ⇒ 续租并返回 acquired（幂等）；
         - 每次都续一下自己在队列里的租约（等待期间不太可能被当过期清掉）；
         - 过期的 holder / wait 行先清掉（进程崩溃、被杀后最多等一个租约周期）；
-        - ``readonly``（mock 演示）⇒ 直接放行，不写库。
+        - 遗留 ``readonly`` 分支（现行恒 False，原 mock 演示用）⇒ 直接放行，不写库。
         """
         gate_s = str(gate or "").strip()
         hid = str(holder_id or "").strip()

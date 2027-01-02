@@ -16,8 +16,10 @@ EMOJI_POOL 整池来自真实库，没有内置垫底。
    登记表必须是**自己的副本**，改一个角色的名字不许改坏常量本身。
    （壳阶段 plugin.py:352 已有这个纪律，本模块沿用）
 
-本模块只提供**出厂演示数据**；正式版接真数据源后，
-这里的角色/房间会被账本里的真实记录取代（见 08 文档 §2.1 的逐项映射表）。
+本模块是**出厂默认数据与共享常量**：`service.ChatroomService` 构造时用
+ROOMS / MEMBER_POOL 作初始值，`restore_state` 随后用账本里的真实记录覆盖；
+媒体 id 的 mock-img / mock-voice / mock-emoji 取图也走这里的池子。
+插件已恒 real（2026-12-15 删除 mock 演示模式），本模块不含演示链路。
 """
 from __future__ import annotations
 
@@ -41,9 +43,8 @@ STATUS_LABELS = {
     STATUS_STOPPED: "未运行",
 }
 
-# 假回复的播放节奏（前端按 delay_seconds 逐个放出来）。
-# 2026-11-29 用户拍板：mock 的用途是**测 UI**，亚秒级节奏即可。
-# 旧「拟真节奏」（点名 23s / 自发 50s）已废——要恢复改这四个数就行。
+# 前端逐个放出消息的节奏参数（service 的页面前端 payload.timing 直接返回这四个值）。
+# 2026-11-29 用户拍板：亚秒级节奏即可；旧「拟真节奏」（点名 23s / 自发 50s）已废。
 DELAY_NAMED_SECONDS = 0.3
 
 DELAY_SPONTANEOUS_SECONDS = 0.6

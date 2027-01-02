@@ -133,9 +133,14 @@ _check_version_consistency() 比对并告警。
 - R-22【P0 第四通道】：有隐藏窗口时从 tool_definitions 摘除 query_memory /
   query_person_profile（模型主动检索会把记忆库内容经工具输出带回 prompt，
   整段屏蔽碰不到 FunctionCallOutputItem；工具调不到 ⇒ 没有输出 ⇒ 没有泄漏）
+  ★ 现行（2026-12-09 用户拍板）：工具不再摘除（过度防御），改为保留工具 +
+  第 1.7 步 / replyer 侧逐行精确剔除输出；`filter_memory_tools` 在本仓库已无调用方（保留未删）。
+  2026-12-27 窗口退役后该兜底路径正常不触发。现行详见 planner_processor.py R-22 段。
 - R-22b【结构缺口】：query_memory 检索结果会被宿主构造成
   【长期记忆检索结果-内部参考】独立 item 透传给 replyer ⇒ replyer hook
   在 blob 查找之前整条剔除（含无 blob 的提前 return 路径）
+  ★ 现行（2026-12-09 起）：不再整条剔除，改为按 hidden_memory 探针逐行剔除
+  （见本文件 _hook_replier 的 R-22b 段与 planner_processor.py 第 1.7 步）。
 - 回归：224 项断言全过（+6）
 - 记忆存储已按 PM 指令清理（<=2026-11-21 全清，详见《记忆存储清理报告-20261122_1505》）
 
@@ -143,6 +148,8 @@ _check_version_consistency() 比对并告警。
 - R-18（P0 残留）：宿主「记忆类一次性注入」（启发式记忆/人物画像/图片记忆）
   可能含被遮蔽时段提炼的条目 ⇒ 有隐藏窗口时整段屏蔽（planner_processor
   第 1.6 步 MEMORY_INJECTION_MARKERS，startswith 判定防误删）
+  ★ 现行（2026-12-27）：R-18 仅为历史立项；回退改为全流深清（run_deep），
+  R-18b 只是隐藏窗口期兜底且窗口已退役，正常回退一条不拦。详见 planner_processor.py R-18 段。
 - R-19（P2）：扩窗档位 24/96/384 收敛为 24/96 —— 永远失配的块不再驱动
   第三档 384h 取数（hook 超时上限 6000ms，库大了会贵）
 - R-20（P2）：版本号 bump 0.2.1 + 诊断命令显示版本（修复前后可区分；诊断命令已于 0.2.3 删除）
@@ -4528,7 +4535,10 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         return self._current_timeline_offset()
 
     async def _effective_timeline_state(self, state: Any, real_now: Optional[float] = None):
-        """把共享锁时钟投影到既有 TimelineState 视图，不改隐藏区间或剧情设定。"""
+        """把共享锁时钟投影到既有 TimelineState 视图，不改窗口字段或剧情设定。
+
+        （2026-12-27 窗口退役后窗口字段正常已清空；本函数只改 mode / offset_sec。）
+        """
         if state is None or tl is None:
             return state, False
         now = float(real_now if real_now is not None else time.time())
@@ -4610,17 +4620,17 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         return removed
 
     async def _send_text(self, text: str, stream_id: str) -> bool:
-        """插件出站消息的**统一出口**（P9）。
+        """插件出站消息的**统一出口**。
 
-        PM 拍板：回退生效期间，插件发到聊天流的**任何**消息里的绝对日期
-        一律不出现在正文里 —— 否则麦麦能从插件自己的诊断消息里读出
-        「现在是几月几号」，故事时间回退了三天她却知道绝对日期 → 当场穿帮。
+        ★ 现行口径（2026-12-09 用户拍板）：**不再做绝对日期脱敏**——
+        ``timeline.sanitize_output`` 恒等返回原文（用户：脱敏让 Bot 呆板机械，
+        历史消息时间标签早已 relabel 成剧情时间，应自然说出回退后的时间）。
+        本函数仍是插件出站统一出口（便于集中投递/日志），但不再改正文。
 
-        ⚠️ 必须做成统一出口，不能逐个命令各写一遍：
-        查看剧情时间的「现实时间：2026-11-21 18:57:00」等命令输出**都会**
-        进对话历史被麦麦看到 —— 逐个命令各写一遍必然有漏网的。
+        历史（P9，2026-12-09 前）：曾要求回退生效期间插件出站消息里的绝对日期
+        一律不出现，以免麦麦从诊断消息读出真实日期穿帮；因此统一走本出口。
         """
-        # 按流取状态（2026-11-30 隔离）：只按「这条消息要发去哪个流」的账本脱敏
+        # 按流取状态（2026-11-30 隔离）；sanitize_output 现行恒等，保留调用点兼容
         state = self._load_timeline(stream_id)
         payload = text
         if tl is not None and state is not None:
@@ -4840,7 +4850,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             return True, "", True
 
         # B-4：回复经 ctx.send.text 系统直发（不过 LLM），命令本身拦截不进聊天管线
-        # P9：改走 _send_text 统一出口，回退生效时对正文做绝对日期脱敏
+        # 走 _send_text 统一出口（历史 P9 脱敏已于 2026-12-09 停用，现仅统一投递）
         delivered = False
         if stream_id:
             delivered = await self._send_text(reply, stream_id)
@@ -4940,10 +4950,16 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
     ) -> Dict[str, Any]:
         """按目标幕的发言时间把剧情时间线拨回去——用户只看见「回到此处」。
 
-        与时光机 ``back`` 走同一个 ``tl.plan_backward``（隐藏区间、失忆声明、
-        多次回退并集扩展全部一致），但**只改时间线状态**：
+        与时光机 ``back`` 走同一个 ``tl.plan_backward``，但**只改时间线状态**：
         - 不投种子消息、不触发主动开口 ⇒ Bot 不会"说"出自己被回退了；
         - 无命令回显 ⇒ 用户侧只看到「回到此处」的账本灰显，不暴露时光机。
+
+        ★ 现行口径（2026-12-27 国强拍板：失忆窗口 / 失忆声明退役）：
+          ``tl.plan_backward`` 只改 mode / offset_sec 并清空旧窗口字段，**不再**生成
+          隐藏区间或失忆声明；回退点之后的内容由本函数后续步骤真删——
+          清宿主内存上下文（/clear）→ 删宿主聊天记录（本次区间 (target, until]）→
+          全流深清记忆（``_deep_forget_memory_after`` → ``memory_forget.run_deep``）。
+          旧说法「隐藏区间、失忆声明、多次回退并集扩展一致」均为 2026-12-27 前历史。
 
         ★ 2026-12-05：「剧情设定」也是**幕的一部分**，「抹除记忆」的业务语义就是
         「干掉幕里所有内容」⇒ 这里**必须一并清掉 ``narrative``**（与时光机 back
@@ -4952,11 +4968,11 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         ⚠️ 仍是**清空**（回到「让麦麦自由发挥」），不做「回退到那一幕当时的历史
         版本」——需求明确不要那种复杂度。
 
-        ``target_ts`` = 目标幕 ``created_at`` 的真实 epoch；
+        ``target_ts`` = 目标幕 ``created_at`` 的真实 epoch，同时作为本次回退清理
+        区间的左界（旧称隐藏区间左界；仅用于删宿主记录/深清，不写入窗口字段）；
         ``target_story_ts``（可选）= 目标幕创建时保存的剧情时刻。
         有剧情时刻参数时，按「当前剧情时刻 - 目标剧情时刻」计算回退幅度，
-        避免锁定期间把当前有效偏移倒套到旧消息；隐藏区间仍使用真实轴的
-        ``target_ts``，不改变既有的遮蔽语义。旧调用方不传时保持原来的换算。
+        避免锁定期间把当前有效偏移倒套到旧消息。旧调用方不传时保持原来的换算。
         """
         if tl is None:
             return {"ok": False, "reason": "时间线模块未就绪"}
@@ -4980,7 +4996,9 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         else:
             # 兼容旧内部调用：未提供冻结剧情时刻时沿用真实时间 + 当前偏移。
             delta = max(1.0, now - target)
-        # 幕判据：隐藏左界 = 目标幕真实发言时刻（左开 ⇒ 那一幕本身留下，其后全藏）
+        # 幕判据：本次回退左界 = 目标幕真实发言时刻（左开 ⇒ 那一幕本身留下，其后清理）。
+        # 2026-12-27 窗口退役后 plan_backward 仅兼容接收 hide_boundary、不写窗口；
+        # 该左界用于后续宿主记录真删与全流深清。
         new_state = tl.plan_backward(state, now, -delta, hide_boundary=target)
         # ★ 2026-12-05：「剧情设定」是幕的一部分 ⇒ 抹除必须一并清掉（§4.7）。
         #   与时光机 back 同一口径：apply_narrative(state, "") = 清空 narrative
@@ -5199,12 +5217,12 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             return {"ok": False, "reason": f"迟到回复清理异常：{exc!r}"}
 
     def get_timeline_boundary(self, stream_id: str) -> float:
-        """读该流**落盘**的隐藏区间左界（真实 epoch）；无隐藏区间返回 0。
+        """历史辅助：读该流**落盘**的隐藏区间左界（真实 epoch）；无则返回 0。
 
-        2026-12-03：给时光机 back 的记忆清理/账本置灰用——
-        必须用落盘值（含多次回退的并集、含 add 累积的偏移），
-        不能用「现在 − 本次幅度」现算：后者在故事时间被 add 推到未来时会
-        与 Bot 实际隐藏的区间错位（Bot 一条没藏，记忆却先删了）。
+        ★ 2026-12-27 窗口退役后 ``plan_backward`` 会清空窗口字段 ⇒ 正常流程恒返回 0；
+        现行回退边界由调用方按本次操作传入（见 apply_timeline_silent_back）。
+        历史（2026-12-03）：曾用于时光机 back 的记忆清理/账本置灰，以落盘值对齐
+        Bot 实际隐藏区间，避免故事时间被 add 推走后用「现在 − 本次幅度」错位。
         """
         state = self._load_timeline(stream_id)
         if state is None:
@@ -5215,14 +5233,15 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             return 0.0
 
     async def _swept_boundary(self, new_story_ts: float, pre_offset: float) -> float:
-        """接收侧按幕判据算隐藏左界 B（2026-12-04 灰到哪忘到哪）。
+        """接收侧按幕判据算本次回退左界 B（2026-12-04 灰到哪忘到哪）。
 
         `/mktl` 跨 Bot 指挥的指令不带「从哪一幕开始忘」⇒ 用共享账本自己算：
         参考时间（新剧情时刻）+ 各流幕的时间（天然量尺）都在手上，B 就是
         「被扫幕的 created_at − 1s」，不需要按天数凑。0 = 范围内没有幕
-        （只拨表针，不装失忆）。
+        （只拨表针，不清内容，也不挂失忆窗口/声明）。
 
-        算不了（缺账本等）退回 -1，由 plan_backward 走老口径兜底。
+        算不了（缺账本等）退回 -1，由 ``_op_purge_window`` 按真实回退量换算
+        本次清理区间兜底（``plan_backward`` 仅兼容接收 hide_boundary，不再写窗口）。
         """
         try:
             svc = self._svc()
@@ -6145,8 +6164,8 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
 
         - 查看剧情时间（唯一入口）
         - 剧情时间推进 3 天
-        - 剧情时间回到 10 小时前（那段时间会被藏起来）
-        - 直接指定剧情时间（设到过去 = 自动按回退处理，跳过的时间藏起来）；
+        - 剧情时间回到 10 小时前（那段时间的幕/宿主记录/记忆会被真删）
+        - 直接指定剧情时间（设到过去 = 自动按回退处理，跳过的内容会被真删）；
           时间三种写法都行：``2026-11-25 09:01:02`` / ``2026-11-25 09:01`` / ``2026-11-25``，
           没写的部分落到整分 / 当天 00:00:00，「现在几点」的具体感受交给剧情提示词自由发挥
 
@@ -6170,8 +6189,9 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         def _op_purge_window(hb: float, ns: Any) -> Optional[Tuple[float, float]]:
             """本次操作在宿主聊天记录里要真删的区间 ``(boundary, until]``；None=不删。
 
-            与 ``plan_backward`` 的隐藏区间口径一致：
-            - ``hb > 0``：被扫幕左界 B（有幕才有窗口）；
+            历史曾与 ``plan_backward`` 的隐藏区间口径一致；2026-12-27 窗口退役后
+            plan_backward 不再写窗口，本区间只用于删宿主记录/深清（左开右闭）：
+            - ``hb > 0``：被扫幕左界 B（有幕才有内容可清）；
             - ``hb == 0``：0 个被扫幕 ⇒ 只拨表针，不删；
             - ``hb < 0``：老口径兜底，★ X-05：按**真实回退量**换算
               ``now − (old_story_now − new_story_now)``（剧情时刻不能当真实时刻，
@@ -6391,8 +6411,9 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                 # 已退到 3 天前，「当天 09:00」必须是故事里那天，否则语义跳
                 target, narrative = self._split_time_only(text, state.story_now(now))
             if target is None:
-                # T-A14 / F-02：示例不得含绝对日期——回退态下出站脱敏会把示例日期
-                # 抹成「日期已隐去」，用户照抄必失败
+                # T-A14 / F-02：示例不得含绝对日期——历史（2026-12-09 前）出站脱敏会
+                # 把示例日期抹成「日期已隐去」，用户照抄必失败；现行脱敏已停用，
+                # 仍不给绝对日期示例，避免与故事时间混淆。
                 return "无法解析目标时刻。用法：/mk set 09:00 此时你只觉得…"
             try:
                 hb = hide_boundary
@@ -6586,18 +6607,15 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         return tl.clear_hidden_window(state)
 
     def _f2_declaration_text(self, state) -> str:
-        """取本轮的叙事声明正文。
+        """取本轮的失忆声明正文 —— ★ 现行（2026-12-27 窗口退役）**恒返回空串**。
 
-        ⚠️ **用状态里存的 `state.declaration`（不是现场生成）** ——
-        机制 3 的 **D1** 要求：声明必须持久化，插件在 `on_load` / 首次 hook 调用时重新注入一次；
-        而且 `declaration` 是 **append-only**（PM 拍板 C），
-        新声明会**替换**旧声明（旧代退役进历史）
-        ⇒ 只有用存下来的那份，最新一代声明才能送到模型。
+        回档已把回退点之后的内容真删干净（全流深清 + 宿主记录真删 + 清宿主内存上下文），
+        不再注入任何「最近 N 小时忘了」声明，避免模型知道少了一截后脑补圆回来；
+        函数签名保留供 planner/replyer 两个 hook 调用（调用方判空即跳过注入）。
 
-        ⚠️ **只在「有隐藏区间」时注入** —— 单纯推进时间线（`add 3d`）不是失忆，
-        没必要让麦麦以为那段记忆是空白的。
-        ★ 2026-12-27（国强拍板）：窗口退役——回档已把内容真删干净，
-        不再注入任何「最近 N 小时忘了」声明（避免模型知道少了一截后脑补圆回来）。
+        历史（2026-12-27 前）：当时用状态里存的 `state.declaration` 注入失忆声明
+        （机制 3 D1：声明须持久化；T-D01 后只保留最新一代，旧代退役进历史），
+        且只在「有隐藏区间」时注入。
         """
         if mk_decl is None or state is None:
             return ""
@@ -6612,7 +6630,8 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
     def _f2_now_iso() -> str:
         """当前时间的 ISO 字符串（与宿主 `meta.timestamp` 同格式）。
 
-        ⚠️ **必须是 now** ⇒ 天然落在隐藏区间外 ⇒ 声明**不会被遮蔽**（R2 自动满足）。
+        历史（2026-12-27 前）：取 now 可让注入 item 天然落在隐藏区间外、不被遮蔽
+        （R2 自动满足）；现行窗口已退役，不再依赖此性质。
         """
         import datetime as _dt
 
@@ -6883,7 +6902,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             #   现在有了精确判据（只读盘点宿主记忆库，知道哪几条来自被抹掉的
             #   时段），改成**保留工具、只过滤它的输出**（planner_processor
             #   第 1.7 步 + 下面 replyer 侧的逐行剔除）。
-            #   ⚠️ filter_memory_tools() 函数本身保留（老单测仍覆盖），只是不再调用。
+            #   ⚠️ filter_memory_tools() 函数本身保留未删，本仓库内无调用点。
             if len(kept_tools) != len(tool_defs):
                 filtered_tools = kept_tools
                 if chatroom_stream:
@@ -6916,6 +6935,8 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
             return {"action": "continue"}
 
         try:
+            # ★ 2026-12-27 窗口退役：_f2_state_for 已每轮 clear，插件 hook 路径下
+            #   恒无隐藏窗口；下面几个 has_hidden_window 分支只对直接构造状态兜底。
             hidden_index = None
             if state.has_hidden_window():
                 hidden_index = self._hidden_memory_index(state)
@@ -6956,8 +6977,9 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         for w in res.warnings:
             logger.warning("[MaiKnock] planner 侧：%s", w)
 
-        # ---------- 叙事声明注入（机制 3 · R6-12：每轮注入到 items 末尾）----------
-        # ⚠️ 必须在**遮蔽之后**注入 ⇒ 声明要活到最后（不被遮蔽、不被倒扫挤出）
+        # ---------- 叙事声明注入（历史 机制 3 · R6-12；2026-12-27 已退役）----------
+        # _f2_declaration_text 现行恒返回空串 ⇒ 本块正常不执行；保留结构供旧状态兼容。
+        # 历史：必须在**遮蔽之后**注入，否则声明会被遮蔽/被倒扫挤出。
         final_items = res.items
         decl_text = self._f2_declaration_text(state)
         if decl_text:
@@ -7000,15 +7022,18 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         return {"action": "continue", "modified_kwargs": new_kwargs}
 
     def _hidden_memory_index(self, state: Any) -> Optional[Dict[str, Any]]:
-        """盘点「被时光机抹掉的那段时间」在宿主记忆库里留下了什么（只读）。
+        """盘点「被时光机抹掉的那段时间」在宿主记忆库里留下了什么（只读兜底）。
 
-        R-18b（2026-12-09）：有隐藏窗口时，旧版把宿主三路记忆注入**整段丢**——
-        宿主算 17.5 秒、插件下一行就丢，窗口之外的合法记忆一起没了。
-        现在改成：只读打开宿主记忆库，按与「回到此处」真删记忆同一条时间口径
-        找出窗口内的段落，交给 planner_processor **逐条精确剔除**。
-        ⚠️ 2026-12-27 起「回到此处」已升级为全流深清（memory_forget.run_deep），
-           正常回退后窗口内通常已无残留 ⇒ 本函数多数时候返回空探针，
-           只在深清失败 / 定位失败 / 确有残留时触发剔除或整段屏蔽兜底。
+        ★ 现行口径（2026-12-27 窗口退役）：正常回档走全流深清（memory_forget.run_deep）
+          + 宿主记录真删 + 清宿主内存上下文，且 `_f2_state_for` 每轮清窗口 ⇒
+          插件 hook 路径下 `state.has_hidden_window()` 恒为 False，本函数不会被调用；
+          只有直接调用/手工构造带窗口 state 时才会作为 R-18b 兜底过滤的探针来源。
+
+        历史（R-18b，2026-12-09）：当时旧版把宿主三路记忆注入**整段丢**（窗口外合法
+        记忆一起没了），改为只读打开宿主记忆库找出窗口内段落，交给 planner_processor
+        **逐条精确剔除**。窗口筛选判据见 chatroom/hidden_memory.py 模块头
+        （它按旧窗口 (b,u] 逐字段筛，与 memory_forget.collect_all_after 的单点判据
+        并不相同；回退清理口径以 run_deep 为准）。
 
         ⚠️ 读不到 / 出错 ⇒ 返回 None（或 ok=False）⇒ planner 侧退回整段屏蔽，
            与旧行为完全一致（宁多丢不可漏）。
@@ -7190,10 +7215,14 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
 
         reply_message_id = str(kwargs.get("reply_message_id") or "")
 
-        # ---------- R-22b（复测更正报告 2026-11-22 15:00）----------
+        # ---------- R-22b（复测更正报告 2026-11-22 15:00；2026-12-09 改逐行剔除）----------
         # `query_memory` 的检索结果会被宿主构造成以
         # 【长期记忆检索结果-内部参考】开头的独立 item 透传给 replyer
-        # （query_memory.py:146/335）⇒ 有隐藏窗口时整条剔除。
+        # （query_memory.py:146/335）。
+        # ★ 现行（2026-12-09 起）：不再整条剔除——按 hidden_memory 探针逐行精确剔除，
+        #   窗口外结果原样保留；读不到记忆库才置空/整条剔除兜底（见下方代码）。
+        # ★ 2026-12-27 窗口退役：_f2_state_for 每条流先 clear_hidden_window ⇒
+        #   插件 hook 路径下 state.has_hidden_window() 恒 False，本段仅直接构造状态兜底。
         # ⚠️ startswith 判定（与 planner 侧同一纪律），防误删正文提及标记的消息。
         # ⚠️ 必须放在 blob 查找之前 —— 没有 blob 时也会提前 return，不能漏拦。
         new_items = None
@@ -7362,10 +7391,11 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         except Exception as exc:  # noqa: BLE001
             logger.warning("[MaiKnock] 工具结果 relabel 失败（本项跳过）：%r", exc)
 
-        # ---------- 叙事声明注入（机制 3 · R6-12）----------
-        # ⚠️ replyer 侧**必须**注入 —— 上下文里 `InternalContextMessage` 会被
-        # `_is_replyer_filtered_history_message`（`maisaka_generator_base.py:663-669`）滤掉
-        # ⇒ 不注入的话，**声明只到 planner、到不了 replyer**（R6-12 的原始问题）
+        # ---------- 叙事声明注入（历史 机制 3 · R6-12；2026-12-27 已退役）----------
+        # _f2_declaration_text 现行恒返回空串 ⇒ 本块正常不执行；保留结构供旧状态兼容。
+        # 历史：replyer 侧当时也必须注入 —— 上下文里 `InternalContextMessage` 会被
+        # `_is_replyer_filtered_history_message`（`maisaka_generator_base.py:663-669`）滤掉，
+        # 不注入则声明只到 planner、到不了 replyer（R6-12 的原始问题）。
         decl_text = self._f2_declaration_text(state)
         if decl_text:
             new_items = mk_decl.inject_declaration(
@@ -9884,11 +9914,11 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         return {"action": "continue", "modified_kwargs": new_kwargs}
 
     # ------------------------------------------------------------------
-    # 18禁总阀波及正常 Bot 回复（2026-12-25）
+    # 18禁总阀波及正常 Bot 回复（2026-12-25；2026-12-25 D-12 改双档文案）
     #   总阀状态在共享账本 meta（与前端右下角开关同源）：
-    #   开 → 往插件聊天室的 before_model_request items 末尾注入一句尺度契约；
-    #   关 → 清掉已注入的旧契约，避免切档残留。仅作用于聊天室会话，
-    #   不动宿主原生 QQ 流，也不碰生图提示词开关。
+    #   开 → 往插件聊天室的 before_model_request items 末尾注入 NSFW 强化句；
+    #   关 → 同一 item_id **覆盖**为温和 SFW 约束句（切档不残留，不是清空了事）。
+    #   仅作用于聊天室会话；原生 QQ 流只清残留、不注入，也不碰生图提示词开关。
     # ------------------------------------------------------------------
     _NSFW_CONTRACT_ITEM_ID = "maiknock-nsfw-master-contract"
 
@@ -9931,7 +9961,10 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         order=HookOrder.NORMAL,
     )
     async def _hook_nsfw_master_contract(self, **kwargs):
-        """18禁总阀开 → 聊天室回复请求注入一句尺度契约；关 → 清残留。"""
+        """18禁总阀：开 → 注入 NSFW 强化句；关 → 同 item_id 覆盖为温和 SFW 约束句。
+
+        仅对聊天室会话注入；非聊天室会话若残留本插件契约 item 则清掉后放行。
+        """
         items = kwargs.get("items")
         if not isinstance(items, list) or not items or mk_chatroom is None or mk_style_guard is None:
             return {"action": "continue"}

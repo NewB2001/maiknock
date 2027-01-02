@@ -1,6 +1,12 @@
 # -*- coding: utf-8 -*-
 """MaiKnock planner 侧处理器 —— 逐条 item 的 relabel + 遮蔽。
 
+★ 现行口径（2026-12-27 国强拍板：失忆窗口 / 失忆声明退役）：
+  回档已改为全流深清 + 宿主聊天记录真删 + 清宿主内存上下文；``plugin._f2_state_for``
+  每轮取状态后都会 ``clear_hidden_window``，正常流程不会走到本模块的隐藏窗口分支
+  （R5 / T-F04 / R-18b / R-22 改 / 第 2 步遮蔽）。这些分支只作为直接调用或手工构造
+  状态的**防御兜底**保留；判断「回退后记忆删干净没有」以 ``memory_forget.run_deep`` 为准。
+
 **⚠️ 顺序（R6-28 / P18）**：planner 侧是 **先 relabel → 再遮蔽**，
 与 replyer（blob）侧**相反**。原因：planner 侧的遮蔽判据用 `meta.timestamp`，
 **不依赖文本** ⇒ 顺序无关。
@@ -106,30 +112,34 @@ _NUMBERED_ITEM_RE = re.compile(r"(?m)^\s*\d+\.\s*\S")
 _BULLET_ITEM_RE = re.compile(r"(?m)^\s*-\s*\S")
 
 # ---------------------------------------------------------------------------
-# R-22（0.2.1 实机复测 2026-11-22 14:40 坐实）：第四条记忆通道 = **模型主动检索**。
-# 有隐藏窗口时，模型调 `query_memory` / `query_person_profile`，工具输出
-# （FunctionCallOutputItem）把记忆库里的被藏时段内容原样带回 prompt ——
-# 整段屏蔽（第 1.6 步）碰不到工具输出。
-# ✅ PM 拍板（2026-11-22）：**摘除工具** —— 有隐藏窗口时把这两个记忆检索工具
-#    从 `tool_definitions` 里剔除（hook 载荷本就带 tool_definitions，
-#    chat_loop_service.py:1266 发出、:1292-1299 接受 hook 改写）。
-#    工具调不到 ⇒ 没有输出 ⇒ 没有泄漏。回退恢复后工具原样回来。
-# ⚠️ hook 每轮都触发（R-17 复核结论）⇒ 每轮的工具目录都会被过滤，
-#    不存在「只在第一轮摘掉」的漏洞。
+# R-22（历史立项 2026-11-22 14:40 复测，第四条记忆通道 = **模型主动检索**）：
+# 当时 PM 拍板「有隐藏窗口时**摘除工具**」：把 query_memory / query_person_profile
+# 从 tool_definitions 里剔除，工具调不到 ⇒ 没有输出 ⇒ 没有泄漏。
+# ⚠️ 该「摘除工具」口径已于 2026-12-09（用户拍板）作废：代价是「回退 2 小时 =
+#    整只麦麦不能翻任何记忆」，属过度防御 ⇒ 改为**保留工具、只过滤输出**
+#    （现行实现见第 1.7 步 + plugin.py replyer 侧逐行剔除；窗口外结果原样保留）。
+#    `filter_memory_tools()` 函数本体与 `MEMORY_TOOL_NAMES` 保留未删，
+#    本仓库内已无调用点。
+# ⚠️ 2026-12-27 起失忆窗口退役：正常回退后不会带隐藏窗口，本段路径仅作兜底。
 # ---------------------------------------------------------------------------
 MEMORY_TOOL_NAMES = ("query_memory", "query_person_profile")
 
-#: R-22b（复测更正报告 2026-11-22 15:00）：query_memory 的检索结果还会被宿主
-#: `_build_replyer_memory_reference`（query_memory.py:146/335）构造成以该标记
-#: 开头的**独立 item 自动透传给 replyer** ⇒ replyer hook 也要拦
-#:（plugin.py 侧用 startswith 判定，防误删正文提及）。
+#: R-22b（复测更正报告 2026-11-22 15:00；2026-12-09 起改为逐行精确剔除）：
+#: query_memory 的检索结果还会被宿主 `_build_replyer_memory_reference`
+#: （query_memory.py:146/335）构造成以该标记开头的**独立 item 自动透传给 replyer**
+#: ⇒ replyer hook 也要拦（plugin.py 侧用 startswith 判定，防误删正文提及；
+#: 2026-12-09 起不再整条剔除，改为按 hidden_memory 探针逐行剔、读不到库才置空兜底）。
+#: 现行窗口已退役，仅旧状态带窗口时触发。
 REPLYER_MEMORY_REFERENCE_MARKER = "【长期记忆检索结果-内部参考】"
 
 
 def filter_memory_tools(
     tool_definitions: Any,
 ) -> Tuple[List[Any], int]:
-    """有隐藏窗口时，从 hook 载荷的 tool_definitions 里剔除记忆检索类工具。
+    """历史（R-22，2026-11-22 口径）：从 hook 载荷的 tool_definitions 里剔除记忆检索工具。
+
+    ⚠️ 2026-12-09 起 plugin.py 不再调用本函数（改为保留工具 + 第 1.7 步过滤输出）；
+    本仓库内已无调用点，函数保留未删。
 
     :param tool_definitions: hook kwargs 里的 tool_definitions
         （OpenAI function 结构列表：`{"type":"function","function":{"name":...}}`）
@@ -430,9 +440,10 @@ def process_planner_items(
     :param drop_crossday_in_hidden: R5 —— 跨日提示若落在隐藏区间内则丢弃
     :param scrub_schedule: T-F04 —— 有隐藏区间时，滤掉 system 文本里
         创建于隐藏期内的宿主待办项（**只应有隐藏窗口时才传 True**）
-    :param block_memory_injections: R-18 —— 有隐藏区间时，屏蔽
+    :param block_memory_injections: R-18 / R-18b —— 有隐藏区间时，过滤或兜底屏蔽
         宿主的记忆类一次性注入（启发式记忆/人物画像/图片记忆）
-        （**只应有隐藏窗口时才传 True**；无隐藏时记忆注入原样放行）
+        （**只应有隐藏窗口时才传 True**；无隐藏时记忆注入原样放行。
+        2026-12-27 窗口退役后正常流程恒不传 True，仅旧状态兜底）
     :param hidden_memory: R-18b（2026-12-09）—— 记忆库盘点结果
         （chatroom/hidden_memory.py 里 build_hidden_memory_index().as_dict()）。
         给了且 ok=True ⇒ **逐条精确过滤**，窗口之外的合法记忆全部保留；

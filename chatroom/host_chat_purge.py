@@ -7,12 +7,19 @@
 记录 ``mai_messages`` 一条不删** ⇒ 宿主每轮现算的「聊天印象」仍会带上被抹掉
 那段，「忘记」在聊天记录这一层是假的。用户拍板：聊天记录这一层能删就删。
 
-口径（与插件自己的遮蔽判据**完全一致**，不另立一套）
-----------------------------------------------------
-- 只删**隐藏区间** ``(boundary_ts, hidden_until_ts]`` 内的真实时刻消息
-  （左开右闭，与 ``timeline.TimelineState.is_hidden`` 同口径）；
+★ 现行口径（2026-12-27 国强拍板：失忆窗口退役，判据改为「本次回退的区间」）：
+  不再读落盘的隐藏窗口（`hidden_window` 表 / `TimelineState.boundary_ts`），
+  区间由调用方按**本次回退点**显式传入 ``(boundary_ts, until)``
+  （`service._host_chat_purge(state, boundary=..., until=...)`，
+  until 取回退时刻并合并宿主 /clear 标记落点）；缺参数就跳过，绝不退回累计窗口。
+  旧事故：把历次回退并集窗口（左界被拉到 12-22）当判据，会把回退点之前其他私聊
+  的记录也物理删掉。
+
+口径（区间语义与旧 ``timeline.TimelineState.is_hidden`` 一致，不另立一套）
+------------------------------------------------------------------------
+- 只删区间 ``(boundary_ts, hidden_until_ts]`` 内的真实时刻消息（左开右闭）；
 - 只删**本 Bot 的全部聊天流**（与 ``_swept_for_bot`` 删记忆用同一份流清单）；
-- 区间之外（回退之后新产生的对话）**一个字不动**。
+- 区间之外（回退之前更早的记录，以及之后新产生的对话）**一个字不动**。
 
 ⚠️ 物理删：``mai_messages`` 没有 ``is_deleted`` 字段，**不可回收**。
 ⚠️ 任何失败只写日志 + 返回报告，**绝不阻断**时间线回退（回退本身已经落盘）。
@@ -110,7 +117,9 @@ def purge_host_messages(
     dry_run: bool = False,
     limit: int = 200000,
 ) -> Dict[str, Any]:
-    """删掉本 Bot 各流在隐藏区间 ``(boundary_ts, hidden_until_ts]`` 内的宿主聊天记录。
+    """删掉本 Bot 各流在本次回退区间 ``(boundary_ts, hidden_until_ts]`` 内的宿主聊天记录。
+
+    现行调用方为 ``service._host_chat_purge``（参数由本次回退点得出，非落盘隐藏窗口）。
 
     :param workspace: 宿主实例根（含 ``data/MaiBot.db``）
     :param session_ids: 要清理的宿主 ``session_id`` 清单（= 该 Bot 的全部流）

@@ -182,7 +182,11 @@ class MemoryForgetManager:
         return path if exists else None
 
     def collect(self, chat_id: str, target_ts: float, limit: int = 500) -> List[Dict[str, Any]]:
-        """找出该聊天流在 ``target_ts`` 之后产生的记忆段落（摘要 + 人物事实）。
+        """历史入口（2026-12-05 单流口径）：找出该聊天流在 ``target_ts`` 之后产生的记忆段落。
+
+        ★ 现行口径（2026-12-27）：回档走 ``run_deep`` / ``collect_all_after``（全流），
+        现行服务不调用本函数；本仓库内本函数的唯一调用方是旧单流入口 ``run()``，
+        而 ``run()`` 自身已无调用方。
 
         两类都收，判据各自取该类**真正可用**的时间字段：
 
@@ -208,6 +212,8 @@ class MemoryForgetManager:
 
         一并带出 ``claim_ids`` / ``person_id``，供 ``run`` 连带清 fact 账本与画像快照
         （只删段落不清账本 ⇒ 画像重算会把它当"未确认事实"灌回来）。
+
+        ⚠️ 现行全流深清路径 ``run_deep`` 用的是 ``collect_all_after``，不经过本函数。
         """
         if not chat_id or not target_ts:
             return []
@@ -255,10 +261,14 @@ class MemoryForgetManager:
         finally:
             con.close()
 
-    # ---------------- fact 账本 + 画像快照（2026-12-05 补） ----------------
+    # -------- fact 账本 + 画像快照（2026-12-05 补；现行用于旧 run() 单流路径） --------
 
     def purge_claims(self, claim_ids: List[str], person_ids: List[str]) -> Dict[str, Any]:
         """按 ``claim_id`` 精确清 fact 账本，并清掉引用这些 claim 的画像快照。
+
+        ★ 现行口径（2026-12-27）：全流深清 ``run_deep`` 在 ``_purge_after_db`` 内自带
+        同口径清理，不调用本函数；本仓库内本函数唯一调用方是旧单流入口 ``run()``
+        （``run()`` 已无调用方）。
 
         ⚠️ 为什么必须跟着删（只删段落不够）：``fact_claims`` 里那条
         ``status='active'`` 的 claim 还在 ⇒ 宿主下次重算画像会把它当
@@ -349,10 +359,14 @@ class MemoryForgetManager:
     # ---------------- 对外操作 ----------------
 
     def run(self, chat_id: str, target_ts: float, *, dry_run: bool = False) -> Dict[str, Any]:
-        """预览 → 真删段落 → 连带清 fact 账本与画像快照；失败只返回报告，不抛异常。
+        """历史入口（2026-12-05 单流口径）：预览 → 真删该流段落 → 连带清 fact 账本与画像快照。
 
-        ⚠️ 2026-12-05：删的是「那一幕之后**这条流**学到的全部记忆」——对话摘要
-        + 人物事实（``person_fact``）都算。只删段落不清账本 ⇒ 画像重算会把
+        ★ 现行口径（2026-12-27 国强拍板）：服务侧回档只调 ``run_deep``
+        （全流深清，不按 chat_id 限定）；本函数在本仓库内已无调用方（保留未删）。
+        失败只返回报告，不抛异常。
+
+        ⚠️ 2026-12-05（历史）：当时删的是「那一幕之后**这条流**学到的全部记忆」——
+        对话摘要 + 人物事实（``person_fact``）都算。只删段落不清账本 ⇒ 画像重算会把
         事实灌回来，等于白删（用户实测「鸣人喜欢吃东北臭鱼」）。
         """
         report: Dict[str, Any] = {
@@ -967,7 +981,8 @@ class MemoryForgetManager:
         return result
 
     def run_deep(self, target_ts: float) -> Dict[str, Any]:
-        """回档深清：把该 Bot **全部聊天流**在 ``target_ts`` 之后产生的一切记忆删干净。
+        """回档深清（★ 现行唯一服务入口）：把该 Bot **全部聊天流**在 ``target_ts`` 之后
+        产生的一切记忆删干净。由 ``service._silent_memory_delete`` 调用。
 
         覆盖：全流对话摘要 / 人物事实 / 其它长期记忆段落 + fact 账本
         （claims/evidence/transitions）+ 画像快照（含重建刷新）+ 关系/实体 +

@@ -4670,3 +4670,13 @@
 
 /* 2026-12-31：wx-select 下拉分组标题（与快速绘图角色下拉分组同款；不可点击、不参与键盘高亮） */
 .wx-select-menu .wx-group { padding: 6px 12px 2px; font-size: 11px; color: var(--muted); white-space: nowrap; cursor: default; user-select: none; }
+
+/* 2027-01-02：全插件单行控件统一 32px 高 —— 输入框 / 下拉框 / 按钮左右并排时严格等高，不一高一矮 */
+:is(input[type="text"], input[type="number"], input[type="search"], input[type="password"], input[type="file"], select,
+    .wx-select-trigger, button.maibot-button, .maibot-button,
+    .img-role-page-btn, .img-role-trigger, .img-role-name, .img-role-del) {
+  box-sizing: border-box;
+  height: 32px !important;
+  min-height: 32px !important;
+}
+input[type="file"]::file-selector-button { box-sizing: border-box; height: 30px !important; }
