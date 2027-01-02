@@ -277,9 +277,13 @@
   }
   /* 2026-12-21：解密模型 / 导入工作流两个区块小标题用固定黄（与 NSFW 警告同色），避免宿主主题覆盖 */
   #settings-image #img-label-decrypt-section,
-  #settings-image #img-label-workflow-section { color: #e8b84b !important; }
+  #settings-image #img-label-workflow-section,
+  #settings-image #img-label-model-pager-section { color: #e8b84b !important; }
   /* 2026-12-22：工作流标题与解密模型同款黄字大字号（解密那条被 .img-field label 提到 13px） */
-  #settings-image #img-label-workflow-section { font-size: 13px; }
+  #settings-image #img-label-workflow-section,
+  #settings-image #img-label-model-pager-section { font-size: 13px; }
+  /* 2027-01-02：翻页器标题紧贴分隔线，与下方三个搜索条件间距 10px */
+  #settings-image #img-label-model-pager-section { margin: 0 0 10px; }
   /* 2026-12-22：导入工作流区下方词表说明（2027-01-01：两句移到衣橱页 .wardrobe-keyword-hints） */
   #settings-image .img-workflow-hints { margin-top: 8px; }
   #settings-image .img-workflow-hints p {
@@ -474,6 +478,31 @@
   /* 2027-01-02：复制模型紧贴右侧，与删除模型一起靠右排 */
   #settings-image .img-model-copy { margin-left: auto; }
   #settings-image .img-model-del { margin-left: 0; }
+  /* 2027-01-02：模型卡片翻页器 + 三个搜索条件输入框（三个 || 条件，任一命中即显示） */
+  #settings-image .img-model-pager { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
+  #settings-image .img-model-search { display: flex; align-items: center; gap: 8px; flex: 1 1 auto; min-width: 0; }
+  #settings-image .img-model-search-input {
+    flex: 1 1 140px; min-width: 100px; max-width: 240px; box-sizing: border-box;
+    height: 32px; padding: 5px 9px; font: inherit; font-size: 13px;
+    border: 1px solid var(--border); border-radius: 6px; color: var(--fg); background: var(--surface);
+  }
+  #settings-image .img-model-search-input:focus { border-color: var(--primary); outline: none; }
+  #settings-image .img-model-search-source-wrap { flex: 0 0 180px; width: 180px; min-width: 0; box-sizing: border-box; }
+  #settings-image .img-model-search-source-wrap .wx-select,
+  #settings-image .img-model-search-source-wrap .wx-select-trigger { width: 100%; box-sizing: border-box; }
+  #settings-image .img-model-search-source-wrap select {
+    width: 100%; height: 32px; box-sizing: border-box; padding: 5px 9px;
+    border: 1px solid var(--border); border-radius: 6px; color: var(--fg); background: var(--surface);
+    font: inherit; font-size: 13px;
+  }
+  #settings-image .img-model-search-source-wrap select:focus { border-color: var(--primary); outline: none; }
+  #settings-image .img-model-page-ops { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+  #settings-image .img-model-page-info { font-size: 12px; color: var(--muted); white-space: nowrap; }
+  /* 2027-01-02：管理模型与模型卡片合体同一个外框，前者为头部，细线分隔 */
+  #settings-image #img-models-card .img-models-body {
+    margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border);
+  }
+  #settings-image #img-models-card #img-models .img-card:last-child { margin-bottom: 0; }
   /* 2026-12-20：模型卡片六个字段一行三个、两行排完（其他 .img-grid 区域仍两列） */
   #settings-image .img-model-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   /* 代理地址右侧的「走代理」勾选框 */
@@ -2518,6 +2547,7 @@
     margin: 0; accent-color: var(--primary); cursor: pointer;
   }
   :is(#settings-wardrobe, #settings-personality) .wardrobe-ai-check:hover { color: var(--fg); }
+  /* 2027-01-02：表单区与管理行、许愿池同宽铺满（曾试限宽 820px，上下宽度不齐显得头重脚轻，已撤回） */
   :is(#settings-wardrobe, #settings-personality) .wardrobe-form { display: flex; flex-direction: column; gap: 10px; }
   /* 造型名字 / 性别 / 年龄：标题在上、操作项在下（三列等宽底对齐） */
   :is(#settings-wardrobe, #settings-personality) .wardrobe-row {
@@ -2532,7 +2562,8 @@
   :is(#settings-wardrobe, #settings-personality) .wardrobe-row input[type="text"],
   :is(#settings-wardrobe, #settings-personality) .wardrobe-row select { width: 100%; }
   :is(#settings-wardrobe, #settings-personality) .wardrobe-field { display: flex; flex-direction: column; gap: 4px; }
-  :is(#settings-wardrobe, #settings-personality) .wardrobe-label { color: var(--fg); font-size: 12px; white-space: nowrap; }
+  /* 2027-01-02：标签字号 13px，对齐图片页 .img-field label 的控制台统一口径 */
+  :is(#settings-wardrobe, #settings-personality) .wardrobe-label { color: var(--fg); font-size: 13px; white-space: nowrap; }
   /* 2026-12-29：人格五要素字数计数（显示在各自标题后，括号内；纯前端统计） */
   :is(#settings-wardrobe, #settings-personality) .wardrobe-label .personality-count {
     margin-left: 2px; color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums;
@@ -2594,19 +2625,22 @@
      可用态深绿 hover、禁用态灰底灰字，保持与按钮禁用语义一致 */
   #settings-wardrobe #wardrobe-add,
   #settings-wardrobe #wardrobe-copy,
-  #settings-personality #personality-add {
+  #settings-personality #personality-add,
+  #settings-personality #personality-copy {
     background: #0DA869 !important;
     border-color: #0DA869 !important;
     color: #fff !important;
   }
   #settings-wardrobe #wardrobe-add:hover:not(:disabled),
   #settings-wardrobe #wardrobe-copy:hover:not(:disabled),
-  #settings-personality #personality-add:hover:not(:disabled) {
+  #settings-personality #personality-add:hover:not(:disabled),
+  #settings-personality #personality-copy:hover:not(:disabled) {
     background: #0b915c !important;
     border-color: #0b915c !important;
     color: #fff !important;
   }
-  #settings-wardrobe #wardrobe-copy:disabled {
+  #settings-wardrobe #wardrobe-copy:disabled,
+  #settings-personality #personality-copy:disabled {
     background: #2F2F30 !important;
     border-color: #4a4a4a !important;
     color: #9a9a9a !important;

@@ -459,27 +459,6 @@
             <h2 class="img-card-title" id="img-label-bot-image-usage">Bot的生图使用情况</h2>
             <div id="img-bot-usage-rows"></div>
           </section>
-          <section class="img-card" id="img-models-card">
-            <h2 class="img-card-title" id="img-label-manage-models">管理模型</h2>
-            <p class="img-card-sub" id="img-label-models-hint">这里先占位，具体内容还没定。</p>
-            <div class="img-grid" id="img-decrypt-grid">
-              <div class="img-field">
-                <label class="img-section-title" id="img-label-decrypt-section" for="img-decrypt-model">解密模型（如果主模型的产物是latent文件而不是图片的话，那这就是必填项！）</label>
-                <select id="img-decrypt-model" aria-label="解密模型"><option value="">不使用（关闭自动解密）</option></select>
-              </div>
-              <div class="img-field">
-                <label for="img-decrypt-save-dir" id="img-label-decrypt-save-dir">解密模型读取文件的地方</label>
-                <input id="img-decrypt-save-dir" type="text" placeholder="例如本地 ComfyUI 的 input 目录">
-              </div>
-            </div>
-            <p class="img-section-title" id="img-label-workflow-section">导入工作流json文件（先导入文件再添加模型，不然模型卡片里面没选项）</p>
-            <div class="img-row">
-              <input id="img-workflow-file" type="file" accept=".json,application/json" aria-label="导入工作流json文件">
-              <button class="maibot-button" type="button" id="img-workflow-upload">上传工作流</button>
-              <button class="maibot-button" type="button" id="img-add-model">添加模型</button>
-            </div>
-          </section>
-
           <section class="img-card" id="img-draw-card">
             <h2 class="img-card-title" id="img-label-drawing">快速绘图</h2>
             <!-- 2026-12-20：主模型从「管理模型」移入绘图区，改名「使用模型（主模型）」 -->
@@ -497,17 +476,16 @@
               </div>
               <div class="img-defaults-line">
                 <!-- 2026-12-21：控制台绘图性别/年龄（留空=交 LLM 自行判断；随提示词语言切换显示文本） -->
+                <!-- 2027-01-02：去掉「性别 / 年龄」头顶标题，下拉框自带「空白 / 女 / 男」「空白 / 儿童…」已表意；保留 aria-label 供无障碍识别 -->
                 <div class="img-field img-identity-field" id="img-identity-gender-field">
-                  <label for="img-console-gender" id="img-label-console-gender">性别</label>
-                  <select id="img-console-gender">
+                  <select id="img-console-gender" aria-label="性别">
                     <option value="">空白</option>
                     <option value="female">女</option>
                     <option value="male">男</option>
                   </select>
                 </div>
                 <div class="img-field img-identity-field" id="img-identity-age-field">
-                  <label for="img-console-age" id="img-label-console-age">年龄</label>
-                  <select id="img-console-age">
+                  <select id="img-console-age" aria-label="年龄">
                     <option value="">空白</option>
                     <option value="child">儿童</option>
                     <option value="teen">少年</option>
@@ -625,8 +603,54 @@
             </div>
           </section>
 
-          <!-- 2026-12-20：点「添加模型」在这里追加模型卡片（纯前端，不保存） -->
-          <div id="img-models"></div>
+          <section class="img-card" id="img-models-card">
+            <h2 class="img-card-title" id="img-label-manage-models">管理模型</h2>
+            <p class="img-card-sub" id="img-label-models-hint">这里先占位，具体内容还没定。</p>
+            <div class="img-grid" id="img-decrypt-grid">
+              <div class="img-field">
+                <label class="img-section-title" id="img-label-decrypt-section" for="img-decrypt-model">解密模型（如果主模型的产物是latent文件而不是图片的话，那这就是必填项！）</label>
+                <select id="img-decrypt-model" aria-label="解密模型"><option value="">不使用（关闭自动解密）</option></select>
+              </div>
+              <div class="img-field">
+                <label for="img-decrypt-save-dir" id="img-label-decrypt-save-dir">解密模型读取文件的地方</label>
+                <input id="img-decrypt-save-dir" type="text" placeholder="例如本地 ComfyUI 的 input 目录">
+              </div>
+            </div>
+            <p class="img-section-title" id="img-label-workflow-section">导入工作流json文件（先导入文件再添加模型，不然模型卡片里面没选项）</p>
+            <div class="img-row">
+              <input id="img-workflow-file" type="file" accept=".json,application/json" aria-label="导入工作流json文件">
+              <button class="maibot-button" type="button" id="img-workflow-upload">上传工作流</button>
+              <button class="maibot-button" type="button" id="img-add-model">添加模型</button>
+            </div>
+            <!-- 2027-01-02：管理模型作为下方模型卡片列表的「脑袋」，二者合体同一个外框 -->
+            <div class="img-models-body" id="img-models-body">
+              <p class="img-section-title" id="img-label-model-pager-section">模型卡片翻页器（每页 5 个；按模型名字、服务来源、请求地址 / API密钥搜索）</p>
+              <!-- 2027-01-02：模型卡片分页 + 搜索（三个输入框=三个 || 条件：模型名字 / 服务来源 / 请求地址，任一命中即显示） -->
+              <div class="img-model-pager" id="img-model-pager">
+                <div class="img-model-search" id="img-model-search">
+                  <input type="text" id="img-model-search-name" class="img-model-search-input" maxlength="80" autocomplete="off"
+                         placeholder="模型名字" aria-label="搜索模型名字">
+                  <div class="img-model-search-source-wrap" id="img-model-search-source-wrap">
+                    <select id="img-model-search-source" aria-label="搜索服务来源">
+                      <option value="">全部来源</option>
+                      <option value="runninghub-intl">RunningHub 国际版</option>
+                      <option value="runninghub-cn">RunningHub 国内版</option>
+                      <option value="local">本地 ComfyUI</option>
+                    </select>
+                  </div>
+                  <input type="text" id="img-model-search-url" class="img-model-search-input" maxlength="120" autocomplete="off"
+                         placeholder="请求地址 / API密钥" aria-label="搜索请求地址或 API 密钥">
+                </div>
+                <div class="img-model-page-ops" id="img-model-page-ops">
+                  <span class="img-model-page-info" id="img-model-page-info"></span>
+                  <button class="img-role-page-btn" type="button" id="img-model-page-prev" title="上一页模型" aria-label="上一页模型" hidden>‹</button>
+                  <button class="img-role-page-btn" type="button" id="img-model-page-next" title="下一页模型" aria-label="下一页模型" hidden>›</button>
+                </div>
+              </div>
+              <!-- 2026-12-20：点「添加模型」在这里追加模型卡片（纯前端，不保存）；2027-01-02 起每页最多 5 个 -->
+              <div id="img-models"></div>
+            </div>
+          </section>
         </div>
 
         <!-- 2026-12-29：衣橱页 —— 管理带名字的人物造型预设（需求文档 §15）：
@@ -751,6 +775,12 @@
               <input type="text" id="personality-search" class="wardrobe-search" maxlength="40" autocomplete="off"
                      placeholder="搜索人格" aria-label="搜索已有人格">
               <button class="maibot-button" type="button" id="personality-add">添加人格</button>
+              <!-- 2027-01-02：复制人格 —— 以当前选中的人格为底新建一条，名字加「_时间戳」避免重名；
+                   七要素原样带上（逻辑同衣橱「复制造型」） -->
+              <button class="maibot-button" type="button" id="personality-copy" disabled>复制人格</button>
+              <!-- 2027-01-02：复制人格提示词 —— 把机器人昵称 + 五要素整理成纯文本塞进剪贴板，
+                   方便贴给外部网页 AI 咨询人格建议（不含人格名字；逻辑同衣橱「复制造型提示词」） -->
+              <button class="maibot-button" type="button" id="personality-copy-prompt" disabled>复制人格提示词</button>
               <button class="maibot-button maibot-button-plain" type="button" id="personality-delete">删除人格</button>
             </div>
             <div class="wardrobe-ai" id="personality-ai">

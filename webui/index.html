@@ -284,9 +284,13 @@
   }
   /* 2026-12-21：解密模型 / 导入工作流两个区块小标题用固定黄（与 NSFW 警告同色），避免宿主主题覆盖 */
   #settings-image #img-label-decrypt-section,
-  #settings-image #img-label-workflow-section { color: #e8b84b !important; }
+  #settings-image #img-label-workflow-section,
+  #settings-image #img-label-model-pager-section { color: #e8b84b !important; }
   /* 2026-12-22：工作流标题与解密模型同款黄字大字号（解密那条被 .img-field label 提到 13px） */
-  #settings-image #img-label-workflow-section { font-size: 13px; }
+  #settings-image #img-label-workflow-section,
+  #settings-image #img-label-model-pager-section { font-size: 13px; }
+  /* 2027-01-02：翻页器标题紧贴分隔线，与下方三个搜索条件间距 10px */
+  #settings-image #img-label-model-pager-section { margin: 0 0 10px; }
   /* 2026-12-22：导入工作流区下方词表说明（2027-01-01：两句移到衣橱页 .wardrobe-keyword-hints） */
   #settings-image .img-workflow-hints { margin-top: 8px; }
   #settings-image .img-workflow-hints p {
@@ -481,6 +485,31 @@
   /* 2027-01-02：复制模型紧贴右侧，与删除模型一起靠右排 */
   #settings-image .img-model-copy { margin-left: auto; }
   #settings-image .img-model-del { margin-left: 0; }
+  /* 2027-01-02：模型卡片翻页器 + 三个搜索条件输入框（三个 || 条件，任一命中即显示） */
+  #settings-image .img-model-pager { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
+  #settings-image .img-model-search { display: flex; align-items: center; gap: 8px; flex: 1 1 auto; min-width: 0; }
+  #settings-image .img-model-search-input {
+    flex: 1 1 140px; min-width: 100px; max-width: 240px; box-sizing: border-box;
+    height: 32px; padding: 5px 9px; font: inherit; font-size: 13px;
+    border: 1px solid var(--border); border-radius: 6px; color: var(--fg); background: var(--surface);
+  }
+  #settings-image .img-model-search-input:focus { border-color: var(--primary); outline: none; }
+  #settings-image .img-model-search-source-wrap { flex: 0 0 180px; width: 180px; min-width: 0; box-sizing: border-box; }
+  #settings-image .img-model-search-source-wrap .wx-select,
+  #settings-image .img-model-search-source-wrap .wx-select-trigger { width: 100%; box-sizing: border-box; }
+  #settings-image .img-model-search-source-wrap select {
+    width: 100%; height: 32px; box-sizing: border-box; padding: 5px 9px;
+    border: 1px solid var(--border); border-radius: 6px; color: var(--fg); background: var(--surface);
+    font: inherit; font-size: 13px;
+  }
+  #settings-image .img-model-search-source-wrap select:focus { border-color: var(--primary); outline: none; }
+  #settings-image .img-model-page-ops { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+  #settings-image .img-model-page-info { font-size: 12px; color: var(--muted); white-space: nowrap; }
+  /* 2027-01-02：管理模型与模型卡片合体同一个外框，前者为头部，细线分隔 */
+  #settings-image #img-models-card .img-models-body {
+    margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border);
+  }
+  #settings-image #img-models-card #img-models .img-card:last-child { margin-bottom: 0; }
   /* 2026-12-20：模型卡片六个字段一行三个、两行排完（其他 .img-grid 区域仍两列） */
   #settings-image .img-model-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   /* 代理地址右侧的「走代理」勾选框 */
@@ -2525,6 +2554,7 @@
     margin: 0; accent-color: var(--primary); cursor: pointer;
   }
   :is(#settings-wardrobe, #settings-personality) .wardrobe-ai-check:hover { color: var(--fg); }
+  /* 2027-01-02：表单区与管理行、许愿池同宽铺满（曾试限宽 820px，上下宽度不齐显得头重脚轻，已撤回） */
   :is(#settings-wardrobe, #settings-personality) .wardrobe-form { display: flex; flex-direction: column; gap: 10px; }
   /* 造型名字 / 性别 / 年龄：标题在上、操作项在下（三列等宽底对齐） */
   :is(#settings-wardrobe, #settings-personality) .wardrobe-row {
@@ -2539,7 +2569,8 @@
   :is(#settings-wardrobe, #settings-personality) .wardrobe-row input[type="text"],
   :is(#settings-wardrobe, #settings-personality) .wardrobe-row select { width: 100%; }
   :is(#settings-wardrobe, #settings-personality) .wardrobe-field { display: flex; flex-direction: column; gap: 4px; }
-  :is(#settings-wardrobe, #settings-personality) .wardrobe-label { color: var(--fg); font-size: 12px; white-space: nowrap; }
+  /* 2027-01-02：标签字号 13px，对齐图片页 .img-field label 的控制台统一口径 */
+  :is(#settings-wardrobe, #settings-personality) .wardrobe-label { color: var(--fg); font-size: 13px; white-space: nowrap; }
   /* 2026-12-29：人格五要素字数计数（显示在各自标题后，括号内；纯前端统计） */
   :is(#settings-wardrobe, #settings-personality) .wardrobe-label .personality-count {
     margin-left: 2px; color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums;
@@ -2601,19 +2632,22 @@
      可用态深绿 hover、禁用态灰底灰字，保持与按钮禁用语义一致 */
   #settings-wardrobe #wardrobe-add,
   #settings-wardrobe #wardrobe-copy,
-  #settings-personality #personality-add {
+  #settings-personality #personality-add,
+  #settings-personality #personality-copy {
     background: #0DA869 !important;
     border-color: #0DA869 !important;
     color: #fff !important;
   }
   #settings-wardrobe #wardrobe-add:hover:not(:disabled),
   #settings-wardrobe #wardrobe-copy:hover:not(:disabled),
-  #settings-personality #personality-add:hover:not(:disabled) {
+  #settings-personality #personality-add:hover:not(:disabled),
+  #settings-personality #personality-copy:hover:not(:disabled) {
     background: #0b915c !important;
     border-color: #0b915c !important;
     color: #fff !important;
   }
-  #settings-wardrobe #wardrobe-copy:disabled {
+  #settings-wardrobe #wardrobe-copy:disabled,
+  #settings-personality #personality-copy:disabled {
     background: #2F2F30 !important;
     border-color: #4a4a4a !important;
     color: #9a9a9a !important;
@@ -5096,27 +5130,6 @@
             <h2 class="img-card-title" id="img-label-bot-image-usage">Bot的生图使用情况</h2>
             <div id="img-bot-usage-rows"></div>
           </section>
-          <section class="img-card" id="img-models-card">
-            <h2 class="img-card-title" id="img-label-manage-models">管理模型</h2>
-            <p class="img-card-sub" id="img-label-models-hint">这里先占位，具体内容还没定。</p>
-            <div class="img-grid" id="img-decrypt-grid">
-              <div class="img-field">
-                <label class="img-section-title" id="img-label-decrypt-section" for="img-decrypt-model">解密模型（如果主模型的产物是latent文件而不是图片的话，那这就是必填项！）</label>
-                <select id="img-decrypt-model" aria-label="解密模型"><option value="">不使用（关闭自动解密）</option></select>
-              </div>
-              <div class="img-field">
-                <label for="img-decrypt-save-dir" id="img-label-decrypt-save-dir">解密模型读取文件的地方</label>
-                <input id="img-decrypt-save-dir" type="text" placeholder="例如本地 ComfyUI 的 input 目录">
-              </div>
-            </div>
-            <p class="img-section-title" id="img-label-workflow-section">导入工作流json文件（先导入文件再添加模型，不然模型卡片里面没选项）</p>
-            <div class="img-row">
-              <input id="img-workflow-file" type="file" accept=".json,application/json" aria-label="导入工作流json文件">
-              <button class="maibot-button" type="button" id="img-workflow-upload">上传工作流</button>
-              <button class="maibot-button" type="button" id="img-add-model">添加模型</button>
-            </div>
-          </section>
-
           <section class="img-card" id="img-draw-card">
             <h2 class="img-card-title" id="img-label-drawing">快速绘图</h2>
             <!-- 2026-12-20：主模型从「管理模型」移入绘图区，改名「使用模型（主模型）」 -->
@@ -5134,17 +5147,16 @@
               </div>
               <div class="img-defaults-line">
                 <!-- 2026-12-21：控制台绘图性别/年龄（留空=交 LLM 自行判断；随提示词语言切换显示文本） -->
+                <!-- 2027-01-02：去掉「性别 / 年龄」头顶标题，下拉框自带「空白 / 女 / 男」「空白 / 儿童…」已表意；保留 aria-label 供无障碍识别 -->
                 <div class="img-field img-identity-field" id="img-identity-gender-field">
-                  <label for="img-console-gender" id="img-label-console-gender">性别</label>
-                  <select id="img-console-gender">
+                  <select id="img-console-gender" aria-label="性别">
                     <option value="">空白</option>
                     <option value="female">女</option>
                     <option value="male">男</option>
                   </select>
                 </div>
                 <div class="img-field img-identity-field" id="img-identity-age-field">
-                  <label for="img-console-age" id="img-label-console-age">年龄</label>
-                  <select id="img-console-age">
+                  <select id="img-console-age" aria-label="年龄">
                     <option value="">空白</option>
                     <option value="child">儿童</option>
                     <option value="teen">少年</option>
@@ -5262,8 +5274,54 @@
             </div>
           </section>
 
-          <!-- 2026-12-20：点「添加模型」在这里追加模型卡片（纯前端，不保存） -->
-          <div id="img-models"></div>
+          <section class="img-card" id="img-models-card">
+            <h2 class="img-card-title" id="img-label-manage-models">管理模型</h2>
+            <p class="img-card-sub" id="img-label-models-hint">这里先占位，具体内容还没定。</p>
+            <div class="img-grid" id="img-decrypt-grid">
+              <div class="img-field">
+                <label class="img-section-title" id="img-label-decrypt-section" for="img-decrypt-model">解密模型（如果主模型的产物是latent文件而不是图片的话，那这就是必填项！）</label>
+                <select id="img-decrypt-model" aria-label="解密模型"><option value="">不使用（关闭自动解密）</option></select>
+              </div>
+              <div class="img-field">
+                <label for="img-decrypt-save-dir" id="img-label-decrypt-save-dir">解密模型读取文件的地方</label>
+                <input id="img-decrypt-save-dir" type="text" placeholder="例如本地 ComfyUI 的 input 目录">
+              </div>
+            </div>
+            <p class="img-section-title" id="img-label-workflow-section">导入工作流json文件（先导入文件再添加模型，不然模型卡片里面没选项）</p>
+            <div class="img-row">
+              <input id="img-workflow-file" type="file" accept=".json,application/json" aria-label="导入工作流json文件">
+              <button class="maibot-button" type="button" id="img-workflow-upload">上传工作流</button>
+              <button class="maibot-button" type="button" id="img-add-model">添加模型</button>
+            </div>
+            <!-- 2027-01-02：管理模型作为下方模型卡片列表的「脑袋」，二者合体同一个外框 -->
+            <div class="img-models-body" id="img-models-body">
+              <p class="img-section-title" id="img-label-model-pager-section">模型卡片翻页器（每页 5 个；按模型名字、服务来源、请求地址 / API密钥搜索）</p>
+              <!-- 2027-01-02：模型卡片分页 + 搜索（三个输入框=三个 || 条件：模型名字 / 服务来源 / 请求地址，任一命中即显示） -->
+              <div class="img-model-pager" id="img-model-pager">
+                <div class="img-model-search" id="img-model-search">
+                  <input type="text" id="img-model-search-name" class="img-model-search-input" maxlength="80" autocomplete="off"
+                         placeholder="模型名字" aria-label="搜索模型名字">
+                  <div class="img-model-search-source-wrap" id="img-model-search-source-wrap">
+                    <select id="img-model-search-source" aria-label="搜索服务来源">
+                      <option value="">全部来源</option>
+                      <option value="runninghub-intl">RunningHub 国际版</option>
+                      <option value="runninghub-cn">RunningHub 国内版</option>
+                      <option value="local">本地 ComfyUI</option>
+                    </select>
+                  </div>
+                  <input type="text" id="img-model-search-url" class="img-model-search-input" maxlength="120" autocomplete="off"
+                         placeholder="请求地址 / API密钥" aria-label="搜索请求地址或 API 密钥">
+                </div>
+                <div class="img-model-page-ops" id="img-model-page-ops">
+                  <span class="img-model-page-info" id="img-model-page-info"></span>
+                  <button class="img-role-page-btn" type="button" id="img-model-page-prev" title="上一页模型" aria-label="上一页模型" hidden>‹</button>
+                  <button class="img-role-page-btn" type="button" id="img-model-page-next" title="下一页模型" aria-label="下一页模型" hidden>›</button>
+                </div>
+              </div>
+              <!-- 2026-12-20：点「添加模型」在这里追加模型卡片（纯前端，不保存）；2027-01-02 起每页最多 5 个 -->
+              <div id="img-models"></div>
+            </div>
+          </section>
         </div>
 
         <!-- 2026-12-29：衣橱页 —— 管理带名字的人物造型预设（需求文档 §15）：
@@ -5388,6 +5446,12 @@
               <input type="text" id="personality-search" class="wardrobe-search" maxlength="40" autocomplete="off"
                      placeholder="搜索人格" aria-label="搜索已有人格">
               <button class="maibot-button" type="button" id="personality-add">添加人格</button>
+              <!-- 2027-01-02：复制人格 —— 以当前选中的人格为底新建一条，名字加「_时间戳」避免重名；
+                   七要素原样带上（逻辑同衣橱「复制造型」） -->
+              <button class="maibot-button" type="button" id="personality-copy" disabled>复制人格</button>
+              <!-- 2027-01-02：复制人格提示词 —— 把机器人昵称 + 五要素整理成纯文本塞进剪贴板，
+                   方便贴给外部网页 AI 咨询人格建议（不含人格名字；逻辑同衣橱「复制造型提示词」） -->
+              <button class="maibot-button" type="button" id="personality-copy-prompt" disabled>复制人格提示词</button>
               <button class="maibot-button maibot-button-plain" type="button" id="personality-delete">删除人格</button>
             </div>
             <div class="wardrobe-ai" id="personality-ai">
@@ -22549,7 +22613,7 @@
   var personalityState = {
     loaded: false, loading: false,
     presets: [], selectedId: "",
-    saveTimer: null, aiBusy: false, aiSaveDeferred: false,
+    saveTimer: null, aiBusy: false, aiSaveDeferred: false, copyBusy: false,
     lastRandomText: "",
     detailToken: 0, detailLoading: false
   };
@@ -22814,6 +22878,16 @@
     }
     var delBtn = $("personality-delete");
     if (delBtn) { delBtn.disabled = !!personalityState.aiBusy || !personalityState.selectedId; }
+    personalitySyncCopyButtons();
+  }
+
+  // 2027-01-02：两个复制按钮的禁用态与衣橱一致（无选中 / 详情读取中 / AI 在途禁用）
+  function personalitySyncCopyButtons() {
+    var locked = !!personalityState.aiBusy || !!personalityState.detailLoading;
+    var copyBtn = $("personality-copy");
+    if (copyBtn) { copyBtn.disabled = locked || !!personalityState.copyBusy || !personalityState.selectedId; }
+    var copyPromptBtn = $("personality-copy-prompt");
+    if (copyPromptBtn) { copyPromptBtn.disabled = !!personalityState.detailLoading || !personalityState.selectedId; }
   }
 
   function personalityCancelPendingSave() {
@@ -22964,6 +23038,101 @@
     }, 500);
   }
 
+  // 2027-01-02：复制人格 —— 逻辑同衣橱「复制造型」：以当前选中人格为底新建一条，
+  // 新名字 = 原名字 + "_" + 秒级时间戳；七要素原样复制，基于当前表单（含未落盘编辑）。
+  function personalityCopySelected() {
+    if (personalityState.copyBusy || personalityState.aiBusy || personalityState.detailLoading) { return Promise.resolve(null); }
+    personalityFlushPendingSave();
+    var srcId = personalityState.selectedId || "";
+    if (!srcId) {
+      setPersonalityStatus("先选一个要复制的人格", true);
+      return Promise.resolve(null);
+    }
+    var src = personalityFindPreset(srcId);
+    if (!src) {
+      setPersonalityStatus("当前选中的人格已经找不到了", true);
+      return Promise.resolve(null);
+    }
+    var baseName = String(src.name || "").trim();
+    if (!baseName) {
+      setPersonalityStatus("这个人格还没有名字，先起个名字再复制", true);
+      return Promise.resolve(null);
+    }
+    var newName = baseName + "_" + String(Math.floor(Date.now() / 1000));
+    var payload = personalityReadForm();
+    payload.name = newName;
+    personalityState.copyBusy = true;
+    setPersonalityStatus("正在复制人格…", false);
+    personalitySyncCopyButtons();
+    return enqueueAction("personality_save", {
+      preset_id: "", preset_json: JSON.stringify(payload)
+    }).then(function (res) {
+      if (!res || !res.ok) {
+        var err = new Error((res && res.error) || "复制失败");
+        err.code = res && res.code;
+        throw err;
+      }
+      personalityState.presets = Array.isArray(res.presets) ? res.presets : personalityState.presets;
+      var saved = res.preset || {};
+      var newId = String(saved.preset_id || "");
+      if (newId) { personalityState.selectedId = newId; }
+      renderPersonalitySelect();
+      personalitySyncAiButton();
+      setPersonalityStatus("已复制为「" + newName + "」", "ok");
+      return res;
+    }).catch(function (error) {
+      setPersonalityStatus("复制失败：" + (error && error.message ? error.message : error), true);
+      return null;
+    }).then(function (res) {
+      personalityState.copyBusy = false;
+      personalitySyncCopyButtons();
+      return res;
+    });
+  }
+
+  // 2027-01-02：复制人格提示词 —— 逻辑同衣橱「复制造型提示词」：把机器人昵称 + 五项人格文本
+  // 整理成纯文本塞进剪贴板，方便贴给外部网页 AI 咨询人格建议（不含人格名字 / 当前人设）。
+  function personalityCopyPrompt() {
+    if (!personalityState.selectedId) { setPersonalityStatus("先选一个要复制提示词的人格", true); return; }
+    var lines = [];
+    function pushLine(label, value) {
+      var v = String(value == null ? "" : value).trim();
+      if (v) { lines.push(label + "：" + v); }
+    }
+    pushLine("机器人昵称", ($("personality-nickname") || {}).value);
+    pushLine("人格设定", ($("personality-persona") || {}).value);
+    pushLine("行为风格", ($("personality-behavior") || {}).value);
+    pushLine("表达风格", ($("personality-reply") || {}).value);
+    pushLine("群聊提示词", ($("personality-group") || {}).value);
+    pushLine("私聊提示词", ($("personality-private") || {}).value);
+    var text = lines.join("\n");
+    if (!text) { setPersonalityStatus("这个人格还没有可复制的内容", true); return; }
+    var btn = $("personality-copy-prompt");
+    var copied = false;
+    try {
+      // iframe 沙箱禁了 clipboard API ⇒ 沿用离屏 textarea + execCommand("copy") 通路
+      var area = document.createElement("textarea");
+      area.value = text;
+      area.setAttribute("readonly", "");
+      area.style.position = "fixed";
+      area.style.left = "-9999px";
+      document.body.appendChild(area);
+      area.focus();
+      area.select();
+      copied = document.execCommand("copy");
+      document.body.removeChild(area);
+    } catch (error) { copied = false; }
+    if (copied) {
+      setPersonalityStatus("人格提示词已复制到剪贴板", "ok");
+      if (btn) {
+        btn.textContent = "已复制";
+        setTimeout(function () { btn.textContent = "复制人格提示词"; }, 1500);
+      }
+    } else {
+      setPersonalityStatus("复制失败，请检查浏览器剪贴板权限", true);
+    }
+  }
+
   function personalityDoDelete(presetId) {
     if (personalityState.aiBusy) { return; }
     enqueueAction("personality_delete", { preset_id: presetId }).then(function (res) {
@@ -23019,6 +23188,7 @@
     if (addBtnEl) { addBtnEl.disabled = aiBusyNow; }
     var delBtnEl = $("personality-delete");
     if (delBtnEl) { delBtnEl.disabled = aiBusyNow || !personalityState.selectedId; }
+    personalitySyncCopyButtons();
     // 2026-12-29：随机按钮与 AI 在途互斥（生成期间不让描述被换掉）
     // 2027-01-02 P-02：读取人格详情期间同样禁用随机 / AI 按钮
     if (randomBtn) { randomBtn.disabled = aiBusyNow || !!personalityState.detailLoading; }
@@ -23233,6 +23403,10 @@
     select.onchange = function () { personalitySelectPreset(select.value); };
     var addBtn = $("personality-add");
     if (addBtn) { addBtn.onclick = personalityAddNew; }
+    var copyBtn = $("personality-copy");
+    if (copyBtn) { copyBtn.onclick = personalityCopySelected; }
+    var copyPromptBtn = $("personality-copy-prompt");
+    if (copyPromptBtn) { copyPromptBtn.onclick = personalityCopyPrompt; }
     var delBtn = $("personality-delete");
     if (delBtn) { delBtn.onclick = personalityDeleteSelected; }
     ["name", "nickname", "persona", "behavior", "reply", "group", "private"].forEach(function (field) {
@@ -23340,11 +23514,19 @@
       ["runninghub-cn", "RunningHub 国内版"],
       ["local", "本地 ComfyUI"]
     ];
+    // 2027-01-02：模型卡片每页 5 个；搜索三个条件对应三个 || 条件（服务来源为下拉框；请求地址同时匹配 API 密钥）
+    var IMG_MODEL_PAGE_SIZE = 5;
+    var IMG_MODEL_SEARCH_INPUTS = [
+      ["img-model-search-name", "name", "input"],
+      ["img-model-search-source", "source", "change"],
+      ["img-model-search-url", "url", "input"]
+    ];
     var imgState = {
       loaded: false, busy: false, saving: false, dirty: false, promptBusy: false,
       // 2026-12-30：当前正在跑的提示词任务类型（"random" | "optimize"）与取消令牌（执行中再点=取消）
       promptKind: "", promptToken: null,
       items: [], defaults: { default_txt2img_model: "" },
+      modelPage: 0, modelQuery: { name: "", source: "", url: "" },
       decrypt: { model_id: "", save_dir: "" },
       promptLanguage: "en",
       promptStyle: "sfw",
@@ -23481,9 +23663,7 @@
         }
         cloned.name = candidate;
         imgState.items.splice(srcIndex + 1, 0, cloned);
-        imgRender();
-        var newCard = $("img-model-card-" + (srcIndex + 1));
-        if (newCard && newCard.scrollIntoView) { newCard.scrollIntoView({ block: "center" }); }
+        imgModelJumpTo(cloned);
         imgMessage("已复制模型「" + base + "」为「" + candidate + "」。");
         imgChanged();
       };
@@ -24007,9 +24187,89 @@
         }
       });
     }
-    function imgRender() {
+    // 2027-01-02：模型卡片分页 + 搜索（三个输入框 = 三个 || 条件：模型名字 / 服务来源 / 请求地址）
+    function imgModelQueryActive() {
+      var q = imgState.modelQuery || {};
+      return !!(String(q.name || "").trim() || String(q.source || "").trim() || String(q.url || "").trim());
+    }
+    function imgModelClearSearch() {
+      imgState.modelQuery = { name: "", source: "", url: "" };
+      IMG_MODEL_SEARCH_INPUTS.forEach(function (pair) {
+        var el = $(pair[0]);
+        if (el) { el.value = ""; }
+      });
+    }
+    function imgModelMatchQuery(item, index) {
+      var q = imgState.modelQuery || {};
+      var name = String(q.name || "").trim().toLowerCase();
+      var source = String(q.source || "").trim();
+      var url = String(q.url || "").trim().toLowerCase();
+      if (!name && !source && !url) { return true; }
+      if (name && imgModelTitle(item, index).toLowerCase().indexOf(name) >= 0) { return true; }
+      if (source && (item.source || "runninghub-intl") === source) { return true; }
+      if (url && (String(item.local_url || "").toLowerCase().indexOf(url) >= 0 ||
+                  String(item.api_key || "").toLowerCase().indexOf(url) >= 0)) { return true; }
+      return false;
+    }
+    // 保留全局下标，卡片 ID / 序号 / 字段 ID 不随翻页或筛选变化
+    function imgModelFiltered() {
+      var out = [];
+      (imgState.items || []).forEach(function (item, index) {
+        if (imgModelMatchQuery(item, index)) { out.push({ item: item, index: index }); }
+      });
+      return out;
+    }
+    function imgModelRenderPager(total, pages) {
+      var info = $("img-model-page-info");
+      var prev = $("img-model-page-prev");
+      var next = $("img-model-page-next");
+      var active = imgModelQueryActive();
+      if (info) {
+        if (!total) {
+          info.textContent = active ? "没有匹配的模型" : "共 0 个模型";
+        } else {
+          info.textContent = (active ? "匹配 " : "共 ") + total + " 个模型 · 第 " + (imgState.modelPage + 1) + "/" + pages + " 页";
+        }
+      }
+      var showPager = pages > 1;
+      if (prev) { prev.hidden = !showPager; prev.disabled = imgState.modelPage <= 0; }
+      if (next) { next.hidden = !showPager; next.disabled = imgState.modelPage >= pages - 1; }
+    }
+    function imgModelRerender() {
+      var filtered = imgModelFiltered();
+      var pages = Math.max(1, Math.ceil(filtered.length / IMG_MODEL_PAGE_SIZE));
+      if (imgState.modelPage > pages - 1) { imgState.modelPage = pages - 1; }
+      if (imgState.modelPage < 0) { imgState.modelPage = 0; }
+      var start = imgState.modelPage * IMG_MODEL_PAGE_SIZE;
       listBox.replaceChildren();
-      imgState.items.forEach(function (item, index) { listBox.append(imgModelCard(item, index)); });
+      filtered.slice(start, start + IMG_MODEL_PAGE_SIZE).forEach(function (entry) {
+        listBox.append(imgModelCard(entry.item, entry.index));
+      });
+      imgModelRenderPager(filtered.length, pages);
+    }
+    // 新增 / 复制模型后跳到它所在页；若被当前搜索过滤掉则清空搜索再定位
+    function imgModelJumpTo(target) {
+      var filtered = imgModelFiltered();
+      var pos = -1;
+      for (var i = 0; i < filtered.length; i += 1) {
+        if (filtered[i].item === target) { pos = i; break; }
+      }
+      if (pos < 0) {
+        imgModelClearSearch();
+        filtered = imgModelFiltered();
+        for (var j = 0; j < filtered.length; j += 1) {
+          if (filtered[j].item === target) { pos = j; break; }
+        }
+      }
+      if (pos < 0) { imgRender(); return null; }
+      imgState.modelPage = Math.floor(pos / IMG_MODEL_PAGE_SIZE);
+      imgRender();
+      var card = listBox.querySelector('[data-img-model-id="' + String(target.id || "") + '"]');
+      if (card && card.scrollIntoView) { card.scrollIntoView({ block: "center" }); }
+      return card;
+    }
+    function imgRender() {
+      imgModelRerender();
       imgRenderDefaults();
       imgRenderRoleBar();
       imgRenderDecrypt();
@@ -24089,6 +24349,7 @@
         imgState.consoleWaitSeconds = (typeof result.console_wait_seconds === "number") ? result.console_wait_seconds : null;
         imgState.consoleCharacters = imgRoleParseStore(result.console_characters);
         imgState.rolePage = 0;
+        imgState.modelPage = 0;
         imgState.roleSources = {
           outfits: (roleSourcesResult && roleSourcesResult.ok && Array.isArray(roleSourcesResult.outfits)) ? roleSourcesResult.outfits : [],
           bots: (roleSourcesResult && roleSourcesResult.ok && Array.isArray(roleSourcesResult.bots)) ? roleSourcesResult.bots : []
@@ -24147,11 +24408,32 @@
       item.id = "model" + number;
       imgState.items.push(item);
       if (imgState.items.length === 1) { imgState.defaults.default_txt2img_model = item.id; }
-      imgRender();
-      var last = listBox.lastElementChild;
-      if (last && last.scrollIntoView) { last.scrollIntoView({ block: "center" }); }
+      imgModelJumpTo(item);
       imgChanged();
     };
+    // 2027-01-02：三个搜索条件输入框（|| 关系）与翻页按钮
+    IMG_MODEL_SEARCH_INPUTS.forEach(function (pair) {
+      var el = $(pair[0]);
+      if (!el) { return; }
+      el[pair[2] === "change" ? "onchange" : "oninput"] = function () {
+        imgState.modelQuery[pair[1]] = el.value;
+        imgState.modelPage = 0;
+        imgModelRerender();
+      };
+    });
+    var modelPrevBtn = $("img-model-page-prev");
+    if (modelPrevBtn) {
+      modelPrevBtn.onclick = function () {
+        if (imgState.modelPage > 0) { imgState.modelPage -= 1; imgModelRerender(); }
+      };
+    }
+    var modelNextBtn = $("img-model-page-next");
+    if (modelNextBtn) {
+      modelNextBtn.onclick = function () {
+        var pages = Math.max(1, Math.ceil(imgModelFiltered().length / IMG_MODEL_PAGE_SIZE));
+        if (imgState.modelPage < pages - 1) { imgState.modelPage += 1; imgModelRerender(); }
+      };
+    }
 
     var defaultSel = $("img-default-model");
     if (defaultSel) {
@@ -24250,8 +24532,7 @@
     // 2026-12-21：控制台性别/年龄下拉框 —— value 恒定；2027-01-01：取消英文展示模式，前端恒显示中文
     // （最终提示词语言选英文时仍照常传英文给后端，后端映射表不动）
     var IDENTITY_LABELS = {
-      zh: { gender: ["空白", "女", "男"], age: ["空白", "儿童", "少年", "青年", "中年", "老年"],
-            gLabel: "性别", aLabel: "年龄" }
+      zh: { gender: ["空白", "女", "男"], age: ["空白", "儿童", "少年", "青年", "中年", "老年"] }
     };
     function imgSyncIdentitySelects() {
       var dict = IDENTITY_LABELS.zh;
@@ -24267,8 +24548,6 @@
         Array.prototype.forEach.call(aSel.options, function (opt, i) { opt.textContent = dict.age[i]; });
         aSel.value = aVals.indexOf(imgState.promptAge) >= 0 ? imgState.promptAge : "";
       }
-      var gLabel = $("img-label-console-gender"); if (gLabel) { gLabel.textContent = dict.gLabel; }
-      var aLabel = $("img-label-console-age"); if (aLabel) { aLabel.textContent = dict.aLabel; }
     }
     var genderSel = $("img-console-gender");
     if (genderSel) {

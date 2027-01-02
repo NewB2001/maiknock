@@ -3053,7 +3053,7 @@
   var personalityState = {
     loaded: false, loading: false,
     presets: [], selectedId: "",
-    saveTimer: null, aiBusy: false, aiSaveDeferred: false,
+    saveTimer: null, aiBusy: false, aiSaveDeferred: false, copyBusy: false,
     lastRandomText: "",
     detailToken: 0, detailLoading: false
   };
@@ -3150,6 +3150,16 @@
     }
     var delBtn = $("personality-delete");
     if (delBtn) { delBtn.disabled = !!personalityState.aiBusy || !personalityState.selectedId; }
+    personalitySyncCopyButtons();
+  }
+
+  // 2027-01-02：两个复制按钮的禁用态与衣橱一致（无选中 / 详情读取中 / AI 在途禁用）
+  function personalitySyncCopyButtons() {
+    var locked = !!personalityState.aiBusy || !!personalityState.detailLoading;
+    var copyBtn = $("personality-copy");
+    if (copyBtn) { copyBtn.disabled = locked || !!personalityState.copyBusy || !personalityState.selectedId; }
+    var copyPromptBtn = $("personality-copy-prompt");
+    if (copyPromptBtn) { copyPromptBtn.disabled = !!personalityState.detailLoading || !personalityState.selectedId; }
   }
 
   function personalityCancelPendingSave() {
@@ -3300,6 +3310,101 @@
     }, 500);
   }
 
+  // 2027-01-02：复制人格 —— 逻辑同衣橱「复制造型」：以当前选中人格为底新建一条，
+  // 新名字 = 原名字 + "_" + 秒级时间戳；七要素原样复制，基于当前表单（含未落盘编辑）。
+  function personalityCopySelected() {
+    if (personalityState.copyBusy || personalityState.aiBusy || personalityState.detailLoading) { return Promise.resolve(null); }
+    personalityFlushPendingSave();
+    var srcId = personalityState.selectedId || "";
+    if (!srcId) {
+      setPersonalityStatus("先选一个要复制的人格", true);
+      return Promise.resolve(null);
+    }
+    var src = personalityFindPreset(srcId);
+    if (!src) {
+      setPersonalityStatus("当前选中的人格已经找不到了", true);
+      return Promise.resolve(null);
+    }
+    var baseName = String(src.name || "").trim();
+    if (!baseName) {
+      setPersonalityStatus("这个人格还没有名字，先起个名字再复制", true);
+      return Promise.resolve(null);
+    }
+    var newName = baseName + "_" + String(Math.floor(Date.now() / 1000));
+    var payload = personalityReadForm();
+    payload.name = newName;
+    personalityState.copyBusy = true;
+    setPersonalityStatus("正在复制人格…", false);
+    personalitySyncCopyButtons();
+    return enqueueAction("personality_save", {
+      preset_id: "", preset_json: JSON.stringify(payload)
+    }).then(function (res) {
+      if (!res || !res.ok) {
+        var err = new Error((res && res.error) || "复制失败");
+        err.code = res && res.code;
+        throw err;
+      }
+      personalityState.presets = Array.isArray(res.presets) ? res.presets : personalityState.presets;
+      var saved = res.preset || {};
+      var newId = String(saved.preset_id || "");
+      if (newId) { personalityState.selectedId = newId; }
+      renderPersonalitySelect();
+      personalitySyncAiButton();
+      setPersonalityStatus("已复制为「" + newName + "」", "ok");
+      return res;
+    }).catch(function (error) {
+      setPersonalityStatus("复制失败：" + (error && error.message ? error.message : error), true);
+      return null;
+    }).then(function (res) {
+      personalityState.copyBusy = false;
+      personalitySyncCopyButtons();
+      return res;
+    });
+  }
+
+  // 2027-01-02：复制人格提示词 —— 逻辑同衣橱「复制造型提示词」：把机器人昵称 + 五项人格文本
+  // 整理成纯文本塞进剪贴板，方便贴给外部网页 AI 咨询人格建议（不含人格名字 / 当前人设）。
+  function personalityCopyPrompt() {
+    if (!personalityState.selectedId) { setPersonalityStatus("先选一个要复制提示词的人格", true); return; }
+    var lines = [];
+    function pushLine(label, value) {
+      var v = String(value == null ? "" : value).trim();
+      if (v) { lines.push(label + "：" + v); }
+    }
+    pushLine("机器人昵称", ($("personality-nickname") || {}).value);
+    pushLine("人格设定", ($("personality-persona") || {}).value);
+    pushLine("行为风格", ($("personality-behavior") || {}).value);
+    pushLine("表达风格", ($("personality-reply") || {}).value);
+    pushLine("群聊提示词", ($("personality-group") || {}).value);
+    pushLine("私聊提示词", ($("personality-private") || {}).value);
+    var text = lines.join("\n");
+    if (!text) { setPersonalityStatus("这个人格还没有可复制的内容", true); return; }
+    var btn = $("personality-copy-prompt");
+    var copied = false;
+    try {
+      // iframe 沙箱禁了 clipboard API ⇒ 沿用离屏 textarea + execCommand("copy") 通路
+      var area = document.createElement("textarea");
+      area.value = text;
+      area.setAttribute("readonly", "");
+      area.style.position = "fixed";
+      area.style.left = "-9999px";
+      document.body.appendChild(area);
+      area.focus();
+      area.select();
+      copied = document.execCommand("copy");
+      document.body.removeChild(area);
+    } catch (error) { copied = false; }
+    if (copied) {
+      setPersonalityStatus("人格提示词已复制到剪贴板", "ok");
+      if (btn) {
+        btn.textContent = "已复制";
+        setTimeout(function () { btn.textContent = "复制人格提示词"; }, 1500);
+      }
+    } else {
+      setPersonalityStatus("复制失败，请检查浏览器剪贴板权限", true);
+    }
+  }
+
   function personalityDoDelete(presetId) {
     if (personalityState.aiBusy) { return; }
     enqueueAction("personality_delete", { preset_id: presetId }).then(function (res) {
@@ -3355,6 +3460,7 @@
     if (addBtnEl) { addBtnEl.disabled = aiBusyNow; }
     var delBtnEl = $("personality-delete");
     if (delBtnEl) { delBtnEl.disabled = aiBusyNow || !personalityState.selectedId; }
+    personalitySyncCopyButtons();
     // 2026-12-29：随机按钮与 AI 在途互斥（生成期间不让描述被换掉）
     // 2027-01-02 P-02：读取人格详情期间同样禁用随机 / AI 按钮
     if (randomBtn) { randomBtn.disabled = aiBusyNow || !!personalityState.detailLoading; }
@@ -3569,6 +3675,10 @@
     select.onchange = function () { personalitySelectPreset(select.value); };
     var addBtn = $("personality-add");
     if (addBtn) { addBtn.onclick = personalityAddNew; }
+    var copyBtn = $("personality-copy");
+    if (copyBtn) { copyBtn.onclick = personalityCopySelected; }
+    var copyPromptBtn = $("personality-copy-prompt");
+    if (copyPromptBtn) { copyPromptBtn.onclick = personalityCopyPrompt; }
     var delBtn = $("personality-delete");
     if (delBtn) { delBtn.onclick = personalityDeleteSelected; }
     ["name", "nickname", "persona", "behavior", "reply", "group", "private"].forEach(function (field) {
@@ -3676,11 +3786,19 @@
       ["runninghub-cn", "RunningHub 国内版"],
       ["local", "本地 ComfyUI"]
     ];
+    // 2027-01-02：模型卡片每页 5 个；搜索三个条件对应三个 || 条件（服务来源为下拉框；请求地址同时匹配 API 密钥）
+    var IMG_MODEL_PAGE_SIZE = 5;
+    var IMG_MODEL_SEARCH_INPUTS = [
+      ["img-model-search-name", "name", "input"],
+      ["img-model-search-source", "source", "change"],
+      ["img-model-search-url", "url", "input"]
+    ];
     var imgState = {
       loaded: false, busy: false, saving: false, dirty: false, promptBusy: false,
       // 2026-12-30：当前正在跑的提示词任务类型（"random" | "optimize"）与取消令牌（执行中再点=取消）
       promptKind: "", promptToken: null,
       items: [], defaults: { default_txt2img_model: "" },
+      modelPage: 0, modelQuery: { name: "", source: "", url: "" },
       decrypt: { model_id: "", save_dir: "" },
       promptLanguage: "en",
       promptStyle: "sfw",
@@ -3817,9 +3935,7 @@
         }
         cloned.name = candidate;
         imgState.items.splice(srcIndex + 1, 0, cloned);
-        imgRender();
-        var newCard = $("img-model-card-" + (srcIndex + 1));
-        if (newCard && newCard.scrollIntoView) { newCard.scrollIntoView({ block: "center" }); }
+        imgModelJumpTo(cloned);
         imgMessage("已复制模型「" + base + "」为「" + candidate + "」。");
         imgChanged();
       };
@@ -4343,9 +4459,89 @@
         }
       });
     }
-    function imgRender() {
+    // 2027-01-02：模型卡片分页 + 搜索（三个输入框 = 三个 || 条件：模型名字 / 服务来源 / 请求地址）
+    function imgModelQueryActive() {
+      var q = imgState.modelQuery || {};
+      return !!(String(q.name || "").trim() || String(q.source || "").trim() || String(q.url || "").trim());
+    }
+    function imgModelClearSearch() {
+      imgState.modelQuery = { name: "", source: "", url: "" };
+      IMG_MODEL_SEARCH_INPUTS.forEach(function (pair) {
+        var el = $(pair[0]);
+        if (el) { el.value = ""; }
+      });
+    }
+    function imgModelMatchQuery(item, index) {
+      var q = imgState.modelQuery || {};
+      var name = String(q.name || "").trim().toLowerCase();
+      var source = String(q.source || "").trim();
+      var url = String(q.url || "").trim().toLowerCase();
+      if (!name && !source && !url) { return true; }
+      if (name && imgModelTitle(item, index).toLowerCase().indexOf(name) >= 0) { return true; }
+      if (source && (item.source || "runninghub-intl") === source) { return true; }
+      if (url && (String(item.local_url || "").toLowerCase().indexOf(url) >= 0 ||
+                  String(item.api_key || "").toLowerCase().indexOf(url) >= 0)) { return true; }
+      return false;
+    }
+    // 保留全局下标，卡片 ID / 序号 / 字段 ID 不随翻页或筛选变化
+    function imgModelFiltered() {
+      var out = [];
+      (imgState.items || []).forEach(function (item, index) {
+        if (imgModelMatchQuery(item, index)) { out.push({ item: item, index: index }); }
+      });
+      return out;
+    }
+    function imgModelRenderPager(total, pages) {
+      var info = $("img-model-page-info");
+      var prev = $("img-model-page-prev");
+      var next = $("img-model-page-next");
+      var active = imgModelQueryActive();
+      if (info) {
+        if (!total) {
+          info.textContent = active ? "没有匹配的模型" : "共 0 个模型";
+        } else {
+          info.textContent = (active ? "匹配 " : "共 ") + total + " 个模型 · 第 " + (imgState.modelPage + 1) + "/" + pages + " 页";
+        }
+      }
+      var showPager = pages > 1;
+      if (prev) { prev.hidden = !showPager; prev.disabled = imgState.modelPage <= 0; }
+      if (next) { next.hidden = !showPager; next.disabled = imgState.modelPage >= pages - 1; }
+    }
+    function imgModelRerender() {
+      var filtered = imgModelFiltered();
+      var pages = Math.max(1, Math.ceil(filtered.length / IMG_MODEL_PAGE_SIZE));
+      if (imgState.modelPage > pages - 1) { imgState.modelPage = pages - 1; }
+      if (imgState.modelPage < 0) { imgState.modelPage = 0; }
+      var start = imgState.modelPage * IMG_MODEL_PAGE_SIZE;
       listBox.replaceChildren();
-      imgState.items.forEach(function (item, index) { listBox.append(imgModelCard(item, index)); });
+      filtered.slice(start, start + IMG_MODEL_PAGE_SIZE).forEach(function (entry) {
+        listBox.append(imgModelCard(entry.item, entry.index));
+      });
+      imgModelRenderPager(filtered.length, pages);
+    }
+    // 新增 / 复制模型后跳到它所在页；若被当前搜索过滤掉则清空搜索再定位
+    function imgModelJumpTo(target) {
+      var filtered = imgModelFiltered();
+      var pos = -1;
+      for (var i = 0; i < filtered.length; i += 1) {
+        if (filtered[i].item === target) { pos = i; break; }
+      }
+      if (pos < 0) {
+        imgModelClearSearch();
+        filtered = imgModelFiltered();
+        for (var j = 0; j < filtered.length; j += 1) {
+          if (filtered[j].item === target) { pos = j; break; }
+        }
+      }
+      if (pos < 0) { imgRender(); return null; }
+      imgState.modelPage = Math.floor(pos / IMG_MODEL_PAGE_SIZE);
+      imgRender();
+      var card = listBox.querySelector('[data-img-model-id="' + String(target.id || "") + '"]');
+      if (card && card.scrollIntoView) { card.scrollIntoView({ block: "center" }); }
+      return card;
+    }
+    function imgRender() {
+      imgModelRerender();
       imgRenderDefaults();
       imgRenderRoleBar();
       imgRenderDecrypt();
@@ -4425,6 +4621,7 @@
         imgState.consoleWaitSeconds = (typeof result.console_wait_seconds === "number") ? result.console_wait_seconds : null;
         imgState.consoleCharacters = imgRoleParseStore(result.console_characters);
         imgState.rolePage = 0;
+        imgState.modelPage = 0;
         imgState.roleSources = {
           outfits: (roleSourcesResult && roleSourcesResult.ok && Array.isArray(roleSourcesResult.outfits)) ? roleSourcesResult.outfits : [],
           bots: (roleSourcesResult && roleSourcesResult.ok && Array.isArray(roleSourcesResult.bots)) ? roleSourcesResult.bots : []
@@ -4483,11 +4680,32 @@
       item.id = "model" + number;
       imgState.items.push(item);
       if (imgState.items.length === 1) { imgState.defaults.default_txt2img_model = item.id; }
-      imgRender();
-      var last = listBox.lastElementChild;
-      if (last && last.scrollIntoView) { last.scrollIntoView({ block: "center" }); }
+      imgModelJumpTo(item);
       imgChanged();
     };
+    // 2027-01-02：三个搜索条件输入框（|| 关系）与翻页按钮
+    IMG_MODEL_SEARCH_INPUTS.forEach(function (pair) {
+      var el = $(pair[0]);
+      if (!el) { return; }
+      el[pair[2] === "change" ? "onchange" : "oninput"] = function () {
+        imgState.modelQuery[pair[1]] = el.value;
+        imgState.modelPage = 0;
+        imgModelRerender();
+      };
+    });
+    var modelPrevBtn = $("img-model-page-prev");
+    if (modelPrevBtn) {
+      modelPrevBtn.onclick = function () {
+        if (imgState.modelPage > 0) { imgState.modelPage -= 1; imgModelRerender(); }
+      };
+    }
+    var modelNextBtn = $("img-model-page-next");
+    if (modelNextBtn) {
+      modelNextBtn.onclick = function () {
+        var pages = Math.max(1, Math.ceil(imgModelFiltered().length / IMG_MODEL_PAGE_SIZE));
+        if (imgState.modelPage < pages - 1) { imgState.modelPage += 1; imgModelRerender(); }
+      };
+    }
 
     var defaultSel = $("img-default-model");
     if (defaultSel) {
@@ -4586,8 +4804,7 @@
     // 2026-12-21：控制台性别/年龄下拉框 —— value 恒定；2027-01-01：取消英文展示模式，前端恒显示中文
     // （最终提示词语言选英文时仍照常传英文给后端，后端映射表不动）
     var IDENTITY_LABELS = {
-      zh: { gender: ["空白", "女", "男"], age: ["空白", "儿童", "少年", "青年", "中年", "老年"],
-            gLabel: "性别", aLabel: "年龄" }
+      zh: { gender: ["空白", "女", "男"], age: ["空白", "儿童", "少年", "青年", "中年", "老年"] }
     };
     function imgSyncIdentitySelects() {
       var dict = IDENTITY_LABELS.zh;
@@ -4603,8 +4820,6 @@
         Array.prototype.forEach.call(aSel.options, function (opt, i) { opt.textContent = dict.age[i]; });
         aSel.value = aVals.indexOf(imgState.promptAge) >= 0 ? imgState.promptAge : "";
       }
-      var gLabel = $("img-label-console-gender"); if (gLabel) { gLabel.textContent = dict.gLabel; }
-      var aLabel = $("img-label-console-age"); if (aLabel) { aLabel.textContent = dict.aLabel; }
     }
     var genderSel = $("img-console-gender");
     if (genderSel) {

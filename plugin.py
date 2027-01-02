@@ -7006,6 +7006,9 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         宿主算 17.5 秒、插件下一行就丢，窗口之外的合法记忆一起没了。
         现在改成：只读打开宿主记忆库，按与「回到此处」真删记忆同一条时间口径
         找出窗口内的段落，交给 planner_processor **逐条精确剔除**。
+        ⚠️ 2026-12-27 起「回到此处」已升级为全流深清（memory_forget.run_deep），
+           正常回退后窗口内通常已无残留 ⇒ 本函数多数时候返回空探针，
+           只在深清失败 / 定位失败 / 确有残留时触发剔除或整段屏蔽兜底。
 
         ⚠️ 读不到 / 出错 ⇒ 返回 None（或 ok=False）⇒ planner 侧退回整段屏蔽，
            与旧行为完全一致（宁多丢不可漏）。
