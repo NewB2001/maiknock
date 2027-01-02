@@ -5965,7 +5965,22 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
             patch = json.loads(config_json or "")
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": f"配置内容不是合法 JSON：{exc}"}
-        return await plugin.save_general_plugin_config(patch)
+        res = await plugin.save_general_plugin_config(patch)
+        # 2027-01-02 V-07：语音树保存成功后，清理 reference_audio/ 里超过 7 天
+        # 且不再被任何音色引用的孤儿参考音频（只处理插件数据目录内的相对路径）。
+        if isinstance(res, dict) and res.get("ok") and isinstance(patch, dict):
+            voice_patch = patch.get("voice")
+            if isinstance(voice_patch, dict) and isinstance(voice_patch.get("providers_json"), str):
+                try:
+                    from . import reference_audio
+                    refs = reference_audio.reference_files_from_providers_json(voice_patch.get("providers_json"))
+                    root = Path(plugin._ensure_data_dir())
+                    removed = await asyncio.to_thread(reference_audio.cleanup_unreferenced, root, refs)
+                    if removed:
+                        _log.info("[聊天室][语音] 已清理未引用的参考音频 %d 个", removed)
+                except Exception as exc:  # noqa: BLE001
+                    _log.warning("[聊天室][语音] 清理未引用参考音频失败：%r", exc)
+        return res
 
     async def shell_tts_reference_upload(
         self, upload_id: str, name: str, offset: int, data: str, size: int, final: bool,
@@ -12232,7 +12247,7 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
             room_id, lines, number, unit, anchor_ts, direction, images
         )
 
-    # 2026-12-23：网页按钮异步 LLM 任务（统一避开宿主 WebUI 10 秒超时）。
+    # 2026-12-23：网页按钮异步任务（统一避开宿主 WebUI 10 秒超时）。
     # key = 前端传来的 kind，value = (本 Service 方法名, 结果里的文本字段名)。
     _ASYNC_LLM_JOBS: Dict[str, Tuple[str, str]] = {
         "narrator_optimize": ("shell_narrator_optimize", "text"),
@@ -12243,6 +12258,8 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         "personality_recommend": ("shell_personality_recommend", "persona"),
         # 2026-12-29：衣橱许愿池同样走后台任务（输出额度提到 6144 后思考时间变长，直连易被宿主 10 秒硬限掐断）
         "wardrobe_recommend": ("shell_wardrobe_recommend", "body"),
+        # 2027-01-02 V-02：语音试听也可能超过宿主 10 秒硬超时，改走后台任务 + 轮询
+        "tts_preview": ("shell_tts_preview", "media_id"),
     }
 
     async def shell_llm_job_start(

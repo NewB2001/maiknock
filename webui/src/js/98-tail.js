@@ -61,13 +61,16 @@
       } catch (e) {}
     }
     // 2026-12-11：左下角喇叭按钮已删，开关移到插件配置窗口（默认开）
+    function setEnabled(enabled) {
+      muted = !enabled;
+      try { localStorage.setItem(KEY, muted ? "1" : "0"); } catch (err) {}
+    }
     function loadConfig() {
       try {
         if (!window.maibot || !window.maibot.action) { return; }
         enqueueAction("get_sfx_enabled").then(function (result) {
           if (result && typeof result.enabled === "boolean") {
-            muted = !result.enabled;
-            try { localStorage.setItem(KEY, muted ? "1" : "0"); } catch (err) {}
+            setEnabled(!!result.enabled);
           }
         }, function () { /* 读不到就沿用本地缓存/默认开 */ });
       } catch (e) {}
@@ -93,7 +96,7 @@
       });
     }
     return {
-      unlock: unlock, play: play, loadConfig: loadConfig, watchPopups: watchPopups,
+      unlock: unlock, play: play, loadConfig: loadConfig, setEnabled: setEnabled, watchPopups: watchPopups,
       isMuted: function () { return muted; },
       __probeUriLengths: function () {
         return Object.keys(FILES).map(function (k) { return FILES[k].length; });

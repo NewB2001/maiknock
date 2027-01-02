@@ -32,7 +32,7 @@
   "4": {
     "inputs": {
       "seed": 809069453871134,
-      "steps": 15,
+      "steps": 14,
       "cfg": 2,
       "sampler_name": "euler_ancestral",
       "scheduler": "simple",
@@ -144,7 +144,7 @@
   },
   "11": {
     "inputs": {
-      "text": "Full body shot. The girl must be completely visible from head to toe, her head and her feet are both inside the picture, with some space above and below. Camera pulled back, wide framing, nothing cropped.\nmasterpiece, best quality, high resolution, anime illustration, delicate line art, soft lighting, natural color palette, 1girl, rich details, soft cinematic lighting, clean cel shading, subtle bloom, detailed background lighting, warm ambient light",
+      "text": "Full body shot. The girl must be completely visible from head to toe, her head and her feet are both inside the picture, with some space above and below. Camera pulled back, wide framing, nothing cropped.\nmasterpiece, best quality, high resolution, anime illustration, delicate line art, soft lighting, natural color palette, 1girl, rich details, soft cinematic lighting, clean cel shading, subtle bloom, detailed background lighting, warm ambient light,@LCRSTYLE",
       "clip": [
         "2",
         0
@@ -176,7 +176,7 @@
       "shift": 3,
       "sampling": "flow",
       "model": [
-        "20",
+        "23",
         0
       ]
     },
@@ -185,7 +185,35 @@
       "title": "Flow 采样调度 (shift=3.0 · Anima 默认)"
     }
   },
-  "19": {
+  "20": {
+    "inputs": {
+      "lora_name": "age_slider000200.safetensors",
+      "strength_model": -0.25,
+      "model": [
+        "22",
+        0
+      ]
+    },
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {
+      "title": "LoRA 占位④ · 已 Bypass"
+    }
+  },
+  "21": {
+    "inputs": {
+      "lora_name": "More Dynamic Poses - Anima Base_000001800.safetensors",
+      "strength_model": 0.25,
+      "model": [
+        "24",
+        0
+      ]
+    },
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {
+      "title": "LoRA ①"
+    }
+  },
+  "22": {
     "inputs": {
       "lora_name": "anima_footRepair_v2.safetensors",
       "strength_model": 0.6,
@@ -199,12 +227,12 @@
       "title": "LoRA 占位③ · 已 Bypass"
     }
   },
-  "20": {
+  "23": {
     "inputs": {
-      "lora_name": "age_slider000200.safetensors",
-      "strength_model": -0.25,
+      "lora_name": "hosiery-opacity-slider-v4-no11-r4.safetensors",
+      "strength_model": 0.8,
       "model": [
-        "19",
+        "20",
         0
       ]
     },
@@ -213,10 +241,10 @@
       "title": "LoRA 占位④ · 已 Bypass"
     }
   },
-  "21": {
+  "24": {
     "inputs": {
-      "lora_name": "More Dynamic Poses - Anima Base_000001800.safetensors",
-      "strength_model": 0.25,
+      "lora_name": "LCRV1_fp16.safetensors",
+      "strength_model": 0.5,
       "model": [
         "1",
         0

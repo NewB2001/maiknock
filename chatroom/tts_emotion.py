@@ -505,6 +505,7 @@ async def analyze_emotions(
     allowed: Sequence[str],
     llm_task: str = "utils",
     timeout_seconds: float = LLM_TIMEOUT_SECONDS,
+    provider: str = "",
 ) -> List[Dict[str, str]]:
     """逐句判定，返回 [{text, emotion, source, tags}, ...]。
 
@@ -521,7 +522,17 @@ async def analyze_emotions(
         return []
 
     dim_of = _qwen_dim_of()
-    is_qwen = bool(dim_of)
+    prov = str(provider or "").strip().lower()
+    if prov:
+        is_qwen = prov == "qwen"
+    else:
+        # 兼容旧调用：只有 allowed 里出现非 MiniMax 的 Qwen 专属标签时才按 Qwen 处理
+        try:
+            from . import tts as _tts
+            minimax_values = set(getattr(_tts, "_EMOTION_VALUES", ()))
+        except Exception:  # noqa: BLE001
+            minimax_values = set()
+        is_qwen = any(tag in dim_of and tag not in minimax_values for tag in allowed_list)
     stable_tags: List[str] = []
     if is_qwen:
         # 稳定维度只看整段全文，一次定调、全句共用——避免耳语/大吼逐句跳变。
@@ -538,15 +549,17 @@ async def analyze_emotions(
                         if dim in ("emotion", "physical")]
             all_tags = stable_tags + var_tags
             base["tags"] = ",".join(all_tags)
-            base["emotion"] = var_tags[0] if var_tags else (stable_tags[0] if stable_tags else "")
-            base["source"] = "rule" if var_tags or stable_tags else ""
+            base["emotion"] = var_tags[0] if var_tags else ""
+            base["source"] = "rule" if var_tags else ("stable" if stable_tags else "")
+            # V-09：只有可变维度（emotion / physical）未命中才需要 LLM 兜底；
+            # 稳定标签只进 tags，不再冒充 emotion 使该句跳过 LLM。
+            base["_need_llm"] = "1" if not var_tags else ""
         else:
             emotion = detect_rule(seg["context"], allowed_list)
             base["emotion"] = emotion
             base["source"] = "rule" if emotion else ""
             base["tags"] = emotion
-        # 标记该句是否还需要 LLM 兜底（可变维度未命中）
-        base["_need_llm"] = "1" if not base["emotion"] else ""
+            base["_need_llm"] = "1" if not emotion else ""
         results.append(base)
 
     pending: List[Dict[str, Any]] = [
@@ -613,6 +626,7 @@ async def analyze_instructions(
     allowed: Sequence[str],
     llm_task: str = "utils",
     timeout_seconds: float = LLM_TIMEOUT_SECONDS,
+    provider: str = "",
 ) -> List[Dict[str, str]]:
     """Qwen 专用：纯 LLM 语气导演，不走正则词表。
 

@@ -32,8 +32,8 @@
   "4": {
     "inputs": {
       "seed": 289855476135632,
-      "steps": 10,
-      "cfg": 2.0,
+      "steps": 12,
+      "cfg": 2,
       "sampler_name": "euler_ancestral",
       "scheduler": "simple",
       "denoise": 1,
@@ -61,7 +61,7 @@
   },
   "5": {
     "inputs": {
-      "text": "${prompt}",
+      "text": "$prompt",
       "clip": [
         "2",
         0
@@ -114,10 +114,6 @@
   },
   "10": {
     "inputs": {
-      "images": [
-        "8",
-        0
-      ],
       "盘符": "",
       "主文件夹": "",
       "副文件夹": "",
@@ -135,7 +131,11 @@
       "show_history": "false",
       "show_history_by_prefix": "true",
       "embed_workflow": "false",
-      "show_previews": "true"
+      "show_previews": "true",
+      "images": [
+        "8",
+        0
+      ]
     },
     "class_type": "Image Save",
     "_meta": {
@@ -144,7 +144,7 @@
   },
   "11": {
     "inputs": {
-      "text": "Full body shot. The girl must be completely visible from head to toe, her head and her feet are both inside the picture, with some space above and below. Camera pulled back, wide framing, nothing cropped.\nmasterpiece, best quality, high resolution, anime illustration, delicate line art, soft lighting, natural color palette, 1girl, rich details, soft cinematic lighting, clean cel shading, subtle bloom, detailed background lighting, warm ambient light",
+      "text": "Full body shot. The girl must be completely visible from head to toe, her head and her feet are both inside the picture, with some space above and below. Camera pulled back, wide framing, nothing cropped.\nmasterpiece, best quality, high resolution, anime illustration, delicate line art, soft lighting, natural color palette, 1girl, rich details, soft cinematic lighting, clean cel shading, subtle bloom, detailed background lighting, warm ambient light,@LCRSTYLE",
       "clip": [
         "2",
         0
@@ -176,7 +176,7 @@
       "shift": 3,
       "sampling": "flow",
       "model": [
-        "20",
+        "25",
         0
       ]
     },
@@ -218,7 +218,7 @@
       "lora_name": "More Dynamic Poses - Anima Base_000001800.safetensors",
       "strength_model": 0.25,
       "model": [
-        "1",
+        "24",
         0
       ]
     },
@@ -264,6 +264,34 @@
     "class_type": "AnimaRefAdapter",
     "_meta": {
       "title": "Anima Ref Adapter v2 · 参考图锁角色"
+    }
+  },
+  "24": {
+    "inputs": {
+      "lora_name": "LCRV1_fp16.safetensors",
+      "strength_model": 0.5,
+      "model": [
+        "1",
+        0
+      ]
+    },
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {
+      "title": "LoRA 占位③ · 已 Bypass"
+    }
+  },
+  "25": {
+    "inputs": {
+      "lora_name": "hosiery-opacity-slider-v4-no11-r4.safetensors",
+      "strength_model": 0.8,
+      "model": [
+        "20",
+        0
+      ]
+    },
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {
+      "title": "LoRA 占位④ · 已 Bypass"
     }
   }
 }

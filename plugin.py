@@ -3247,8 +3247,9 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
     def host_shortcut_drift(self) -> Dict[str, Any]:
         """比较本机所有 Bot 的宿主快捷开关，找出偏离插件默认值的 Bot。
 
-        「宿主配置」面板只写当前 Bot 的 bot_config.toml；其它 Bot 的宿主开关
-        各自独立 ⇒ 必须显式检测并把差异告诉用户，不能让页面只显示本机值。
+        「宿主配置」面板保存时会同步写回本机所有在册 Bot 的 bot_config.toml；
+        但各 Bot 仍可能被单独改动而成为独立真值 ⇒ 必须显式检测并把差异告诉
+        用户，不能让页面只显示本机值。
         """
         if mk_chatroom is None:
             return {"ok": False, "errors": ["聊天室子包未就绪"], "fields": {}}
@@ -4119,7 +4120,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         return {"ok": True, "written": written, "config": clean}
 
     def _sync_memory_cross_config(self, cfg: Dict[str, Any]) -> None:
-        """配置窗口保存后写回本 Bot 的 bot_config.toml，并同步共享控制台存储保证回显一致。
+        """配置窗口保存后写回本机所有在册 Bot 的 bot_config.toml（写前备份），并同步共享控制台存储保证回显一致。
 
         三条硬规矩：
         1. 只替换四个目标行，绝不重写整份 TOML（里面有 API Key / 模型配置）；
@@ -4241,6 +4242,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         # 宿主校验用的是「归一化后」的配置，插件读到的是「原始 TOML」，
         # 两边对同一文件的解读**可能不同**（宿主支持 normalize_plugin_config 钩子）。
         # 这里做双侧留痕：哪一项非法、什么原因，插件侧也记一份。
+        raw_cfg: Dict[str, Any] = {}
         try:
             raw_cfg = await self._plugin_config()
             self._validate_config_self(raw_cfg)
@@ -4258,11 +4260,14 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         except Exception as exc:  # noqa: BLE001
             logger.warning("[MaiKnock] 配置变更后自校验未能完成：%r", exc)
         # 跨流记忆：配置窗口保存 ⇒ 联动后写回宿主 bot_config.toml（失败只记日志，不影响插件）
-        try:
-            self._sync_memory_cross_config(raw_cfg)
-            self._sync_host_shortcuts(raw_cfg)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("[MaiKnock][跨流记忆] 配置写回失败：%r", exc)
+        if raw_cfg:
+            try:
+                self._sync_memory_cross_config(raw_cfg)
+                self._sync_host_shortcuts(raw_cfg)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[MaiKnock][跨流记忆] 配置写回失败：%r", exc)
+        else:
+            logger.warning("[MaiKnock] 未读到插件配置，跳过跨流记忆与宿主快捷开关写回")
         # 2026-12-15：热重载后兜底确保镜像感应循环在跑（幂等）
         self._ensure_host_shortcut_watch()
         # F-10：config.toml 可能被改过（WebUI 保存 / 手编），重新检测旧格式接管
@@ -8701,8 +8706,8 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
         def remain_ms() -> int:
             return max(1, int((deadline - time.monotonic()) * 1000))
 
-        # ★ 2026-12-17：内置 TTS 优先。配置没填好或合成失败才回退旧语音插件，
-        #   这样外部插件尚未卸载时也不会突然没声音。
+        # 2027-01-02 V-10：内置 TTS 优先。仅在内置 tts 子模块缺失时才回退旧语音插件；
+        #   配置无效 / 未就绪 / 合成失败会直接记录原因并返回空串，不再走旧插件。
         local_tts = getattr(mk_chatroom, "tts", None) if mk_chatroom is not None else None
         voice_cfg: Dict[str, Any] = {}
         voice_section: Dict[str, Any] = {}
@@ -8756,6 +8761,7 @@ class MaiKnockPlugin(_CHATROOM_BASE, _EMOJI_EXT_BASE, MaiBotPlugin):
                                     reply=str(context or text or ""),
                                     spoken=text,
                                     allowed=allowed,
+                                    provider=str(voice_cfg.get("provider") or "").strip().lower(),
                                 ) or []
                                 label_fn = getattr(local_tts, "emotion_label", None)
                                 segs: List[Dict[str, Any]] = []

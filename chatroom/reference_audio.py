@@ -5,12 +5,16 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import json
 import re
+import time
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Iterable, Optional
 
 _MAX_BYTES = 4 * 1024 * 1024
 _CHUNK_BYTES = 45 * 1024
+_STALE_PART_AGE_S = 24 * 3600
+_ORPHAN_REF_AGE_S = 7 * 24 * 3600
 
 
 def _audio_suffix(data: bytes, name: str) -> str:
@@ -28,6 +32,88 @@ def _audio_suffix(data: bytes, name: str) -> str:
     raise ValueError("音频内容无效，仅支持 WAV、MP3、M4A、Ogg 或 AAC")
 
 
+def _cleanup_staging(staging: Path, keep_id: str) -> None:
+    """清理超过 24 小时仍未完成的旧上传分片（不碰当前上传）。"""
+    now = time.time()
+    try:
+        items = list(staging.glob("*.part"))
+    except OSError:
+        return
+    for item in items:
+        if item.name == f"{keep_id}.part":
+            continue
+        try:
+            if now - item.stat().st_mtime > _STALE_PART_AGE_S:
+                item.unlink(missing_ok=True)
+        except OSError:
+            continue
+
+
+def reference_files_from_providers_json(providers_json: Any) -> list:
+    """从 providers_json 提取所有 reference_file 相对路径（只读解析，失败返回空）。"""
+    try:
+        tree = json.loads(str(providers_json or ""))
+    except (TypeError, ValueError):
+        return []
+    raw_providers = tree.get("providers") if isinstance(tree, dict) else tree
+    providers = raw_providers if isinstance(raw_providers, list) else []
+    refs = []
+    for provider in providers:
+        if not isinstance(provider, dict):
+            continue
+        for model in provider.get("models") or []:
+            if not isinstance(model, dict):
+                continue
+            for voice in model.get("voices") or []:
+                if not isinstance(voice, dict):
+                    continue
+                ref = str(voice.get("reference_file") or "").strip()
+                if ref:
+                    refs.append(ref)
+    return refs
+
+
+def cleanup_unreferenced(
+    root: Path, referenced_paths: Optional[Iterable[Any]] = None,
+    *, max_age_s: float = _ORPHAN_REF_AGE_S,
+) -> int:
+    """清理 reference_audio/ 下超过保留期且未被当前音色树引用的文件。
+
+    只处理 ``reference_audio/<文件名>`` 这一层的相对路径，不碰绝对路径、
+    子目录或 reference_audio_uploads/ 暂存区；删除失败逐文件忽略。
+    """
+    directory = root / "reference_audio"
+    if not directory.is_dir():
+        return 0
+    keep = set()
+    for raw in referenced_paths or ():
+        text = str(raw or "").strip().replace("\\", "/")
+        if not text:
+            continue
+        path = Path(text)
+        if path.is_absolute():
+            continue
+        parts = [part for part in path.parts if part not in ("", ".")]
+        if len(parts) == 2 and parts[0] == "reference_audio":
+            keep.add(parts[1])
+    now = time.time()
+    removed = 0
+    try:
+        items = list(directory.iterdir())
+    except OSError:
+        return 0
+    for item in items:
+        if not item.is_file() or item.name in keep:
+            continue
+        try:
+            if now - item.stat().st_mtime > max_age_s:
+                item.unlink()
+                removed += 1
+        except OSError:
+            continue
+    return removed
+
+
 def _save_chunk(root: Path, upload_id: str, name: str, offset: int, chunk: bytes, size: int, final: bool) -> Dict[str, Any]:
     if not re.fullmatch(r"[A-Za-z0-9_-]{8,80}", upload_id or ""):
         raise ValueError("上传编号无效")
@@ -41,6 +127,7 @@ def _save_chunk(root: Path, upload_id: str, name: str, offset: int, chunk: bytes
     root.mkdir(parents=True, exist_ok=True)
     staging = root / "reference_audio_uploads"
     staging.mkdir(parents=True, exist_ok=True)
+    _cleanup_staging(staging, upload_id)
     part = staging / f"{upload_id}.part"
     received = part.stat().st_size if part.exists() else 0
     if offset != received:
