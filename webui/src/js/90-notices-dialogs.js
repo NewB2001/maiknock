@@ -554,8 +554,10 @@
     };
     document.addEventListener("keydown", function (event) {
       // 2026-12-30：标记已处理，避免详情弹窗的 ESC 监听同时把底下的弹窗也关掉
+      // 2027-01-02：stopImmediatePropagation 防止后续同层监听（如图片放大窗）在确认框关闭后再关掉底层窗
       if (event.key === "Escape" && !$("confirm-overlay").hidden) {
         event.preventDefault();
+        event.stopImmediatePropagation();
         closeConfirm();
       }
     });

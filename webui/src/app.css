@@ -471,7 +471,9 @@
   /* 2026-12-24：序号加粗 700 并放大到 16px（等宽数字在 15px 下视觉仍矮于标题大写字母），与右侧 15px 标题视觉齐平 */
   #settings-image .img-model-no { color: var(--primary); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; font: 700 16px ui-monospace, monospace; }
   #settings-image .img-model-name { font-weight: 600; font-size: 15px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  #settings-image .img-model-del { margin-left: auto; }
+  /* 2027-01-02：复制模型紧贴右侧，与删除模型一起靠右排 */
+  #settings-image .img-model-copy { margin-left: auto; }
+  #settings-image .img-model-del { margin-left: 0; }
   /* 2026-12-20：模型卡片六个字段一行三个、两行排完（其他 .img-grid 区域仍两列） */
   #settings-image .img-model-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   /* 代理地址右侧的「走代理」勾选框 */
@@ -2316,6 +2318,19 @@
     align-items: center;
     gap: 6px 8px;
   }
+  /* 2027-01-02：显示「上一套 / 下一套」时缩短性别、年龄下拉框给两个按钮腾位置 */
+  #role-detail-overlay .appearance-row.has-history {
+    grid-template-columns: minmax(0, 1.1fr) auto auto minmax(0, .55fr) auto minmax(0, .55fr);
+  }
+  #role-detail-overlay .appearance-history-btns { display: flex; gap: 4px; }
+  #role-detail-overlay .appearance-history-btns[hidden] { display: none; }
+  #role-detail-overlay .appearance-history-btn {
+    padding: 5px 7px; border: 1px solid var(--border); border-radius: 4px;
+    background: var(--bg); color: var(--fg); font: inherit; font-size: 12px;
+    white-space: nowrap; cursor: pointer;
+  }
+  #role-detail-overlay .appearance-history-btn:hover:not(:disabled) { border-color: var(--accent, var(--fg)); }
+  #role-detail-overlay .appearance-history-btn:disabled { opacity: .4; cursor: default; }
   #role-detail-overlay .appearance-row select,
   #role-detail-overlay .appearance-field select,
   #role-detail-overlay .appearance-field textarea {
@@ -2385,6 +2400,16 @@
     flex: 0 0 180px; width: 180px; min-width: 0; box-sizing: border-box;
   }
   :is(#settings-wardrobe, #settings-personality) .wardrobe-manage .wx-select-trigger { width: 100%; box-sizing: border-box; }
+  /* 2027-01-02：控制台衣橱「上一套 / 下一套」（仅选中 Bot 私人造型时显示，在下拉框与搜索框中间） */
+  #settings-wardrobe .wardrobe-history-btns { display: flex; gap: 4px; flex: 0 0 auto; }
+  #settings-wardrobe .wardrobe-history-btns[hidden] { display: none; }
+  #settings-wardrobe .wardrobe-history-btn {
+    padding: 5px 7px; border: 1px solid var(--border); border-radius: 4px;
+    background: var(--bg); color: var(--fg); font: inherit; font-size: 12px;
+    white-space: nowrap; cursor: pointer; height: 32px; box-sizing: border-box;
+  }
+  #settings-wardrobe .wardrobe-history-btn:hover:not(:disabled) { border-color: var(--accent, var(--fg)); }
+  #settings-wardrobe .wardrobe-history-btn:disabled { opacity: .4; cursor: default; }
   /* 2026-12-30：衣橱 / 人格管理区搜索框（下拉框右侧）：输入关键字后鼠标移出搜索框，下拉选项按名字 like 过滤 */
   :is(#settings-wardrobe, #settings-personality) .wardrobe-manage input.wardrobe-search {
     flex: 0 1 160px; width: 160px; min-width: 90px; height: 32px; box-sizing: border-box;
@@ -2402,6 +2427,13 @@
     background: var(--bg); color: var(--fg); box-sizing: border-box;
   }
   :is(#settings-wardrobe, #settings-personality) textarea { width: 100%; resize: vertical; cursor: text; }
+  /* 2027-01-02：衣橱身材/发型/服装 + 人格五项文本框跟随内容自适应加高，去掉右下角拖拽角标与内部滚动条 */
+  :is(#settings-wardrobe, #settings-personality) .wardrobe-form textarea {
+    resize: none;
+    overflow: hidden;
+    scrollbar-width: none;
+  }
+  :is(#settings-wardrobe, #settings-personality) .wardrobe-form textarea::-webkit-scrollbar { display: none; }
   :is(#settings-wardrobe, #settings-personality) input[type="text"]:focus,
   :is(#settings-wardrobe, #settings-personality) select:focus,
   :is(#settings-wardrobe, #settings-personality) textarea:focus { border-color: var(--primary); outline: none; }

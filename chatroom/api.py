@@ -684,6 +684,14 @@ class ChatroomApiMixin:
             keep_dynamic=keep_dynamic,
         )
 
+    @API("shell_bot_appearance_history_step", description="人物造型弹窗「上一套 / 下一套」：移动随剧情变化造型的历史下标并立刻生效", version="1")
+    async def shell_bot_appearance_history_step(
+        self, member_id: str = "", direction: str = ""
+    ) -> Dict[str, Any]:
+        return await self._svc_call(
+            "shell_bot_appearance_history_step", member_id=member_id, direction=direction
+        )
+
     @API("shell_bot_appearance_random", description="人物造型窗口随机按钮：从词表随机区取一个短语（身材/发型/服装，按性别与角色自己的提示词风格分流）", version="1")
     async def shell_bot_appearance_random(
         self, field: str = "", gender: str = "", prompt_style: str = ""

@@ -4317,7 +4317,42 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         )
         return {"ok": True, "member_id": mid, "appearance": window,
                 "dynamic_appearance": dynamic, "prompt_language": prompt_language,
-                "ref_images": ref_images, "dynamic_ref_images": dynamic_ref_images}
+                "ref_images": ref_images, "dynamic_ref_images": dynamic_ref_images,
+                # 2027-01-02：人物造型弹窗「上一套 / 下一套」按钮状态（最多 3 套）
+                "dynamic_history": await self._alread(ledger.get_dynamic_appearance_history, mid)}
+
+    async def shell_bot_appearance_history_step(
+        self, member_id: str = "", direction: str = ""
+    ) -> Dict[str, Any]:
+        """「上一套 / 下一套」：移动「随剧情变化」历史下标，立即把该套写回动态快照与当前生效行。
+
+        只移动下标，不产生新历史记录；direction = prev / next。
+        """
+        mid = str(member_id or "").strip()
+        if not mid:
+            return {"ok": False, "error": "member_id 不能为空"}
+        step = str(direction or "").strip().lower()
+        if step not in {"prev", "next"}:
+            return {"ok": False, "error": "direction 只能是 prev 或 next"}
+        ledger = self._ledger()
+        if ledger is None:
+            return {"ok": False, "error": "共享账本没开，切换不了造型"}
+        try:
+            state = await self._alwrite(ledger.step_dynamic_appearance_history, mid, step)
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[聊天室][造型历史] 切换失败（member=%s）：%r", mid[:12], exc)
+            return {"ok": False, "error": f"切换上一套/下一套失败：{exc}"}
+        if not state:
+            return {"ok": False, "error": "没有可切换的上一套 / 下一套造型"}
+        window = await self._alread(ledger.get_character_appearance, mid)
+        dynamic = await self._alread(ledger.get_character_dynamic_appearance, mid)
+        return {"ok": True, "member_id": mid, "direction": step,
+                "appearance": window, "dynamic_appearance": dynamic,
+                "ref_images": await self._ref_image_entries(
+                    await self._alread(ledger.get_character_ref_images, mid)),
+                "dynamic_ref_images": await self._ref_image_entries(
+                    await self._alread(ledger.get_dynamic_ref_images, mid)),
+                "dynamic_history": {k: v for k, v in state.items() if k != "snapshot"}}
 
     async def shell_bot_appearance_random(
         self, field: str = "", gender: str = "", prompt_style: str = ""
@@ -4396,16 +4431,12 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         if not patch and ref_ids is None:
             return {"ok": False, "error": "没有可写入的造型字段"}
         try:
-            if patch:
-                window = await self._alwrite(
-                    ledger.set_character_appearance, mid, patch, "manual", update_dynamic=not keep
-                )
-            else:
-                window = await self._alread(ledger.get_character_appearance, mid)
-            if ref_ids is not None:
-                await self._alwrite(
-                    ledger.set_character_ref_images, mid, ref_ids, sync_dynamic=not keep
-                )
+            # 2027-01-02：五要素 + 参考图合并为**一次**账本写入 ⇒ 一次手动修改只记一条历史，
+            # 不会出现「修改被算成上一套 / 下一套错位」。
+            window = await self._alwrite(
+                ledger.set_character_appearance, mid, patch, "manual",
+                update_dynamic=not keep, ref_images=ref_ids,
+            )
         except Exception as exc:  # noqa: BLE001
             _log.warning("[聊天室][人物造型] 写入失败（member=%s）：%r", mid[:12], exc)
             return {"ok": False, "error": f"写入人物造型窗口失败：{exc}"}
@@ -4420,7 +4451,8 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
         )
         return {"ok": True, "member_id": mid, "appearance": window,
                 "dynamic_appearance": dynamic,
-                "ref_images": ref_public, "dynamic_ref_images": dynamic_ref_public}
+                "ref_images": ref_public, "dynamic_ref_images": dynamic_ref_public,
+                "dynamic_history": await self._alread(ledger.get_dynamic_appearance_history, mid)}
 
     # ── 衣橱（2026-12-29）：人物造型预设库（全局一份，所有角色共用） ──────
     # 需求文档《人物造型-2026-12-22》§15：
@@ -5695,8 +5727,8 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
                     return
                 refs: List[str] = [new_id]
                 # ★ N-10：当前固定 1 张参考图（原先「超过 5 张不替换」的分支恒为假，已删）
-                await self._alwrite(ledger.set_character_appearance, mid, values, "chat")
-                await self._alwrite(ledger.set_character_ref_images, mid, refs, sync_dynamic=True)
+                # 2027-01-02：五要素 + 参考图一次写入，历史栈只记一条
+                await self._alwrite(ledger.set_character_appearance, mid, values, "chat", ref_images=refs)
                 _log.info("[造型更新] 单人自画像造型有变化：参考图已替换为本次出图（member=%s）", mid[-6:])
                 return
             if has_image and scene_type == "self":
@@ -5707,11 +5739,7 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
             # 合影 / 非自己 / 没出成图：按文字结论 changed 写回五要素并清空参考图
             fields = decision.get("fields") or {}
             if decision.get("changed") and fields:
-                await self._alwrite(ledger.set_character_appearance, mid, fields, "chat")
-                try:
-                    await self._alwrite(ledger.set_character_ref_images, mid, [], sync_dynamic=True)
-                except Exception as exc:  # noqa: BLE001
-                    _log.warning("[造型更新] 清空参考图失败：%r", exc)
+                await self._alwrite(ledger.set_character_appearance, mid, fields, "chat", ref_images=[])
                 _log.info("[造型更新] 本幕造型已更新（%s）：%s", scene_type or "纯文字", list(fields))
         except Exception as exc:  # noqa: BLE001
             _log.warning("[造型更新] 本幕造型分析后台处理失败：%r", exc)
@@ -5869,8 +5897,7 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
                     mid[-6:], job_id or "?",
                 )
                 return
-            await self._alwrite(ledger.set_character_appearance, mid, values, "chat")
-            await self._alwrite(ledger.set_character_ref_images, mid, [new_id], sync_dynamic=True)
+            await self._alwrite(ledger.set_character_appearance, mid, values, "chat", ref_images=[new_id])
             changed_fields = [
                 field for field in APPEARANCE_FIELDS
                 if _flat(values_norm.get(field)) != _flat(window_norm.get(field))
@@ -5917,12 +5944,9 @@ class ChatroomService(UnreadStateMixin, ExportServiceMixin):
             fields = decision.get("fields") or {}
             if not fields:
                 return
-            await self._alwrite(ledger.set_character_appearance, member_id, fields, "chat")
             # 2026-12-30 图生图 P5（规则 A）：台词换装后旧参考图已与造型不符 → 清空该角色自己这一行的参考图
-            try:
-                await self._alwrite(ledger.set_character_ref_images, member_id, [], sync_dynamic=True)
-            except Exception as exc:  # noqa: BLE001
-                _log.warning("[造型更新] 清空参考图失败：%r", exc)
+            # 2027-01-02：五要素 + 清空参考图一次写入，历史栈只记一条
+            await self._alwrite(ledger.set_character_appearance, member_id, fields, "chat", ref_images=[])
             _log.info("[造型更新] 角色=%s 造型已更新：%s", member_id[-6:], fields)
         except Exception as exc:  # noqa: BLE001
             _log.warning("[造型更新] 后台处理失败：%r", exc)

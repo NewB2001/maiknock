@@ -3454,8 +3454,16 @@
           showSaveToast(false, "重制图片功能尚未加载");
           return;
         }
-        if (v.__close) { v.__close(); }
-        window.__imgRemakeFromChat(mediaId);
+        // 2027-01-02：重制会跳转控制台并关闭放大窗，先弹确认框，避免误触直接执行
+        askConfirm(
+          "重制图片",
+          "确定要重制这张图片吗？会跳转到控制台「图片 → 快速绘图」，定位这张图的生图记录并进入重制模式，当前放大窗会关闭。",
+          function () {
+            if (v.__close) { v.__close(); }
+            window.__imgRemakeFromChat(mediaId);
+          },
+          "", "确认重制"
+        );
       });
 
       var stage = document.createElement("div");
@@ -3689,6 +3697,9 @@
       });
       document.addEventListener("keydown", function (ev) {
         if (v.hidden) { return; }
+        // 确认框压在放大窗之上时，Esc 只关确认框，不连带把放大窗也关掉
+        var confirmEl = $("confirm-overlay");
+        if (confirmEl && !confirmEl.hidden) { return; }
         if (ev.key === "Escape") { closeViewer(); return; }
         // ←/→ 翻图（与两侧箭头按钮同一套 gotoRel）
         if (v.__noNav) { return; }
@@ -4725,6 +4736,22 @@
     if (stripImageCaption(raw)) { return false; }
     return true;
   }
+  // 2027-01-02：同幕相邻消息的时间戳可能差 1~2 秒（宿主把文字与纯表情包分两次落账），
+  // 原来的「同秒」判据漏掉这类 ⇒ 表情包又单独跑出文字气泡、还带头像。
+  // 放宽为「同一幕 + 紧邻 + 同发言人 + 相差 ≤5 秒」，支持跨分钟（HH:MM:59 → HH:MM:00）。
+  function clockGapSec(a, b) {
+    var sa = String(a || "").trim();
+    var sb = String(b || "").trim();
+    if (!sa || !sb) { return 0; }
+    function toSec(s) {
+      var m = /(?:^|\s)(\d{1,2}):(\d{2})(?::(\d{2}))?\s*$/.exec(s);
+      if (!m) { return null; }
+      return (parseInt(m[1], 10) * 60 + parseInt(m[2], 10)) * 60 + (m[3] ? parseInt(m[3], 10) : 0);
+    }
+    var x = toSec(sa), y = toSec(sb);
+    if (x === null || y === null) { return sa === sb ? 0 : null; }
+    return Math.abs(y - x);
+  }
   function mergeAttachedStickers(messages) {
     var list = Array.isArray(messages) ? messages : [];
     var out = [];
@@ -4735,11 +4762,12 @@
         var pm = String(prev.speaker_member_id || "");
         var mm = String(m.speaker_member_id || "");
         var sameSpeaker = pm ? (pm === mm) : (!mm && !!prev.speaker_name && prev.speaker_name === m.speaker_name);
+        var gap = clockGapSec(prev.time, m.time);
         canAttach = sameSpeaker
           && !prev.emoji_data && !prev.emoji_ref && !prev.emoji_chunks
           && !prev.voice_id && !prev.voice_ref
           && !!stripImageCaption(prev.content)
-          && (!prev.time || !m.time || String(prev.time) === String(m.time));
+          && gap !== null && gap <= 5;
       }
       if (canAttach) {
         var merged = Object.assign({}, prev);

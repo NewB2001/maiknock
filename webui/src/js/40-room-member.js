@@ -1020,6 +1020,12 @@
     renderScriptRows();
     renderTimeline();
     loadMediaPrefs();        // 2026-12-08：群员变了 ⇒ 开关清单也跟着变
+    // 2027-01-02：基本信息弹窗头像由 loadBasicInfo 单独渲染（不在 renderMyRoles 列表链路里），
+    // 上传头像后若弹窗正开着，同步刷新，避免角色栏已换图、弹窗里仍是旧头像
+    if (typeof roleDetailMemberId !== "undefined" && roleDetailMemberId
+        && $("role-detail-overlay") && !$("role-detail-overlay").hidden) {
+      loadBasicInfo();
+    }
   }
 
   // 头像统一走这里，三种情况：

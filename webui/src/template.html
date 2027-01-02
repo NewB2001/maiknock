@@ -637,6 +637,11 @@
             <h2 class="wardrobe-title" id="wardrobe-title">人物造型</h2>
             <div class="wardrobe-manage" id="wardrobe-manage">
               <select id="wardrobe-select" aria-label="已有的人物造型"></select>
+              <!-- 2027-01-02：选中 Bot 私人造型时显示「上一套 / 下一套」，回顾最近 3 次变化的历史记录 -->
+              <div class="wardrobe-history-btns" id="wardrobe-history-btns" hidden>
+                <button type="button" class="wardrobe-history-btn" id="wardrobe-history-prev" title="回顾「随剧情变化」上一套造型">上一套</button>
+                <button type="button" class="wardrobe-history-btn" id="wardrobe-history-next" title="回顾「随剧情变化」下一套造型">下一套</button>
+              </div>
               <!-- 2026-12-30：管理区搜索框（下拉框右侧）：输入关键字后鼠标移出搜索框，下拉选项按名字 like 过滤、只显示匹配项 -->
               <input type="text" id="wardrobe-search" class="wardrobe-search" maxlength="40" autocomplete="off"
                      placeholder="搜索造型" aria-label="搜索已有造型">
@@ -708,18 +713,20 @@
                   <select id="wardrobe-age" aria-label="年龄"></select>
                 </label>
               </div>
-              <label class="wardrobe-field">
+              <!-- 2027-01-02：与人物造型弹窗同理，必须用 div 而非 label —— label 会把首个可标记控件
+                   （随机按钮）当成标签转发目标，导致点击整行文字/文本框都会误触随机 -->
+              <div class="wardrobe-field">
                 <span class="wardrobe-label">身材<button type="button" class="wardrobe-random-btn" data-wardrobe-random="body" title="随机抽一个">随机</button></span>
                 <textarea id="wardrobe-body" rows="4" placeholder="生图时自动生成"></textarea>
-              </label>
-              <label class="wardrobe-field">
+              </div>
+              <div class="wardrobe-field">
                 <span class="wardrobe-label">发型 / 发色<button type="button" class="wardrobe-random-btn" data-wardrobe-random="hair" title="随机抽一个">随机</button></span>
                 <textarea id="wardrobe-hair" rows="4" placeholder="生图时自动生成"></textarea>
-              </label>
-              <label class="wardrobe-field">
+              </div>
+              <div class="wardrobe-field">
                 <span class="wardrobe-label">服装<button type="button" class="wardrobe-random-btn" data-wardrobe-random="clothing" title="随机抽一个">随机</button></span>
                 <textarea id="wardrobe-clothing" rows="4" placeholder="生图时自动生成"></textarea>
-              </label>
+              </div>
               <!-- 2026-12-30 图生图：衣橱参考图区（服装字段正下方）：添加图片按钮 + 图片标签（同一行左右并排，最多 5 张） -->
               <div class="wardrobe-ref-area" id="wardrobe-ref-area">
                 <span class="wardrobe-label">参考图<button class="maibot-button maibot-button-plain wardrobe-ref-add" type="button" id="wardrobe-ref-add" title="添加一张参考图（最多 5 张，第 1 张为主参考图；点图片标签选图，也支持直接粘贴）">添加图片</button></span>
@@ -928,23 +935,30 @@
           <div class="appearance-row">
             <!-- 2026-12-29：从控制台「衣橱」快速选造型；第一项「随剧情变化」= 当前角色自己随剧情变的造型 -->
             <select id="appearance-wardrobe" title="选择造型（随剧情变化 / 衣橱造型）" aria-label="选择造型"></select>
+            <!-- 2027-01-02：仅在「随剧情变化」时显示；最多 3 套（当前 + 前 2 套），按下立刻生效 -->
+            <div class="appearance-history-btns" id="appearance-history-btns" hidden>
+              <button type="button" class="appearance-history-btn" id="appearance-history-prev" title="回到「随剧情变化」上一套造型（五要素 + 参考图）">上一套</button>
+              <button type="button" class="appearance-history-btn" id="appearance-history-next" title="回到下一套造型（五要素 + 参考图）">下一套</button>
+            </div>
             <span class="appearance-label">性别</span>
             <select id="appearance-gender"></select>
             <span class="appearance-label">年龄</span>
             <select id="appearance-age"></select>
           </div>
-          <label class="appearance-field">
+          <!-- 2027-01-02：这三组必须用 div 而非 label —— label 会把首个可标记控件（随机按钮）当成
+               标签转发目标，导致点击整行文字/文本框都会误触随机；改 div 后仅按钮本身响应点击 -->
+          <div class="appearance-field">
             <span class="appearance-label">身材<button type="button" class="appearance-random-btn" data-random-field="body" title="随机抽一个">随机</button></span>
             <textarea id="appearance-body" rows="2" placeholder="生图时自动生成" title="双击展开编辑"></textarea>
-          </label>
-          <label class="appearance-field">
+          </div>
+          <div class="appearance-field">
             <span class="appearance-label">发型<button type="button" class="appearance-random-btn" data-random-field="hair" title="随机抽一个">随机</button></span>
             <textarea id="appearance-hair" rows="2" placeholder="生图时自动生成" title="双击展开编辑"></textarea>
-          </label>
-          <label class="appearance-field">
+          </div>
+          <div class="appearance-field">
             <span class="appearance-label">服装<button type="button" class="appearance-random-btn" data-random-field="clothing" title="随机抽一个">随机</button></span>
             <textarea id="appearance-clothing" rows="2" placeholder="生图时自动生成" title="双击展开编辑"></textarea>
-          </label>
+          </div>
           <!-- 2026-12-30 图生图：参考图区（属于当前角色自己那一行造型数据，与五要素同一行）——
                一行最多两个图片标签；点空标签选图 / Ctrl+V 粘贴 / 删除按钮悬浮右上角；改了就存。 -->
           <div class="appearance-ref-area" id="appearance-ref-area">

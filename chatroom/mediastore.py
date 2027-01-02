@@ -289,6 +289,8 @@ def _referenced_media_ids(conn: Any) -> Set[str]:
         pass
     # 2026-12-30（图生图）：三张造型表的参考图引用列（JSON 数组，元素为公账指纹）。
     # 漏掉任何一张表都会导致「清理无引用图片」时误删衣橱 / 角色造型还在用的参考图。
+    # 2027-01-02：character_dynamic_appearance.history_json 里的「上一套」快照参考图也要算引用，
+    # 否则清理无引用图片会把历史造型的参考图删掉。
     for table in ("character_appearance", "character_dynamic_appearance", "wardrobe_outfit"):
         try:
             for row in conn.execute(
@@ -309,6 +311,26 @@ def _referenced_media_ids(conn: Any) -> Set[str]:
                         refs.add(digest)
         except Exception:  # noqa: BLE001 - 老库可能还没补列
             pass
+    try:
+        for row in conn.execute(
+            "SELECT history_json FROM character_dynamic_appearance"
+            " WHERE history_json != ''"
+        ):
+            try:
+                hist = json.loads(str(row[0] or ""))
+            except Exception:  # noqa: BLE001
+                continue
+            if not isinstance(hist, dict) or not isinstance(hist.get("snapshots"), list):
+                continue
+            for snap in hist["snapshots"]:
+                if not isinstance(snap, dict):
+                    continue
+                for item in (snap.get("ref_images") or []):
+                    digest = str(item or "").strip().lower()
+                    if len(digest) == 64:
+                        refs.add(digest)
+    except Exception:  # noqa: BLE001 - 老库可能还没补列
+        pass
     # 2027-01-02 W-04：未保存草稿的参考图暂存引用同样受保护（30 分钟过期）
     try:
         refs.update(_pending_ref_ids(conn))

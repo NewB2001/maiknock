@@ -80,7 +80,11 @@ NARRATOR_MEMBER_ID = str(NARRATOR["member_id"])
 #: 2026-12-29：加 personality_preset（人格库，全局一份）→ 6 → 7。
 #: 2026-12-30：加 ref_images（参考图引用列：character_appearance / character_dynamic_appearance /
 #: wardrobe_outfit 三张造型表）→ 7 → 8。
-SCHEMA_VERSION = 8
+#: 2027-01-02：character_dynamic_appearance 加 history_json（随剧情变化造型的「上一套/下一套」历史栈）→ 8 → 9。
+SCHEMA_VERSION = 9
+
+#: 2027-01-02：「随剧情变化」历史栈最多保留几套（当前 + 前 2 套 = 共 3 套）。
+DYNAMIC_HISTORY_LIMIT = 3
 
 #: 「人物造型窗口」的五个字段（2026-12-20，顺序即需求文档里的顺序）。
 #: ⚠️ 这张表是**按 Bot** 的：同一只 Bot 跨房间 / 跨聊天流共用一份。
@@ -129,6 +133,62 @@ def dump_ref_images(refs: Any) -> str:
     """参考图指纹列表 → 落列的 JSON 文本（最多前 REF_IMAGE_LIMIT 张；空列表存空串）。"""
     ids = parse_ref_images(refs)[:REF_IMAGE_LIMIT]
     return json.dumps(ids, ensure_ascii=False) if ids else ""
+
+
+# ── 2027-01-02：「随剧情变化」最近 3 次变化的历史记录（上一套 / 下一套只用来回顾） ──
+# 结构：{"snapshots": [最旧 ... 最新], "index": 当前正在回顾第几条}
+# 每个快照 = {gender, age, body, hair, clothing, ref_images: [sha...]}。
+# 就是一份历史记录，没有游标截断、没有「未来分支」：
+#   - 每次真实变化（手动改五要素 / 参考图、剧情自动换装）只追加一条，超出 3 条顶掉最老的；
+#   - 点上一套 / 下一套：只移动 index 并把该条写回生效，**不新增、不删除任何历史记录**；
+#   - 回顾到旧记录后再手动改：照样只追加一条新记录，之前存着的一条都不删。
+
+def dynamic_snapshot(five: Any, refs: Any) -> Dict[str, Any]:
+    """五要素 + 参考图指纹 → 一份规范化历史快照。"""
+    d = dict(five or {})
+    return {
+        field: str(d.get(field) or "").strip() for field in APPEARANCE_FIELDS
+    } | {"ref_images": parse_ref_images(refs)}
+
+
+def parse_dynamic_history(raw: Any) -> Dict[str, Any]:
+    """解析 history_json；坏数据 / 空值回落空栈。"""
+    empty: Dict[str, Any] = {"snapshots": [], "index": 0}
+    text = str(raw or "").strip()
+    if not text:
+        return empty
+    try:
+        data = json.loads(text)
+    except Exception:  # noqa: BLE001
+        return empty
+    if not isinstance(data, dict):
+        return empty
+    items = data.get("snapshots")
+    if not isinstance(items, list) or not items:
+        return empty
+    snaps: List[Dict[str, Any]] = []
+    for it in items[-DYNAMIC_HISTORY_LIMIT:]:
+        if not isinstance(it, dict):
+            continue
+        snaps.append(dynamic_snapshot(it, it.get("ref_images")))
+    if not snaps:
+        return empty
+    try:
+        idx = int(data.get("index") or 0)
+    except (TypeError, ValueError):
+        idx = 0
+    idx = max(0, min(idx, len(snaps) - 1))
+    return {"snapshots": snaps, "index": idx}
+
+
+def dump_dynamic_history(hist: Dict[str, Any]) -> str:
+    """历史栈 → 落列 JSON（空栈存空串）。"""
+    snaps = list((hist or {}).get("snapshots") or [])[-DYNAMIC_HISTORY_LIMIT:]
+    if not snaps:
+        return ""
+    idx = max(0, min(int((hist or {}).get("index") or 0), len(snaps) - 1))
+    return json.dumps({"snapshots": snaps, "index": idx},
+                      ensure_ascii=False, separators=(",", ":"))
 
 # ---------------------------------------------------------------------------
 # 2026-12-20：聊天气泡「开屏即出图」的小图。
@@ -972,7 +1032,8 @@ SCHEMA: Tuple[str, ...] = (
         hair        TEXT NOT NULL DEFAULT '',
         clothing    TEXT NOT NULL DEFAULT '',
         updated_at  TEXT NOT NULL DEFAULT '',
-        ref_images  TEXT NOT NULL DEFAULT ''         -- 2026-12-30 参考图引用（公账指纹 JSON 数组，空=无）
+        ref_images  TEXT NOT NULL DEFAULT '',        -- 2026-12-30 参考图引用（公账指纹 JSON 数组，空=无）
+        history_json TEXT NOT NULL DEFAULT ''        -- 2027-01-02 上一套/下一套历史栈（{"snapshots":[...],"index":N}）
     )
     """,
 )
@@ -992,8 +1053,10 @@ MIGRATIONS: Dict[str, Dict[str, str]] = {
         "ref_images": "TEXT NOT NULL DEFAULT ''",
     },
     # 2026-12-30：图生图参考图 —— 随剧情变化快照 / 衣橱预设同名列（公账指纹 JSON 数组）
+    # 2027-01-02：上一套/下一套历史栈（五要素 + 参考图，最多 3 套）
     "character_dynamic_appearance": {
         "ref_images": "TEXT NOT NULL DEFAULT ''",
+        "history_json": "TEXT NOT NULL DEFAULT ''",
     },
     "wardrobe_outfit": {
         "ref_images": "TEXT NOT NULL DEFAULT ''",
@@ -2384,6 +2447,110 @@ class ChatroomLedger(ReadStateMixin):
             out["prompt_style"] = style if style in {"sfw", "nsfw"} else "sfw"
         return out
 
+    @staticmethod
+    def _dynamic_history_with_new(conn: Any, mid: str, five: Any, refs: Any) -> str:
+        """把一次新的「随剧情变化」记入历史记录（最多 3 条），返回 history_json。
+
+        就是一份历史记录：新变化追加一条、超出 3 条顶掉最老的；
+        不因为当前正在回顾第几条而删除任何记录，也没有「未来分支」可截断。
+        """
+        row = conn.execute(
+            "SELECT gender, age, body, hair, clothing, ref_images, history_json"
+            " FROM character_dynamic_appearance WHERE member_id = ?", (mid,)
+        ).fetchone()
+        hist = parse_dynamic_history(row["history_json"] if row is not None else "")
+        snaps = list(hist["snapshots"])
+        new_snap = dynamic_snapshot(five, refs)
+        # 旧库迁移：history_json 为空但动态行已有造型 ⇒ 把当前行作为第一条记录
+        if not snaps and row is not None:
+            cur = dynamic_snapshot(row, row["ref_images"])
+            if any(cur.get(f) for f in APPEARANCE_FIELDS) or cur["ref_images"]:
+                snaps = [cur]
+        # 与最新一条完全相同 ⇒ 不重复记（例如重复保存同一次编辑）
+        if snaps and snaps[-1] == new_snap:
+            return dump_dynamic_history({"snapshots": snaps, "index": len(snaps) - 1})
+        snaps = (snaps + [new_snap])[-DYNAMIC_HISTORY_LIMIT:]
+        return dump_dynamic_history({"snapshots": snaps, "index": len(snaps) - 1})
+
+    @classmethod
+    def _write_dynamic_appearance(cls, conn: Any, mid: str, five: Any, refs: Any, now: str) -> None:
+        """统一写「随剧情变化」快照行（五要素 + 参考图 + 历史栈）。"""
+        five = dict(five or {})  # 兼容 sqlite3.Row 与 dict
+        hist_json = cls._dynamic_history_with_new(conn, mid, five, refs)
+        five_vals = [str(five.get(f) or "").strip() for f in APPEARANCE_FIELDS]
+        conn.execute(
+            "INSERT OR REPLACE INTO character_dynamic_appearance"
+            " (member_id, gender, age, body, hair, clothing, updated_at, ref_images, history_json)"
+            " VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (mid, *five_vals, now, dump_ref_images(refs), hist_json),
+        )
+
+    def get_dynamic_appearance_history(self, member_id: str) -> Dict[str, Any]:
+        """读「随剧情变化」历史栈按钮状态（只暴露给人物造型弹窗，控制台衣橱不用）。"""
+        mid = str(member_id or "").strip()
+        empty = {"can_prev": False, "can_next": False, "total": 0, "index": 0}
+        if not mid:
+            return empty
+        with self.read() as conn:
+            row = conn.execute(
+                "SELECT history_json FROM character_dynamic_appearance WHERE member_id = ?", (mid,)
+            ).fetchone()
+        hist = parse_dynamic_history(row["history_json"] if row is not None else "")
+        snaps = hist["snapshots"]
+        idx = hist["index"]
+        return {"can_prev": idx > 0, "can_next": idx < len(snaps) - 1,
+                "total": len(snaps), "index": idx}
+
+    def step_dynamic_appearance_history(self, member_id: str, direction: str) -> Optional[Dict[str, Any]]:
+        """点「上一套 / 下一套」：回顾历史记录，把该条五要素 + 参考图立刻写回生效。
+
+        direction='prev' / 'next'；不可移动 ⇒ 返回 None。
+        只移动回顾位置，snapshots 一条不新增、一条不删除。
+        """
+        mid = str(member_id or "").strip()
+        step = -1 if str(direction or "").strip().lower() == "prev" else (1 if str(direction or "").strip().lower() == "next" else 0)
+        if not mid or not step:
+            return None
+        with self.write() as conn:
+            row = conn.execute(
+                "SELECT gender, age, body, hair, clothing, ref_images, history_json"
+                " FROM character_dynamic_appearance WHERE member_id = ?", (mid,)
+            ).fetchone()
+            if row is None:
+                return None
+            hist = parse_dynamic_history(row["history_json"])
+            snaps = hist["snapshots"]
+            target = hist["index"] + step
+            if not snaps or target < 0 or target >= len(snaps):
+                return None
+            snap = snaps[target]
+            now = _now()
+            hist_json = dump_dynamic_history({"snapshots": snaps, "index": target})
+            ref_json = dump_ref_images(snap["ref_images"])
+            five_vals = [snap[f] for f in APPEARANCE_FIELDS]
+            conn.execute(
+                "INSERT OR REPLACE INTO character_dynamic_appearance"
+                " (member_id, gender, age, body, hair, clothing, updated_at, ref_images, history_json)"
+                " VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (mid, *five_vals, now, ref_json, hist_json),
+            )
+            conn.execute(
+                "INSERT OR IGNORE INTO character_appearance(member_id, source, updated_at)"
+                " VALUES(?, 'manual', ?)", (mid, now),
+            )
+            for field, value in zip(APPEARANCE_FIELDS, five_vals):
+                conn.execute(
+                    f"UPDATE character_appearance SET {field} = ?, source = 'manual', updated_at = ?"
+                    " WHERE member_id = ?", (value, now, mid),
+                )
+            conn.execute(
+                "UPDATE character_appearance SET ref_images = ?, updated_at = ? WHERE member_id = ?",
+                (ref_json, now, mid),
+            )
+            self._gc_ref_media_in_txn(conn)
+        return {"can_prev": target > 0, "can_next": target < len(snaps) - 1,
+                "total": len(snaps), "index": target, "snapshot": snap}
+
     def get_character_dynamic_appearance(self, member_id: str) -> Optional[Dict[str, str]]:
         """读某角色聊天室自己那套「随剧情变化」造型快照；没有 / 五项全空 ⇒ None。
 
@@ -2450,26 +2617,19 @@ class ChatroomLedger(ReadStateMixin):
                 (ref_json, _now(), mid),
             )
             if sync_dynamic:
-                row = conn.execute(
+                # 2027-01-02：参考图与五要素同等待遇 —— 同步进动态快照并记一次历史栈。
+                # 五要素优先沿用动态快照自己的（避免只改参考图时把衣橱预设的五要素带进来）。
+                dyn = conn.execute(
+                    "SELECT gender, age, body, hair, clothing FROM character_dynamic_appearance"
+                    " WHERE member_id = ?", (mid,)
+                ).fetchone()
+                cur = conn.execute(
                     "SELECT gender, age, body, hair, clothing FROM character_appearance"
                     " WHERE member_id = ?", (mid,)
                 ).fetchone()
-                if row is not None and any(str(row[field] or "").strip() for field in APPEARANCE_FIELDS):
-                    conn.execute(
-                        "INSERT OR REPLACE INTO character_dynamic_appearance"
-                        " (member_id, gender, age, body, hair, clothing, updated_at, ref_images)"
-                        " VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
-                        (
-                            mid,
-                            str(row["gender"] or ""),
-                            str(row["age"] or ""),
-                            str(row["body"] or ""),
-                            str(row["hair"] or ""),
-                            str(row["clothing"] or ""),
-                            _now(),
-                            ref_json,
-                        ),
-                    )
+                five = dyn if dyn is not None and any(str(dyn[f] or "").strip() for f in APPEARANCE_FIELDS) else cur
+                if five is not None:
+                    self._write_dynamic_appearance(conn, mid, five, parse_ref_images(ref_json), _now())
             self._gc_ref_media_in_txn(conn)
         return parse_ref_images(ref_json)
 
@@ -2480,16 +2640,16 @@ class ChatroomLedger(ReadStateMixin):
             raise ValueError("member_id 不能为空")
         ref_json = dump_ref_images(refs)
         with self.write() as conn:
-            conn.execute(
-                "INSERT OR IGNORE INTO character_dynamic_appearance(member_id, updated_at)"
-                " VALUES(?, ?)",
-                (mid, _now()),
-            )
-            conn.execute(
-                "UPDATE character_dynamic_appearance SET ref_images = ?, updated_at = ?"
-                " WHERE member_id = ?",
-                (ref_json, _now(), mid),
-            )
+            dyn = conn.execute(
+                "SELECT gender, age, body, hair, clothing FROM character_dynamic_appearance"
+                " WHERE member_id = ?", (mid,)
+            ).fetchone()
+            cur = conn.execute(
+                "SELECT gender, age, body, hair, clothing FROM character_appearance"
+                " WHERE member_id = ?", (mid,)
+            ).fetchone()
+            five = dyn if dyn is not None and any(str(dyn[f] or "").strip() for f in APPEARANCE_FIELDS) else cur
+            self._write_dynamic_appearance(conn, mid, five, parse_ref_images(ref_json), _now())
             self._gc_ref_media_in_txn(conn)
         return parse_ref_images(ref_json)
 
@@ -2499,6 +2659,7 @@ class ChatroomLedger(ReadStateMixin):
         fields: Dict[str, Any],
         source: str = "manual",
         update_dynamic: bool = True,
+        ref_images: Optional[List[str]] = None,
     ) -> Dict[str, str]:
         """部分写入角色造型：只动 ``fields`` 里出现过的键（区分「没传」与「传空串」）。
 
@@ -2506,6 +2667,8 @@ class ChatroomLedger(ReadStateMixin):
         ``source`` 仅作来源标记（manual / chat / auto / legacy），供前端与冲突仲裁参考。
         ``update_dynamic``（2026-12-29）：默认把写回后的五项同步进该角色自己的
         「随剧情变化」快照；从衣橱套用预设时传 False，保留原来的动态造型。
+        ``ref_images``（2027-01-02）：非 None 时同一事务内整体替换当前行参考图（空列表=清空），
+        与五要素合并成**一次**动态快照写入，避免「五要素 + 参考图」两次写产生两条历史。
         """
         mid = str(member_id or "").strip()
         if not mid:
@@ -2520,6 +2683,7 @@ class ChatroomLedger(ReadStateMixin):
             if style in {"sfw", "nsfw"}:
                 patch["prompt_style"] = style
         src = str(source or "manual").strip() or "manual"
+        ref_json = dump_ref_images(ref_images) if ref_images is not None else None
         with self.write() as conn:
             conn.execute(
                 "INSERT OR IGNORE INTO character_appearance(member_id, source, updated_at)"
@@ -2531,6 +2695,11 @@ class ChatroomLedger(ReadStateMixin):
                     f"UPDATE character_appearance SET {field} = ?, source = ?, updated_at = ? WHERE member_id = ?",
                     (value, src, _now(), mid),
                 )
+            if ref_json is not None:
+                conn.execute(
+                    "UPDATE character_appearance SET ref_images = ?, updated_at = ? WHERE member_id = ?",
+                    (ref_json, _now(), mid),
+                )
             if update_dynamic:
                 row = conn.execute(
                     "SELECT gender, age, body, hair, clothing FROM character_appearance"
@@ -2538,27 +2707,19 @@ class ChatroomLedger(ReadStateMixin):
                     (mid,),
                 ).fetchone()
                 if row is not None:
-                    # 2026-12-30：动态快照的参考图列不能因为 REPLACE 被顺带清空 ⇒ 先读出来带上。
-                    dyn_row = conn.execute(
-                        "SELECT ref_images FROM character_dynamic_appearance WHERE member_id = ?",
-                        (mid,),
-                    ).fetchone()
-                    dyn_refs = str(dyn_row["ref_images"] or "") if dyn_row is not None else ""
-                    conn.execute(
-                        "INSERT OR REPLACE INTO character_dynamic_appearance"
-                        " (member_id, gender, age, body, hair, clothing, updated_at, ref_images)"
-                        " VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
-                        (
-                            mid,
-                            str(row["gender"] or ""),
-                            str(row["age"] or ""),
-                            str(row["body"] or ""),
-                            str(row["hair"] or ""),
-                            str(row["clothing"] or ""),
-                            _now(),
-                            dyn_refs,
-                        ),
-                    )
+                    if ref_json is not None:
+                        dyn_refs = parse_ref_images(ref_json)
+                    else:
+                        # 2026-12-30：动态快照的参考图列不能因为 REPLACE 被顺带清空 ⇒ 先读出来带上。
+                        dyn_row = conn.execute(
+                            "SELECT ref_images FROM character_dynamic_appearance WHERE member_id = ?",
+                            (mid,),
+                        ).fetchone()
+                        dyn_refs = parse_ref_images(dyn_row["ref_images"]) if dyn_row is not None else []
+                    # 2027-01-02：所有动态写入统一走历史栈辅助（每次变化只追加一次新造型，最多 3 套）
+                    self._write_dynamic_appearance(conn, mid, row, dyn_refs, _now())
+            if ref_json is not None:
+                self._gc_ref_media_in_txn(conn)
         return self.get_character_appearance(mid)
 
     def list_character_appearance(self, member_ids: List[str]) -> Dict[str, Dict[str, str]]:

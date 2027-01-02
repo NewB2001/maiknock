@@ -1994,6 +1994,21 @@
               "max_length": 60000
             }
           }
+        },
+        "bot_appearance_history_step": {
+          "api": "shell_bot_appearance_history_step",
+          "parameters": {
+            "member_id": {
+              "type": "string",
+              "required": true,
+              "max_length": 64
+            },
+            "direction": {
+              "type": "string",
+              "required": true,
+              "max_length": 8
+            }
+          }
         }
       }
     }
